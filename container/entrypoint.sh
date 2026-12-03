@@ -1,0 +1,290 @@
+#!/bin/sh
+set -eu
+
+mkdir -p /run/hi0-gui /run/hi0-agent /var/lib/hi0-browser-profile /opt/hi0-apps /opt/hi0-apps/system-agent/fx-home /workspace/input /workspace/downloads /workspace/out
+chmod 0700 /run/hi0-agent /opt/hi0-apps/system-agent /opt/hi0-apps/system-agent/fx-home || true
+mkdir -p \
+  /opt/hi0-apps/opt \
+  /opt/hi0-apps/user/bin \
+  /opt/hi0-apps/user/apps \
+  /opt/hi0-apps/user/applications \
+  /opt/hi0-apps/user/icons \
+  /opt/hi0-apps/user/debs \
+  /opt/hi0-apps/user/npm-global/bin \
+  /opt/hi0-apps/user/pipx \
+  /opt/hi0-apps/user/python/bin \
+  /opt/hi0-apps/user/R/library \
+  /opt/hi0-apps/user/uv/tools \
+  /opt/hi0-apps/user/uv/cache \
+  /opt/hi0-apps/user/bun/bin \
+  /opt/hi0-apps/user/agents/claude \
+  /opt/hi0-apps/user/agents/codex \
+  /opt/hi0-apps/user/agents/openclaw \
+  /opt/hi0-apps/user/agents/opencode \
+  /opt/hi0-apps/user/agents/antigravity
+chown -R guiuser:hi0ws /run/hi0-gui /opt/hi0-apps/user /opt/hi0-apps/opt
+# Re-link persisted static tarball apps from /opt/hi0-apps/opt/<appId> -> /opt/<appId>
+for opt_dir in /opt/hi0-apps/opt/*; do
+  if [ -d "$opt_dir" ]; then
+    opt_name="$(basename "$opt_dir")"
+    if [ ! -e "/opt/$opt_name" ] || [ -L "/opt/$opt_name" ]; then
+      ln -sfn "$opt_dir" "/opt/$opt_name"
+    fi
+  fi
+done
+chmod 0700 /run/hi0-gui /opt/hi0-apps/user/agents
+chmod 0775 /opt/hi0-apps/user /opt/hi0-apps/user/bin /opt/hi0-apps/user/apps /opt/hi0-apps/user/applications /opt/hi0-apps/user/icons /opt/hi0-apps/user/debs /opt/hi0-apps/user/npm-global /opt/hi0-apps/user/npm-global/bin /opt/hi0-apps/user/pipx /opt/hi0-apps/user/python /opt/hi0-apps/user/python/bin /opt/hi0-apps/user/R /opt/hi0-apps/user/R/library /opt/hi0-apps/user/uv /opt/hi0-apps/user/uv/tools /opt/hi0-apps/user/uv/cache /opt/hi0-apps/user/bun /opt/hi0-apps/user/bun/bin || true
+
+# Persist downloads, user .desktop apps/icons & in-container Agent configs across container resets
+link_persist_dir() {
+  src="$1"
+  dst="$2"
+  mkdir -p "$(dirname "$dst")"
+  if [ -L "$dst" ]; then
+    ln -sfn "$src" "$dst"
+  elif [ -d "$dst" ]; then
+    if [ -z "$(ls -A "$dst" 2>/dev/null || true)" ]; then
+      rmdir "$dst" 2>/dev/null || true
+      ln -s "$src" "$dst"
+    fi
+  elif [ ! -e "$dst" ]; then
+    ln -s "$src" "$dst"
+  fi
+}
+link_persist_dir /workspace/downloads /home/guiuser/Downloads
+link_persist_dir /opt/hi0-apps/user/applications /home/guiuser/.local/share/applications
+link_persist_dir /opt/hi0-apps/user/icons /home/guiuser/.local/share/icons
+link_persist_dir /opt/hi0-apps/user/agents/claude /home/guiuser/.claude
+link_persist_dir /opt/hi0-apps/user/agents/codex /home/guiuser/.codex
+link_persist_dir /opt/hi0-apps/user/agents/openclaw /home/guiuser/.openclaw
+link_persist_dir /opt/hi0-apps/user/agents/opencode /home/guiuser/.config/opencode
+link_persist_dir /opt/hi0-apps/user/agents/antigravity /home/guiuser/.config/Antigravity
+chown -h guiuser:hi0ws /home/guiuser/Downloads /home/guiuser/.local/share/applications /home/guiuser/.local/share/icons /home/guiuser/.claude /home/guiuser/.codex /home/guiuser/.openclaw /home/guiuser/.config/opencode /home/guiuser/.config/Antigravity 2>/dev/null || true
+if [ -d /home/guiuser/.local ]; then
+  chown -R guiuser:hi0ws /home/guiuser/.local || true
+fi
+
+mkdir -p /etc/chromium/policies/managed
+cat > /etc/chromium/policies/managed/hi0-policy.json <<'EOF'
+{
+  "PasswordManagerEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "AutofillAddressEnabled": false,
+  "OfferTranslateEnabled": false,
+  "PromotionalTabsEnabled": false,
+  "PasswordLeakDetectionEnabled": false
+}
+EOF
+chmod 644 /etc/chromium/policies/managed/hi0-policy.json
+
+if [ -x /usr/local/bin/git-credential-hi0 ]; then
+  git config --system credential.helper /usr/local/bin/git-credential-hi0 >/dev/null 2>&1 || true
+fi
+
+if [ -d /home/guiuser/.config ]; then
+  chown -R guiuser:hi0ws /home/guiuser/.config || true
+fi
+
+# Align supplementary group with optional HI0_HOST_GID and mounted directory GIDs (never gid 0).
+ensure_host_group() {
+  gid="${1:-}"
+  case "$gid" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  if [ "$gid" -le 0 ]; then
+    return 0
+  fi
+  grp="$(getent group "$gid" | cut -d: -f1 || true)"
+  if [ -z "$grp" ]; then
+    grp="hi0host_${gid}"
+    groupadd --gid "$gid" "$grp" >/dev/null 2>&1 || grp="$(getent group "$gid" | cut -d: -f1 || true)"
+  fi
+  if [ -n "$grp" ]; then
+    for u in guiuser shelluser; do
+      if ! id -nG "$u" | tr ' ' '\n' | grep -qx "$grp"; then
+        usermod -aG "$grp" "$u" >/dev/null 2>&1 || true
+      fi
+    done
+  fi
+}
+
+can_rw_dir() {
+  su -s /bin/sh "$1" -c "test -r '$2' && test -w '$2' && test -x '$2'" >/dev/null 2>&1
+}
+
+can_rx_dir() {
+  su -s /bin/sh "$1" -c "test -r '$2' && test -x '$2'" >/dev/null 2>&1
+}
+
+ensure_host_group "${HI0_HOST_GID:-}"
+for ws_dir in /workspace/downloads /workspace/out /workspace/input; do
+  if [ -d "$ws_dir" ]; then
+    ws_gid="$(stat -c '%g' "$ws_dir" 2>/dev/null || true)"
+    ensure_host_group "$ws_gid"
+  fi
+done
+
+# Non-invasive /workspace permissions alignment:
+# On VirtioFS (apple/container), guiuser and shelluser already pass r/w checks without touching host modes.
+# Only adjust the two writable output directories (non-recursively) if access is actually blocked.
+for ws_dir in /workspace/downloads /workspace/out; do
+  if [ -d "$ws_dir" ] && { ! can_rw_dir guiuser "$ws_dir" || ! can_rw_dir shelluser "$ws_dir"; }; then
+    chmod g+rwx "$ws_dir" >/dev/null 2>&1 || true
+    if ! can_rw_dir guiuser "$ws_dir" || ! can_rw_dir shelluser "$ws_dir"; then
+      chgrp hi0ws "$ws_dir" >/dev/null 2>&1 || true
+      chmod 0775 "$ws_dir" >/dev/null 2>&1 || true
+    fi
+    if { ! can_rw_dir guiuser "$ws_dir" || ! can_rw_dir shelluser "$ws_dir"; } && command -v setfacl >/dev/null 2>&1; then
+      setfacl -m g:hi0ws:rwx "$ws_dir" >/dev/null 2>&1 || true
+    fi
+    if ! can_rw_dir guiuser "$ws_dir" || ! can_rw_dir shelluser "$ws_dir"; then
+      chmod 0777 "$ws_dir" >/dev/null 2>&1 || true
+    fi
+  fi
+done
+
+if [ -d /workspace/input ] && { ! can_rx_dir guiuser /workspace/input || ! can_rx_dir shelluser /workspace/input; }; then
+  chmod g+rx /workspace/input >/dev/null 2>&1 || true
+  if ! can_rx_dir guiuser /workspace/input || ! can_rx_dir shelluser /workspace/input; then
+    chgrp hi0ws /workspace/input >/dev/null 2>&1 || true
+    chmod 0755 /workspace/input >/dev/null 2>&1 || true
+  fi
+fi
+
+# Keep /dev/shm generous when possible; ignore read-only mount errors cleanly
+if [ -d /dev/shm ]; then
+  chmod 1777 /dev/shm || true
+fi
+
+# Apply egress LAN/metadata firewall as root before launching guest processes
+if [ -x /usr/local/bin/hi0-firewall.sh ]; then
+  /usr/local/bin/hi0-firewall.sh || true
+fi
+
+# Non-blocking background replay of missing persisted packages & local .debs from /workspace/.hi0/apps.json
+if [ -f /workspace/.hi0/apps.json ] && [ -x /usr/local/sbin/hi0-install-app ]; then
+  (
+    missing_targets="$(python3 - <<'PY' 2>/dev/null || true
+import json, os, re, subprocess
+try:
+    with open("/workspace/.hi0/apps.json", "r", encoding="utf-8") as f:
+        data = json.load(f)
+    for pkg in data.get("installedPackages") or []:
+        if not isinstance(pkg, str) or not re.match(r"^[a-z0-9][a-z0-9+.-]{1,63}$", pkg):
+            continue
+        res = subprocess.run(
+            ["dpkg-query", "-W", "-f=${Status}", pkg],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0 or "install ok installed" not in res.stdout:
+            print(pkg)
+    for deb in data.get("installedDebs") or []:
+        if not isinstance(deb, str) or "/" in deb or not deb.endswith(".deb"):
+            continue
+        deb_path = os.path.join("/opt/hi0-apps/user/debs", deb)
+        if not os.path.isfile(deb_path):
+            continue
+        info = subprocess.run(
+            ["dpkg-deb", "-f", deb_path, "Package"],
+            capture_output=True,
+            text=True,
+        )
+        pkg_name = info.stdout.strip()
+        if pkg_name:
+            res = subprocess.run(
+                ["dpkg-query", "-W", "-f=${Status}", pkg_name],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode == 0 and "install ok installed" in res.stdout:
+                continue
+        print(deb_path)
+except Exception:
+    pass
+PY
+)"
+    for target in $missing_targets; do
+      /usr/local/sbin/hi0-install-app "$target" || true
+    done
+  ) >/tmp/hi0-app-replay.log 2>&1 &
+fi
+
+# Non-blocking background replay of enabled on-demand Capability Packs from /opt/hi0-apps/capabilities.json
+if [ -f /opt/hi0-apps/capabilities.json ] && [ -x /usr/local/sbin/hi0-capability ]; then
+  (
+    /usr/local/sbin/hi0-capability replay || true
+  ) >/tmp/hi0-capability-replay.log 2>&1 &
+fi
+
+exec su -s /bin/sh guiuser -c '
+  set -eu
+  export HOME=/home/guiuser
+  export PATH="/opt/hi0-apps/user/bin:/opt/hi0-apps/user/npm-global/bin:/opt/hi0-apps/user/bun/bin:/home/guiuser/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/games"
+  export XDG_CONFIG_HOME=/home/guiuser/.config
+  export XDG_RUNTIME_DIR=/run/hi0-gui
+  export XDG_SESSION_TYPE=wayland
+  export XDG_CURRENT_DESKTOP=GNOME
+  export XDG_SESSION_DESKTOP=gnome
+  export DESKTOP_SESSION=gnome
+  export WAYLAND_DISPLAY=wayland-0
+  export LANG=C.UTF-8
+  export LC_ALL=C.UTF-8
+  export GTK_A11Y=atspi
+  export GTK_MODULES=gail:atk-bridge
+  export NO_AT_BRIDGE=0
+  export QT_ACCESSIBILITY=1
+  export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
+  export ACCESSIBILITY_ENABLED=1
+  export MOZ_ENABLE_WAYLAND=1
+  export GDK_BACKEND=wayland
+  export GSK_RENDERER=cairo
+  export ADW_DISABLE_PORTAL=1
+  export ELECTRON_OZONE_PLATFORM_HINT=auto
+  export APPIMAGE_EXTRACT_AND_RUN=1
+  export QT_QPA_PLATFORM=wayland
+  export SDL_VIDEODRIVER=wayland
+
+  exec dbus-run-session -- sh -c '\''
+    set -eu
+    if command -v gsettings >/dev/null 2>&1; then
+      gsettings set org.gnome.desktop.interface color-scheme prefer-dark >/dev/null 2>&1 || true
+      gsettings set org.gnome.desktop.interface toolkit-accessibility true >/dev/null 2>&1 || true
+      gsettings set org.gnome.desktop.interface accent-color blue >/dev/null 2>&1 || true
+      gsettings set org.gnome.desktop.interface font-name "Inter 10" >/dev/null 2>&1 || true
+      gsettings set org.gnome.desktop.interface document-font-name "Inter 10.5" >/dev/null 2>&1 || true
+      gsettings set org.gnome.desktop.interface monospace-font-name "JetBrains Mono 10" >/dev/null 2>&1 || true
+      gsettings set org.gnome.desktop.interface font-antialiasing grayscale >/dev/null 2>&1 || true
+      gsettings set org.gnome.desktop.interface font-hinting slight >/dev/null 2>&1 || true
+      gsettings set org.gnome.desktop.wm.preferences button-layout ":" >/dev/null 2>&1 || true
+    fi
+    if [ -x /usr/libexec/at-spi-bus-launcher ]; then
+      /usr/libexec/at-spi-bus-launcher --launch-immediately >/tmp/hi0-atspi.log 2>&1 &
+      sleep 0.2
+      dbus-send --session --dest=org.a11y.Bus --print-reply /org/a11y/bus org.freedesktop.DBus.Properties.Set string:org.a11y.Status string:IsEnabled variant:boolean:true >/dev/null 2>&1 || true
+      dbus-send --session --dest=org.a11y.Bus --print-reply /org/a11y/bus org.freedesktop.DBus.Properties.Set string:org.a11y.Status string:ScreenReaderEnabled variant:boolean:true >/dev/null 2>&1 || true
+    fi
+    if [ -x /usr/libexec/xdg-desktop-portal ]; then
+      /usr/libexec/xdg-desktop-portal >/tmp/hi0-portal.log 2>&1 &
+    fi
+    if command -v pulseaudio >/dev/null 2>&1; then
+      pulseaudio --start --exit-idle-time=-1 --disallow-exit --log-target=file:/tmp/hi0-pulse.log >/dev/null 2>&1 || true
+      if command -v pactl >/dev/null 2>&1; then
+        pactl list short sinks 2>/dev/null | grep -q hi0_dummy || pactl load-module module-null-sink sink_name=hi0_dummy sink_properties=device.description=Hi0_Dummy_Audio >/dev/null 2>&1 || true
+        pactl set-default-sink hi0_dummy >/dev/null 2>&1 || true
+      fi
+    fi
+
+    wlandr --profile session --lodpi --host 0.0.0.0 --port 48080 --display wayland-0 --xwayland off >/tmp/hi0-wlandr.log 2>&1 &
+
+    i=0
+    while [ ! -S /run/hi0-gui/wayland-0 ] && [ "$i" -lt 100 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+
+    rm -f /var/lib/hi0-browser-profile/SingletonLock /var/lib/hi0-browser-profile/SingletonSocket /var/lib/hi0-browser-profile/SingletonCookie
+
+    exec python3 /usr/local/lib/hi0/guest_launcher.py
+  '\''
+'

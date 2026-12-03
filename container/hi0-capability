@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Hi0 On-Demand Capability Pack root helper.
+
+Validated entrypoint invoked by guiuser via sudoers:
+  sudo /usr/local/sbin/hi0-capability install <pack-id>
+  sudo /usr/local/sbin/hi0-capability uninstall <pack-id>
+  sudo /usr/local/sbin/hi0-capability replay
+
+Never touches /workspace or user config/data directories.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import fnmatch
+import json
+import os
+import pwd
+import grp
+import re
+import subprocess
+import sys
+import tempfile
+
+REGISTRY_PATH = os.environ.get("HI0_CAPABILITY_REGISTRY", "/usr/local/lib/hi0/capability-packs.json")
+STATE_PATH = os.environ.get("HI0_CAPABILITY_STATE", "/opt/hi0-apps/capabilities.json")
+LOCK_PATH = os.environ.get("HI0_APT_LOCK", "/tmp/hi0-apt.lock")
+DPKG_EXCLUDE_PATH = os.environ.get("HI0_DPKG_EXCLUDE_FILE", "/etc/dpkg/dpkg.cfg.d/hi0-wland")
+APT_CACHE_DIR = os.environ.get("HI0_APT_CACHE_DIR", "/opt/hi0-apps/apt-cache")
+
+PACK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
+PKG_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]{0,63}$")
+
+
+def load_registry() -> dict[str, dict]:
+    with open(REGISTRY_PATH, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    packs = {}
+    for p in data.get("packs") or []:
+        pid = str(p.get("id") or "").strip()
+        if pid and PACK_ID_RE.match(pid):
+            packs[pid] = p
+    return packs
+
+
+def load_state() -> dict:
+    if not os.path.isfile(STATE_PATH):
+        return {"version": 1, "enabled": []}
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        enabled = [
+            str(x).strip()
+            for x in (data.get("enabled") or [])
+            if isinstance(x, str) and PACK_ID_RE.match(x.strip())
+        ]
+        # Deduplicate preserving order
+        dedup: list[str] = []
+        seen: set[str] = set()
+        for item in enabled:
+            if item not in seen:
+                seen.add(item)
+                dedup.append(item)
+        return {"version": 1, "enabled": dedup}
+    except Exception:
+        return {"version": 1, "enabled": []}
+
+
+def save_state(state: dict) -> None:
+    parent = os.path.dirname(STATE_PATH)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".cap-", suffix=".json", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.chmod(tmp_path, 0o644)
+        try:
+            uid = pwd.getpwnam("guiuser").pw_uid
+            gid = grp.getgrnam("hi0ws").gr_gid
+            os.chown(tmp_path, uid, gid)
+        except (KeyError, OSError):
+            pass
+        os.replace(tmp_path, STATE_PATH)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def update_dpkg_excludes(patterns: list[str], *, remove: bool) -> bool:
+    """Remove or re-add exact path-exclude lines in /etc/dpkg/dpkg.cfg.d/hi0-wland."""
+    if not patterns:
+        return False
+    lines: list[str] = []
+    if os.path.isfile(DPKG_EXCLUDE_PATH):
+        with open(DPKG_EXCLUDE_PATH, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+
+    target_entries = [f"path-exclude {p.strip()}" for p in patterns if p.strip()]
+    target_set = set(target_entries)
+    changed = False
+
+    if remove:
+        next_lines = [ln for ln in lines if ln.strip() not in target_set]
+        changed = len(next_lines) != len(lines)
+        lines = next_lines
+    else:
+        existing = {ln.strip() for ln in lines}
+        for entry in target_entries:
+            if entry not in existing:
+                lines.append(entry)
+                changed = True
+
+    if changed:
+        os.makedirs(os.path.dirname(DPKG_EXCLUDE_PATH), exist_ok=True)
+        with open(DPKG_EXCLUDE_PATH, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + ("\n" if lines else ""))
+    return changed
+
+
+def find_installed_stripped_gl_packages() -> list[str]:
+    """Return installed Mesa/Gallium/LLVM/GBM packages whose files may have been path-excluded."""
+    res = subprocess.run(
+        ["dpkg-query", "-W", "-f=${Package}\t${Status}\n"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return []
+    gl_globs = ("*mesa*", "*gallium*", "libllvm*", "libgbm*")
+    matched: list[str] = []
+    for line in res.stdout.splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) != 2 or "install ok installed" not in parts[1]:
+            continue
+        pkg = parts[0].strip()
+        if any(fnmatch.fnmatch(pkg, g) for g in gl_globs) and PKG_NAME_RE.match(pkg):
+            matched.append(pkg)
+    return matched
+
+
+def run_apt(args: list[str]) -> None:
+    os.makedirs(os.path.join(APT_CACHE_DIR, "partial"), exist_ok=True)
+    env = os.environ.copy()
+    env["DEBIAN_FRONTEND"] = "noninteractive"
+    cmd = ["apt-get", "-o", f"Dir::Cache::archives={APT_CACHE_DIR}", *args]
+    res = subprocess.run(cmd, env=env, text=True, capture_output=True)
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip()[-1200:]
+        raise RuntimeError(f"apt-get failed ({res.returncode}): {detail}")
+
+
+def post_install_hook(hook: str) -> None:
+    if hook == "refresh-fonts-and-icons":
+        subprocess.run(["fc-cache", "-f"], check=False, capture_output=True)
+        # Update qt5ct / qt6ct icon_theme to breeze when breeze-icon-theme is installed
+        if os.path.isdir("/usr/share/icons/breeze"):
+            for qtct in ("qt5ct", "qt6ct"):
+                conf = f"/home/guiuser/.config/{qtct}/{qtct}.conf"
+                if os.path.isfile(conf):
+                    try:
+                        with open(conf, "r", encoding="utf-8") as f:
+                            text = f.read()
+                        updated = re.sub(r"(?m)^icon_theme=.*$", "icon_theme=breeze", text)
+                        if updated != text:
+                            with open(conf, "w", encoding="utf-8") as f:
+                                f.write(updated)
+                    except OSError:
+                        pass
+
+
+def install_pack(pack_id: str, registry: dict[str, dict]) -> dict:
+    pack = registry.get(pack_id)
+    if not pack:
+        raise ValueError(f"Unknown capability pack: {pack_id}")
+
+    excludes = [str(p) for p in (pack.get("removeDpkgExcludes") or []) if str(p).strip()]
+    reinstall_mode = False
+    if excludes:
+        update_dpkg_excludes(excludes, remove=True)
+        reinstall_mode = True
+
+    pkgs: list[str] = []
+    seen: set[str] = set()
+    for raw in pack.get("aptPackages") or []:
+        pkg = str(raw).strip()
+        if pkg and PKG_NAME_RE.match(pkg) and pkg not in seen:
+            seen.add(pkg)
+            pkgs.append(pkg)
+
+    if reinstall_mode:
+        for stripped in find_installed_stripped_gl_packages():
+            if stripped not in seen:
+                seen.add(stripped)
+                pkgs.append(stripped)
+
+    if pkgs:
+        run_apt(["update", "-qq"])
+        install_flags = ["install", "-y", "--no-install-recommends"]
+        if reinstall_mode:
+            install_flags.append("--reinstall")
+        run_apt([*install_flags, *pkgs])
+
+    hook = str(pack.get("postInstallHook") or "").strip()
+    if hook:
+        post_install_hook(hook)
+
+    state = load_state()
+    if pack_id not in state["enabled"]:
+        state["enabled"].append(pack_id)
+        save_state(state)
+
+    return {"ok": True, "id": pack_id, "installedPackages": pkgs}
+
+
+def uninstall_pack(pack_id: str, registry: dict[str, dict]) -> dict:
+    pack = registry.get(pack_id)
+    if not pack:
+        raise ValueError(f"Unknown capability pack: {pack_id}")
+
+    excludes = [str(p) for p in (pack.get("removeDpkgExcludes") or []) if str(p).strip()]
+    removed_pkgs: list[str] = []
+
+    if excludes:
+        # Graphics-3D shares system Mesa libs with desktop toolkits: disable env + restore dpkg excludes safely
+        update_dpkg_excludes(excludes, remove=False)
+    else:
+        pkgs = [
+            str(p).strip()
+            for p in (pack.get("aptPackages") or [])
+            if isinstance(p, str) and PKG_NAME_RE.match(p.strip())
+        ]
+        # Only remove packages actually installed
+        installed_pkgs: list[str] = []
+        for pkg in pkgs:
+            chk = subprocess.run(
+                ["dpkg-query", "-W", "-f=${Status}", pkg],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if chk.returncode == 0 and "install ok installed" in chk.stdout:
+                installed_pkgs.append(pkg)
+        if installed_pkgs:
+            run_apt(["remove", "-y", *installed_pkgs])
+            run_apt(["autoremove", "-y"])
+            removed_pkgs = installed_pkgs
+
+    state = load_state()
+    if pack_id in state["enabled"]:
+        state["enabled"] = [x for x in state["enabled"] if x != pack_id]
+        save_state(state)
+
+    return {"ok": True, "id": pack_id, "removedPackages": removed_pkgs}
+
+
+def replay_packs(registry: dict[str, dict]) -> dict:
+    state = load_state()
+    replayed: list[str] = []
+    errors: list[str] = []
+    for pack_id in state["enabled"]:
+        if pack_id not in registry:
+            continue
+        try:
+            install_pack(pack_id, registry)
+            replayed.append(pack_id)
+        except Exception as err:
+            errors.append(f"{pack_id}: {err}")
+    return {"ok": len(errors) == 0, "replayed": replayed, "errors": errors}
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        sys.stderr.write("Usage: hi0-capability <install|uninstall|replay> [pack-id]\n")
+        return 2
+
+    action = argv[1].strip()
+    pack_id = argv[2].strip() if len(argv) >= 3 else ""
+    if action in ("install", "uninstall") and not PACK_ID_RE.match(pack_id):
+        sys.stderr.write(f"Invalid capability pack id: {pack_id!r}\n")
+        return 2
+
+    os.makedirs(os.path.dirname(LOCK_PATH), exist_ok=True)
+    with open(LOCK_PATH, "a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            registry = load_registry()
+            if action == "install":
+                out = install_pack(pack_id, registry)
+            elif action == "uninstall":
+                out = uninstall_pack(pack_id, registry)
+            elif action == "replay":
+                out = replay_packs(registry)
+            else:
+                sys.stderr.write(f"Unsupported action: {action}\n")
+                return 2
+            print(json.dumps(out, ensure_ascii=False))
+            return 0 if out.get("ok") else 1
+        except Exception as err:
+            print(json.dumps({"ok": False, "error": str(err)}, ensure_ascii=False))
+            return 1
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

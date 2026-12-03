@@ -1,0 +1,27 @@
+/* Hi0 OS v2 Design Tokens
+ * Single source of truth lives in `packages/design-system/tokens.json`.
+ * Run `pnpm design:build` after editing tokens.json to recompile all 4 OS surfaces
+ * (space-console, GTK4/GTK3, Foot PTY terminal, and built-in Web Apps).
+ */
+
+@import "./generated-tokens.css";
+
+:root {
+  --measure-chat: 46rem;
+  --measure-prose: min(66ch, 38rem);
+  --inset-panel: clamp(1rem, 2.5vw, 1.5rem);
+  --surface-reading: var(--surface);
+  --surface-control: var(--surface-raised);
+  --surface-overlay: var(--surface-raised);
+  --shell-max: 1120px;
+  --shell-max-split: 1360px;
+  --command-height: 8.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 1ms;
+    --duration-normal: 1ms;
+    --duration-slow: 1ms;
+  }
+}

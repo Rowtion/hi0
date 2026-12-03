@@ -1,0 +1,21 @@
+# Docker build context ignore for container/Containerfile.cloud
+.git
+.github
+.DS_Store
+node_modules
+**/node_modules
+!apps/cloud-preview/.stage/hub/node_modules
+!apps/cloud-preview/.stage/hub/node_modules/**
+dist
+**/dist
+!apps/cloud-preview/.stage/**
+apps/mac-shell
+apps/website
+docs
+scripts
+packages/*/src
+packages/*/tests
+*.dmg
+*.tar
+*.tar.gz
+*.log

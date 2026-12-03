@@ -1,0 +1,13 @@
+{
+  "name": "@hi0/design-system",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-tokens.mjs",
+    "check": "node scripts/check-design-system.mjs",
+    "typecheck": "node -e \"process.exit(0)\"",
+    "test": "node scripts/check-design-system.mjs"
+  },
+  "license": "Apache-2.0"
+}

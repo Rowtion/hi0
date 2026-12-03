@@ -1,0 +1,640 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Globe,
+  PanelLeft,
+  Plus,
+  RotateCw,
+  X,
+} from 'lucide-react';
+import { AppIcon } from '../AppIcon';
+import { t, useI18n } from '../i18n';
+import './hi0-browser.css';
+
+export interface BrowserTabItem {
+  id: string;
+  appId: string;
+  targetId?: string | null;
+  title: string;
+  url: string;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+}
+
+export interface BrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface Hi0BrowserWindowProps {
+  tabs: BrowserTabItem[];
+  activeTabId: string | null;
+  rect: BrowserRect;
+  maximized: boolean;
+  pinned: boolean;
+  focused: boolean;
+  zIndex: number;
+  viewportRef: React.RefObject<HTMLDivElement | null>;
+  onFocus: () => void;
+  onRectChange: (next: BrowserRect) => void;
+  onToggleMaximize: () => void;
+  onMinimize: () => void;
+  onCloseAll: () => void;
+  onOpenCapsule: (anchor: DOMRect) => void;
+  onSelectTab: (tabId: string) => void;
+  onNewTab: (url?: string) => void;
+  onCloseTab: (tabId: string) => void;
+  onNavigate: (tabId: string, url: string) => void;
+  onHistory: (tabId: string, action: 'back' | 'forward' | 'reload') => void;
+  onViewportResize: (width: number, height: number) => void;
+}
+
+function splitDisplayUrl(rawUrl: string): { host: string; path: string; editable: string } {
+  if (
+    !rawUrl ||
+    rawUrl.startsWith('http://127.0.0.1:48081/browser/t/') ||
+    rawUrl.startsWith('http://127.0.0.1:8081/browser/t/')
+  ) {
+    return { host: t('browser.newTab'), path: '', editable: '' };
+  }
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol === 'file:') {
+      const parts = u.pathname.split('/').filter(Boolean);
+      return {
+        host: parts[parts.length - 1] || t('browser.localFile'),
+        path: parts.length > 1 ? `/${parts.slice(0, -1).join('/')}` : '',
+        editable: rawUrl,
+      };
+    }
+    const host = u.hostname.replace(/^www\./, '');
+    const cleanPath = `${u.pathname === '/' ? '' : u.pathname}${u.search}`.replace(/^\/+/, '');
+    return {
+      host: host || rawUrl,
+      path: cleanPath ? `/ ${decodeURIComponent(cleanPath)}` : '',
+      editable: rawUrl,
+    };
+  } catch {
+    return { host: rawUrl, path: '', editable: rawUrl };
+  }
+}
+
+function faviconUrlFor(rawUrl: string): string | null {
+  if (
+    !rawUrl ||
+    rawUrl.startsWith('http://127.0.0.1:48081/browser/t/') ||
+    rawUrl.startsWith('http://127.0.0.1:8081/browser/t/')
+  ) return null;
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') return null;
+    return `/api/browser/favicon?host=${encodeURIComponent(u.hostname)}`;
+  } catch {
+    return null;
+  }
+}
+
+function TabFavicon({ url }: { url: string }) {
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const src = faviconUrlFor(url);
+
+  useEffect(() => {
+    setStatus('loading');
+  }, [src]);
+
+  if (!src || status === 'error') {
+    return (
+      <span className="hi0-browser-tab-icon" aria-hidden="true">
+        <Globe size={13} strokeWidth={1.85} />
+      </span>
+    );
+  }
+  return (
+    <span className="hi0-browser-tab-icon" aria-hidden="true">
+      {status !== 'loaded' && <Globe size={13} strokeWidth={1.85} />}
+      <img
+        src={src}
+        alt=""
+        style={status === 'loaded' ? undefined : { display: 'none' }}
+        onLoad={() => setStatus('loaded')}
+        onError={() => setStatus('error')}
+      />
+    </span>
+  );
+}
+
+export function Hi0BrowserWindow({
+  tabs,
+  activeTabId,
+  rect,
+  maximized,
+  pinned,
+  focused,
+  zIndex,
+  viewportRef,
+  onFocus,
+  onRectChange,
+  onToggleMaximize,
+  onMinimize,
+  onCloseAll,
+  onOpenCapsule,
+  onSelectTab,
+  onNewTab,
+  onCloseTab,
+  onNavigate,
+  onHistory,
+  onViewportResize,
+}: Hi0BrowserWindowProps) {
+  const { t } = useI18n();
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [editingUrl, setEditingUrl] = useState(false);
+  const [draftUrl, setDraftUrl] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
+  const display = splitDisplayUrl(activeTab?.url ?? '');
+
+  useEffect(() => {
+    if (editingUrl) {
+      setDraftUrl(display.editable);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      });
+    }
+  }, [editingUrl]);
+
+  // Cancel editing if user switches tabs
+  useEffect(() => {
+    setEditingUrl(false);
+  }, [activeTab?.id]);
+
+  // Keep Chromium Wayland canvas tightly fitted to .hi0-browser-viewport without re-firing on unrelated renders
+  const onViewportResizeRef = useRef(onViewportResize);
+  onViewportResizeRef.current = onViewportResize;
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    let raf = 0;
+    let lastW = 0;
+    let lastH = 0;
+    const report = () => {
+      raf = 0;
+      const w = Math.max(280, Math.round(el.clientWidth));
+      const h = Math.max(200, Math.round(el.clientHeight));
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      onViewportResizeRef.current(w, h);
+    };
+    const ro = new ResizeObserver(() => {
+      if (raf) cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(report);
+    });
+    ro.observe(el);
+    report();
+    return () => {
+      ro.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [viewportRef]);
+
+  const activePointerCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activePointerCleanupRef.current?.();
+      activePointerCleanupRef.current = null;
+    };
+  }, []);
+
+  // Browser keyboard shortcuts when focused and no top-level modal/overlay is open
+  useEffect(() => {
+    if (!focused) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (!(ev.metaKey || ev.ctrlKey)) return;
+      if (document.querySelector('[role="dialog"], .hi0-launcher, .space-chat-page')) return;
+      const k = ev.key.toLowerCase();
+      if (k === 'l') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setEditingUrl(true);
+      } else if (k === 't') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onNewTab();
+      } else if (k === 'w' && activeTab) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onCloseTab(activeTab.id);
+      } else if (k === '\\') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setSidebarOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [focused, activeTab, onNewTab, onCloseTab]);
+
+  const startDrag = (ev: React.PointerEvent) => {
+    if (ev.button !== 0) return;
+    if ((ev.target as HTMLElement).closest('button, input, form')) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    onFocus();
+    if (maximized) return;
+    activePointerCleanupRef.current?.();
+
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const origX = rect.x;
+    const origY = rect.y;
+
+    const onMove = (mv: PointerEvent) => {
+      const nextX = Math.max(80 - rect.width, Math.min(window.innerWidth - 120, origX + (mv.clientX - startX)));
+      const nextY = Math.max(72, Math.min(window.innerHeight - 120, origY + (mv.clientY - startY)));
+      onRectChange({ ...rect, x: nextX, y: nextY });
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      if (activePointerCleanupRef.current === cleanup) {
+        activePointerCleanupRef.current = null;
+      }
+    };
+    activePointerCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const startResize = (edges: 'e' | 'w' | 's' | 'se' | 'sw') => (ev: React.PointerEvent) => {
+    if (ev.button !== 0 || maximized) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    onFocus();
+    activePointerCleanupRef.current?.();
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const orig = { ...rect };
+
+    const onMove = (mv: PointerEvent) => {
+      const dx = mv.clientX - startX;
+      const dy = mv.clientY - startY;
+      let { x, y, width, height } = orig;
+      if (edges.includes('e')) {
+        width = Math.max(540, Math.min(window.innerWidth - x - 8, orig.width + dx));
+      }
+      if (edges.includes('w')) {
+        const nextW = Math.max(540, orig.width - dx);
+        x = orig.x + (orig.width - nextW);
+        width = nextW;
+      }
+      if (edges.includes('s')) {
+        height = Math.max(360, Math.min(window.innerHeight - y - 76, orig.height + dy));
+      }
+      onRectChange({ x, y, width, height });
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      if (activePointerCleanupRef.current === cleanup) {
+        activePointerCleanupRef.current = null;
+      }
+    };
+    activePointerCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const handleSubmitUrl = (ev: React.FormEvent) => {
+    ev.preventDefault();
+    const trimmed = draftUrl.trim();
+    setEditingUrl(false);
+    if (!trimmed || !activeTab) return;
+    onNavigate(activeTab.id, trimmed);
+  };
+
+  const effectiveZIndex = pinned ? 3200 + (zIndex % 600) : zIndex;
+  const boxStyle: React.CSSProperties = maximized
+    ? {
+        left: 12,
+        top: 72,
+        width: 'calc(100vw - 24px)',
+        height: 'calc(100vh - 158px)',
+        zIndex: effectiveZIndex,
+      }
+    : {
+        left: rect.x,
+        top: rect.y,
+        width: rect.width,
+        height: rect.height,
+        zIndex: effectiveZIndex,
+      };
+
+  return (
+    <div
+      className="hi0-browser-win"
+      data-focused={String(focused)}
+      data-maximized={String(maximized)}
+      data-pinned={String(pinned)}
+      data-sidebar-open={String(sidebarOpen)}
+      style={boxStyle}
+      onPointerDownCapture={(ev) => {
+        if ((ev.target as HTMLElement | null)?.closest('.hi0-win-ghost--minimize, .hi0-win-ghost--close')) {
+          return;
+        }
+        onFocus();
+      }}
+    >
+      {/* Standard Hi0 34px window titlebar — identical to Files / Guide / system apps */}
+      <div
+        className="hi0-win-bar"
+        onPointerDown={startDrag}
+        onDoubleClick={(ev) => {
+          if ((ev.target as HTMLElement).closest('button')) return;
+          onToggleMaximize();
+        }}
+      >
+        <span className="hi0-win-brand">
+          <span className="hi0-browser-bar-icon" aria-hidden="true">
+            <AppIcon
+              app={{ id: 'chromium', title: 'Chromium', kind: 'builtin', installed: true }}
+              size={18}
+            />
+          </span>
+          <span className="hi0-win-title">Chromium</span>
+        </span>
+
+        <button
+          type="button"
+          className="hi0-win-pill"
+          aria-label={t('stage.capsule.aria')}
+          title={t('stage.capsule.aria')}
+          onPointerDown={(ev) => ev.stopPropagation()}
+          onClick={(ev) => {
+            ev.stopPropagation();
+            const btn = ev.currentTarget as HTMLButtonElement;
+            onOpenCapsule(btn.getBoundingClientRect());
+            btn.blur();
+          }}
+        />
+
+        <div className="hi0-win-controls">
+          <button
+            type="button"
+            className="hi0-win-ghost hi0-win-ghost--minimize"
+            aria-label={t('stage.window.minimize')}
+            title={t('stage.window.minimize')}
+            onPointerDown={(ev) => ev.stopPropagation()}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onMinimize();
+            }}
+          >
+            <svg viewBox="0 0 14 14" width="12" height="12" fill="none" aria-hidden="true">
+              <path d="M2.25 7h9.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="hi0-win-ghost hi0-win-ghost--maximize"
+            aria-label={maximized ? t('stage.window.restore') : t('stage.window.maximize')}
+            title={maximized ? t('stage.window.restore') : t('stage.window.maximize')}
+            onPointerDown={(ev) => ev.stopPropagation()}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onToggleMaximize();
+            }}
+          >
+            {maximized ? (
+              <svg viewBox="0 0 14 14" width="12" height="12" fill="none" aria-hidden="true">
+                <path
+                  d="M4.6 4.25V3.1c0-.72.58-1.3 1.3-1.3h4.55c.72 0 1.3.58 1.3 1.3v4.55c0 .72-.58 1.3-1.3 1.3H9.25"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <rect x="2" y="4.25" width="7.25" height="7.25" rx="1.45" stroke="currentColor" strokeWidth="1.3" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 14 14" width="12" height="12" fill="none" aria-hidden="true">
+                <rect x="2.25" y="2.25" width="9.5" height="9.5" rx="1.75" stroke="currentColor" strokeWidth="1.35" />
+              </svg>
+            )}
+          </button>
+          <button
+            type="button"
+            className="hi0-win-ghost hi0-win-ghost--close"
+            aria-label={t('common.close')}
+            title={t('common.close')}
+            onPointerDown={(ev) => ev.stopPropagation()}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onCloseAll();
+            }}
+          >
+            <svg viewBox="0 0 14 14" width="12" height="12" fill="none" aria-hidden="true">
+              <path d="M3.25 3.25l7.5 7.5M10.75 3.25l-7.5 7.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      {/* Browser Body: Left Vertical Tab Sidebar + Right Inset Web Card */}
+      <div className="hi0-browser-body">
+        <aside className="hi0-browser-sidebar" aria-label={t('browser.sidebarAria')}>
+          <div className="hi0-browser-newtab-wrap">
+          <button
+            type="button"
+            className="hi0-browser-newtab"
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onNewTab();
+            }}
+          >
+            <Plus size={14} strokeWidth={2} />
+            <span>{t('browser.newTab')}</span>
+          </button>
+        </div>
+
+        <div className="hi0-browser-tabs" role="tablist" aria-orientation="vertical">
+          {tabs.map((tab) => {
+            const isActive = tab.id === activeTab?.id;
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={isActive}
+                tabIndex={0}
+                className="hi0-browser-tab"
+                data-active={String(isActive)}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  onSelectTab(tab.id);
+                }}
+                onKeyDown={(ev) => {
+                  if (ev.key === 'Enter' || ev.key === ' ') {
+                    ev.preventDefault();
+                    onSelectTab(tab.id);
+                  }
+                }}
+                title={tab.title || tab.url}
+              >
+                <TabFavicon url={tab.url} />
+                <span className="hi0-browser-tab-title">{tab.title || t('browser.newTab')}</span>
+                <button
+                  type="button"
+                  className="hi0-browser-tab-close"
+                  aria-label={t('browser.closeTabAria', { title: tab.title || t('browser.tabFallback') })}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    onCloseTab(tab.id);
+                  }}
+                >
+                  <X size={12} strokeWidth={2} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </aside>
+
+      {/* Right Inset Web Card */}
+      <div className="hi0-browser-main">
+        <div className="hi0-browser-card">
+          <div
+            className="hi0-browser-topbar"
+            data-editing={String(editingUrl)}
+            onPointerDown={startDrag}
+            onDoubleClick={(ev) => {
+              if ((ev.target as HTMLElement).closest('button, input, form')) return;
+              onToggleMaximize();
+            }}
+          >
+            <div className="hi0-browser-nav-left">
+              <button
+                type="button"
+                className="hi0-browser-nav-btn"
+                data-active={String(sidebarOpen)}
+                title={sidebarOpen ? t('browser.collapseSidebarTitle') : t('browser.expandSidebarTitle')}
+                aria-label={sidebarOpen ? t('browser.collapseSidebarAria') : t('browser.expandSidebarAria')}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  setSidebarOpen((v) => !v);
+                }}
+              >
+                <PanelLeft size={14} strokeWidth={1.85} />
+              </button>
+
+              <button
+                type="button"
+                className="hi0-browser-nav-btn"
+                disabled={!activeTab?.canGoBack}
+                title={t('browser.back')}
+                aria-label={t('browser.back')}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  if (activeTab) onHistory(activeTab.id, 'back');
+                }}
+              >
+                <ChevronLeft size={15} strokeWidth={1.85} />
+              </button>
+
+              <button
+                type="button"
+                className="hi0-browser-nav-btn"
+                disabled={!activeTab?.canGoForward}
+                title={t('browser.forward')}
+                aria-label={t('browser.forward')}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  if (activeTab) onHistory(activeTab.id, 'forward');
+                }}
+              >
+                <ChevronRight size={15} strokeWidth={1.85} />
+              </button>
+
+              <button
+                type="button"
+                className="hi0-browser-nav-btn"
+                disabled={!activeTab}
+                title={t('common.refresh')}
+                aria-label={t('common.refresh')}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  if (activeTab) onHistory(activeTab.id, 'reload');
+                }}
+              >
+                <RotateCw size={13} strokeWidth={1.9} />
+              </button>
+
+              {editingUrl ? (
+                <form
+                  className="hi0-browser-url-form"
+                  onSubmit={handleSubmitUrl}
+                  onPointerDown={(ev) => ev.stopPropagation()}
+                >
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    className="hi0-browser-url-input"
+                    value={draftUrl}
+                    placeholder={t('browser.urlPlaceholder')}
+                    aria-label={t('browser.enterUrl')}
+                    onChange={(ev) => setDraftUrl(ev.target.value)}
+                    onKeyDown={(ev) => {
+                      ev.stopPropagation();
+                      if (ev.key === 'Escape') {
+                        ev.preventDefault();
+                        setEditingUrl(false);
+                      }
+                    }}
+                    onKeyUp={(ev) => ev.stopPropagation()}
+                    onBlur={() => setEditingUrl(false)}
+                  />
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  className="hi0-browser-url-btn"
+                  title={activeTab?.url || t('browser.enterUrl')}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    setEditingUrl(true);
+                  }}
+                >
+                  <span className="hi0-browser-url-host">{display.host}</span>
+                  {display.path && <span className="hi0-browser-url-path">{display.path}</span>}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Mounted live Chromium Wayland surface */}
+          <div ref={viewportRef} className="hi0-browser-viewport" />
+        </div>
+      </div>
+      </div>
+
+      {!maximized && (
+        <>
+          <div className="hi0-browser-resize hi0-browser-resize--e" onPointerDown={startResize('e')} />
+          <div className="hi0-browser-resize hi0-browser-resize--w" onPointerDown={startResize('w')} />
+          <div className="hi0-browser-resize hi0-browser-resize--s" onPointerDown={startResize('s')} />
+          <div className="hi0-browser-resize hi0-browser-resize--se" onPointerDown={startResize('se')} />
+          <div className="hi0-browser-resize hi0-browser-resize--sw" onPointerDown={startResize('sw')} />
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,21 @@
+.tooltip { --tooltip-y: 4px; z-index: 5300; max-width: 15rem; padding: 5px 11px; border: 1px solid var(--hi0-border-strong, rgb(196 226 248 / 0.14)); border-radius: 9px; background: var(--hi0-overlay, #0b0e13); color: var(--hi0-ink, #eaf0f7); box-shadow: var(--hi0-shadow-raised, inset 0 1px 0 rgb(196 226 248 / 0.14), 0 10px 26px rgb(0 0 0 / 0.72)); font-size: 12.5px; font-weight: 500; line-height: 1.35; letter-spacing: 0.01em; transform-origin: var(--radix-tooltip-content-transform-origin); transition: opacity var(--duration-fast) var(--ease-enter), transform var(--duration-fast) var(--ease-enter); }
+.arrow { fill: var(--hi0-overlay, #0b0e13); }
+:global(:root[data-theme="light"]) .tooltip { border-color: var(--hi0-border, rgb(26 48 69 / 0.075)); background: var(--hi0-overlay, #ffffff); color: var(--hi0-ink, #1a2b3c); box-shadow: var(--hi0-shadow-raised, inset 0 1px 0 rgb(255 255 255 / 0.9), 0 8px 22px rgb(26 48 69 / 0.10)); }
+:global(:root[data-theme="light"]) .arrow { fill: var(--hi0-overlay, #ffffff); }
+.tooltip[data-side="bottom"] { --tooltip-y: -3px; }
+/* The first tooltip waits, then rises a few pixels from its trigger. Within the skip window the next one only fades.
+   Transitions instead of keyframes, so returning to the trigger while it fades out reverses the fade instead of restarting it. */
+@starting-style {
+  .tooltip[data-state$="-open"] { opacity: 0; transform: translateY(var(--tooltip-y)) scale(.97); }
+  .tooltip[data-instant][data-state$="-open"] { transform: none; }
+}
+.tooltip[data-instant][data-state$="-open"] { transition: opacity var(--duration-instant) var(--ease-standard), transform var(--duration-instant) var(--ease-standard); }
+/* Radix unmounts when the exit animation ends, so a no-op keyframe times the exit while the transition does the visual work. */
+.tooltip[data-state="closed"] { opacity: 0; transform: scale(.98); transition: opacity var(--duration-instant) var(--ease-standard), transform var(--duration-instant) var(--ease-standard); animation: tooltip-exit var(--duration-instant) linear both; }
+.text { position: relative; display: block; overflow: clip; overflow-clip-margin: var(--space-2); }
+.measure { position: absolute; top: 0; left: 0; width: max-content; max-width: calc(15rem - 2 * var(--space-4) - 2px); visibility: hidden; pointer-events: none; }
+.line { display: block; width: max-content; max-width: calc(15rem - 2 * var(--space-4) - 2px); }
+@keyframes tooltip-exit { to { --tooltip-exit: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .tooltip, .tooltip[data-state="closed"], .tooltip[data-instant][data-state$="-open"] { transform: none; transition: opacity var(--duration-instant) var(--ease-standard); }
+}

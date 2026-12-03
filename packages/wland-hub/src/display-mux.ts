@@ -1,0 +1,615 @@
+import { WebSocket } from 'ws';
+
+// STREAM v2 frame types (from wland/dist/engine.mjs & remote-core.mjs)
+export const FRAME_BUFFER = 2;
+export const FRAME_CONN_OPEN = 3;
+export const FRAME_CONN_CLOSE = 4;
+export const FRAME_BUFFER_LZ = 7;
+export const FRAME_HANDLE_OPEN = 8;
+export const FRAME_HANDLE_CLOSE = 9;
+export const FRAME_COMMIT = 10;
+export const FRAME_ACK = 11;
+export const FRAME_FEATURE = 12;
+export const FRAME_CALL = 15;
+export const FRAME_EVENT = 16;
+export const FRAME_SURFACE = 17;
+
+const SURFACE_LEN = 65;
+const BUFFER_HEADER = 21;
+const SURFACE_DESTROYED = 0xffffffff;
+
+// EVENT opcodes that represent persistent surface state to replay to late-joining viewers
+const PERSISTENT_SURFACE_EVENT_OPS = new Set([2, 3, 8, 14, 15, 16, 17]);
+const REPLAY_EVENT_OP_ORDER = [14, 2, 16, 15, 8, 17, 3];
+const EVENT_OP_SYNCED = 13;
+
+// CALL opcodes allowed even in read-only mode
+const SETUP_CALL_OPS = new Set([1, 2, 3, 4, 5, 16, 30, 33]);
+// Per-viewer viewport geometry CALL opcodes (cached per viewer to prevent secondary tabs clobbering active bounds)
+const VIEWPORT_CALL_OPS = new Set([3, 4, 30]);
+// Active user interaction CALL opcodes that promote a viewer to own the shared upstream viewport/bounds
+const ACTIVE_VIEWER_OPS = new Set([6, 8, 11, 12, 13, 15, 19, 20, 21, 23, 29, 32, 34]);
+
+export function streamV2FrameLen(buf: Buffer, off: number, total = buf.length): number {
+  const room = total - off;
+  if (room < 1) return -1;
+  const u32 = (at: number) => (at + 4 <= total ? buf.readUInt32LE(at) : -1);
+  const t = buf[off];
+  switch (t) {
+    case 1:
+      return room < 9 ? -1 : 9 + u32(off + 5);
+    case FRAME_CONN_OPEN:
+    case FRAME_CONN_CLOSE:
+      return room < 5 ? -1 : 5;
+    case FRAME_BUFFER: {
+      if (room < BUFFER_HEADER) return -1;
+      const n = u32(off + 17);
+      if (n < 0 || room < BUFFER_HEADER + n * 16) return -1;
+      let len = BUFFER_HEADER + n * 16;
+      for (let i = 0; i < n; i++) {
+        const r = off + BUFFER_HEADER + i * 16;
+        const w = buf.readInt32LE(r + 8);
+        const h = buf.readInt32LE(r + 12);
+        if (w < 0 || h < 0) return -1;
+        len += w * h * 4;
+      }
+      return len;
+    }
+    case 5: {
+      if (room < 17) return -1;
+      const bl = u32(off + 9);
+      if (bl < 0 || off + 13 + bl + 4 > total) return -1;
+      const al = u32(off + 13 + bl);
+      return al < 0 ? -1 : 13 + bl + 4 + al;
+    }
+    case 6:
+      return room < 13 ? -1 : 13;
+    case FRAME_BUFFER_LZ: {
+      if (room < BUFFER_HEADER) return -1;
+      const n = u32(off + 17);
+      if (n < 0 || off + BUFFER_HEADER + n * 16 + 8 > total) return -1;
+      const comp = u32(off + BUFFER_HEADER + n * 16 + 4);
+      return comp < 0 ? -1 : BUFFER_HEADER + n * 16 + 8 + comp;
+    }
+    case FRAME_HANDLE_OPEN:
+      return room < 17 ? -1 : 17 + u32(off + 13);
+    case FRAME_HANDLE_CLOSE:
+    case FRAME_ACK:
+      return room < 9 ? -1 : 9;
+    case FRAME_FEATURE:
+      return room < 9 ? -1 : 9 + u32(off + 5);
+    case 18:
+      return room < 9 ? -1 : 9;
+    case FRAME_CALL:
+    case FRAME_EVENT:
+      return room < 7 ? -1 : 7 + u32(off + 3);
+    case FRAME_SURFACE:
+      return room < SURFACE_LEN ? -1 : SURFACE_LEN;
+    case FRAME_COMMIT:
+      return room < 25 ? -1 : 25 + u32(off + 21) + u32(off + 13) * 16;
+    default:
+      return -1;
+  }
+}
+
+export function splitStreamV2Frames(buf: Buffer): Buffer[] {
+  const frames: Buffer[] = [];
+  let off = 0;
+  while (off < buf.length) {
+    const len = streamV2FrameLen(buf, off, buf.length);
+    if (len <= 0 || off + len > buf.length) {
+      // Preserve remainder if unknown framing occurs
+      frames.push(buf.subarray(off));
+      break;
+    }
+    frames.push(buf.subarray(off, off + len));
+    off += len;
+  }
+  return frames;
+}
+
+interface SurfaceBufferLog {
+  frames: Buffer[];
+  bytes: number;
+}
+
+const MAX_SURFACE_BUFFER_BYTES = 6 * 1024 * 1024;
+const MAX_SURFACE_BUFFER_FRAMES = 32;
+
+export class DisplayProtocolLedger {
+  private features: Buffer[] = [];
+  private openConns = new Map<number, Buffer>();
+  private surfaces = new Map<string, Buffer>();
+  private surfaceEvents = new Map<string, Map<number, Buffer>>();
+  private surfaceBuffers = new Map<string, SurfaceBufferLog>();
+  private syncedFrame: Buffer | null = null;
+
+  reset(): void {
+    this.features = [];
+    this.openConns.clear();
+    this.surfaces.clear();
+    this.surfaceEvents.clear();
+    this.surfaceBuffers.clear();
+    this.syncedFrame = null;
+  }
+
+  isSynced(): boolean {
+    return this.syncedFrame !== null;
+  }
+
+  private dropSurface(key: string): void {
+    this.surfaces.delete(key);
+    this.surfaceEvents.delete(key);
+    this.surfaceBuffers.delete(key);
+  }
+
+  private dropConn(conn: number): void {
+    this.openConns.delete(conn);
+    const prefix = `${conn}:`;
+    for (const key of Array.from(this.surfaces.keys())) {
+      if (key.startsWith(prefix)) this.dropSurface(key);
+    }
+    for (const key of Array.from(this.surfaceEvents.keys())) {
+      if (key.startsWith(prefix)) this.surfaceEvents.delete(key);
+    }
+    for (const key of Array.from(this.surfaceBuffers.keys())) {
+      if (key.startsWith(prefix)) this.surfaceBuffers.delete(key);
+    }
+  }
+
+  ingest(raw: Buffer): void {
+    for (const frame of splitStreamV2Frames(raw)) {
+      if (frame.length === 0) continue;
+      const t = frame[0];
+      if (t === FRAME_FEATURE) {
+        this.features.push(Buffer.from(frame));
+      } else if (t === FRAME_CONN_OPEN && frame.length >= 5) {
+        const conn = frame.readUInt32LE(1);
+        this.openConns.set(conn, Buffer.from(frame));
+      } else if (t === FRAME_CONN_CLOSE && frame.length >= 5) {
+        const conn = frame.readUInt32LE(1);
+        this.dropConn(conn);
+      } else if (t === FRAME_SURFACE && frame.length >= SURFACE_LEN) {
+        const conn = frame.readUInt32LE(1);
+        const surface = frame.readUInt32LE(5);
+        this.surfaces.set(`${conn}:${surface}`, Buffer.from(frame));
+      } else if (t === FRAME_EVENT && frame.length >= 7) {
+        const op = frame.readUInt16LE(1);
+        if (op === EVENT_OP_SYNCED) {
+          this.syncedFrame = Buffer.from(frame);
+        } else if (PERSISTENT_SURFACE_EVENT_OPS.has(op) && frame.length >= 15) {
+          const conn = frame.readUInt32LE(7);
+          const surface = frame.readUInt32LE(11);
+          const key = `${conn}:${surface}`;
+          if (op === 3 && frame.length >= 19 && frame.readUInt32LE(15) === SURFACE_DESTROYED) {
+            this.dropSurface(key);
+          } else {
+            let map = this.surfaceEvents.get(key);
+            if (!map) {
+              map = new Map<number, Buffer>();
+              this.surfaceEvents.set(key, map);
+            }
+            map.set(op, Buffer.from(frame));
+          }
+        }
+      } else if ((t === FRAME_BUFFER || t === FRAME_BUFFER_LZ) && frame.length >= BUFFER_HEADER) {
+        const conn = frame.readUInt32LE(1);
+        const surface = frame.readUInt32LE(5);
+        const width = frame.readInt32LE(9);
+        const height = frame.readInt32LE(13);
+        const nRects = frame.readUInt32LE(17);
+        const key = `${conn}:${surface}`;
+        const copy = Buffer.from(frame);
+
+        let isFullReplace = false;
+        if (nRects === 1 && frame.length >= BUFFER_HEADER + 16) {
+          const rx = frame.readInt32LE(BUFFER_HEADER);
+          const ry = frame.readInt32LE(BUFFER_HEADER + 4);
+          const rw = frame.readInt32LE(BUFFER_HEADER + 8);
+          const rh = frame.readInt32LE(BUFFER_HEADER + 12);
+          if (rx <= 0 && ry <= 0 && rw >= width && rh >= height) {
+            isFullReplace = true;
+          }
+        }
+
+        if (isFullReplace) {
+          this.surfaceBuffers.set(key, { frames: [copy], bytes: copy.length });
+        } else {
+          let log = this.surfaceBuffers.get(key);
+          if (!log) {
+            log = { frames: [], bytes: 0 };
+            this.surfaceBuffers.set(key, log);
+          }
+          log.frames.push(copy);
+          log.bytes += copy.length;
+          while (
+            log.frames.length > 1 &&
+            (log.frames.length > MAX_SURFACE_BUFFER_FRAMES || log.bytes > MAX_SURFACE_BUFFER_BYTES)
+          ) {
+            // Keep index 0 (initial full frame) when trimming intermediate incremental patches if possible
+            const removeIdx = log.frames.length > 2 ? 1 : 0;
+            const removed = log.frames.splice(removeIdx, 1)[0];
+            log.bytes -= removed.length;
+          }
+        }
+      }
+    }
+  }
+
+  buildSnapshotFrames(): Buffer[] {
+    const out: Buffer[] = [];
+    for (const f of this.features) out.push(f);
+    for (const f of this.openConns.values()) out.push(f);
+    for (const f of this.surfaces.values()) out.push(f);
+
+    for (const evMap of this.surfaceEvents.values()) {
+      for (const op of REPLAY_EVENT_OP_ORDER) {
+        const f = evMap.get(op);
+        if (f) out.push(f);
+      }
+    }
+
+    for (const log of this.surfaceBuffers.values()) {
+      for (const f of log.frames) out.push(f);
+    }
+
+    if (this.syncedFrame) {
+      out.push(this.syncedFrame);
+    }
+    return out;
+  }
+}
+
+interface ViewerRecord {
+  id: number;
+  clientId: string;
+  ws: WebSocket;
+  syncedSent: boolean;
+  /** True only if this viewer was attached before any upstream frames were ingested. */
+  receivesInitialStream: boolean;
+  lastDprFrame?: Buffer;
+  lastDesktopFrame?: Buffer;
+  lastBoundsFrame?: Buffer;
+}
+
+export interface DisplayMuxOptions {
+  upstreamWsUrl: string;
+  canForwardInput: (clientId: string) => boolean;
+  createUpstream?: (url: string) => WebSocket;
+  log?: (msg: string) => void;
+}
+
+export class DisplayMux {
+  private readonly upstreamWsUrl: string;
+  private readonly canForwardInput: (clientId: string) => boolean;
+  private readonly createUpstream: (url: string) => WebSocket;
+  private readonly log: (msg: string) => void;
+
+  private upstream: WebSocket | null = null;
+  private upstreamInitSent = false;
+  private upstreamFramesReceived = false;
+  private pendingUpstream: Buffer[] = [];
+  private ledger = new DisplayProtocolLedger();
+  private viewers = new Map<number, ViewerRecord>();
+  private activeViewportViewerId: number | null = null;
+  private ackedSerials = new Set<string>();
+  private nextViewerId = 1;
+  private closing = false;
+
+  constructor(options: DisplayMuxOptions) {
+    this.upstreamWsUrl = options.upstreamWsUrl;
+    this.canForwardInput = options.canForwardInput;
+    this.createUpstream = options.createUpstream ?? ((url) => new WebSocket(url));
+    this.log = options.log ?? (() => {});
+  }
+
+  viewerCount(): number {
+    return this.viewers.size;
+  }
+
+  hasUpstream(): boolean {
+    return this.upstream !== null;
+  }
+
+  attachViewer(ws: WebSocket, clientId: string): void {
+    if (this.closing) {
+      ws.close(1001, 'Server shutting down');
+      return;
+    }
+
+    const viewer: ViewerRecord = {
+      id: this.nextViewerId++,
+      clientId,
+      ws,
+      syncedSent: false,
+      receivesInitialStream: !this.upstreamFramesReceived && !this.ledger.isSynced(),
+    };
+    this.viewers.set(viewer.id, viewer);
+    this.log(`[hi0-mux] viewer[${viewer.id}] attached clientId=${clientId} total=${this.viewers.size}`);
+
+    // If upstream is already synced, replay full ledger immediately to the late-joining viewer!
+    if (this.upstream && this.ledger.isSynced()) {
+      this.replayLedgerTo(viewer);
+    } else if (!this.upstream) {
+      this.openUpstream();
+    }
+
+    ws.on('message', (data, isBinary) => {
+      if (!isBinary) return;
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      this.handleViewerMessage(viewer, buf);
+    });
+
+    ws.on('close', () => {
+      this.removeViewer(viewer.id, 'closed');
+    });
+
+    ws.on('error', () => {
+      this.removeViewer(viewer.id, 'errored');
+    });
+  }
+
+  private removeViewer(viewerId: number, reason: string): void {
+    if (!this.viewers.delete(viewerId)) return;
+    this.log(`[hi0-mux] viewer[${viewerId}] ${reason} remaining=${this.viewers.size}`);
+    if (this.viewers.size === 0) {
+      this.activeViewportViewerId = null;
+      this.closeUpstream();
+      return;
+    }
+    if (this.activeViewportViewerId === viewerId) {
+      const next = this.viewers.values().next().value;
+      this.activeViewportViewerId = next ? next.id : null;
+      if (next) {
+        const replay = this.collectViewerViewportFrames(next);
+        if (replay.length > 0) {
+          this.sendToUpstream(replay.length === 1 ? replay[0] : Buffer.concat(replay));
+        }
+      }
+    }
+  }
+
+  private isViewerAllowedInput(viewerId: number): boolean {
+    const v = this.viewers.get(viewerId);
+    return v ? this.canForwardInput(v.clientId) : false;
+  }
+
+  private collectViewerViewportFrames(viewer: ViewerRecord): Buffer[] {
+    const out: Buffer[] = [];
+    if (viewer.lastDprFrame) out.push(viewer.lastDprFrame);
+    if (viewer.lastDesktopFrame) out.push(viewer.lastDesktopFrame);
+    if (viewer.lastBoundsFrame) out.push(viewer.lastBoundsFrame);
+    return out;
+  }
+
+  /**
+   * Disconnect upstream immediately (e.g. when entering AGENT_CONTROL so ShadowCompositor takes over).
+   */
+  disconnectUpstream(): void {
+    this.closeUpstream();
+  }
+
+  close(): void {
+    this.closing = true;
+    this.closeUpstream();
+    for (const v of this.viewers.values()) {
+      try {
+        v.ws.close(1001, 'Hub closing');
+      } catch {
+        // Ignore
+      }
+    }
+    this.viewers.clear();
+  }
+
+  private replayLedgerTo(viewer: ViewerRecord): void {
+    if (viewer.ws.readyState !== WebSocket.OPEN) return;
+    const frames = this.ledger.buildSnapshotFrames();
+    if (frames.length > 0) {
+      viewer.ws.send(Buffer.concat(frames), { binary: true });
+    }
+    viewer.syncedSent = true;
+  }
+
+  private openUpstream(): void {
+    if (this.upstream || this.closing) return;
+    this.ledger.reset();
+    this.upstreamInitSent = false;
+    this.upstreamFramesReceived = false;
+    this.pendingUpstream = [];
+    this.ackedSerials.clear();
+
+    const up = this.createUpstream(this.upstreamWsUrl);
+    this.upstream = up;
+
+    up.on('open', () => {
+      if (this.upstream !== up) return;
+      this.log(`[hi0-mux] upstream open url=${this.upstreamWsUrl}`);
+      while (this.pendingUpstream.length > 0 && up.readyState === WebSocket.OPEN) {
+        up.send(this.pendingUpstream.shift()!);
+      }
+    });
+
+    up.on('message', (data, isBinary) => {
+      if (this.upstream !== up || !isBinary) return;
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      this.upstreamFramesReceived = true;
+      const wasSynced = this.ledger.isSynced();
+      this.ledger.ingest(buf);
+      const nowSynced = this.ledger.isSynced();
+
+      for (const viewer of this.viewers.values()) {
+        if (viewer.ws.readyState !== WebSocket.OPEN) continue;
+        if (viewer.syncedSent) {
+          viewer.ws.send(buf, { binary: true });
+        } else if (viewer.receivesInitialStream) {
+          viewer.ws.send(buf, { binary: true });
+          if (nowSynced) {
+            viewer.syncedSent = true;
+          }
+        } else if (nowSynced) {
+          // Viewer joined mid-sync after earlier frames were already ingested: replay full ledger snapshot
+          this.replayLedgerTo(viewer);
+        }
+      }
+    });
+
+    up.on('close', (code, reason) => {
+      if (this.upstream !== up) return;
+      this.log(`[hi0-mux] upstream closed code=${code} reason=${reason.toString()}`);
+      this.upstream = null;
+      this.upstreamInitSent = false;
+      this.upstreamFramesReceived = false;
+      this.pendingUpstream = [];
+      this.activeViewportViewerId = null;
+      this.ledger.reset();
+
+      // Notify viewers cleanly so they reconnect if still open (never propagate 4000 takenOver unless real)
+      const safeCode = code === 4000 ? 4000 : 1001;
+      for (const viewer of Array.from(this.viewers.values())) {
+        if (viewer.ws.readyState === WebSocket.OPEN) {
+          viewer.ws.close(safeCode, reason.toString());
+        }
+      }
+      this.viewers.clear();
+    });
+
+    up.on('error', (err) => {
+      if (this.upstream !== up) return;
+      this.log(`[hi0-mux] upstream error: ${err.message}`);
+      try {
+        up.close();
+      } catch {
+        // Ignore
+      }
+    });
+  }
+
+  private closeUpstream(): void {
+    const up = this.upstream;
+    this.upstream = null;
+    this.upstreamInitSent = false;
+    this.upstreamFramesReceived = false;
+    this.pendingUpstream = [];
+    this.activeViewportViewerId = null;
+    this.ackedSerials.clear();
+    this.ledger.reset();
+    if (up) {
+      try {
+        if (up.readyState === WebSocket.OPEN || up.readyState === WebSocket.CONNECTING) {
+          up.close(1000, 'No active viewers');
+        }
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  private sendToUpstream(payload: Buffer): void {
+    const up = this.upstream;
+    if (!up) return;
+    if (up.readyState === WebSocket.OPEN) {
+      up.send(payload);
+    } else if (up.readyState === WebSocket.CONNECTING) {
+      this.pendingUpstream.push(payload);
+    }
+  }
+
+  private handleViewerMessage(viewer: ViewerRecord, raw: Buffer): void {
+    const allowInput = this.canForwardInput(viewer.clientId);
+    const outFrames: Buffer[] = [];
+
+    for (const frame of splitStreamV2Frames(raw)) {
+      if (frame.length === 0) continue;
+      const t = frame[0];
+
+      if (t === FRAME_ACK && frame.length >= 9) {
+        const key = `${frame.readUInt32LE(1)}:${frame.readUInt32LE(5)}`;
+        if (this.ackedSerials.has(key)) continue;
+        this.ackedSerials.add(key);
+        if (this.ackedSerials.size > 4096) {
+          const oldest = this.ackedSerials.values().next().value;
+          if (oldest) this.ackedSerials.delete(oldest);
+        }
+        outFrames.push(frame);
+        continue;
+      }
+
+      if (t === FRAME_CALL && frame.length >= 7) {
+        const op = frame.readUInt16LE(1);
+
+        // Intercept duplicate wland_init (op=1) so late-joining viewers NEVER re-init upstream wlandr!
+        if (op === 1) {
+          if (this.upstreamInitSent) {
+            if (this.ledger.isSynced() && !viewer.syncedSent) {
+              this.replayLedgerTo(viewer);
+            }
+            continue;
+          }
+          this.upstreamInitSent = true;
+          outFrames.push(frame);
+          continue;
+        }
+
+        // Prevent a background/hidden tab from suspending the shared upstream when other viewers are open
+        if (op === 5 && frame.length >= 11 && frame.readUInt32LE(7) !== 0 && this.viewers.size > 1) {
+          continue;
+        }
+
+        // Cache per-viewer DPR/desktop-size/work-area bounds so secondary or narrow tabs
+        // (e.g. IDE preview panes) never overwrite the active Hi0 window's maximize bounds.
+        if (VIEWPORT_CALL_OPS.has(op)) {
+          const copy = Buffer.from(frame);
+          if (op === 3) viewer.lastDprFrame = copy;
+          else if (op === 4) viewer.lastDesktopFrame = copy;
+          else if (op === 30) viewer.lastBoundsFrame = copy;
+
+          if (
+            (this.activeViewportViewerId === null && (allowInput || this.viewers.size <= 1)) ||
+            (allowInput &&
+              this.activeViewportViewerId !== null &&
+              this.activeViewportViewerId !== viewer.id &&
+              !this.isViewerAllowedInput(this.activeViewportViewerId))
+          ) {
+            this.activeViewportViewerId = viewer.id;
+          }
+          if (this.viewers.size > 1 && this.activeViewportViewerId !== viewer.id) {
+            continue;
+          }
+          outFrames.push(frame);
+          continue;
+        }
+
+        // When multiple viewers are connected, avoid a passive secondary tab clobbering GPU source
+        if (op === 2 && !allowInput && this.viewers.size > 1) {
+          continue;
+        }
+
+        if (!allowInput && !SETUP_CALL_OPS.has(op)) {
+          continue;
+        }
+
+        // When a different interactive viewer starts acting (click/key/maximize/resize),
+        // promote it and replay its own desktop/bounds frames right before the action!
+        if (allowInput && ACTIVE_VIEWER_OPS.has(op) && this.activeViewportViewerId !== viewer.id) {
+          this.activeViewportViewerId = viewer.id;
+          for (const vpFrame of this.collectViewerViewportFrames(viewer)) {
+            outFrames.push(vpFrame);
+          }
+        }
+
+        outFrames.push(frame);
+        continue;
+      }
+
+      // Any other binary viewer frame
+      if (allowInput) {
+        outFrames.push(frame);
+      }
+    }
+
+    if (outFrames.length > 0) {
+      this.sendToUpstream(outFrames.length === 1 ? outFrames[0] : Buffer.concat(outFrames));
+    }
+  }
+}

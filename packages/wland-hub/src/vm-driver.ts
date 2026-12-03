@@ -1,0 +1,1456 @@
+import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, posix, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import {
+  ensureSpaceSubdirs,
+  isSafeNewOrExistingSpaceDir,
+  type LinkedHostFolder,
+} from './space-config.js';
+
+const execFileAsync = promisify(execFile);
+
+export interface GuestAppInfo {
+  id: string;
+  title?: string;
+  kind?: 'builtin' | 'catalog' | 'webapp' | 'desktop' | 'cli' | 'apt' | 'deb-url' | 'tarball' | 'local-service';
+  category?: string;
+  description?: string;
+  url?: string;
+  wmAppIds?: string[];
+  installedSizeMB?: number;
+  installed: boolean;
+  preinstalled: boolean;
+  running: boolean;
+  pid: number | null;
+  pinnedInDock?: boolean;
+}
+
+export interface InstallAppOptions {
+  extraPackages?: string[];
+  kind?: string;
+  artifactUrl?: string;
+  artifactSha256?: string;
+}
+
+export interface CdpTarget {
+  targetId: string;
+  type: string;
+  title: string;
+  url: string;
+  attached?: boolean;
+  webSocketDebuggerUrl?: string;
+}
+
+export interface CdpCommandResult<T = unknown> {
+  ok: boolean;
+  targetId?: string | null;
+  sessionId?: string | null;
+  result?: T;
+  error?: string;
+}
+
+export interface ShellExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  cwd: string;
+  user: 'shelluser';
+}
+
+export interface AtspiAppInfo {
+  index: number;
+  name: string;
+  pid: number | null;
+  windows: Array<{
+    index: number;
+    name: string;
+    role: string;
+    bounds: { x: number; y: number; width: number; height: number } | null;
+  }>;
+}
+
+export interface AtspiObservedNode {
+  path: number[];
+  role: string;
+  name: string;
+  description: string;
+  text: string;
+  actions: string[];
+  states: string[];
+  bounds: { x: number; y: number; width: number; height: number } | null;
+  screenBounds: { x: number; y: number; width: number; height: number } | null;
+}
+
+export interface AtspiObserveResult {
+  ok: boolean;
+  appName: string;
+  windowTitle: string;
+  windowBounds: { x: number; y: number; width: number; height: number } | null;
+  nodes: AtspiObservedNode[];
+  error?: string;
+}
+
+export interface AtspiActResult {
+  ok: boolean;
+  method?: string;
+  actionName?: string;
+  availableActions?: string[];
+  fallbackNeeded?: boolean;
+  stale?: boolean;
+  error?: string;
+  bounds?: { x: number; y: number; width: number; height: number } | null;
+  screenBounds?: { x: number; y: number; width: number; height: number } | null;
+}
+
+export interface RuntimeResources {
+  cpuCores: number;
+  memoryTotalMb: number;
+  memoryAvailableMb: number;
+  diskTotalGb: number;
+  diskFreeGb: number;
+}
+
+export interface LaunchCompatibilityIssue {
+  code: 'WAYLAND_INCOMPATIBLE' | string;
+  app: string;
+  title?: string;
+  reason?: string;
+  suggestion?: string;
+  error?: string;
+  message?: string;
+  logSnippet?: string;
+  exitCode?: number | null;
+  detectedAt?: number;
+}
+
+export type GuestVaultEvent =
+  | {
+      type: 'login_form_detected';
+      url: string;
+      domain: string;
+      title?: string;
+      ts?: number;
+    }
+  | {
+      type: 'credential_submitted';
+      url: string;
+      domain: string;
+      title?: string;
+      username: string;
+      secret: string;
+      ts?: number;
+    }
+  | {
+      type: 'git_credential_request';
+      reqId: string;
+      protocol: string;
+      host: string;
+      ts?: number;
+    };
+
+export interface LaunchAppResult {
+  ok: boolean;
+  app?: string;
+  pid?: number | null;
+  alreadyRunning?: boolean;
+  error?: string;
+  code?: string;
+  title?: string;
+  reason?: string;
+  suggestion?: string;
+  logSnippet?: string;
+  incompatible?: boolean;
+}
+
+export interface VmStatus {
+  runtime: 'apple-container';
+  vmName: string;
+  image: string;
+  vmRunning: boolean;
+  waylandReady: boolean;
+  firewallActive?: boolean;
+  blockedCidrs?: string[];
+  resources?: RuntimeResources;
+  workspaceDir: string;
+  linkedFolders?: LinkedHostFolder[];
+  apps: GuestAppInfo[];
+  recentLaunchIssues?: LaunchCompatibilityIssue[];
+  error?: string;
+}
+
+export interface VmDriverOptions {
+  vmName?: string;
+  image?: string;
+  displayPort?: number;
+  launcherPort?: number;
+  memory?: string;
+  shmSize?: string;
+  cpus?: number;
+  baseDataDir?: string;
+  workspaceDir?: string;
+  linkedFolders?: LinkedHostFolder[];
+  /**
+   * When true, Hub runs directly inside the Linux guest container alongside
+   * `wlandr` (:48080) and `guest_launcher.py` (:48081), skipping Apple Container CLI.
+   */
+  localMode?: boolean;
+}
+
+const DEFAULT_APPS: GuestAppInfo[] = [
+  {
+    id: 'chromium',
+    title: 'Chromium',
+    kind: 'builtin',
+    installed: true,
+    preinstalled: true,
+    running: false,
+    pid: null,
+    pinnedInDock: true,
+  },
+  {
+    id: 'nautilus',
+    title: 'Files',
+    kind: 'builtin',
+    installed: true,
+    preinstalled: true,
+    running: false,
+    pid: null,
+    pinnedInDock: true,
+  },
+  {
+    id: 'foot',
+    title: 'Terminal',
+    kind: 'builtin',
+    installed: true,
+    preinstalled: true,
+    running: false,
+    pid: null,
+    pinnedInDock: true,
+  },
+  {
+    id: 'eog',
+    title: 'Photos',
+    kind: 'builtin',
+    installed: true,
+    preinstalled: true,
+    running: false,
+    pid: null,
+    pinnedInDock: false,
+  },
+  {
+    id: 'gnome-text-editor',
+    title: 'Text Editor',
+    kind: 'builtin',
+    installed: true,
+    preinstalled: true,
+    running: false,
+    pid: null,
+    pinnedInDock: false,
+  },
+  {
+    id: 'papers',
+    title: 'Documents',
+    kind: 'builtin',
+    installed: true,
+    preinstalled: true,
+    running: false,
+    pid: null,
+    pinnedInDock: false,
+  },
+];
+
+export class AppleContainerVmDriver {
+  readonly vmName: string;
+  readonly image: string;
+  readonly displayPort: number;
+  readonly launcherPort: number;
+  memory: string;
+  readonly shmSize: string;
+  cpus: number;
+  readonly baseDataDir: string;
+  workspaceDir: string;
+  linkedFolders: LinkedHostFolder[];
+  readonly profileDir: string;
+  readonly appsDir: string;
+  readonly localMode: boolean;
+  private pendingStatus: Promise<VmStatus> | null = null;
+  private lifecycleTail: Promise<unknown> = Promise.resolve();
+
+  private runSerializedLifecycle<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.lifecycleTail.then(task, task);
+    this.lifecycleTail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  constructor(options: VmDriverOptions = {}) {
+    this.vmName = options.vmName ?? 'hi0-space';
+    this.image = options.image ?? 'hi0-runtime:v1';
+    this.displayPort = options.displayPort ?? 18080;
+    this.launcherPort = options.launcherPort ?? 18081;
+    this.memory = options.memory ?? '4G';
+    this.shmSize = options.shmSize ?? '512M';
+    this.cpus = options.cpus ?? 4;
+    this.baseDataDir =
+      options.baseDataDir ?? join(homedir(), 'Library', 'Application Support', 'Hi0');
+    this.workspaceDir = options.workspaceDir
+      ? resolve(options.workspaceDir)
+      : join(this.baseDataDir, 'workspace');
+    this.linkedFolders = Array.isArray(options.linkedFolders) ? [...options.linkedFolders] : [];
+    this.profileDir = join(this.baseDataDir, 'browser-profile');
+    this.appsDir = join(this.baseDataDir, 'apps');
+    this.localMode = Boolean(options.localMode);
+  }
+
+  ensureHostDirs(): void {
+    if (!isSafeNewOrExistingSpaceDir(this.workspaceDir)) {
+      throw new Error(
+        `SPACE_DIR_NOT_EMPTY: Refusing to initialize Hi0 Space inside non-empty directory ${this.workspaceDir}`,
+      );
+    }
+    ensureSpaceSubdirs(this.workspaceDir);
+    for (const internalDir of [this.profileDir, this.appsDir]) {
+      if (!existsSync(internalDir)) {
+        mkdirSync(internalDir, { recursive: true });
+      }
+      // Keep 0o777 strictly limited to internal Application Support directories, never user Space folders.
+      chmodSync(internalDir, 0o777);
+    }
+    const mountIdPath = join(this.appsDir, '.hi0-mount-id');
+    if (!existsSync(mountIdPath)) {
+      try {
+        writeFileSync(mountIdPath, `${randomBytes(8).toString('hex')}\n`, 'utf8');
+      } catch {
+        // Non-fatal in read-only test contexts
+      }
+    }
+  }
+
+  buildContainerRunArgs(): string[] {
+    const hostUid = typeof process.getuid === 'function' ? process.getuid() : 501;
+    const hostGid = typeof process.getgid === 'function' ? process.getgid() : 20;
+    const args = [
+      'run',
+      '-d',
+      '--name',
+      this.vmName,
+      '--cap-add',
+      'CAP_NET_ADMIN',
+      '-c',
+      String(this.cpus),
+      '-m',
+      this.memory,
+      '--shm-size',
+      this.shmSize,
+      '-p',
+      `127.0.0.1:${this.displayPort}:48080`,
+      '-p',
+      `127.0.0.1:${this.launcherPort}:48081`,
+      '-e',
+      `HI0_HOST_UID=${hostUid}`,
+      '-e',
+      `HI0_HOST_GID=${hostGid}`,
+      '--mount',
+      `type=virtiofs,source=${this.workspaceDir},target=/workspace`,
+      '--mount',
+      `type=virtiofs,source=${this.profileDir},target=/var/lib/hi0-browser-profile`,
+      '--mount',
+      `type=virtiofs,source=${this.appsDir},target=/opt/hi0-apps`,
+    ];
+    for (const folder of this.linkedFolders) {
+      if (!folder.hostPath || !folder.mountName || !existsSync(folder.hostPath)) continue;
+      args.push(
+        '--mount',
+        `type=virtiofs,source=${folder.hostPath},target=/projects/${folder.mountName}${folder.readOnly ? ',readonly' : ''}`,
+      );
+    }
+    args.push(this.image);
+    return args;
+  }
+
+  async setLinkedFolders(
+    folders: readonly LinkedHostFolder[],
+  ): Promise<{ changed: boolean; recreated: boolean }> {
+    return this.runSerializedLifecycle(async () => {
+      const normalizeSig = (list: readonly LinkedHostFolder[]) =>
+        list.map((f) => `${f.mountName}:${f.hostPath}:${f.readOnly ? 'ro' : 'rw'}`).join('|');
+      const changed = normalizeSig(this.linkedFolders) !== normalizeSig(folders);
+      this.linkedFolders = folders.map((f) => ({ ...f }));
+      if (!changed) {
+        return { changed: false, recreated: false };
+      }
+      const running = await this.isVmRunning();
+      if (running) {
+        await this.resetUnlocked();
+        return { changed: true, recreated: true };
+      }
+      try {
+        await this.runContainer(['delete', this.vmName], 15_000);
+      } catch {
+        // Ignore if container does not exist yet
+      }
+      return { changed: true, recreated: false };
+    });
+  }
+
+  async setWorkspaceDir(dir: string): Promise<{ changed: boolean; recreated: boolean }> {
+    return this.runSerializedLifecycle(async () => {
+      const nextDir = resolve(dir);
+      const changed = nextDir !== this.workspaceDir;
+      this.workspaceDir = nextDir;
+      this.ensureHostDirs();
+      if (!changed) {
+        return { changed: false, recreated: false };
+      }
+      const running = await this.isVmRunning();
+      if (running) {
+        await this.resetUnlocked();
+        return { changed: true, recreated: true };
+      }
+      try {
+        await this.runContainer(['delete', this.vmName], 15_000);
+      } catch {
+        // Ignore if container does not exist yet
+      }
+      return { changed: true, recreated: false };
+    });
+  }
+
+  private env(): NodeJS.ProcessEnv {
+    const currentPath = process.env.PATH ?? '';
+    const pathPrefix = '/opt/homebrew/bin:/usr/local/bin';
+    return {
+      ...process.env,
+      PATH: currentPath.includes('/opt/homebrew/bin')
+        ? currentPath
+        : `${pathPrefix}:${currentPath}`,
+    };
+  }
+
+  private async runContainer(args: string[], timeoutMs = 60_000): Promise<string> {
+    const { stdout } = await execFileAsync('container', args, {
+      env: this.env(),
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    return stdout;
+  }
+
+  async checkContainerCli(): Promise<boolean> {
+    if (this.localMode) return true;
+    try {
+      await this.runContainer(['--version'], 8_000);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async ensureSystemStarted(): Promise<void> {
+    if (this.localMode) return;
+    try {
+      await this.runContainer(['system', 'status'], 10_000);
+    } catch {
+      // Allow Apple container to automatically download its default Linux kernel on brand-new Macs
+      await this.runContainer(['system', 'start', '--enable-kernel-install'], 180_000);
+    }
+  }
+
+  async hasImage(imageRef = this.image): Promise<boolean> {
+    if (this.localMode) return true;
+    try {
+      const out = await this.runContainer(['image', 'inspect', imageRef], 10_000);
+      const parsed = JSON.parse(out) as unknown[];
+      return Array.isArray(parsed) && parsed.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  async loadImageArchive(tarPath: string): Promise<void> {
+    if (this.localMode) return;
+    await this.runContainer(['image', 'load', '-i', tarPath], 300_000);
+  }
+
+  async isVmRunning(): Promise<boolean> {
+    if (this.localMode) {
+      return (await this.fetchGuestHealth()) !== null;
+    }
+    try {
+      const out = await this.runContainer(['list', '--format', 'json'], 10_000);
+      const parsed = JSON.parse(out) as Array<{
+        id?: string;
+        status?: string | { state?: string };
+        configuration?: { id?: string };
+      }>;
+      return parsed.some((item) => {
+        const id = item.id ?? item.configuration?.id;
+        const state = typeof item.status === 'string' ? item.status : item.status?.state;
+        return id === this.vmName && state === 'running';
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Inspect a running `hi0-space` container's host-side port mappings for the internal
+   * display (:48080) and launcher (:48081) services. Returns `null` if the container is
+   * not running or still maps legacy (:8080/:8081) container ports.
+   */
+  async inspectRunningMappedPorts(): Promise<{ displayPort: number; launcherPort: number } | null> {
+    if (this.localMode) {
+      return { displayPort: this.displayPort, launcherPort: this.launcherPort };
+    }
+    try {
+      const out = await this.runContainer(['list', '--format', 'json'], 10_000);
+      const parsed = JSON.parse(out) as Array<{
+        id?: string;
+        status?: string | { state?: string };
+        configuration?: {
+          id?: string;
+          publishedPorts?: Array<{ hostPort?: number; containerPort?: number }>;
+        };
+      }>;
+      const entry = parsed.find((item) => {
+        const id = item.id ?? item.configuration?.id;
+        const state = typeof item.status === 'string' ? item.status : item.status?.state;
+        return id === this.vmName && state === 'running';
+      });
+      if (!entry) return null;
+      const ports = entry.configuration?.publishedPorts;
+      if (!Array.isArray(ports)) return null;
+      const displayEntry = ports.find((p) => p.containerPort === 48080 && typeof p.hostPort === 'number' && p.hostPort > 0);
+      const launcherEntry = ports.find((p) => p.containerPort === 48081 && typeof p.hostPort === 'number' && p.hostPort > 0);
+      if (!displayEntry?.hostPort || !launcherEntry?.hostPort) return null;
+      return {
+        displayPort: displayEntry.hostPort,
+        launcherPort: launcherEntry.hostPort,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async fetchGuestHealth(): Promise<{
+    waylandReady: boolean;
+    firewallActive: boolean;
+    blockedCidrs: string[];
+    resources?: RuntimeResources;
+    apps: GuestAppInfo[];
+    recentLaunchIssues?: LaunchCompatibilityIssue[];
+  } | null> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/health`, {
+        signal: AbortSignal.timeout(4_000),
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as {
+        ok?: boolean;
+        waylandReady?: boolean;
+        firewallActive?: boolean;
+        blockedCidrs?: unknown;
+        resources?: RuntimeResources;
+        apps?: GuestAppInfo[];
+        recentLaunchIssues?: LaunchCompatibilityIssue[];
+      };
+      if (!body.ok) return null;
+      return {
+        waylandReady: Boolean(body.waylandReady),
+        firewallActive: Boolean(body.firewallActive),
+        blockedCidrs: Array.isArray(body.blockedCidrs)
+          ? body.blockedCidrs.filter((c): c is string => typeof c === 'string' && c.length > 0)
+          : [],
+        resources:
+          body.resources && typeof body.resources === 'object'
+            ? {
+                ...body.resources,
+                cpuCores:
+                  typeof body.resources.cpuCores === 'number' && body.resources.cpuCores > 0
+                    ? Math.min(body.resources.cpuCores, this.cpus)
+                    : this.cpus,
+              }
+            : undefined,
+        apps: Array.isArray(body.apps) ? body.apps : DEFAULT_APPS,
+        ...(Array.isArray(body.recentLaunchIssues) && body.recentLaunchIssues.length > 0
+          ? { recentLaunchIssues: body.recentLaunchIssues }
+          : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async ensureRunning(): Promise<VmStatus> {
+    return this.runSerializedLifecycle(() => this.ensureRunningUnlocked());
+  }
+
+  private async ensureRunningUnlocked(): Promise<VmStatus> {
+    if (!this.localMode) {
+      this.ensureHostDirs();
+      await this.ensureSystemStarted();
+
+      const wasRunning = await this.isVmRunning();
+      let already = wasRunning;
+      if (already) {
+        // Verify the running container maps the current internal ports (:48080/:48081)
+        // to our expected host ports (auto-upgrades legacy :8080/:8081 containers seamlessly).
+        const mapped = await this.inspectRunningMappedPorts();
+        if (
+          !mapped ||
+          mapped.displayPort !== this.displayPort ||
+          mapped.launcherPort !== this.launcherPort
+        ) {
+          already = false;
+        }
+      }
+      if (already) {
+        // Verify the running container's virtiofs mount for /opt/hi0-apps is not a stale unlinked host inode
+        // (which happens if ~/Library/Application Support/Hi0 was reset while the container kept running).
+        const hostMountIdPath = join(this.appsDir, '.hi0-mount-id');
+        if (existsSync(hostMountIdPath)) {
+          try {
+            const expectedId = readFileSync(hostMountIdPath, 'utf8').trim();
+            const guestId = (
+              await this.runContainer(['exec', this.vmName, 'cat', '/opt/hi0-apps/.hi0-mount-id'], 8_000)
+            ).trim();
+            if (expectedId && guestId !== expectedId) {
+              already = false;
+            }
+          } catch {
+            already = false;
+          }
+        }
+      }
+      if (wasRunning && !already) {
+        try {
+          await this.runContainer(['stop', this.vmName], 15_000);
+        } catch {
+          // Ignore stop errors before forced delete
+        }
+      }
+      if (!already) {
+        // Remove stopped/stale container with same name if present
+        try {
+          await this.runContainer(['delete', this.vmName], 15_000);
+        } catch {
+          // Ignore if not found
+        }
+
+        await this.runContainer(this.buildContainerRunArgs(), 60_000);
+      }
+    }
+
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      const health = await this.fetchGuestHealth();
+      if (health?.waylandReady) {
+        return {
+          runtime: 'apple-container',
+          vmName: this.vmName,
+          image: this.image,
+          vmRunning: true,
+          waylandReady: true,
+          firewallActive: health.firewallActive,
+          blockedCidrs: health.blockedCidrs,
+          ...(health.resources ? { resources: health.resources } : {}),
+          workspaceDir: this.workspaceDir,
+          linkedFolders: this.linkedFolders,
+          apps: health.apps,
+        };
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    return this.status();
+  }
+
+  async status(): Promise<VmStatus> {
+    if (this.pendingStatus) {
+      return this.pendingStatus;
+    }
+
+    const job = (async (): Promise<VmStatus> => {
+      const health = await this.fetchGuestHealth();
+      if (health !== null) {
+        return {
+          runtime: 'apple-container',
+          vmName: this.vmName,
+          image: this.image,
+          vmRunning: true,
+          waylandReady: Boolean(health.waylandReady),
+          firewallActive: health.firewallActive,
+          blockedCidrs: health.blockedCidrs,
+          ...(health.resources ? { resources: health.resources } : {}),
+          workspaceDir: this.workspaceDir,
+          linkedFolders: this.linkedFolders,
+          apps: health.apps,
+          ...(health.recentLaunchIssues?.length ? { recentLaunchIssues: health.recentLaunchIssues } : {}),
+        };
+      }
+
+      const running = await this.isVmRunning();
+      return {
+        runtime: 'apple-container',
+        vmName: this.vmName,
+        image: this.image,
+        vmRunning: running,
+        waylandReady: false,
+        firewallActive: false,
+        blockedCidrs: [],
+        workspaceDir: this.workspaceDir,
+        linkedFolders: this.linkedFolders,
+        apps: DEFAULT_APPS,
+      };
+    })();
+
+    this.pendingStatus = job;
+    try {
+      return await job;
+    } finally {
+      if (this.pendingStatus === job) {
+        this.pendingStatus = null;
+      }
+    }
+  }
+
+  async launchApp(
+    app: string,
+    args?: string[],
+  ): Promise<LaunchAppResult> {
+    const effectiveArgs =
+      app === 'foot' && (!args || args.length === 0)
+        ? ['--', '/bin/bash', '-i']
+        : args;
+    const res = await fetch(`http://127.0.0.1:${this.launcherPort}/launch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ app, ...(effectiveArgs ? { args: effectiveArgs } : {}) }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    return (await res.json()) as LaunchAppResult;
+  }
+
+  async getLaunchIssues(app?: string): Promise<LaunchCompatibilityIssue[]> {
+    try {
+      const qs = app ? `?app=${encodeURIComponent(app)}` : '';
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/launch/issues${qs}`, {
+        signal: AbortSignal.timeout(3_000),
+      });
+      if (!res.ok) return [];
+      const body = (await res.json()) as { ok?: boolean; issues?: LaunchCompatibilityIssue[] };
+      return body.ok && Array.isArray(body.issues) ? body.issues : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async pollVaultEvents(): Promise<GuestVaultEvent[]> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/vault/events`, {
+        signal: AbortSignal.timeout(2_500),
+      });
+      if (!res.ok) return [];
+      const body = (await res.json()) as { ok?: boolean; events?: GuestVaultEvent[] };
+      return body.ok && Array.isArray(body.events) ? body.events : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async replyGitCredential(
+    reqId: string,
+    reply: { found: boolean; username?: string; password?: string },
+  ): Promise<void> {
+    try {
+      await fetch(`http://127.0.0.1:${this.launcherPort}/vault/git-credential/reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reqId, ...reply }),
+        signal: AbortSignal.timeout(2_500),
+      });
+    } catch {
+      // Ignore if container stopped
+    }
+  }
+
+  async installApp(
+    appOrPkg: string,
+    pkg?: string,
+    options?: InstallAppOptions,
+  ): Promise<{ ok: boolean; app?: string; pkg?: string; alreadyInstalled?: boolean; error?: string }> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/install`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          app: appOrPkg,
+          ...(pkg ? { pkg } : {}),
+          ...(options?.extraPackages?.length ? { extraPackages: options.extraPackages } : {}),
+          ...(options?.kind ? { kind: options.kind } : {}),
+          ...(options?.artifactUrl ? { artifactUrl: options.artifactUrl } : {}),
+          ...(options?.artifactSha256 ? { artifactSha256: options.artifactSha256 } : {}),
+        }),
+        signal: AbortSignal.timeout(360_000),
+      });
+      return (await res.json()) as {
+        ok: boolean;
+        app?: string;
+        pkg?: string;
+        alreadyInstalled?: boolean;
+        error?: string;
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async uninstallApp(
+    id: string,
+  ): Promise<{ ok: boolean; uninstalled?: string; apps?: GuestAppInfo[]; error?: string }> {
+    try {
+      const res = await fetch(
+        `http://127.0.0.1:${this.launcherPort}/apps/uninstall?id=${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+          signal: AbortSignal.timeout(120_000),
+        },
+      );
+      return (await res.json()) as {
+        ok: boolean;
+        uninstalled?: string;
+        apps?: GuestAppInfo[];
+        error?: string;
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async createWebApp(input: {
+    title: string;
+    url: string;
+    id?: string;
+  }): Promise<{ ok: boolean; app?: GuestAppInfo; apps?: GuestAppInfo[]; error?: string }> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/apps/webapp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: input.title,
+          url: input.url,
+          ...(input.id ? { id: input.id } : {}),
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      return (await res.json()) as {
+        ok: boolean;
+        app?: GuestAppInfo;
+        apps?: GuestAppInfo[];
+        error?: string;
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async deleteWebApp(
+    id: string,
+  ): Promise<{ ok: boolean; apps?: GuestAppInfo[]; error?: string }> {
+    try {
+      const res = await fetch(
+        `http://127.0.0.1:${this.launcherPort}/apps/webapp?id=${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      return (await res.json()) as {
+        ok: boolean;
+        apps?: GuestAppInfo[];
+        error?: string;
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  private validateOptionalCdpPort(cdpPort?: number): number | undefined {
+    if (cdpPort === undefined) return undefined;
+    if (typeof cdpPort !== 'number' || !Number.isInteger(cdpPort) || cdpPort < 1024 || cdpPort > 65535) {
+      throw new Error(`Invalid cdpPort: ${String(cdpPort)} (must be integer 1024..65535)`);
+    }
+    return cdpPort;
+  }
+
+  async cdpTargets(cdpPort?: number): Promise<CdpTarget[]> {
+    const validPort = this.validateOptionalCdpPort(cdpPort);
+    const query = validPort !== undefined ? `?port=${encodeURIComponent(String(validPort))}` : '';
+    const res = await fetch(`http://127.0.0.1:${this.launcherPort}/cdp/targets${query}`, {
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) {
+      return [];
+    }
+    const body = (await res.json()) as { ok?: boolean; targets?: CdpTarget[] };
+    return Array.isArray(body.targets) ? body.targets : [];
+  }
+
+  async cdpCommand<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+    targetId?: string,
+    cdpPort?: number,
+  ): Promise<CdpCommandResult<T>> {
+    const validPort = this.validateOptionalCdpPort(cdpPort);
+    const res = await fetch(`http://127.0.0.1:${this.launcherPort}/cdp/command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        method,
+        params,
+        targetId,
+        ...(validPort !== undefined ? { cdpPort: validPort } : {}),
+      }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    return (await res.json()) as CdpCommandResult<T>;
+  }
+
+  async execShell(
+    command: string,
+    options: {
+      cwd?: string;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      onChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+    } = {},
+  ): Promise<ShellExecResult> {
+    const requested = options.cwd?.trim() ? options.cwd.trim() : '/workspace';
+    const resolvedCwd = posix.resolve('/workspace', requested);
+    if (resolvedCwd !== '/workspace' && !resolvedCwd.startsWith('/workspace/')) {
+      throw new Error(`Working directory must stay inside /workspace: ${resolvedCwd}`);
+    }
+    const timeoutMs = Math.max(500, Math.min(options.timeoutMs ?? 60_000, 3_600_000));
+    const maxBytes = 4 * 1024 * 1024;
+
+    return new Promise<ShellExecResult>((resolveResult) => {
+      const child = this.localMode
+        ? spawn('runuser', ['-u', 'shelluser', '--', '/bin/bash', '-lc', command], {
+            cwd: resolvedCwd,
+            env: {
+              ...this.env(),
+              HOME: '/home/shelluser',
+              USER: 'shelluser',
+            },
+            stdio: ['ignore', 'pipe', 'pipe'],
+          })
+        : spawn(
+            'container',
+            ['exec', '-u', 'shelluser', '-w', resolvedCwd, this.vmName, '/bin/bash', '-lc', command],
+            {
+              env: this.env(),
+              stdio: ['ignore', 'pipe', 'pipe'],
+            },
+          );
+
+      let stdout = '';
+      let stderr = '';
+      let timedOut = false;
+      let cancelled = false;
+      let settled = false;
+
+      const killChild = () => {
+        try {
+          child.kill('SIGTERM');
+          setTimeout(() => {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // Ignore
+            }
+          }, 1500);
+        } catch {
+          // Ignore
+        }
+      };
+
+      const onAbort = () => {
+        cancelled = true;
+        killChild();
+      };
+      if (options.signal) {
+        if (options.signal.aborted) {
+          onAbort();
+        } else {
+          options.signal.addEventListener('abort', onAbort, { once: true });
+        }
+      }
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killChild();
+      }, timeoutMs);
+
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (options.signal) {
+          options.signal.removeEventListener('abort', onAbort);
+        }
+      };
+
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (chunk: string) => {
+        if (stdout.length < maxBytes) {
+          stdout += chunk.slice(0, maxBytes - stdout.length);
+        }
+        options.onChunk?.('stdout', chunk);
+      });
+
+      child.stderr?.setEncoding('utf8');
+      child.stderr?.on('data', (chunk: string) => {
+        if (stderr.length < maxBytes) {
+          stderr += chunk.slice(0, maxBytes - stderr.length);
+        }
+        options.onChunk?.('stderr', chunk);
+      });
+
+      child.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolveResult({
+          exitCode: 1,
+          stdout,
+          stderr: stderr || err.message || String(err),
+          cwd: resolvedCwd,
+          user: 'shelluser',
+        });
+      });
+
+      child.on('close', (code) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolveResult({
+          exitCode: cancelled ? 130 : timedOut ? 124 : typeof code === 'number' ? code : 1,
+          stdout,
+          stderr: cancelled
+            ? `${stderr}${stderr ? '\n' : ''}Job cancelled`
+            : timedOut
+              ? `${stderr}${stderr ? '\n' : ''}Command timed out after ${timeoutMs}ms`
+              : stderr,
+          cwd: resolvedCwd,
+          user: 'shelluser',
+        });
+      });
+    });
+  }
+
+  async atspiApps(): Promise<AtspiAppInfo[]> {
+    const res = await fetch(`http://127.0.0.1:${this.launcherPort}/atspi/apps`, {
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) return [];
+    const body = (await res.json()) as { ok?: boolean; apps?: AtspiAppInfo[] };
+    return Array.isArray(body.apps) ? body.apps : [];
+  }
+
+  async atspiObserve(params: {
+    app?: string;
+    windowTitle?: string;
+    maxNodes?: number;
+    pid?: number;
+    query?: string;
+  } = {}): Promise<AtspiObserveResult> {
+    const res = await fetch(`http://127.0.0.1:${this.launcherPort}/atspi/observe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+      signal: AbortSignal.timeout(8_000),
+    });
+    return (await res.json()) as AtspiObserveResult;
+  }
+
+  async atspiAct(params: {
+    path: number[];
+    action: 'click' | 'activate' | 'focus' | 'set_text';
+    text?: string;
+  }): Promise<AtspiActResult> {
+    const res = await fetch(`http://127.0.0.1:${this.launcherPort}/atspi/act`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+      signal: AbortSignal.timeout(8_000),
+    });
+    return (await res.json()) as AtspiActResult;
+  }
+
+  async getGuestClipboard(): Promise<string> {
+    const res = await fetch(`http://127.0.0.1:${this.launcherPort}/clipboard`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to read guest clipboard (${res.status})`);
+    }
+    const body = (await res.json()) as { text?: string };
+    return typeof body.text === 'string' ? body.text : '';
+  }
+
+  async getGuestSystemStatus(): Promise<Record<string, unknown>> {
+    const res = await fetch(`http://127.0.0.1:${this.launcherPort}/system/status`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to inspect guest system (${res.status})`);
+    }
+    return (await res.json()) as Record<string, unknown>;
+  }
+
+  async setGuestClipboard(text: string): Promise<void> {
+    const res = await fetch(`http://127.0.0.1:${this.launcherPort}/clipboard`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to set guest clipboard (${res.status})`);
+    }
+  }
+
+  async readAppIcon(
+    appId: string,
+  ): Promise<{ data: Buffer; contentType: string; ext: string } | null> {
+    const cleanId = appId.trim();
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(cleanId)) return null;
+
+    const pyScript = `
+import base64, glob, json, os, sys
+
+app_id = sys.argv[1].strip()
+aliases = {
+    "nautilus": ["org.gnome.Nautilus", "nautilus", "system-file-manager", "folder"],
+    "eog": ["org.gnome.eog", "eog", "image-x-generic"],
+    "loupe": ["org.gnome.Loupe", "loupe", "image-x-generic"],
+    "gnome-text-editor": ["org.gnome.TextEditor", "gnome-text-editor", "accessories-text-editor"],
+    "papers": ["org.gnome.Papers", "papers", "org.gnome.Evince", "accessories-document-viewer"],
+    "celluloid": ["io.github.celluloid_player.Celluloid", "celluloid", "multimedia-video-player"],
+    "pcmanfm": ["pcmanfm", "system-file-manager", "folder"],
+    "l3afpad": ["l3afpad", "accessories-text-editor"],
+    "mousepad": ["org.xfce.mousepad", "mousepad", "accessories-text-editor"],
+    "galculator": ["galculator", "accessories-calculator"],
+    "ristretto": ["org.xfce.ristretto", "ristretto", "image-x-generic"],
+    "footclient": ["foot"],
+}
+
+names = []
+desktop_dirs = [
+    "/opt/hi0-apps/user/applications",
+    "/home/guiuser/.local/share/applications",
+    "/usr/share/applications",
+    "/usr/local/share/applications",
+]
+desktop_candidates = [
+    f"{d}/{app_id}.desktop" for d in desktop_dirs
+]
+for d in desktop_dirs:
+    for dp in glob.glob(f"{d}/*.desktop"):
+        base = os.path.basename(dp)[:-8].lower()
+        if base == app_id.lower() or base.endswith("." + app_id.lower()):
+            if dp not in desktop_candidates:
+                desktop_candidates.append(dp)
+
+for dp in desktop_candidates:
+    if not os.path.isfile(dp):
+        continue
+    try:
+        with open(dp, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                s = line.strip()
+                if s.startswith("Icon="):
+                    val = s.split("=", 1)[1].strip()
+                    if val and val not in names:
+                        names.append(val)
+                    break
+    except Exception:
+        pass
+
+for extra in [app_id, *aliases.get(app_id, [])]:
+    if extra and extra not in names:
+        names.append(extra)
+
+def pick_icon():
+    search_dirs = [
+        "/opt/hi0-apps/user/icons",
+        "/home/guiuser/.local/share/icons",
+        "/usr/share/icons/hicolor/scalable/apps",
+        "/usr/share/icons/hicolor/256x256/apps",
+        "/usr/share/icons/hicolor/128x128/apps",
+        "/usr/share/icons/hicolor/96x96/apps",
+        "/usr/share/icons/hicolor/64x64/apps",
+        "/usr/share/icons/hicolor/48x48/apps",
+        "/usr/share/icons/Adwaita/scalable/apps",
+        "/usr/share/icons/Adwaita/scalable/places",
+        "/usr/share/pixmaps",
+    ]
+    for name in names:
+        if name.startswith("/") and os.path.isfile(name):
+            ext = os.path.splitext(name)[1].lower().lstrip(".")
+            if ext in ("svg", "png", "webp", "jpg", "jpeg"):
+                return name, ("jpg" if ext == "jpeg" else ext)
+        for d in search_dirs:
+            if not os.path.isdir(d):
+                continue
+            for ext in ("svg", "png", "webp", "jpg"):
+                cand = os.path.join(d, f"{name}.{ext}")
+                if os.path.isfile(cand):
+                    return cand, ext
+    return None, None
+
+path, ext = pick_icon()
+if not path:
+    sys.exit(0)
+data = open(path, "rb").read()
+if not data or len(data) > 512 * 1024:
+    sys.exit(0)
+mime_map = {"svg": "image/svg+xml", "png": "image/png", "webp": "image/webp", "jpg": "image/jpeg"}
+print(json.dumps({"ext": ext, "mime": mime_map.get(ext, "application/octet-stream"), "b64": base64.b64encode(data).decode("ascii")}))
+`;
+
+    try {
+      const { stdout } = this.localMode
+        ? await execFileAsync('python3', ['-c', pyScript, cleanId], {
+            env: this.env(),
+            timeout: 8_000,
+            maxBuffer: 2 * 1024 * 1024,
+          })
+        : await execFileAsync(
+            'container',
+            ['exec', this.vmName, 'python3', '-c', pyScript, cleanId],
+            { env: this.env(), timeout: 8_000, maxBuffer: 2 * 1024 * 1024 },
+          );
+      const trimmed = stdout.trim();
+      if (!trimmed) return null;
+      const parsed = JSON.parse(trimmed) as { ext?: string; mime?: string; b64?: string };
+      if (!parsed.b64 || !parsed.ext || !parsed.mime) return null;
+      const data = Buffer.from(parsed.b64, 'base64');
+      if (data.length === 0) return null;
+      return { data, contentType: parsed.mime, ext: parsed.ext };
+    } catch {
+      return null;
+    }
+  }
+
+  setResourceQuota(quota: { cpus?: number; memoryGb?: number }): void {
+    if (typeof quota.cpus === 'number' && Number.isFinite(quota.cpus) && quota.cpus >= 1) {
+      this.cpus = Math.max(1, Math.min(32, Math.round(quota.cpus)));
+    }
+    if (typeof quota.memoryGb === 'number' && Number.isFinite(quota.memoryGb) && quota.memoryGb >= 1) {
+      const clampedGb = Math.max(2, Math.min(64, Math.round(quota.memoryGb)));
+      this.memory = `${clampedGb}G`;
+    }
+  }
+
+  async setTheme(theme: 'light' | 'dark'): Promise<Record<string, unknown>> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/theme`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ theme }),
+        signal: AbortSignal.timeout(4000),
+      });
+      const data = (await res.json()) as Record<string, unknown>;
+      if (data.resources && typeof data.resources === 'object') {
+        const r = data.resources as Record<string, unknown>;
+        if (typeof r.cpuCores === 'number' && r.cpuCores > 0) {
+          r.cpuCores = Math.min(r.cpuCores, this.cpus);
+        }
+      }
+      return data;
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async getEnvironment(): Promise<Record<string, unknown>> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/env`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      const data = (await res.json()) as Record<string, unknown>;
+      if (data.resources && typeof data.resources === 'object') {
+        const r = data.resources as Record<string, unknown>;
+        if (typeof r.cpuCores === 'number' && r.cpuCores > 0) {
+          r.cpuCores = Math.min(r.cpuCores, this.cpus);
+        }
+      }
+      return data;
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async installPythonPackages(packages: string[]): Promise<Record<string, unknown>> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/env/python/install`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ packages }),
+        signal: AbortSignal.timeout(185_000),
+      });
+      const data = (await res.json()) as Record<string, unknown>;
+      if (data.resources && typeof data.resources === 'object') {
+        const r = data.resources as Record<string, unknown>;
+        if (typeof r.cpuCores === 'number' && r.cpuCores > 0) {
+          r.cpuCores = Math.min(r.cpuCores, this.cpus);
+        }
+      }
+      return data;
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async uninstallPythonPackage(pkg: string): Promise<Record<string, unknown>> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/env/python/uninstall`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ package: pkg }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      const data = (await res.json()) as Record<string, unknown>;
+      if (data.resources && typeof data.resources === 'object') {
+        const r = data.resources as Record<string, unknown>;
+        if (typeof r.cpuCores === 'number' && r.cpuCores > 0) {
+          r.cpuCores = Math.min(r.cpuCores, this.cpus);
+        }
+      }
+      return data;
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async getCapabilities(): Promise<{
+    ok: boolean;
+    packs?: Array<{ id: string; installed: boolean; enabled: boolean; verified?: boolean }>;
+    enabledIds?: string[];
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/capabilities`, {
+        signal: AbortSignal.timeout(8_000),
+      });
+      return (await res.json()) as {
+        ok: boolean;
+        packs?: Array<{ id: string; installed: boolean; enabled: boolean; verified?: boolean }>;
+        enabledIds?: string[];
+        error?: string;
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async installCapabilities(ids: string[]): Promise<{
+    ok: boolean;
+    installed?: string[];
+    failedId?: string;
+    packs?: Array<{ id: string; installed: boolean; enabled: boolean; verified?: boolean }>;
+    enabledIds?: string[];
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/capabilities/install`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }),
+        signal: AbortSignal.timeout(360_000),
+      });
+      return (await res.json()) as {
+        ok: boolean;
+        installed?: string[];
+        failedId?: string;
+        packs?: Array<{ id: string; installed: boolean; enabled: boolean; verified?: boolean }>;
+        enabledIds?: string[];
+        error?: string;
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async uninstallCapability(id: string): Promise<{
+    ok: boolean;
+    removed?: string;
+    packs?: Array<{ id: string; installed: boolean; enabled: boolean; verified?: boolean }>;
+    enabledIds?: string[];
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/capabilities/uninstall`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+        signal: AbortSignal.timeout(120_000),
+      });
+      return (await res.json()) as {
+        ok: boolean;
+        removed?: string;
+        packs?: Array<{ id: string; installed: boolean; enabled: boolean; verified?: boolean }>;
+        enabledIds?: string[];
+        error?: string;
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async browserRequest(
+    method: 'GET' | 'POST',
+    subpath: string,
+    body?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}${subpath}`, {
+        method,
+        headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+        body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+        signal: AbortSignal.timeout(10_000),
+      });
+      return (await res.json()) as Record<string, unknown>;
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async reset(): Promise<VmStatus> {
+    return this.runSerializedLifecycle(() => this.resetUnlocked());
+  }
+
+  private async resetUnlocked(): Promise<VmStatus> {
+    if (this.localMode) {
+      throw new Error('Container reset is disabled in cloud local mode');
+    }
+    try {
+      await this.runContainer(['stop', this.vmName], 20_000);
+    } catch {
+      // Ignore if already stopped
+    }
+    try {
+      await this.runContainer(['delete', this.vmName], 15_000);
+    } catch {
+      // Ignore if already deleted
+    }
+    return this.ensureRunningUnlocked();
+  }
+}

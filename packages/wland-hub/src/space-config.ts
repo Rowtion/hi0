@@ -1,0 +1,676 @@
+import { randomBytes } from 'node:crypto';
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+
+export interface LinkedHostFolder {
+  id: string;
+  name: string;
+  hostPath: string;
+  mountName: string;
+  readOnly?: boolean;
+  addedAt: string;
+  addedBy?: string;
+}
+
+export interface SpaceConfigFile {
+  initialized: boolean;
+  spaceDir: string;
+  linkedFolders?: LinkedHostFolder[];
+}
+
+export interface SpaceState {
+  initialized: boolean;
+  spaceDir: string;
+  defaultSpaceDir: string;
+  linkedFolders: LinkedHostFolder[];
+}
+
+export interface ResolvedHostPathMatch {
+  linked: boolean;
+  alreadyInSpace?: boolean;
+  containerPath?: string;
+  spaceRelPath?: string;
+  folder?: LinkedHostFolder;
+  hostPath: string;
+}
+
+export function defaultBaseDataDir(): string {
+  return join(homedir(), 'Library', 'Application Support', 'Hi0');
+}
+
+export const SPACE_MARKER_REL = join('.hi0', 'space-marker.json');
+
+export function isDirectoryEmpty(dirPath: string): boolean {
+  if (!existsSync(dirPath)) return true;
+  try {
+    const entries = readdirSync(dirPath).filter((name) => name !== '.DS_Store');
+    return entries.length === 0;
+  } catch {
+    return false;
+  }
+}
+
+export function isExistingHi0SpaceDir(dirPath: string): boolean {
+  const root = resolve(dirPath);
+  if (!existsSync(root)) return false;
+  // Never treat a git repository as an already-initialized Hi0 Space
+  if (existsSync(join(root, '.git'))) return false;
+  if (existsSync(join(root, SPACE_MARKER_REL))) return true;
+  // Also recognize pre-marker Hi0 Space directories seeded by earlier builds
+  return (
+    existsSync(join(root, '.hi0', 'IDENTITY.md')) &&
+    existsSync(join(root, 'input')) &&
+    existsSync(join(root, 'out')) &&
+    existsSync(join(root, 'downloads'))
+  );
+}
+
+export function isSafeNewOrExistingSpaceDir(dirPath: string): boolean {
+  const root = resolve(dirPath);
+  if (isSensitiveHostRoot(root)) return false;
+  if (!existsSync(root)) return true;
+  try {
+    if (!statSync(root).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  return isDirectoryEmpty(root) || isExistingHi0SpaceDir(root);
+}
+
+/**
+ * Visible user-facing default Space directory (`~/Hi0`), analogous to iCloud Drive / Dropbox,
+ * with automatic collision detection (including macOS case-insensitive APFS collisions such as `~/hi0`).
+ * Never auto-selects a pre-existing non-empty directory on fresh setup; users who wish to reconnect
+ * an existing Hi0 Space can still choose it explicitly via Change Folder.
+ */
+export function defaultVisibleSpaceDir(): string {
+  const home = homedir();
+  const candidates = [
+    join(home, 'Hi0'),
+    join(home, 'Hi0-Space'),
+    ...Array.from({ length: 18 }, (_, i) => join(home, `Hi0-Space-${i + 2}`)),
+  ];
+  for (const candidate of candidates) {
+    const resolved = resolve(candidate);
+    if (isSensitiveHostRoot(resolved)) continue;
+    if (!existsSync(resolved)) {
+      return candidate;
+    }
+    try {
+      if (statSync(resolved).isDirectory() && isDirectoryEmpty(resolved)) {
+        return candidate;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return join(home, `Hi0-Space-${Date.now()}`);
+}
+
+export function expandUserPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === '~') return homedir();
+  if (trimmed.startsWith('~/')) return join(homedir(), trimmed.slice(2));
+  return trimmed;
+}
+
+export function ensureSpaceSubdirs(spaceDir: string): void {
+  const root = resolve(spaceDir);
+  for (const dir of [
+    root,
+    join(root, 'input'),
+    join(root, 'downloads'),
+    join(root, 'out'),
+    join(root, '.hi0'),
+    join(root, '.hi0', 'skills'),
+  ]) {
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true });
+    }
+  }
+  const markerPath = join(root, SPACE_MARKER_REL);
+  if (!existsSync(markerPath)) {
+    try {
+      writeFileSync(
+        markerPath,
+        `${JSON.stringify({ hi0Space: true, version: 1, createdAt: new Date().toISOString() }, null, 2)}\n`,
+        'utf8',
+      );
+    } catch {
+      // Non-fatal if read-only in unit test mocks
+    }
+  }
+}
+
+export function sanitizeMountName(rawName: string): string {
+  const cleaned = rawName
+    .trim()
+    .replace(/[^\p{L}\p{N}._-]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return 'folder';
+  }
+  return cleaned;
+}
+
+function isSensitiveHostRoot(resolvedPath: string): boolean {
+  const home = resolve(homedir());
+  const normalized = resolve(resolvedPath);
+  const forbiddenExact = new Set([
+    '/',
+    '/System',
+    '/Library',
+    '/Applications',
+    '/Users',
+    '/usr',
+    '/bin',
+    '/sbin',
+    '/etc',
+    '/var',
+    '/private',
+    '/Volumes',
+    home,
+    join(home, 'Library'),
+  ]);
+  if (forbiddenExact.has(normalized)) return true;
+
+  const forbiddenPrefixes = [
+    '/System/',
+    '/private/etc',
+    '/private/var/db',
+    '/private/var/root',
+    '/private/var/vm',
+    join(home, '.ssh'),
+    join(home, '.gnupg'),
+    join(home, '.aws'),
+    join(home, '.kube'),
+    join(home, '.config'),
+    join(home, 'Library', 'Keychains'),
+    join(home, 'Library', 'Cookies'),
+    join(home, 'Library', 'Mail'),
+    join(home, 'Library', 'Messages'),
+  ];
+  return forbiddenPrefixes.some(
+    (prefix) => normalized === prefix || normalized.startsWith(prefix + sep),
+  );
+}
+
+export function validateLinkedHostFolder(
+  rawHostPath: string,
+  spaceDir: string,
+): { hostPath: string; name: string; alreadyInSpace: boolean; spaceRelPath?: string } {
+  const expanded = expandUserPath(rawHostPath);
+  if (!expanded) {
+    throw new Error('请选择有效的本机文件夹路径');
+  }
+  const resolved = resolve(expanded);
+  if (!existsSync(resolved)) {
+    throw new Error(`本机文件夹不存在：${resolved}`);
+  }
+  const st = statSync(resolved);
+  if (!st.isDirectory()) {
+    throw new Error('只能共享文件夹，不能直接共享单个文件');
+  }
+  accessSync(resolved, constants.R_OK);
+  const realPath = realpathSync(resolved);
+
+  if (isSensitiveHostRoot(resolved) || isSensitiveHostRoot(realPath)) {
+    throw new Error('为保护宿主机安全，不能共享系统目录、用户主目录根目录或敏感凭据目录');
+  }
+
+  const realSpaceRoot = existsSync(spaceDir) ? realpathSync(spaceDir) : resolve(spaceDir);
+  if (realPath === realSpaceRoot) {
+    return {
+      hostPath: realPath,
+      name: basename(realPath) || 'Hi0',
+      alreadyInSpace: true,
+      spaceRelPath: '',
+    };
+  }
+  if (realPath.startsWith(realSpaceRoot + sep)) {
+    const rel = relative(realSpaceRoot, realPath).split(sep).join('/');
+    return {
+      hostPath: realPath,
+      name: basename(realPath) || 'folder',
+      alreadyInSpace: true,
+      spaceRelPath: rel,
+    };
+  }
+
+  return {
+    hostPath: realPath,
+    name: basename(realPath) || 'folder',
+    alreadyInSpace: false,
+  };
+}
+
+function resolveInsideRoot(root: string, rel: string, originalRef: string): string {
+  const resolvedRoot = resolve(root);
+  const full = resolve(resolvedRoot, rel);
+  if (full !== resolvedRoot && !full.startsWith(resolvedRoot + sep)) {
+    throw new Error(`Path escapes Space directory: ${originalRef}`);
+  }
+  if (existsSync(resolvedRoot)) {
+    const realRoot = realpathSync(resolvedRoot);
+    if (existsSync(full)) {
+      const realFull = realpathSync(full);
+      if (realFull !== realRoot && !realFull.startsWith(realRoot + sep)) {
+        throw new Error(`Path symlink escapes Space directory: ${originalRef}`);
+      }
+      return realFull;
+    }
+    // Reject dangling symlinks at the target itself
+    try {
+      const lst = lstatSync(full);
+      if (lst.isSymbolicLink()) {
+        throw new Error(`Path symlink escapes Space directory: ${originalRef}`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw err;
+      }
+    }
+    // Walk up to nearest existing ancestor and ensure it does not escape realRoot via symlink
+    let ancestor = dirname(full);
+    const tailSegments: string[] = [basename(full)];
+    while (ancestor && ancestor !== dirname(ancestor) && !existsSync(ancestor)) {
+      tailSegments.unshift(basename(ancestor));
+      ancestor = dirname(ancestor);
+    }
+    if (existsSync(ancestor)) {
+      const realAncestor = realpathSync(ancestor);
+      if (realAncestor !== realRoot && !realAncestor.startsWith(realRoot + sep)) {
+        throw new Error(`Path symlink escapes Space directory: ${originalRef}`);
+      }
+      const reconstructed = resolve(realAncestor, ...tailSegments);
+      if (reconstructed !== realRoot && !reconstructed.startsWith(realRoot + sep)) {
+        throw new Error(`Path escapes Space directory: ${originalRef}`);
+      }
+      return reconstructed;
+    }
+  }
+  return full;
+}
+
+export function resolveSafeSpacePath(
+  spaceDir: string,
+  relPath: string,
+  linkedFolders: readonly LinkedHostFolder[] = [],
+): string {
+  const normalized = relPath.replace(/\\/g, '/').trim();
+  const projectMatch = normalized.match(/^\/?projects\/([^/]+)(?:\/(.*))?$/);
+  if (projectMatch) {
+    const mountName = projectMatch[1];
+    const subRel = (projectMatch[2] ?? '').replace(/^\/+/, '');
+    const linked = linkedFolders.find(
+      (f) => f.mountName === mountName || f.id === mountName,
+    );
+    if (!linked) {
+      throw new Error(`Linked host folder not found: ${mountName}`);
+    }
+    return resolveInsideRoot(linked.hostPath, subRel, relPath);
+  }
+
+  const clean = normalized.replace(/^\/workspace\/?/, '').replace(/^\/+/, '');
+  return resolveInsideRoot(spaceDir, clean, relPath);
+}
+
+export function resolveHostPathMapping(
+  rawHostPath: string,
+  spaceDir: string,
+  linkedFolders: readonly LinkedHostFolder[],
+): ResolvedHostPathMatch {
+  const expanded = expandUserPath(rawHostPath);
+  const resolved = resolve(expanded);
+  const candidate = existsSync(resolved) ? realpathSync(resolved) : resolved;
+  const realSpace = existsSync(spaceDir) ? realpathSync(spaceDir) : resolve(spaceDir);
+
+  if (candidate === realSpace) {
+    return {
+      linked: true,
+      alreadyInSpace: true,
+      containerPath: '/workspace',
+      spaceRelPath: '',
+      hostPath: candidate,
+    };
+  }
+  if (candidate.startsWith(realSpace + sep)) {
+    const rel = relative(realSpace, candidate).split(sep).join('/');
+    return {
+      linked: true,
+      alreadyInSpace: true,
+      containerPath: `/workspace/${rel}`,
+      spaceRelPath: rel,
+      hostPath: candidate,
+    };
+  }
+
+  // Match the most specific linked folder first
+  const sorted = [...linkedFolders].sort((a, b) => b.hostPath.length - a.hostPath.length);
+  for (const folder of sorted) {
+    const realLinked = existsSync(folder.hostPath)
+      ? realpathSync(folder.hostPath)
+      : resolve(folder.hostPath);
+    if (candidate === realLinked) {
+      return {
+        linked: true,
+        alreadyInSpace: false,
+        containerPath: `/projects/${folder.mountName}`,
+        spaceRelPath: `projects/${folder.mountName}`,
+        folder,
+        hostPath: candidate,
+      };
+    }
+    if (candidate.startsWith(realLinked + sep)) {
+      const rel = relative(realLinked, candidate).split(sep).join('/');
+      return {
+        linked: true,
+        alreadyInSpace: false,
+        containerPath: `/projects/${folder.mountName}/${rel}`,
+        spaceRelPath: `projects/${folder.mountName}/${rel}`,
+        folder,
+        hostPath: candidate,
+      };
+    }
+  }
+
+  return {
+    linked: false,
+    hostPath: candidate,
+  };
+}
+
+export function validateAndPrepareSpaceDir(
+  rawSpaceDir: string,
+  options?: { allowExistingSpace?: boolean },
+): string {
+  const expanded = expandUserPath(rawSpaceDir);
+  if (!expanded) {
+    throw new Error('spaceDir is required');
+  }
+  const resolved = resolve(expanded);
+  if (isSensitiveHostRoot(resolved)) {
+    throw new Error('SPACE_DIR_FORBIDDEN: Cannot use a system or home root directory as Hi0 Space');
+  }
+  if (existsSync(resolved)) {
+    const st = statSync(resolved);
+    if (!st.isDirectory()) {
+      throw new Error('Selected path exists and is not a directory');
+    }
+    const realPath = realpathSync(resolved);
+    if (isSensitiveHostRoot(realPath)) {
+      throw new Error('SPACE_DIR_FORBIDDEN: Cannot use a system or home root directory as Hi0 Space');
+    }
+    const allowExisting = options?.allowExistingSpace !== false;
+    if (!isDirectoryEmpty(resolved) && !(allowExisting && isExistingHi0SpaceDir(resolved))) {
+      throw new Error(
+        'SPACE_DIR_NOT_EMPTY: Selected folder already exists and is not empty. Choose a new or empty folder.',
+      );
+    }
+  } else {
+    mkdirSync(resolved, { recursive: true });
+  }
+  accessSync(resolved, constants.R_OK | constants.W_OK);
+  ensureSpaceSubdirs(resolved);
+  return resolved;
+}
+
+function normalizeStoredLinkedFolders(raw: unknown): LinkedHostFolder[] {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set<string>();
+  const seenPaths = new Set<string>();
+  const out: LinkedHostFolder[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<LinkedHostFolder>;
+    if (typeof rec.hostPath !== 'string' || !rec.hostPath.trim()) continue;
+    const hostPath = resolve(expandUserPath(rec.hostPath));
+    if (seenPaths.has(hostPath)) continue;
+    const mountName = sanitizeMountName(
+      typeof rec.mountName === 'string' && rec.mountName.trim()
+        ? rec.mountName
+        : basename(hostPath) || 'folder',
+    );
+    const id =
+      typeof rec.id === 'string' && rec.id.trim() && !seenIds.has(rec.id.trim())
+        ? rec.id.trim()
+        : mountName;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    seenPaths.add(hostPath);
+    out.push({
+      id,
+      name:
+        typeof rec.name === 'string' && rec.name.trim()
+          ? rec.name.trim()
+          : basename(hostPath) || mountName,
+      hostPath,
+      mountName,
+      ...(rec.readOnly ? { readOnly: true } : {}),
+      addedAt:
+        typeof rec.addedAt === 'string' && rec.addedAt.trim()
+          ? rec.addedAt
+          : new Date().toISOString(),
+      ...(typeof rec.addedBy === 'string' && rec.addedBy.trim()
+        ? { addedBy: rec.addedBy.trim() }
+        : {}),
+    });
+  }
+  return out;
+}
+
+export class SpaceConfigManager {
+  readonly baseDataDir: string;
+  readonly configPath: string;
+  readonly defaultSpaceDir: string;
+
+  constructor(baseDataDir = defaultBaseDataDir(), defaultSpaceDirOverride?: string) {
+    this.baseDataDir = resolve(baseDataDir);
+    this.configPath = join(this.baseDataDir, 'space.json');
+    const isProductionDefaultBase = this.baseDataDir === resolve(defaultBaseDataDir());
+    this.defaultSpaceDir = defaultSpaceDirOverride
+      ? resolve(expandUserPath(defaultSpaceDirOverride))
+      : isProductionDefaultBase
+        ? defaultVisibleSpaceDir()
+        : join(this.baseDataDir, 'workspace');
+  }
+
+  getState(): SpaceState {
+    if (!existsSync(this.configPath)) {
+      return {
+        initialized: false,
+        spaceDir: this.defaultSpaceDir,
+        defaultSpaceDir: this.defaultSpaceDir,
+        linkedFolders: [],
+      };
+    }
+    try {
+      const parsed = JSON.parse(readFileSync(this.configPath, 'utf8')) as Partial<SpaceConfigFile>;
+      const spaceDir =
+        typeof parsed.spaceDir === 'string' && parsed.spaceDir.trim()
+          ? resolve(expandUserPath(parsed.spaceDir))
+          : this.defaultSpaceDir;
+      const linkedFolders = normalizeStoredLinkedFolders(parsed.linkedFolders);
+      return {
+        initialized: Boolean(parsed.initialized),
+        spaceDir,
+        defaultSpaceDir: this.defaultSpaceDir,
+        linkedFolders,
+      };
+    } catch {
+      return {
+        initialized: false,
+        spaceDir: this.defaultSpaceDir,
+        defaultSpaceDir: this.defaultSpaceDir,
+        linkedFolders: [],
+      };
+    }
+  }
+
+  private writeState(nextFile: SpaceConfigFile): void {
+    mkdirSync(this.baseDataDir, { recursive: true });
+    const tmp = `${this.configPath}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`;
+    try {
+      writeFileSync(tmp, `${JSON.stringify(nextFile, null, 2)}\n`, 'utf8');
+      renameSync(tmp, this.configPath);
+    } catch (err) {
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        // Ignore cleanup errors
+      }
+      throw err;
+    }
+  }
+
+  selectSpace(rawSpaceDir: string): SpaceState & { changed: boolean } {
+    const prev = this.getState();
+    const resolved = validateAndPrepareSpaceDir(rawSpaceDir);
+    const nextFile: SpaceConfigFile = {
+      initialized: true,
+      spaceDir: resolved,
+      ...(prev.linkedFolders.length > 0 ? { linkedFolders: prev.linkedFolders } : {}),
+    };
+    this.writeState(nextFile);
+    return {
+      initialized: true,
+      spaceDir: resolved,
+      defaultSpaceDir: this.defaultSpaceDir,
+      linkedFolders: prev.linkedFolders,
+      changed: prev.spaceDir !== resolved,
+    };
+  }
+
+  listLinkedFolders(): LinkedHostFolder[] {
+    return this.getState().linkedFolders;
+  }
+
+  resolveHostPath(rawHostPath: string): ResolvedHostPathMatch {
+    const state = this.getState();
+    return resolveHostPathMapping(rawHostPath, state.spaceDir, state.linkedFolders);
+  }
+
+  addLinkedFolder(
+    rawHostPath: string,
+    opts?: { name?: string; readOnly?: boolean; addedBy?: string },
+  ): {
+    state: SpaceState;
+    folder?: LinkedHostFolder;
+    alreadyInSpace: boolean;
+    alreadyLinked: boolean;
+    changed: boolean;
+    containerPath: string;
+    spaceRelPath: string;
+  } {
+    const prev = this.getState();
+    const checked = validateLinkedHostFolder(rawHostPath, prev.spaceDir);
+    if (checked.alreadyInSpace) {
+      const rel = checked.spaceRelPath ?? '';
+      return {
+        state: prev,
+        alreadyInSpace: true,
+        alreadyLinked: true,
+        changed: false,
+        containerPath: rel ? `/workspace/${rel}` : '/workspace',
+        spaceRelPath: rel,
+      };
+    }
+
+    const existing = prev.linkedFolders.find((f) => {
+      const realExisting = existsSync(f.hostPath) ? realpathSync(f.hostPath) : resolve(f.hostPath);
+      return realExisting === checked.hostPath;
+    });
+    if (existing) {
+      return {
+        state: prev,
+        folder: existing,
+        alreadyInSpace: false,
+        alreadyLinked: true,
+        changed: false,
+        containerPath: `/projects/${existing.mountName}`,
+        spaceRelPath: `projects/${existing.mountName}`,
+      };
+    }
+
+    const baseMount = sanitizeMountName(opts?.name?.trim() || checked.name);
+    const usedMounts = new Set(prev.linkedFolders.map((f) => f.mountName.toLowerCase()));
+    let mountName = baseMount;
+    let suffix = 2;
+    while (usedMounts.has(mountName.toLowerCase())) {
+      mountName = `${baseMount}-${suffix}`;
+      suffix += 1;
+    }
+
+    const folder: LinkedHostFolder = {
+      id: mountName,
+      name: opts?.name?.trim() || checked.name,
+      hostPath: checked.hostPath,
+      mountName,
+      ...(opts?.readOnly ? { readOnly: true } : {}),
+      addedAt: new Date().toISOString(),
+      ...(opts?.addedBy ? { addedBy: opts.addedBy } : {}),
+    };
+    const nextLinked = [...prev.linkedFolders, folder];
+    this.writeState({
+      initialized: prev.initialized,
+      spaceDir: prev.spaceDir,
+      linkedFolders: nextLinked,
+    });
+    const nextState: SpaceState = {
+      ...prev,
+      linkedFolders: nextLinked,
+    };
+    return {
+      state: nextState,
+      folder,
+      alreadyInSpace: false,
+      alreadyLinked: false,
+      changed: true,
+      containerPath: `/projects/${folder.mountName}`,
+      spaceRelPath: `projects/${folder.mountName}`,
+    };
+  }
+
+  removeLinkedFolder(idOrHostPath: string): {
+    state: SpaceState;
+    removed: LinkedHostFolder | null;
+    changed: boolean;
+  } {
+    const prev = this.getState();
+    const needle = idOrHostPath.trim();
+    const resolvedNeedle = needle ? resolve(expandUserPath(needle)) : '';
+    const idx = prev.linkedFolders.findIndex(
+      (f) => f.id === needle || f.mountName === needle || f.hostPath === resolvedNeedle,
+    );
+    if (idx < 0) {
+      return { state: prev, removed: null, changed: false };
+    }
+    const removed = prev.linkedFolders[idx];
+    const nextLinked = prev.linkedFolders.filter((_, i) => i !== idx);
+    this.writeState({
+      initialized: prev.initialized,
+      spaceDir: prev.spaceDir,
+      ...(nextLinked.length > 0 ? { linkedFolders: nextLinked } : {}),
+    });
+    return {
+      state: { ...prev, linkedFolders: nextLinked },
+      removed,
+      changed: true,
+    };
+  }
+}

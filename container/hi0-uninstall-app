@@ -1,0 +1,41 @@
+#!/bin/sh
+set -eu
+
+mode="${1:-}"
+target="${2:-}"
+if [ -z "$mode" ] || [ -z "$target" ]; then
+  echo "Usage: hi0-uninstall-app <apt|tarball> <pkg-or-appId>" >&2
+  exit 1
+fi
+
+if command -v flock >/dev/null 2>&1; then
+  exec 9>/tmp/hi0-apt.lock
+  flock 9
+fi
+
+case "$mode" in
+  apt)
+    if ! printf '%s' "$target" | grep -Eq '^[a-z0-9][a-z0-9+.-]{1,63}$'; then
+      echo "Invalid package name: $target" >&2
+      exit 1
+    fi
+    # Remove package ONLY (no --purge of user data, no blind autoremove that could drop shared deps)
+    DEBIAN_FRONTEND=noninteractive apt-get remove -y "$target" || true
+    rm -f "/opt/hi0-apps/.installed-$target"
+    ;;
+  tarball)
+    if ! printf '%s' "$target" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,63}$'; then
+      echo "Invalid tarball appId: $target" >&2
+      exit 1
+    fi
+    rm -rf "/opt/hi0-apps/opt/$target"
+    if [ -L "/opt/$target" ] || [ -d "/opt/$target" ]; then
+      rm -rf "/opt/$target"
+    fi
+    rm -f "/opt/hi0-apps/user/applications/hi0-store-${target}.desktop"
+    ;;
+  *)
+    echo "Unknown mode: $mode" >&2
+    exit 1
+    ;;
+esac

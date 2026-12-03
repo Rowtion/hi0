@@ -1,0 +1,976 @@
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+export const HOST_MCP_CLIENT_IDS = [
+  'claude-code',
+  'codex',
+  'cursor',
+  'antigravity',
+  'windsurf',
+  'claude-desktop',
+  'opencode',
+  'openclaw',
+  'gemini-cli',
+  'kiro',
+  'vscode',
+  'cline',
+  'kimi-code',
+  'trae',
+  'workbuddy',
+  'codebuddy',
+  'qoder',
+  'qwen-code',
+  'dsh',
+] as const;
+
+export type HostMcpClientId = (typeof HOST_MCP_CLIENT_IDS)[number];
+
+export interface HostMcpClientStatus {
+  id: HostMcpClientId;
+  name: string;
+  userId: string;
+  transport: 'http' | 'stdio';
+  detected: boolean;
+  connected: boolean;
+  serverName: string;
+  configPath: string;
+  endpoint: string;
+  manualCommand: string;
+}
+
+export interface HostMcpManagerOptions {
+  homeDir?: string;
+  hubUrl: string;
+  stdioCommand: string;
+  stdioScriptPath: string;
+  pathExists?: (p: string) => boolean;
+}
+
+const SERVER_KEY = 'hi0';
+const LEGACY_SERVER_KEYS = ['hi0', 'hi0-runtime'];
+const DSH_BLOCK_START = '# >>> hi0-mcp >>>';
+const DSH_BLOCK_END = '# <<< hi0-mcp <<<';
+
+const HOST_MCP_CLIENT_ID_SET = new Set<string>(HOST_MCP_CLIENT_IDS);
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function getAppSupportDir(home: string): string {
+  if (process.platform === 'darwin') {
+    return join(home, 'Library', 'Application Support');
+  }
+  if (process.platform === 'win32') {
+    return process.env.APPDATA || join(home, 'AppData', 'Roaming');
+  }
+  return process.env.XDG_CONFIG_HOME || join(home, '.config');
+}
+
+function getXdgConfigDir(home: string): string {
+  return process.env.XDG_CONFIG_HOME || join(home, '.config');
+}
+
+/**
+ * Surgically remove `[mcp_servers.<name>]` (and any `[mcp_servers.<name>.*]` sub-tables)
+ * from a TOML string while preserving all comments and unrelated sections byte-for-byte.
+ */
+export function removeTomlMcpServer(content: string, serverNames: readonly string[]): string {
+  const lines = content.split(/\r?\n/);
+  const headerRe = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/;
+  const targets = new Set(serverNames.map((n) => n.toLowerCase()));
+
+  const out: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    const match = line.match(headerRe);
+    if (match) {
+      const section = match[1].trim().replace(/^["']|["']$/g, '').toLowerCase();
+      let isTarget = false;
+      for (const name of targets) {
+        if (
+          section === `mcp_servers.${name}` ||
+          section === `mcp_servers."${name}"` ||
+          section.startsWith(`mcp_servers.${name}.`) ||
+          section.startsWith(`mcp_servers."${name}".`)
+        ) {
+          isTarget = true;
+          break;
+        }
+      }
+      skipping = isTarget;
+    }
+    if (!skipping) {
+      out.push(line);
+    }
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + (out.length > 0 ? '\n' : '');
+}
+
+export function hasTomlMcpServer(content: string, serverNames: readonly string[]): boolean {
+  for (const name of serverNames) {
+    const re = new RegExp(
+      `^\\s*\\[mcp_servers\\.(?:"${escapeRegex(name)}"|${escapeRegex(name)})\\]\\s*(?:#.*)?$`,
+      'm',
+    );
+    if (re.test(content)) return true;
+  }
+  return false;
+}
+
+export function upsertTomlHttpMcpServer(content: string, serverName: string, url: string): string {
+  const cleaned = removeTomlMcpServer(content, LEGACY_SERVER_KEYS).trimEnd();
+  const block = `[mcp_servers.${serverName}]\nurl = ${JSON.stringify(url)}\n`;
+  if (!cleaned) return block;
+  return `${cleaned}\n\n${block}`;
+}
+
+/**
+ * DeepSeek Harness (DSH) Cordis patch YAML helpers (`~/.dsh/profiles/<profile>/cordis.patch.yml`).
+ * Uses explicit fence markers so install/uninstall is idempotent and never corrupts user YAML.
+ */
+export function hasDshCordisMcpServer(content: string): boolean {
+  if (content.includes(DSH_BLOCK_START)) return true;
+  return (
+    /^\s*id\s*:\s*['"]?mcp-(?:hi0|hi0-runtime)['"]?\s*$/m.test(content) ||
+    /^\s*serverName\s*:\s*['"]?(?:hi0|hi0-runtime)['"]?\s*$/m.test(content)
+  );
+}
+
+export function removeDshCordisMcpServer(content: string): string {
+  const blockRe = new RegExp(
+    `\\n?${escapeRegex(DSH_BLOCK_START)}[\\s\\S]*?${escapeRegex(DSH_BLOCK_END)}\\n?`,
+    'g',
+  );
+  const cleaned = content.replace(blockRe, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return cleaned ? `${cleaned}\n` : '';
+}
+
+export function upsertDshCordisMcpServer(
+  content: string,
+  opts: { command: string; scriptPath: string; hubUrl: string; userId: string },
+): string {
+  const cleaned = removeDshCordisMcpServer(content).trimEnd();
+  const block = [
+    DSH_BLOCK_START,
+    '- insert:',
+    '    - id: mcp-hi0',
+    "      name: '@deepseek-ai/dsh-mcp-client'",
+    '      config:',
+    `        serverName: ${SERVER_KEY}`,
+    '        transport: stdio',
+    `        command: ${JSON.stringify(opts.command)}`,
+    `        args: [${JSON.stringify(opts.scriptPath)}]`,
+    '        env:',
+    `          HI0_HUB_URL: ${JSON.stringify(opts.hubUrl)}`,
+    `          HI0_USER: ${JSON.stringify(opts.userId)}`,
+    DSH_BLOCK_END,
+  ].join('\n');
+  if (!cleaned) return `${block}\n`;
+  return `${cleaned}\n\n${block}\n`;
+}
+
+function ensureBackupOnce(filePath: string): void {
+  if (!existsSync(filePath)) return;
+  const bak = `${filePath}.hi0.bak`;
+  if (!existsSync(bak)) {
+    try {
+      copyFileSync(filePath, bak);
+    } catch {
+      // Non-fatal
+    }
+  }
+}
+
+function writeFileAtomic(filePath: string, content: string): void {
+  const dir = dirname(filePath);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const tmp = `${filePath}.hi0tmp.${process.pid}.${Math.random().toString(36).slice(2, 10)}`;
+  writeFileSync(tmp, content, 'utf8');
+  renameSync(tmp, filePath);
+}
+
+/**
+ * Strip single-line `//` and block comments + trailing commas for reading JSONC configs
+ * (such as OpenCode `opencode.jsonc` or VS Code `mcp.json`) while staying string-safe.
+ */
+function stripJsonComments(input: string): string {
+  let out = '';
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    const next = input[i + 1];
+    if (inString) {
+      out += ch;
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < input.length && input[i] !== '\n') i += 1;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+function readJsonObject(filePath: string): Record<string, unknown> {
+  if (!existsSync(filePath)) return {};
+  const raw = readFileSync(filePath, 'utf8').trim();
+  if (!raw) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = JSON.parse(stripJsonComments(raw));
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid JSON object in ${filePath}`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function getNestedRecord(
+  obj: Record<string, unknown>,
+  keyPath: readonly string[],
+): Record<string, unknown> | null {
+  let cur: unknown = obj;
+  for (const key of keyPath) {
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return null;
+    cur = (cur as Record<string, unknown>)[key];
+  }
+  if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return null;
+  return cur as Record<string, unknown>;
+}
+
+function hasJsonMcpServerAt(filePath: string, keyPaths: readonly (readonly string[])[]): boolean {
+  try {
+    const obj = readJsonObject(filePath);
+    for (const keyPath of keyPaths) {
+      const map = getNestedRecord(obj, keyPath);
+      if (map && LEGACY_SERVER_KEYS.some((k) => Boolean(map[k]))) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function setNestedServerEntry(
+  obj: Record<string, unknown>,
+  keyPath: readonly string[],
+  entry: unknown,
+): void {
+  let parent = obj;
+  for (let i = 0; i < keyPath.length - 1; i += 1) {
+    const key = keyPath[i];
+    const existing = parent[key];
+    if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
+      parent[key] = { ...(existing as Record<string, unknown>) };
+    } else {
+      parent[key] = {};
+    }
+    parent = parent[key] as Record<string, unknown>;
+  }
+  const leaf = keyPath[keyPath.length - 1];
+  const rawMap = parent[leaf];
+  const servers: Record<string, unknown> =
+    rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)
+      ? { ...(rawMap as Record<string, unknown>) }
+      : {};
+  delete servers['hi0-runtime'];
+  servers[SERVER_KEY] = entry;
+  parent[leaf] = servers;
+}
+
+function deleteNestedServerEntry(
+  obj: Record<string, unknown>,
+  keyPaths: readonly (readonly string[])[],
+): boolean {
+  let changed = false;
+  for (const keyPath of keyPaths) {
+    let parent: Record<string, unknown> | null = obj;
+    for (let i = 0; i < keyPath.length - 1; i += 1) {
+      const next: unknown = parent?.[keyPath[i]];
+      if (!next || typeof next !== 'object' || Array.isArray(next)) {
+        parent = null;
+        break;
+      }
+      parent = next as Record<string, unknown>;
+    }
+    if (!parent) continue;
+    const leaf = keyPath[keyPath.length - 1];
+    const rawMap = parent[leaf];
+    if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) continue;
+    const servers = { ...(rawMap as Record<string, unknown>) };
+    let leafChanged = false;
+    for (const key of LEGACY_SERVER_KEYS) {
+      if (key in servers) {
+        delete servers[key];
+        leafChanged = true;
+      }
+    }
+    if (leafChanged) {
+      parent[leaf] = servers;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+interface BuildEntryContext {
+  endpoint: string;
+  hubUrl: string;
+  stdioCommand: string;
+  stdioScriptPath: string;
+  userId: HostMcpClientId;
+}
+
+interface HostMcpClientDef {
+  id: HostMcpClientId;
+  name: string;
+  transport: 'http' | 'stdio';
+  format: 'json' | 'toml' | 'dsh-yaml';
+  /** Primary JSON key path to write (e.g. ['mcpServers'], ['servers'], ['mcp'], ['mcp', 'servers']). */
+  jsonKeyPath?: readonly string[];
+  /** Additional JSON key paths to check/remove on detect/uninstall. */
+  altJsonKeyPaths?: readonly (readonly string[])[];
+  openApps: readonly string[];
+  resolveConfigPath: (home: string, checkExists: (p: string) => boolean) => string;
+  detectPaths: (home: string) => readonly string[];
+  buildJsonEntry?: (ctx: BuildEntryContext) => Record<string, unknown>;
+  buildManualCommand: (ctx: BuildEntryContext) => string;
+}
+
+function stdioEntry(ctx: BuildEntryContext): Record<string, unknown> {
+  return {
+    command: ctx.stdioCommand,
+    args: [ctx.stdioScriptPath],
+    env: {
+      HI0_HUB_URL: ctx.hubUrl,
+      HI0_USER: ctx.userId,
+    },
+  };
+}
+
+function resolveDshPatchPath(home: string, checkExists: (p: string) => boolean): string {
+  const dshRoot = join(home, '.dsh');
+  const profilesDir = join(dshRoot, 'profiles');
+  const preferred = ['web', 'default', 'headless'];
+  for (const name of preferred) {
+    const candidate = join(profilesDir, name, 'cordis.patch.yml');
+    if (checkExists(candidate)) return candidate;
+  }
+  if (checkExists(profilesDir)) {
+    try {
+      for (const entry of readdirSync(profilesDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const candidate = join(profilesDir, entry.name, 'cordis.patch.yml');
+        if (checkExists(candidate)) return candidate;
+      }
+    } catch {
+      // Ignore unreadable directory
+    }
+  }
+  return join(profilesDir, 'web', 'cordis.patch.yml');
+}
+
+const CLIENT_DEFS: readonly HostMcpClientDef[] = [
+  {
+    id: 'claude-code',
+    name: 'Claude Code',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['iTerm', 'Terminal'],
+    resolveConfigPath: (home) => join(home, '.claude.json'),
+    detectPaths: (home) => [
+      join(home, '.claude'),
+      '/opt/homebrew/bin/claude',
+      '/usr/local/bin/claude',
+      join(home, '.local', 'bin', 'claude'),
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      `claude mcp add --transport http --scope user ${SERVER_KEY} "${endpoint}"`,
+  },
+  {
+    id: 'codex',
+    name: 'Codex',
+    transport: 'http',
+    format: 'toml',
+    openApps: ['Codex', 'iTerm', 'Terminal'],
+    resolveConfigPath: (home) => join(home, '.codex', 'config.toml'),
+    detectPaths: (home) => [
+      join(home, '.codex'),
+      '/Applications/Codex.app',
+      '/opt/homebrew/bin/codex',
+      '/usr/local/bin/codex',
+    ],
+    buildManualCommand: ({ endpoint }) => `[mcp_servers.${SERVER_KEY}]\nurl = "${endpoint}"`,
+  },
+  {
+    id: 'cursor',
+    name: 'Grok Build',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['Grok Build', 'Cursor'],
+    resolveConfigPath: (home) => join(home, '.cursor', 'mcp.json'),
+    detectPaths: (home) => [
+      join(home, '.cursor'),
+      '/Applications/Grok Build.app',
+      '/Applications/Cursor.app',
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ url: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ mcpServers: { [SERVER_KEY]: { url: endpoint } } }, null, 2),
+  },
+  {
+    id: 'antigravity',
+    name: 'Antigravity',
+    transport: 'stdio',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['Antigravity', 'Antigravity IDE'],
+    resolveConfigPath: (home, checkExists) => {
+      const legacy = join(home, '.gemini', 'antigravity', 'mcp_config.json');
+      const v2 = join(home, '.gemini', 'config', 'mcp_config.json');
+      if (checkExists(legacy)) return legacy;
+      if (checkExists(v2)) return v2;
+      return legacy;
+    },
+    detectPaths: (home) => [
+      join(home, '.gemini', 'antigravity'),
+      join(home, '.gemini', 'config', 'mcp_config.json'),
+      '/Applications/Antigravity.app',
+      '/Applications/Antigravity IDE.app',
+    ],
+    buildJsonEntry: (ctx) => stdioEntry(ctx),
+    buildManualCommand: (ctx) =>
+      JSON.stringify({ mcpServers: { [SERVER_KEY]: stdioEntry(ctx) } }, null, 2),
+  },
+  {
+    id: 'windsurf',
+    name: 'Windsurf',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['Windsurf'],
+    resolveConfigPath: (home) => join(home, '.codeium', 'windsurf', 'mcp_config.json'),
+    detectPaths: (home) => [
+      join(home, '.codeium', 'windsurf'),
+      '/Applications/Windsurf.app',
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ serverUrl: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ mcpServers: { [SERVER_KEY]: { serverUrl: endpoint } } }, null, 2),
+  },
+  {
+    id: 'claude-desktop',
+    name: 'Claude Desktop',
+    transport: 'stdio',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['Claude'],
+    resolveConfigPath: (home) => join(getAppSupportDir(home), 'Claude', 'claude_desktop_config.json'),
+    detectPaths: (home) => [
+      join(getAppSupportDir(home), 'Claude'),
+      '/Applications/Claude.app',
+    ],
+    buildJsonEntry: (ctx) => stdioEntry(ctx),
+    buildManualCommand: (ctx) =>
+      JSON.stringify({ mcpServers: { [SERVER_KEY]: stdioEntry(ctx) } }, null, 2),
+  },
+  {
+    id: 'opencode',
+    name: 'OpenCode',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcp'],
+    openApps: ['OpenCode', 'iTerm', 'Terminal'],
+    resolveConfigPath: (home, checkExists) => {
+      const dir = join(getXdgConfigDir(home), 'opencode');
+      const jsonPath = join(dir, 'opencode.json');
+      const jsoncPath = join(dir, 'opencode.jsonc');
+      if (checkExists(jsonPath)) return jsonPath;
+      if (checkExists(jsoncPath)) return jsoncPath;
+      return jsonPath;
+    },
+    detectPaths: (home) => [
+      join(getXdgConfigDir(home), 'opencode'),
+      '/Applications/OpenCode.app',
+      '/opt/homebrew/bin/opencode',
+      '/usr/local/bin/opencode',
+      join(home, '.local', 'bin', 'opencode'),
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ type: 'remote', url: endpoint, enabled: true }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ mcp: { [SERVER_KEY]: { type: 'remote', url: endpoint, enabled: true } } }, null, 2),
+  },
+  {
+    id: 'openclaw',
+    name: 'OpenClaw',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcp', 'servers'],
+    altJsonKeyPaths: [['mcpServers']],
+    openApps: ['OpenClaw', 'iTerm', 'Terminal'],
+    resolveConfigPath: (home) => join(home, '.openclaw', 'openclaw.json'),
+    detectPaths: (home) => [
+      join(home, '.openclaw'),
+      join(home, '.clawdbot'),
+      join(home, '.moltbot'),
+      '/Applications/OpenClaw.app',
+      '/opt/homebrew/bin/openclaw',
+      '/usr/local/bin/openclaw',
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ mcp: { servers: { [SERVER_KEY]: { type: 'http', url: endpoint } } } }, null, 2),
+  },
+  {
+    id: 'gemini-cli',
+    name: 'Gemini CLI',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['iTerm', 'Terminal'],
+    resolveConfigPath: (home) => join(home, '.gemini', 'settings.json'),
+    detectPaths: (home) => [
+      join(home, '.gemini', 'settings.json'),
+      '/opt/homebrew/bin/gemini',
+      '/usr/local/bin/gemini',
+      join(home, '.local', 'bin', 'gemini'),
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ httpUrl: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ mcpServers: { [SERVER_KEY]: { httpUrl: endpoint } } }, null, 2),
+  },
+  {
+    id: 'kiro',
+    name: 'Kiro',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['Kiro', 'Terminal'],
+    resolveConfigPath: (home) => join(home, '.kiro', 'settings', 'mcp.json'),
+    detectPaths: (home) => [
+      join(home, '.kiro'),
+      '/Applications/Kiro.app',
+      '/opt/homebrew/bin/kiro-cli',
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ url: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ mcpServers: { [SERVER_KEY]: { url: endpoint } } }, null, 2),
+  },
+  {
+    id: 'vscode',
+    name: 'VS Code',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['servers'],
+    openApps: ['Visual Studio Code'],
+    resolveConfigPath: (home) => join(getAppSupportDir(home), 'Code', 'User', 'mcp.json'),
+    detectPaths: (home) => [
+      join(getAppSupportDir(home), 'Code', 'User', 'settings.json'),
+      '/Applications/Visual Studio Code.app',
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ servers: { [SERVER_KEY]: { type: 'http', url: endpoint } } }, null, 2),
+  },
+  {
+    id: 'cline',
+    name: 'Cline',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['Visual Studio Code', 'Terminal'],
+    resolveConfigPath: (home, checkExists) => {
+      const cliCfg = join(home, '.cline', 'data', 'settings', 'cline_mcp_settings.json');
+      const extDir = join(getAppSupportDir(home), 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev');
+      const extCfg = join(extDir, 'settings', 'cline_mcp_settings.json');
+      if (checkExists(cliCfg) || checkExists(join(home, '.cline'))) return cliCfg;
+      if (checkExists(extCfg) || checkExists(extDir)) return extCfg;
+      return cliCfg;
+    },
+    detectPaths: (home) => [
+      join(home, '.cline'),
+      join(getAppSupportDir(home), 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev'),
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ type: 'streamableHttp', url: endpoint, disabled: false }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify(
+        { mcpServers: { [SERVER_KEY]: { type: 'streamableHttp', url: endpoint, disabled: false } } },
+        null,
+        2,
+      ),
+  },
+  {
+    id: 'kimi-code',
+    name: 'Kimi Code',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['iTerm', 'Terminal'],
+    resolveConfigPath: (home, checkExists) => {
+      const modern = join(home, '.kimi-code', 'mcp.json');
+      const alt = join(home, '.kimi', 'mcp.json');
+      if (checkExists(modern) || checkExists(join(home, '.kimi-code'))) return modern;
+      if (checkExists(alt) || checkExists(join(home, '.kimi'))) return alt;
+      return modern;
+    },
+    detectPaths: (home) => [
+      join(home, '.kimi-code'),
+      join(home, '.kimi'),
+      '/opt/homebrew/bin/kimi',
+      '/usr/local/bin/kimi',
+      join(home, '.local', 'bin', 'kimi'),
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ transport: 'http', url: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ mcpServers: { [SERVER_KEY]: { transport: 'http', url: endpoint } } }, null, 2),
+  },
+  {
+    id: 'trae',
+    name: 'Trae',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['Trae', 'Trae CN'],
+    resolveConfigPath: (home, checkExists) => {
+      const appSupport = getAppSupportDir(home);
+      const intlUser = join(appSupport, 'Trae', 'User', 'mcp.json');
+      const cnUser = join(appSupport, 'Trae CN', 'User', 'mcp.json');
+      const dotTrae = join(home, '.trae', 'mcp.json');
+      if (checkExists(intlUser) || checkExists(join(appSupport, 'Trae'))) return intlUser;
+      if (checkExists(cnUser) || checkExists(join(appSupport, 'Trae CN'))) return cnUser;
+      if (checkExists(dotTrae)) return dotTrae;
+      return process.platform === 'darwin' ? intlUser : dotTrae;
+    },
+    detectPaths: (home) => {
+      const appSupport = getAppSupportDir(home);
+      return [
+        join(home, '.trae'),
+        join(home, '.trae-cn'),
+        join(appSupport, 'Trae'),
+        join(appSupport, 'Trae CN'),
+        '/Applications/Trae.app',
+        '/Applications/Trae CN.app',
+      ];
+    },
+    buildJsonEntry: ({ endpoint }) => ({ url: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ mcpServers: { [SERVER_KEY]: { url: endpoint } } }, null, 2),
+  },
+  {
+    id: 'workbuddy',
+    name: 'WorkBuddy',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['WorkBuddy', 'WorkBuddy AI'],
+    resolveConfigPath: (home) => join(home, '.workbuddy', 'mcp.json'),
+    detectPaths: (home) => [
+      join(home, '.workbuddy'),
+      '/Applications/WorkBuddy.app',
+      '/Applications/WorkBuddy AI.app',
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ mcpServers: { [SERVER_KEY]: { type: 'http', url: endpoint } } }, null, 2),
+  },
+  {
+    id: 'codebuddy',
+    name: 'CodeBuddy',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['CodeBuddy', 'CodeBuddy IDE', 'iTerm', 'Terminal'],
+    resolveConfigPath: (home, checkExists) => {
+      const dotMcp = join(home, '.codebuddy', '.mcp.json');
+      const plainMcp = join(home, '.codebuddy', 'mcp.json');
+      if (checkExists(dotMcp)) return dotMcp;
+      if (checkExists(plainMcp)) return plainMcp;
+      return dotMcp;
+    },
+    detectPaths: (home) => [
+      join(home, '.codebuddy'),
+      '/Applications/CodeBuddy.app',
+      '/Applications/CodeBuddy IDE.app',
+      '/opt/homebrew/bin/codebuddy',
+      '/usr/local/bin/codebuddy',
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ mcpServers: { [SERVER_KEY]: { type: 'http', url: endpoint } } }, null, 2),
+  },
+  {
+    id: 'qoder',
+    name: 'Qoder',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['Qoder', 'Qoder CN', 'iTerm', 'Terminal'],
+    resolveConfigPath: (home, checkExists) => {
+      const intl = join(home, '.qoder', 'settings.json');
+      const cn = join(home, '.qoder-cn', 'settings.json');
+      if (checkExists(intl) || checkExists(join(home, '.qoder'))) return intl;
+      if (checkExists(cn) || checkExists(join(home, '.qoder-cn'))) return cn;
+      return intl;
+    },
+    detectPaths: (home) => [
+      join(home, '.qoder'),
+      join(home, '.qoder-cn'),
+      join(home, '.lingma'),
+      join(getAppSupportDir(home), 'Qoder'),
+      '/Applications/Qoder.app',
+      '/Applications/Qoder CN.app',
+      '/opt/homebrew/bin/qodercli',
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ mcpServers: { [SERVER_KEY]: { type: 'http', url: endpoint } } }, null, 2),
+  },
+  {
+    id: 'qwen-code',
+    name: 'Qwen Code',
+    transport: 'http',
+    format: 'json',
+    jsonKeyPath: ['mcpServers'],
+    openApps: ['iTerm', 'Terminal'],
+    resolveConfigPath: (home) => join(home, '.qwen', 'settings.json'),
+    detectPaths: (home) => [
+      join(home, '.qwen'),
+      '/opt/homebrew/bin/qwen',
+      '/usr/local/bin/qwen',
+      join(home, '.local', 'bin', 'qwen'),
+    ],
+    buildJsonEntry: ({ endpoint }) => ({ httpUrl: endpoint }),
+    buildManualCommand: ({ endpoint }) =>
+      JSON.stringify({ mcpServers: { [SERVER_KEY]: { httpUrl: endpoint } } }, null, 2),
+  },
+  {
+    id: 'dsh',
+    name: 'DeepSeek Harness',
+    transport: 'stdio',
+    format: 'dsh-yaml',
+    openApps: ['DeepSeek Harness', 'iTerm', 'Terminal'],
+    resolveConfigPath: (home, checkExists) => resolveDshPatchPath(home, checkExists),
+    detectPaths: (home) => [
+      join(home, '.dsh'),
+      '/Applications/DeepSeek Harness.app',
+      '/opt/homebrew/bin/dsh',
+      '/usr/local/bin/dsh',
+      join(home, '.local', 'bin', 'dsh'),
+    ],
+    buildManualCommand: ({ stdioCommand, stdioScriptPath, hubUrl, userId }) =>
+      upsertDshCordisMcpServer('', {
+        command: stdioCommand,
+        scriptPath: stdioScriptPath,
+        hubUrl,
+        userId,
+      }).trim(),
+  },
+];
+
+const CLIENT_DEF_MAP = new Map<HostMcpClientId, HostMcpClientDef>(
+  CLIENT_DEFS.map((d) => [d.id, d]),
+);
+
+export function getHostMcpOpenApps(id: HostMcpClientId): readonly string[] {
+  return CLIENT_DEF_MAP.get(id)?.openApps ?? ['Terminal'];
+}
+
+export class HostMcpRegistry {
+  private readonly home: string;
+  private readonly hubUrl: string;
+  private readonly stdioCommand: string;
+  private readonly stdioScriptPath: string;
+  private readonly checkExists: (p: string) => boolean;
+
+  constructor(options: HostMcpManagerOptions) {
+    this.home = options.homeDir ?? homedir();
+    this.hubUrl = options.hubUrl.replace(/\/+$/, '');
+    this.stdioCommand = options.stdioCommand;
+    this.stdioScriptPath = options.stdioScriptPath;
+    this.checkExists = options.pathExists ?? ((p) => existsSync(p));
+  }
+
+  private endpointFor(userId: string): string {
+    return `${this.hubUrl}/mcp?user=${encodeURIComponent(userId)}`;
+  }
+
+  private defFor(id: HostMcpClientId): HostMcpClientDef {
+    const def = CLIENT_DEF_MAP.get(id);
+    if (!def) {
+      throw new Error(`Unknown host MCP client: ${id}`);
+    }
+    return def;
+  }
+
+  private buildCtx(id: HostMcpClientId): BuildEntryContext {
+    return {
+      endpoint: this.endpointFor(id),
+      hubUrl: this.hubUrl,
+      stdioCommand: this.stdioCommand,
+      stdioScriptPath: this.stdioScriptPath,
+      userId: id,
+    };
+  }
+
+  private configPathFor(id: HostMcpClientId): string {
+    return this.defFor(id).resolveConfigPath(this.home, this.checkExists);
+  }
+
+  private isDetected(id: HostMcpClientId): boolean {
+    const cfg = this.configPathFor(id);
+    if (this.checkExists(cfg)) return true;
+    return this.defFor(id).detectPaths(this.home).some((p) => this.checkExists(p));
+  }
+
+  private isConnected(id: HostMcpClientId): boolean {
+    const def = this.defFor(id);
+    const cfg = this.configPathFor(id);
+    if (!existsSync(cfg)) return false;
+    if (def.format === 'toml') {
+      try {
+        return hasTomlMcpServer(readFileSync(cfg, 'utf8'), LEGACY_SERVER_KEYS);
+      } catch {
+        return false;
+      }
+    }
+    if (def.format === 'dsh-yaml') {
+      try {
+        return hasDshCordisMcpServer(readFileSync(cfg, 'utf8'));
+      } catch {
+        return false;
+      }
+    }
+    const keyPaths: Array<readonly string[]> = [];
+    if (def.jsonKeyPath) keyPaths.push(def.jsonKeyPath);
+    if (def.altJsonKeyPaths) keyPaths.push(...def.altJsonKeyPaths);
+    return hasJsonMcpServerAt(cfg, keyPaths);
+  }
+
+  listClients(): HostMcpClientStatus[] {
+    return CLIENT_DEFS.map((d) => {
+      const ctx = this.buildCtx(d.id);
+      return {
+        id: d.id,
+        name: d.name,
+        userId: d.id,
+        transport: d.transport,
+        detected: this.isDetected(d.id),
+        connected: this.isConnected(d.id),
+        serverName: SERVER_KEY,
+        configPath: this.configPathFor(d.id),
+        endpoint: ctx.endpoint,
+        manualCommand: d.buildManualCommand(ctx),
+      };
+    });
+  }
+
+  getClient(id: string): HostMcpClientStatus | null {
+    if (!isHostMcpClientId(id)) return null;
+    const d = this.defFor(id);
+    const ctx = this.buildCtx(id);
+    return {
+      id: d.id,
+      name: d.name,
+      userId: d.id,
+      transport: d.transport,
+      detected: this.isDetected(d.id),
+      connected: this.isConnected(d.id),
+      serverName: SERVER_KEY,
+      configPath: this.configPathFor(d.id),
+      endpoint: ctx.endpoint,
+      manualCommand: d.buildManualCommand(ctx),
+    };
+  }
+
+  install(id: HostMcpClientId): { ok: true; client: HostMcpClientStatus } {
+    const def = this.defFor(id);
+    const cfg = this.configPathFor(id);
+    const ctx = this.buildCtx(id);
+    ensureBackupOnce(cfg);
+
+    if (def.format === 'toml') {
+      const prev = existsSync(cfg) ? readFileSync(cfg, 'utf8') : '';
+      const next = upsertTomlHttpMcpServer(prev, SERVER_KEY, ctx.endpoint);
+      writeFileAtomic(cfg, next);
+    } else if (def.format === 'dsh-yaml') {
+      const prev = existsSync(cfg) ? readFileSync(cfg, 'utf8') : '';
+      const next = upsertDshCordisMcpServer(prev, {
+        command: ctx.stdioCommand,
+        scriptPath: ctx.stdioScriptPath,
+        hubUrl: ctx.hubUrl,
+        userId: ctx.userId,
+      });
+      writeFileAtomic(cfg, next);
+    } else {
+      const obj = readJsonObject(cfg);
+      const keyPath = def.jsonKeyPath ?? ['mcpServers'];
+      const entry = def.buildJsonEntry ? def.buildJsonEntry(ctx) : { url: ctx.endpoint };
+      setNestedServerEntry(obj, keyPath, entry);
+      writeFileAtomic(cfg, `${JSON.stringify(obj, null, 2)}\n`);
+    }
+
+    return { ok: true, client: this.getClient(id)! };
+  }
+
+  uninstall(id: HostMcpClientId): { ok: true; client: HostMcpClientStatus } {
+    const def = this.defFor(id);
+    const cfg = this.configPathFor(id);
+    if (existsSync(cfg)) {
+      ensureBackupOnce(cfg);
+      if (def.format === 'toml') {
+        const prev = readFileSync(cfg, 'utf8');
+        const next = removeTomlMcpServer(prev, LEGACY_SERVER_KEYS);
+        writeFileAtomic(cfg, next);
+      } else if (def.format === 'dsh-yaml') {
+        const prev = readFileSync(cfg, 'utf8');
+        const next = removeDshCordisMcpServer(prev);
+        writeFileAtomic(cfg, next);
+      } else {
+        const obj = readJsonObject(cfg);
+        const keyPaths: Array<readonly string[]> = [];
+        if (def.jsonKeyPath) keyPaths.push(def.jsonKeyPath);
+        if (def.altJsonKeyPaths) keyPaths.push(...def.altJsonKeyPaths);
+        if (deleteNestedServerEntry(obj, keyPaths)) {
+          writeFileAtomic(cfg, `${JSON.stringify(obj, null, 2)}\n`);
+        }
+      }
+    }
+    return { ok: true, client: this.getClient(id)! };
+  }
+}
+
+export function isHostMcpClientId(value: string): value is HostMcpClientId {
+  return HOST_MCP_CLIENT_ID_SET.has(value);
+}

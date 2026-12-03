@@ -1,0 +1,257 @@
+import {
+  parseNodeRef,
+  type ControlState,
+  type ErrorCode,
+  type McpToolName,
+  type TakeoverKind,
+  type ToolControlContext,
+  type ToolResponse,
+} from '@hi0/protocol';
+
+export interface TakeoverRequest {
+  windowId: string;
+  kind: TakeoverKind;
+  reason: string;
+}
+
+export interface ArbiterSnapshot {
+  state: ControlState;
+  epoch: number;
+  controllerClientId: string | null;
+  locked: boolean;
+  takeover: TakeoverRequest | null;
+}
+
+export interface TransitionEffects {
+  snapshot: ArbiterSnapshot;
+  releaseAllPressedInputs: boolean;
+  clearClipboard: boolean;
+}
+
+const NON_GUI_BACKGROUND_TOOLS: ReadonlySet<McpToolName> = new Set([
+  'app_list',
+  'ui_observe',
+  'ui_screenshot',
+  'ui_wait',
+  'shell_exec',
+  'workspace_files',
+]);
+
+export function describeControlContext(snap: ArbiterSnapshot): ToolControlContext {
+  if (snap.state === 'AGENT_CONTROL') {
+    return {
+      locked: false,
+      canRunShell: true,
+      canWriteFiles: true,
+      canDriveGui: true,
+    };
+  }
+  if (snap.state === 'HUMAN_TAKEOVER' && !snap.locked) {
+    return {
+      locked: false,
+      canRunShell: true,
+      canWriteFiles: true,
+      canDriveGui: false,
+      note: 'Human is casually interacting with the desktop; shell_exec and workspace_files remain active while GUI input pauses until idle/handback.',
+    };
+  }
+  if (snap.state === 'AWAITING_HUMAN') {
+    const reason = snap.takeover?.reason
+      ? `Awaiting human action (${snap.takeover.kind}): ${snap.takeover.reason}`
+      : 'Awaiting human action before resuming.';
+    return {
+      locked: true,
+      canRunShell: false,
+      canWriteFiles: false,
+      canDriveGui: false,
+      note: reason,
+    };
+  }
+  if (snap.state === 'PAUSED') {
+    return {
+      locked: true,
+      canRunShell: false,
+      canWriteFiles: false,
+      canDriveGui: false,
+      note: 'Session is paused by the user.',
+    };
+  }
+  return {
+    locked: true,
+    canRunShell: false,
+    canWriteFiles: false,
+    canDriveGui: false,
+    note: 'Human holds exclusive control; wait for handback before continuing.',
+  };
+}
+
+/**
+ * Full-channel Input Arbiter for wland-hub.
+ * Enforces single control authority, input-release safety on state transitions,
+ * epoch fencing for semantic references, and smart decoupling between casual human
+ * touches (locked=false: allows background shell/read-only) vs explicit security lock (locked=true).
+ */
+export class InputArbiter {
+  private state: ControlState = 'AGENT_CONTROL';
+  private epoch = 0;
+  private controllerClientId: string | null = null;
+  private locked = false;
+  private pendingTakeover: TakeoverRequest | null = null;
+
+  getSnapshot(): ArbiterSnapshot {
+    return {
+      state: this.state,
+      epoch: this.epoch,
+      controllerClientId: this.controllerClientId,
+      locked: this.locked,
+      takeover: this.pendingTakeover ? { ...this.pendingTakeover } : null,
+    };
+  }
+
+  takeover(clientId: string, options?: { locked?: boolean }): TransitionEffects {
+    const changed = this.state !== 'HUMAN_TAKEOVER';
+    this.state = 'HUMAN_TAKEOVER';
+    this.controllerClientId = clientId;
+    this.locked = options?.locked ?? true;
+    this.pendingTakeover = null;
+    return {
+      snapshot: this.getSnapshot(),
+      releaseAllPressedInputs: changed,
+      clearClipboard: false,
+    };
+  }
+
+  requestHumanTakeover(request: TakeoverRequest): TransitionEffects {
+    if (this.state !== 'AGENT_CONTROL') {
+      throw new Error(`Cannot request human takeover while state is ${this.state}`);
+    }
+    this.state = 'AWAITING_HUMAN';
+    this.controllerClientId = null;
+    this.locked = true;
+    this.pendingTakeover = { ...request };
+    return {
+      snapshot: this.getSnapshot(),
+      releaseAllPressedInputs: true,
+      clearClipboard: false,
+    };
+  }
+
+  attachHumanController(clientId: string): ArbiterSnapshot {
+    if (this.state !== 'HUMAN_TAKEOVER' && this.state !== 'AWAITING_HUMAN') {
+      throw new Error(`Cannot attach controller while state is ${this.state}`);
+    }
+    this.controllerClientId = clientId;
+    return this.getSnapshot();
+  }
+
+  handback(clientId: string, options?: { clearClipboard?: boolean }): TransitionEffects {
+    if (this.state !== 'HUMAN_TAKEOVER' && this.state !== 'AWAITING_HUMAN') {
+      throw new Error(`Cannot hand back control from state ${this.state}`);
+    }
+    if (this.controllerClientId !== null && this.controllerClientId !== clientId) {
+      throw new Error(`Client ${clientId} does not hold active control`);
+    }
+    this.state = 'AGENT_CONTROL';
+    this.controllerClientId = null;
+    this.locked = false;
+    this.pendingTakeover = null;
+    this.epoch += 1;
+    return {
+      snapshot: this.getSnapshot(),
+      releaseAllPressedInputs: true,
+      clearClipboard: options?.clearClipboard ?? true,
+    };
+  }
+
+  pause(): TransitionEffects {
+    const changed = this.state !== 'PAUSED';
+    this.state = 'PAUSED';
+    this.controllerClientId = null;
+    this.locked = true;
+    return {
+      snapshot: this.getSnapshot(),
+      releaseAllPressedInputs: changed,
+      clearClipboard: false,
+    };
+  }
+
+  resume(): TransitionEffects {
+    if (this.state !== 'PAUSED') {
+      throw new Error(`Cannot resume from state ${this.state}`);
+    }
+    this.state = 'AGENT_CONTROL';
+    this.locked = false;
+    this.epoch += 1;
+    return {
+      snapshot: this.getSnapshot(),
+      releaseAllPressedInputs: false,
+      clearClipboard: false,
+    };
+  }
+
+  canForwardClientDisplayCall(clientId: string): boolean {
+    if (this.state !== 'HUMAN_TAKEOVER' && this.state !== 'AWAITING_HUMAN') {
+      return false;
+    }
+    return this.controllerClientId === null || this.controllerClientId === clientId;
+  }
+
+  guardMcpTool(
+    tool: McpToolName,
+    options?: { ref?: string },
+  ): ToolResponse<never> | null {
+    if (this.state !== 'AGENT_CONTROL') {
+      // During temporary casual human interaction (locked=false), keep background shell & read-only tools flowing
+      if (this.state === 'HUMAN_TAKEOVER' && !this.locked && NON_GUI_BACKGROUND_TOOLS.has(tool)) {
+        // Still validate epoch if a ref was supplied
+      } else {
+        const hint =
+          this.state === 'HUMAN_TAKEOVER' && !this.locked
+            ? 'Human is briefly interacting with the Hi0 desktop; control automatically returns to AGENT_CONTROL once they switch windows or go idle for a few seconds.'
+            : 'Ask the user to hand control back to Agent in Hi0 (click "交回" on the Dynamic Island or POST /api/control/handback) to enter AGENT_CONTROL.';
+        return this.deny(
+          'HUMAN_IN_CONTROL',
+          `Channel locked in state ${this.state}; human holds control.`,
+          hint,
+        );
+      }
+    }
+
+    if (options?.ref !== undefined) {
+      const parsed = parseNodeRef(options.ref);
+      if (!parsed) {
+        return this.deny('STALE_REF', `Invalid semantic reference: ${options.ref}`);
+      }
+      if (parsed.epoch !== this.epoch) {
+        return this.deny(
+          'STALE_EPOCH',
+          `Reference epoch ${parsed.epoch} does not match current epoch ${this.epoch}.`,
+        );
+      }
+    }
+
+    return null;
+  }
+
+  private deny(code: ErrorCode, message: string, hint?: string): ToolResponse<never> {
+    const snap = this.getSnapshot();
+    return {
+      ok: false,
+      epoch: snap.epoch,
+      controlState: snap.state,
+      ...(snap.state !== 'AGENT_CONTROL' ? { control: describeControlContext(snap) } : {}),
+      error: { code, message, ...(hint ? { hint } : {}) },
+      disposition: {
+        delivery: 'not_delivered',
+        retry: 'reobserve_first',
+      },
+    };
+  }
+}
+
+export * from './capability-packs.js';
+export { HI0_PURE_WAYLAND_POLICY_NOTE } from './mcp-extensions.js';
+export * from './mcp-runtime.js';
+export * from './runtime-bootstrap.js';
+export * from './shadow-compositor.js';
+export * from './vm-driver.js';

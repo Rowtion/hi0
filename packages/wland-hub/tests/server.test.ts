@@ -1,0 +1,363 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { WebSocket } from 'ws';
+import { createHubServer, filterViewerStreamMessage } from '../src/server.ts';
+import { computeCenteredStripLayout } from '../src/shadow-compositor.ts';
+
+function encodeCall(op: number, payload: Buffer = Buffer.alloc(0)): Buffer {
+  const frame = Buffer.alloc(7 + payload.length);
+  frame[0] = 0x0f;
+  frame.writeUInt16LE(op, 1);
+  frame.writeUInt32LE(payload.length, 3);
+  payload.copy(frame, 7);
+  return frame;
+}
+
+test('filterViewerStreamMessage keeps setup CALLs and strips input CALLs in read-only mode', () => {
+  const initFrame = encodeCall(1, Buffer.alloc(12));
+  const clickFrame = encodeCall(11, Buffer.alloc(16));
+  const packed = Buffer.concat([initFrame, clickFrame]);
+
+  const readOnlyOut = filterViewerStreamMessage(packed, false);
+  assert.ok(readOnlyOut);
+  assert.equal(readOnlyOut.length, initFrame.length);
+  assert.equal(readOnlyOut.readUInt16LE(1), 1);
+
+  const interactiveOut = filterViewerStreamMessage(packed, true);
+  assert.ok(interactiveOut);
+  assert.equal(interactiveOut.length, packed.length);
+});
+
+test('hub /api/status and /ws/control enforce state transitions and epoch bump', async () => {
+  const hub = await createHubServer({ port: 0 });
+  try {
+    const res = await fetch(`${hub.url}/api/status`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { ok: boolean; control: { state: string; epoch: number } };
+    assert.equal(body.ok, true);
+    assert.equal(body.control.state, 'AGENT_CONTROL');
+    assert.equal(body.control.epoch, 0);
+
+    const ws = new WebSocket(`${hub.url.replace('http', 'ws')}/ws/control`);
+    const events: Array<{ type: string; state: string; epoch: number }> = [];
+    await new Promise<void>((resolve, reject) => {
+      ws.on('message', (data) => {
+        events.push(JSON.parse(data.toString('utf8')));
+        if (events.length === 1) {
+          ws.send(JSON.stringify({ type: 'control.takeover', clientId: 'test-client' }));
+        } else if (events.length === 2) {
+          ws.send(JSON.stringify({ type: 'control.handback', clientId: 'test-client' }));
+        } else if (events.length === 3) {
+          resolve();
+        }
+      });
+      ws.on('error', reject);
+    });
+    ws.close();
+
+    assert.equal(events[0].state, 'AGENT_CONTROL');
+    assert.equal(events[1].state, 'HUMAN_TAKEOVER');
+    assert.equal(events[2].state, 'AGENT_CONTROL');
+    assert.equal(events[2].epoch, 1);
+  } finally {
+    await hub.close();
+  }
+});
+
+test('hub persists, serves, and deletes custom wallpapers', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'hi0-wallpaper-'));
+  const hub = await createHubServer({ port: 0, wallpaperDir: tmp });
+  try {
+    const emptyRes = await fetch(`${hub.url}/api/wallpaper`);
+    assert.equal(emptyRes.status, 200);
+    const emptyBody = (await emptyRes.json()) as { ok: boolean; hasCustom: boolean; url: string | null };
+    assert.equal(emptyBody.ok, true);
+    assert.equal(emptyBody.hasCustom, false);
+    assert.equal(emptyBody.url, null);
+
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const uploadRes = await fetch(`${hub.url}/api/wallpaper`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png' },
+      body: pngBytes,
+    });
+    assert.equal(uploadRes.status, 200);
+    const uploadBody = (await uploadRes.json()) as { ok: boolean; hasCustom: boolean; url: string };
+    assert.equal(uploadBody.ok, true);
+    assert.equal(uploadBody.hasCustom, true);
+    assert.ok(uploadBody.url.startsWith('/api/wallpaper/current?v='));
+
+    const statusRes = await fetch(`${hub.url}/api/wallpaper`);
+    const statusBody = (await statusRes.json()) as { hasCustom: boolean; url: string };
+    assert.equal(statusBody.hasCustom, true);
+    assert.equal(statusBody.url, uploadBody.url);
+
+    const imgRes = await fetch(`${hub.url}${uploadBody.url}`);
+    assert.equal(imgRes.status, 200);
+    assert.equal(imgRes.headers.get('content-type'), 'image/png');
+    const fetched = Buffer.from(await imgRes.arrayBuffer());
+    assert.deepEqual(fetched, pngBytes);
+
+    const delRes = await fetch(`${hub.url}/api/wallpaper`, { method: 'DELETE' });
+    assert.equal(delRes.status, 200);
+    const delBody = (await delRes.json()) as { hasCustom: boolean; url: string | null };
+    assert.equal(delBody.hasCustom, false);
+    assert.equal(delBody.url, null);
+
+    const missingImg = await fetch(`${hub.url}/api/wallpaper/current`);
+    assert.equal(missingImg.status, 404);
+  } finally {
+    await hub.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('hub /api/mcp/tools and /api/mcp/call enforce HUMAN_IN_CONTROL, STALE_EPOCH, and workspace_files', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'hi0-ws-'));
+  mkdirSync(join(wsDir, 'out'), { recursive: true });
+  writeFileSync(join(wsDir, 'out', 'hello.txt'), 'hi0-ok', 'utf8');
+
+  const hub = await createHubServer({
+    port: 0,
+    workspaceDir: wsDir,
+    initialControlState: 'HUMAN_TAKEOVER',
+    initialControllerClientId: 'local-console',
+  });
+  try {
+    const toolsRes = await fetch(`${hub.url}/api/mcp/tools`);
+    assert.equal(toolsRes.status, 200);
+    const toolsBody = (await toolsRes.json()) as { ok: boolean; tools: Array<{ name: string }> };
+    assert.equal(toolsBody.tools.length, 12);
+
+    const blockedRes = await fetch(`${hub.url}/api/mcp/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tool: 'workspace_files', input: { action: 'list' } }),
+    });
+    const blocked = (await blockedRes.json()) as { ok: boolean; error?: { code: string } };
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.error?.code, 'HUMAN_IN_CONTROL');
+
+    hub.arbiter.handback('local-console');
+
+    const readRes = await fetch(`${hub.url}/api/mcp/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tool: 'workspace_files', input: { action: 'read', path: 'out/hello.txt' } }),
+    });
+    const readBody = (await readRes.json()) as {
+      ok: boolean;
+      epoch: number;
+      data?: { content: string };
+    };
+    assert.equal(readBody.ok, true);
+    assert.equal(readBody.epoch, 1);
+    assert.equal(readBody.data?.content, 'hi0-ok');
+
+    const staleRes = await fetch(`${hub.url}/api/mcp/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tool: 'ui_act', input: { action: 'click', ref: '@e0:s1:n1' } }),
+    });
+    const staleBody = (await staleRes.json()) as { ok: boolean; error?: { code: string } };
+    assert.equal(staleBody.ok, false);
+    assert.equal(staleBody.error?.code, 'STALE_EPOCH');
+
+    const takeoverRes = await fetch(`${hub.url}/api/mcp/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tool: 'human_takeover', input: { kind: 'login', reason: 'Need login' } }),
+    });
+    const takeoverBody = (await takeoverRes.json()) as { ok: boolean; data?: { state: string } };
+    assert.equal(takeoverBody.ok, true);
+    assert.equal(takeoverBody.data?.state, 'AWAITING_HUMAN');
+  } finally {
+    await hub.close();
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('hub /mcp Streamable HTTP, /api/mcp/connect-info, and /ws/activity stream chunks, blocked events, and workspaceDiff', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'hi0-mcp-http-'));
+  mkdirSync(join(wsDir, 'out'), { recursive: true });
+
+  const stubVm = {
+    async status() {
+      return {
+        runtime: 'apple-container' as const,
+        vmName: 'hi0-test',
+        image: 'hi0-runtime:v1',
+        vmRunning: true,
+        waylandReady: true,
+        workspaceDir: wsDir,
+        apps: [],
+      };
+    },
+    async ensureRunning() {
+      return this.status();
+    },
+    async launchApp() {
+      return { ok: true };
+    },
+    async installApp() {
+      return { ok: true };
+    },
+    async reset() {
+      return this.status();
+    },
+    async execShell(
+      command: string,
+      opts?: { cwd?: string; timeoutMs?: number; onChunk?: (s: 'stdout' | 'stderr', c: string) => void },
+    ) {
+      opts?.onChunk?.('stdout', 'step 1 running\n');
+      await new Promise((r) => setTimeout(r, 130));
+      writeFileSync(join(wsDir, 'out', 'result.csv'), 'gene,score\nPEX11G,0.92\n', 'utf8');
+      opts?.onChunk?.('stdout', `done: ${command}\n`);
+      return {
+        exitCode: 0,
+        stdout: `step 1 running\ndone: ${command}\n`,
+        stderr: '',
+        cwd: opts?.cwd ?? '/workspace',
+        user: 'shelluser' as const,
+      };
+    },
+  };
+
+  const hub = await createHubServer({
+    port: 0,
+    workspaceDir: wsDir,
+    upstreamDisplayWsUrl: 'ws://127.0.0.1:1/ws',
+    initialControlState: 'HUMAN_TAKEOVER',
+    initialControllerClientId: 'console',
+    vm: stubVm,
+  });
+
+  const activityEvents: Array<Record<string, unknown>> = [];
+  const ws = new WebSocket(`${hub.url.replace('http', 'ws')}/ws/activity`);
+  await new Promise<void>((resolveReady, rejectReady) => {
+    ws.on('message', (raw) => {
+      const ev = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+      activityEvents.push(ev);
+      if (ev.type === 'activity.snapshot') resolveReady();
+    });
+    ws.on('error', rejectReady);
+  });
+
+  try {
+    const infoRes = await fetch(`${hub.url}/api/mcp/connect-info`);
+    assert.equal(infoRes.status, 200);
+    const infoBody = (await infoRes.json()) as { ok: boolean; httpUrl: string; toolCount: number };
+    assert.equal(infoBody.ok, true);
+    assert.equal(infoBody.httpUrl, `${hub.url}/mcp`);
+    assert.equal(infoBody.toolCount, 12);
+
+    // Unregistered external MCP agent must be rejected with 403
+    const unregRes = await fetch(`${hub.url}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 0,
+        method: 'initialize',
+        params: { protocolVersion: '2024-11-05', clientInfo: { name: 'unregistered-bot' } },
+      }),
+    });
+    assert.equal(unregRes.status, 403);
+
+    // Human registers claude-code before connecting
+    await fetch(`${hub.url}/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'claude-code', displayName: 'Claude Code' }),
+    });
+
+    const initRes = await fetch(`${hub.url}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2024-11-05', clientInfo: { name: 'claude-code' } },
+      }),
+    });
+    assert.equal(initRes.status, 200);
+    const sessionId = initRes.headers.get('mcp-session-id');
+    assert.ok(sessionId);
+
+    const blockedRes = await fetch(`${hub.url}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId! },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'shell_exec', arguments: { command: 'echo blocked' } },
+      }),
+    });
+    const blockedBody = (await blockedRes.json()) as { result: { isError: boolean } };
+    assert.equal(blockedBody.result.isError, true);
+
+    hub.arbiter.handback('console');
+
+    const okRes = await fetch(`${hub.url}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId! },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'shell_exec', arguments: { command: 'python3 analyze.py' } },
+      }),
+    });
+    const okBody = (await okRes.json()) as { result: { isError: boolean } };
+    assert.equal(okBody.result.isError, false);
+
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.ok(activityEvents.some((e) => e.type === 'activity.blocked' && e.client === 'claude-code'));
+    assert.ok(activityEvents.some((e) => e.type === 'activity.chunk' && String(e.chunk).includes('step 1 running')));
+    const doneEv = activityEvents.find(
+      (e) =>
+        e.type === 'activity.done' &&
+        (e.entry as { tool?: string; status?: string })?.tool === 'shell_exec' &&
+        (e.entry as { status?: string })?.status === 'ok',
+    ) as { entry?: { workspaceDiff?: string[]; client?: string } } | undefined;
+    assert.ok(doneEv);
+    assert.equal(doneEv.entry?.client, 'claude-code');
+    assert.ok(doneEv.entry?.workspaceDiff?.includes('/workspace/out/result.csv'));
+
+    const actRes = await fetch(`${hub.url}/api/activity`);
+    const actBody = (await actRes.json()) as { ok: boolean; entries: unknown[]; recentOutputs: Array<{ path: string }> };
+    assert.equal(actBody.ok, true);
+    assert.ok(actBody.entries.length >= 2);
+    assert.ok(actBody.recentOutputs.some((f) => f.path === '/workspace/out/result.csv'));
+  } finally {
+    ws.close();
+    await hub.close();
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('computeCenteredStripLayout centers active window and flanks neighbors symmetrically', () => {
+  const single = computeCenteredStripLayout(['w1'], 'w1', { width: 1280, height: 800 });
+  assert.equal(single.length, 1);
+  assert.equal(single[0].focused, true);
+  assert.equal(single[0].x, Math.round((1280 - single[0].width) / 2));
+
+  const triple = computeCenteredStripLayout(['w1', 'w2', 'w3'], 'w2', { width: 1280, height: 800 });
+  assert.equal(triple.length, 3);
+  const [left, center, right] = triple;
+  assert.equal(center.focused, true);
+  assert.equal(left.focused, false);
+  assert.equal(right.focused, false);
+  // Active window dead-center
+  assert.equal(center.x + center.width / 2, 640);
+  // Left peeks cleanly on left edge, right peeks symmetrically on right edge, zero overlap
+  assert.ok(left.x < 0 && left.x + left.width > 120 && left.x + left.width < center.x);
+  assert.ok(right.x > center.x + center.width && right.x < 1280 && right.x + right.width > 1280);
+  assert.equal(center.x - (left.x + left.width), right.x - (center.x + center.width));
+});

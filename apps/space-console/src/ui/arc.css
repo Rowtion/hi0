@@ -1,0 +1,29 @@
+@import "../components/arc/foundation.css";
+@import "../styles/generated-tokens.css";
+/* Hi0 OS v2 Unified Matte Precision Bridge for Arc UI SDK
+ * All Light & Dark color/radius tokens are compiled from `packages/design-system/tokens.json`.
+ */
+
+.shell, :root {
+  --hi0-surface: var(--hi0-canvas);
+  --hi0-raised: var(--hi0-card);
+  --hi0-muted: var(--hi0-sunken);
+}
+
+.arc-ui:focus-visible,
+.arc-ui :focus-visible:not(input, textarea, [role="option"], [role="menuitem"], [tabindex="-1"]) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.arc-ui input:focus-visible,
+.arc-ui textarea:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--hi0-focus-ring, #3888f0));
+  outline-offset: 1px;
+}
+
+/* Radix popovers render outside .shell; give them the same host palette. */
+.arc-ui.arc-menu {
+  z-index: 5200;
+  pointer-events: auto;
+}

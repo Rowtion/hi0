@@ -1,0 +1,158 @@
+#!/usr/bin/env node
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHubServer } from './server.js';
+import { findAvailableLocalPort } from './port-utils.js';
+import { RuntimeBootstrapManager } from './runtime-bootstrap.js';
+import { SpaceConfigManager } from './space-config.js';
+import { AppleContainerVmDriver } from './vm-driver.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const defaultStaticDir = resolve(here, '../../../apps/space-console/dist');
+
+async function main() {
+  const cloudLocal = process.env.HI0_CLOUD_LOCAL === '1';
+  const demoMode = process.env.HI0_DEMO_MODE === '1';
+  const preferredHubPort = Number(process.env.HI0_HUB_PORT ?? (cloudLocal ? 8080 : 17700));
+  const strictHubPort = cloudLocal || process.env.HI0_HUB_PORT_STRICT === '1';
+  const port = strictHubPort
+    ? preferredHubPort
+    : await findAvailableLocalPort(preferredHubPort);
+  if (port !== preferredHubPort) {
+    console.log(`[hi0-hub] host port ${preferredHubPort} occupied; using ${port}`);
+  }
+  const host = process.env.HI0_HUB_HOST ?? (cloudLocal ? '0.0.0.0' : '127.0.0.1');
+
+  const cloudDataDir = process.env.HI0_DATA_DIR ?? (cloudLocal ? '/var/lib/hi0-hub' : undefined);
+  const cloudWorkspaceDir = process.env.HI0_WORKSPACE_DIR ?? (cloudLocal ? '/workspace' : undefined);
+  const spaceConfig = cloudLocal ? undefined : new SpaceConfigManager(cloudDataDir, cloudWorkspaceDir);
+  const baseDataDir = spaceConfig ? spaceConfig.baseDataDir : resolve(cloudDataDir ?? '/var/lib/hi0-hub');
+  const initialSpace = spaceConfig
+    ? spaceConfig.getState()
+    : {
+        initialized: true,
+        spaceDir: resolve(cloudWorkspaceDir ?? '/workspace'),
+        defaultSpaceDir: resolve(cloudWorkspaceDir ?? '/workspace'),
+        linkedFolders: [],
+      };
+
+  const vmName = process.env.HI0_VM_NAME ?? (cloudLocal ? 'hi0-cloud-preview' : 'hi0-space');
+  const preferredDisplayPort = Number(process.env.HI0_VM_DISPLAY_PORT ?? (cloudLocal ? 48080 : 18080));
+  const preferredLauncherPort = Number(process.env.HI0_VM_LAUNCHER_PORT ?? (cloudLocal ? 48081 : 18081));
+
+  let displayPort: number;
+  let launcherPort: number;
+  if (cloudLocal) {
+    displayPort = preferredDisplayPort;
+    launcherPort = preferredLauncherPort;
+  } else {
+    const probeVm = new AppleContainerVmDriver({
+      vmName,
+      image: process.env.HI0_VM_IMAGE ?? 'hi0-runtime:v1',
+      baseDataDir,
+      workspaceDir: initialSpace.spaceDir,
+    });
+    const livePorts = await probeVm.inspectRunningMappedPorts().catch(() => null);
+
+    if (livePorts) {
+      displayPort = livePorts.displayPort;
+      launcherPort = livePorts.launcherPort;
+    } else {
+      const reserved = new Set<number>([port]);
+      displayPort = await findAvailableLocalPort(preferredDisplayPort, { exclude: reserved });
+      reserved.add(displayPort);
+      launcherPort = await findAvailableLocalPort(preferredLauncherPort, { exclude: reserved });
+      if (displayPort !== preferredDisplayPort || launcherPort !== preferredLauncherPort) {
+        console.log(
+          `[hi0-hub] host VM ports auto-assigned display=${displayPort} launcher=${launcherPort}`,
+        );
+      }
+    }
+  }
+
+  const vm = new AppleContainerVmDriver({
+    vmName,
+    image: process.env.HI0_VM_IMAGE ?? 'hi0-runtime:v1',
+    displayPort,
+    launcherPort,
+    baseDataDir,
+    workspaceDir: initialSpace.spaceDir,
+    linkedFolders: initialSpace.linkedFolders,
+    localMode: cloudLocal,
+  });
+
+  const bootstrap = cloudLocal
+    ? undefined
+    : new RuntimeBootstrapManager({
+        driver: vm,
+        cacheDir: join(vm.baseDataDir, 'runtime-cache'),
+      });
+
+  const staticDir = process.env.HI0_CONSOLE_DIST ?? (existsSync(defaultStaticDir) ? defaultStaticDir : undefined);
+
+  const hub = await createHubServer({
+    port,
+    host,
+    staticDir,
+    baseDataDir,
+    spaceConfig,
+    wallpaperDir: join(vm.baseDataDir, 'wallpapers'),
+    agentDir: join(vm.baseDataDir, 'agent'),
+    workspaceDir: initialSpace.spaceDir,
+    upstreamDisplayWsUrl: `ws://127.0.0.1:${vm.displayPort}/ws`,
+    initialControlState: 'HUMAN_TAKEOVER',
+    initialControlLocked: false,
+    initialControllerClientId: 'local-console',
+    autoYieldOnAgentTask: true,
+    vm,
+    bootstrap,
+    demoMode,
+  });
+
+  console.log(
+    `[hi0-hub] listening on ${hub.url}${cloudLocal ? ' (cloud-local)' : ''}${demoMode ? ' (demo-mode)' : ''}`,
+  );
+
+  // Bootstrap runtime (check container CLI, download/verify/import image if absent, then boot micro-VM)
+  // in the background so the onboarding UI responds immediately and overlaps with image download.
+  if (bootstrap) {
+    bootstrap
+      .start()
+      .then((snap) => {
+        console.log(
+          `[hi0-hub] bootstrap phase=${snap.phase} image=${snap.image} ready=${snap.ready}${snap.error ? ` error=${snap.error}` : ''}`,
+        );
+      })
+      .catch((err) => {
+        console.error(`[hi0-hub] bootstrap error: ${(err as Error).message}`);
+      });
+  }
+
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceExitTimer = setTimeout(() => process.exit(1), 5_000);
+    forceExitTimer.unref();
+    try {
+      await hub.close();
+    } finally {
+      process.exit(0);
+    }
+  };
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+
+  // When launched by Hi0.app with a stdin watchdog pipe, exit automatically if the parent dies (e.g. SIGKILL)
+  if (process.env.HI0_PARENT_STDIN_WATCH === '1') {
+    process.stdin.resume();
+    process.stdin.on('end', () => void shutdown());
+    process.stdin.on('close', () => void shutdown());
+  }
+}
+
+main().catch((err) => {
+  console.error('[hi0-hub] fatal:', err);
+  process.exit(1);
+});

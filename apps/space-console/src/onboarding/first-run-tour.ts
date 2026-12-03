@@ -1,0 +1,222 @@
+import type { MessageKey } from '../i18n';
+
+export type StarterScenarioId =
+  | 'draw-guess'
+  | 'science-video'
+  | 'deploy-2048'
+  | 'blender-spaceship';
+
+export type StarterScenarioIcon = 'palette' | 'film' | 'rocket' | 'box';
+
+export interface StarterScenarioDef {
+  id: StarterScenarioId;
+  icon: StarterScenarioIcon;
+  accent: string;
+  tagKey: MessageKey;
+  titleKey: MessageKey;
+  descKey: MessageKey;
+  promptKey: MessageKey;
+}
+
+/**
+ * Single source of truth for the 4 flagship starter prompts shared by
+ * L1 (Dynamic Island starter card) and L3 (Hi0 Tips app).
+ */
+export const STARTER_SCENARIOS: readonly StarterScenarioDef[] = [
+  {
+    id: 'draw-guess',
+    icon: 'palette',
+    accent: '#2885f0',
+    tagKey: 'tour.scenario.drawGuess.tag',
+    titleKey: 'tour.scenario.drawGuess.title',
+    descKey: 'tour.scenario.drawGuess.desc',
+    promptKey: 'tour.scenario.drawGuess.prompt',
+  },
+  {
+    id: 'science-video',
+    icon: 'film',
+    accent: '#e07a52',
+    tagKey: 'tour.scenario.scienceVideo.tag',
+    titleKey: 'tour.scenario.scienceVideo.title',
+    descKey: 'tour.scenario.scienceVideo.desc',
+    promptKey: 'tour.scenario.scienceVideo.prompt',
+  },
+  {
+    id: 'deploy-2048',
+    icon: 'rocket',
+    accent: '#1fa854',
+    tagKey: 'tour.scenario.deploy2048.tag',
+    titleKey: 'tour.scenario.deploy2048.title',
+    descKey: 'tour.scenario.deploy2048.desc',
+    promptKey: 'tour.scenario.deploy2048.prompt',
+  },
+  {
+    id: 'blender-spaceship',
+    icon: 'box',
+    accent: '#7c5cff',
+    tagKey: 'tour.scenario.blenderSpaceship.tag',
+    titleKey: 'tour.scenario.blenderSpaceship.title',
+    descKey: 'tour.scenario.blenderSpaceship.desc',
+    promptKey: 'tour.scenario.blenderSpaceship.prompt',
+  },
+] as const;
+
+export type StarterCardStatus = 'open' | 'collapsed' | 'done' | 'dismissed';
+
+export type TourCueId = 'island' | 'stage' | 'stream' | 'outputs' | 'outro';
+
+export const ORDERED_EXPERIENCE_CUES: readonly TourCueId[] = [
+  'island',
+  'stage',
+  'stream',
+  'outputs',
+] as const;
+
+export interface FirstRunTourState {
+  version: 1;
+  starterStatus: StarterCardStatus;
+  seenCues: Record<TourCueId, boolean>;
+  tourDismissed: boolean;
+  hadFirstAgentRun: boolean;
+  baselineOutputCount: number;
+  /** Latest activity entry actionId when this tour session started/restarted */
+  baselineEntryId: string | null;
+}
+
+export interface TourRuntimeSignals {
+  desktopReady: boolean;
+  hasModalOpen: boolean;
+  agentStageMode: boolean;
+  agentStageWindowCount: number;
+  hasBottomNarration: boolean;
+  hasNewAgentEntry: boolean;
+  outputsCount: number;
+  dockVisible: boolean;
+}
+
+export const FIRST_RUN_TOUR_STORAGE_KEY = 'hi0.firstRunTour.v1';
+
+export function createInitialFirstRunTourState(
+  baselineOutputCount = 0,
+  baselineEntryId: string | null = null,
+): FirstRunTourState {
+  return {
+    version: 1,
+    starterStatus: 'open',
+    seenCues: {
+      island: false,
+      stage: false,
+      stream: false,
+      outputs: false,
+      outro: false,
+    },
+    tourDismissed: false,
+    hadFirstAgentRun: false,
+    baselineOutputCount: Math.max(0, baselineOutputCount),
+    baselineEntryId,
+  };
+}
+
+export function loadFirstRunTourState(): FirstRunTourState {
+  try {
+    const raw = window.localStorage.getItem(FIRST_RUN_TOUR_STORAGE_KEY);
+    if (!raw) return createInitialFirstRunTourState(0);
+    const parsed = JSON.parse(raw) as Partial<FirstRunTourState> | null;
+    if (!parsed || parsed.version !== 1) return createInitialFirstRunTourState(0);
+    const starterStatus: StarterCardStatus =
+      parsed.starterStatus === 'open' ||
+      parsed.starterStatus === 'collapsed' ||
+      parsed.starterStatus === 'done' ||
+      parsed.starterStatus === 'dismissed'
+        ? parsed.starterStatus
+        : 'open';
+    const seen = parsed.seenCues ?? ({} as Partial<Record<TourCueId, boolean>>);
+    return {
+      version: 1,
+      starterStatus,
+      seenCues: {
+        island: Boolean(seen.island),
+        stage: Boolean(seen.stage),
+        stream: Boolean(seen.stream),
+        outputs: Boolean(seen.outputs),
+        outro: Boolean(seen.outro),
+      },
+      tourDismissed: Boolean(parsed.tourDismissed),
+      hadFirstAgentRun: Boolean(parsed.hadFirstAgentRun),
+      baselineOutputCount:
+        typeof parsed.baselineOutputCount === 'number' && Number.isFinite(parsed.baselineOutputCount)
+          ? Math.max(0, parsed.baselineOutputCount)
+          : 0,
+      baselineEntryId:
+        typeof parsed.baselineEntryId === 'string' && parsed.baselineEntryId.length > 0
+          ? parsed.baselineEntryId
+          : null,
+    };
+  } catch {
+    return createInitialFirstRunTourState(0);
+  }
+}
+
+export function saveFirstRunTourState(state: FirstRunTourState): void {
+  try {
+    window.localStorage.setItem(FIRST_RUN_TOUR_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
+
+/**
+ * Resolves the single active L2 contextual micro-cue for the current moment,
+ * strictly driven by real runtime events (never pointing at absent UI).
+ */
+export function resolveActiveTourCue(
+  state: FirstRunTourState,
+  signals: TourRuntimeSignals,
+): TourCueId | null {
+  if (!signals.desktopReady || signals.hasModalOpen || state.tourDismissed) {
+    return null;
+  }
+
+  const { seenCues } = state;
+
+  // During active Agent Stage (horizontal scroll + live narration)
+  if (signals.agentStageMode) {
+    if (!seenCues.island) return 'island';
+    if (signals.agentStageWindowCount >= 1 && !seenCues.stage) return 'stage';
+    if (signals.hasBottomNarration && !seenCues.stream) return 'stream';
+    return null;
+  }
+
+  // While on desktop (outside Agent Stage)
+  if (!seenCues.island && signals.hasNewAgentEntry) {
+    return 'island';
+  }
+
+  const hasFreshOutputs = signals.outputsCount > state.baselineOutputCount;
+  if (signals.dockVisible && !seenCues.outputs && hasFreshOutputs) {
+    return 'outputs';
+  }
+
+  if (state.hadFirstAgentRun && !seenCues.outro && seenCues.island) {
+    return 'outro';
+  }
+
+  return null;
+}
+
+export function markTourCueSeen(state: FirstRunTourState, cue: TourCueId): FirstRunTourState {
+  if (state.seenCues[cue]) return state;
+  return {
+    ...state,
+    seenCues: {
+      ...state.seenCues,
+      [cue]: true,
+    },
+  };
+}
+
+export function getTourCueProgress(cue: TourCueId): { current: number; total: number } | null {
+  const idx = ORDERED_EXPERIENCE_CUES.indexOf(cue);
+  if (idx < 0) return null;
+  return { current: idx + 1, total: ORDERED_EXPERIENCE_CUES.length };
+}

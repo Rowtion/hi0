@@ -1,0 +1,894 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { dirname, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { InputArbiter } from '../src/index.js';
+import {
+  createMcpRuntime,
+  parseValidCdpPort,
+  resolveAtspiWindowOrigin,
+  resolveCdpRoute,
+  selectCdpTargetForApp,
+  type McpVmController,
+} from '../src/mcp-runtime.js';
+import { createHubServer } from '../src/server.js';
+import { AppleContainerVmDriver } from '../src/vm-driver.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, '../../..');
+
+function makeBaseVm(overrides: Partial<McpVmController> = {}): McpVmController {
+  return {
+    async status() {
+      return {
+        runtime: 'apple-container',
+        vmName: 'hi0-test',
+        image: 'hi0-runtime:v1',
+        vmRunning: true,
+        waylandReady: true,
+        workspaceDir: '/tmp',
+        apps: [],
+      };
+    },
+    async ensureRunning() {
+      return this.status();
+    },
+    async launchApp(app) {
+      return { ok: true, app };
+    },
+    async installApp(app) {
+      return { ok: true, app };
+    },
+    async reset() {
+      return this.status();
+    },
+    async cdpTargets() {
+      return [];
+    },
+    async atspiApps() {
+      return [];
+    },
+    ...overrides,
+  };
+}
+
+test('resolveCdpRoute routes Electron Store apps, WebApps, explicit ports, and native AT-SPI apps cleanly', () => {
+  // Valid vs invalid explicit ports
+  assert.equal(parseValidCdpPort(9230), 9230);
+  assert.equal(parseValidCdpPort(1024), 1024);
+  assert.equal(parseValidCdpPort(65535), 65535);
+  assert.equal(parseValidCdpPort(80), undefined);
+  assert.equal(parseValidCdpPort(70000), undefined);
+  assert.equal(parseValidCdpPort(9230.5), undefined);
+  assert.equal(parseValidCdpPort('9230'), undefined);
+
+  // Electron apps backed by STORE_CATALOG (by appId, store id, or wmAppId)
+  const vscodeByApp = resolveCdpRoute('vscode');
+  assert.equal(vscodeByApp.useCdp, true);
+  assert.equal(vscodeByApp.cdpPort, 9230);
+
+  const vscodeByWin = resolveCdpRoute(undefined, {
+    appId: 'com.microsoft.VSCode',
+    title: 'index.ts - Visual Studio Code',
+  });
+  assert.equal(vscodeByWin.useCdp, true);
+  assert.equal(vscodeByWin.cdpPort, 9230);
+
+  const obsidianByWin = resolveCdpRoute(undefined, {
+    appId: 'md.obsidian.Obsidian',
+    title: 'My Vault - Obsidian',
+  });
+  assert.equal(obsidianByWin.useCdp, true);
+  assert.equal(obsidianByWin.cdpPort, 9231);
+
+  // Explicit cdpPort override
+  const customElectron = resolveCdpRoute('custom-electron', undefined, 9245);
+  assert.equal(customElectron.useCdp, true);
+  assert.equal(customElectron.cdpPort, 9245);
+
+  // WebApp by app id and by chrome-<host>__-Default window appId
+  const hoppscotchByApp = resolveCdpRoute('webapp-hoppscotch');
+  assert.equal(hoppscotchByApp.useCdp, true);
+  assert.equal(hoppscotchByApp.cdpPort, undefined);
+  assert.equal(hoppscotchByApp.isWebApp, true);
+
+  const hoppscotchByWin = resolveCdpRoute(undefined, {
+    appId: 'chrome-hoppscotch.io__-Default',
+    title: 'Hoppscotch',
+  });
+  assert.equal(hoppscotchByWin.useCdp, true);
+  assert.equal(hoppscotchByWin.cdpPort, undefined);
+  assert.equal(hoppscotchByWin.isWebApp, true);
+  assert.equal(hoppscotchByWin.storeApp?.appId, 'webapp-hoppscotch');
+
+  // Unregistered PWA window still routes to CDP
+  const customPwa = resolveCdpRoute(undefined, {
+    appId: 'chrome-example.org__-Default',
+    title: 'Example Domain',
+  });
+  assert.equal(customPwa.useCdp, true);
+  assert.equal(customPwa.isWebApp, true);
+
+  // Native non-CDP Store apps never misroute to Chromium even when a Chromium window is passed
+  for (const nativeApp of ['gimp', 'okular', 'gnome-calculator', 'aisleriot', 'libreoffice-writer']) {
+    const r = resolveCdpRoute(nativeApp, { appId: 'chromium', title: 'Chromium' });
+    assert.equal(r.useCdp, false, `Expected ${nativeApp} not to route to CDP`);
+  }
+});
+
+test('selectCdpTargetForApp selects matching WebApp page target over unrelated tabs and workers', () => {
+  const targets = [
+    {
+      targetId: 'TAB_NEWTAB',
+      type: 'page',
+      title: 'Hi0 New Tab',
+      url: 'http://127.0.0.1:8081/browser/t/t0',
+    },
+    {
+      targetId: 'SW_HOPP',
+      type: 'service_worker',
+      title: 'Hoppscotch SW',
+      url: 'https://hoppscotch.io/sw.js',
+    },
+    {
+      targetId: 'TAB_HOPP',
+      type: 'page',
+      title: 'Hoppscotch • Open source API development ecosystem',
+      url: 'https://hoppscotch.io/',
+    },
+    {
+      targetId: 'TAB_DRAW',
+      type: 'page',
+      title: '你画我猜',
+      url: 'http://127.0.0.1:8081/apps/draw-guess',
+    },
+  ];
+
+  const hoppRoute = resolveCdpRoute(undefined, {
+    appId: 'chrome-hoppscotch.io__-Default',
+    title: 'Hoppscotch',
+  });
+  const pickedHopp = selectCdpTargetForApp(targets, {
+    win: { appId: 'chrome-hoppscotch.io__-Default', title: 'Hoppscotch' },
+    storeApp: hoppRoute.storeApp,
+  });
+  assert.equal(pickedHopp?.targetId, 'TAB_HOPP');
+
+  // Loopback webapp must match path (/apps/draw-guess), not /browser/t/t0
+  const drawRoute = resolveCdpRoute('webapp-draw-guess');
+  const pickedDraw = selectCdpTargetForApp(targets, {
+    app: 'webapp-draw-guess',
+    storeApp: drawRoute.storeApp,
+  });
+  assert.equal(pickedDraw?.targetId, 'TAB_DRAW');
+});
+
+test('MCP runtime routes multi-port Electron CDP and WebApp targets across observe/act/type/pointer/wait', async () => {
+  const arbiter = new InputArbiter();
+  const cdpCalls: Array<{ method: string; targetId?: string; cdpPort?: number }> = [];
+  const targetQueries: Array<number | undefined> = [];
+
+  const vm = makeBaseVm({
+    async cdpTargets(cdpPort?: number) {
+      targetQueries.push(cdpPort);
+      if (cdpPort === 9230) {
+        return [
+          {
+            targetId: 'VSCODE_MAIN',
+            type: 'page',
+            title: 'workspace - Visual Studio Code',
+            url: 'vscode-file://vscode-app/workbench.html',
+          },
+        ];
+      }
+      if (cdpPort === 9231) {
+        return [
+          {
+            targetId: 'OBSIDIAN_MAIN',
+            type: 'page',
+            title: 'Vault - Obsidian',
+            url: 'app://obsidian.md/index.html',
+          },
+        ];
+      }
+      return [
+        {
+          targetId: 'TAB_HOME',
+          type: 'page',
+          title: 'Hi0 New Tab',
+          url: 'http://127.0.0.1:8081/browser/t/t0',
+        },
+        {
+          targetId: 'TAB_HOPP',
+          type: 'page',
+          title: 'Hoppscotch',
+          url: 'https://hoppscotch.io/',
+        },
+      ];
+    },
+    async cdpCommand<T>(
+      method: string,
+      params?: Record<string, unknown>,
+      targetId?: string,
+      cdpPort?: number,
+    ) {
+      cdpCalls.push({ method, targetId, cdpPort });
+      if (method === 'Runtime.evaluate') {
+        const expr = String(params?.expression ?? '');
+        if (expr.includes('scrollIntoView')) {
+          return {
+            ok: true,
+            targetId: targetId ?? 'DEFAULT',
+            result: {
+              result: {
+                value: { x: 42, y: 24, inViewport: true, hitMatches: true, viewport: { width: 1024, height: 680 } },
+              },
+            } as T,
+          };
+        }
+        if (expr.includes('hasSelector')) {
+          return {
+            ok: true,
+            targetId: targetId ?? 'DEFAULT',
+            result: {
+              result: {
+                value: { url: 'vscode-file://vscode-app/workbench.html', title: 'VS Code', bodyText: 'Explorer Ready', hasSelector: true },
+              },
+            } as T,
+          };
+        }
+        if (expr.includes('window.__hi0Refs')) {
+          return {
+            ok: true,
+            targetId: targetId ?? (cdpPort === 9230 ? 'VSCODE_MAIN' : cdpPort === 9231 ? 'OBSIDIAN_MAIN' : 'TAB_HOPP'),
+            result: {
+              result: {
+                value: {
+                  url: cdpPort === 9230 ? 'vscode-file://vscode-app/workbench.html' : 'https://hoppscotch.io/',
+                  title: cdpPort === 9230 ? 'Visual Studio Code' : 'Hoppscotch',
+                  viewport: { width: 1024, height: 680 },
+                  nodes: [
+                    {
+                      tag: 'button',
+                      role: 'button',
+                      name: 'Run',
+                      text: 'Run',
+                      inViewport: true,
+                      x: 42,
+                      y: 24,
+                      width: 64,
+                      height: 28,
+                    },
+                  ],
+                },
+              },
+            } as T,
+          };
+        }
+        return {
+          ok: true,
+          targetId: targetId ?? 'DEFAULT',
+          result: { result: { value: { url: 'https://hoppscotch.io/', title: 'Hoppscotch', width: 1024, height: 680 } } } as T,
+        };
+      }
+      return { ok: true, targetId: targetId ?? 'DEFAULT', result: {} as T };
+    },
+  });
+
+  const fakeShadow = {
+    async ensureConnected() {
+      return null;
+    },
+    windows() {
+      return [
+        {
+          key: 'c1s1',
+          conn: 1,
+          surface: 1,
+          appId: 'com.microsoft.VSCode',
+          title: 'workspace - Visual Studio Code',
+          x: 128,
+          y: 36,
+          originX: 128,
+          originY: 36,
+          width: 1024,
+          height: 680,
+          z: 2,
+          focused: true,
+          maximized: false,
+          minimized: false,
+        },
+        {
+          key: 'c2s1',
+          conn: 2,
+          surface: 1,
+          appId: 'chrome-hoppscotch.io__-Default',
+          title: 'Hoppscotch',
+          x: 128,
+          y: 36,
+          originX: 128,
+          originY: 36,
+          width: 1024,
+          height: 680,
+          z: 1,
+          focused: false,
+          maximized: false,
+          minimized: false,
+        },
+      ];
+    },
+    findWindow(q: { windowId?: string; app?: string }) {
+      const wins = this.windows();
+      if (q.windowId) return wins.find((w) => w.key === q.windowId);
+      return wins[0];
+    },
+    async windowAction(q: { windowId?: string }) {
+      return this.findWindow(q) ?? this.windows()[0];
+    },
+  };
+
+  const runtime = createMcpRuntime({
+    arbiter,
+    vm,
+    shadow: fakeShadow as unknown as Parameters<typeof createMcpRuntime>[0]['shadow'],
+  });
+
+  // 1. ui_observe on VS Code routes to port 9230 and persists cdpPort on snapshot
+  const obsVs = await runtime.executeTool('ui_observe', { app: 'vscode' });
+  assert.equal(obsVs.ok, true);
+  const vsData = obsVs.data as { channel: string; cdpPort?: number; nodes: Array<{ ref: string }> };
+  assert.equal(vsData.channel, 'cdp');
+  assert.equal(vsData.cdpPort, 9230);
+  const vsRef = vsData.nodes[0].ref;
+
+  // 2. ui_act with VS Code ref routes click to port 9230 automatically
+  cdpCalls.length = 0;
+  const actVs = await runtime.executeTool('ui_act', { action: 'click', ref: vsRef, returnDelta: false });
+  assert.equal(actVs.ok, true);
+  assert.equal((actVs.data as { cdpPort?: number }).cdpPort, 9230);
+  assert.ok(cdpCalls.length > 0 && cdpCalls.every((c) => c.cdpPort === 9230));
+
+  // 3. ui_observe on Hoppscotch WebApp auto-resolves TAB_HOPP (not TAB_HOME)
+  cdpCalls.length = 0;
+  const obsHopp = await runtime.executeTool('ui_observe', { windowId: 'c2s1' });
+  assert.equal(obsHopp.ok, true);
+  assert.equal((obsHopp.data as { targetId?: string; cdpPort?: number }).targetId, 'TAB_HOPP');
+  assert.equal((obsHopp.data as { cdpPort?: number }).cdpPort, undefined);
+  assert.equal(cdpCalls[0]?.targetId, 'TAB_HOPP');
+  assert.equal(cdpCalls[0]?.cdpPort, undefined);
+
+  // 4. ui_type / ui_pointer / ui_wait route to VS Code's port 9230
+  cdpCalls.length = 0;
+  const typeVs = await runtime.executeTool('ui_type', { app: 'vscode', text: 'const x = 1;' });
+  assert.equal(typeVs.ok, true);
+  assert.equal((typeVs.data as { channel: string; cdpPort?: number }).channel, 'cdp');
+  assert.equal((typeVs.data as { cdpPort?: number }).cdpPort, 9230);
+  assert.ok(cdpCalls.some((c) => c.method === 'Input.insertText' && c.cdpPort === 9230));
+
+  // 4b. ui_type with explicit channel='cdp' + windowId still resolves VS Code cdpPort and WebApp targetId
+  cdpCalls.length = 0;
+  const typeVsByWin = await runtime.executeTool('ui_type', {
+    windowId: 'c1s1',
+    channel: 'cdp',
+    text: 'by-win',
+  });
+  assert.equal(typeVsByWin.ok, true);
+  assert.equal((typeVsByWin.data as { cdpPort?: number }).cdpPort, 9230);
+  assert.ok(cdpCalls.some((c) => c.method === 'Input.insertText' && c.cdpPort === 9230));
+
+  cdpCalls.length = 0;
+  const typeHoppByWin = await runtime.executeTool('ui_type', {
+    windowId: 'c2s1',
+    channel: 'cdp',
+    text: 'GET /health',
+  });
+  assert.equal(typeHoppByWin.ok, true);
+  assert.equal((typeHoppByWin.data as { targetId?: string }).targetId, 'TAB_HOPP');
+  assert.ok(cdpCalls.some((c) => c.method === 'Input.insertText' && c.targetId === 'TAB_HOPP'));
+
+  // 4c. Chromium pipe navigation must NOT invalidate VS Code (port 9230) snapshot refs
+  const navChrom = await runtime.executeTool('ui_act', {
+    action: 'navigate',
+    url: 'https://example.org',
+  });
+  assert.equal(navChrom.ok, true);
+  cdpCalls.length = 0;
+  const actVsAfterChromNav = await runtime.executeTool('ui_act', {
+    action: 'click',
+    ref: vsRef,
+    returnDelta: false,
+  });
+  assert.equal(actVsAfterChromNav.ok, true);
+  assert.ok(cdpCalls.length > 0 && cdpCalls.every((c) => c.cdpPort === 9230));
+
+  // 4d. Invalid explicit cdpPort returns ACTION_BLOCKED across tools (never silently falls back)
+  for (const [toolName, args] of [
+    ['ui_observe', { cdpPort: 80 }],
+    ['ui_act', { action: 'click', x: 10, y: 10, cdpPort: 70000 }],
+    ['ui_type', { text: 'x', cdpPort: '9230' }],
+    ['ui_pointer', { action: 'click', x: 10, y: 10, cdpPort: 80 }],
+    ['ui_screenshot', { cdpPort: 80 }],
+    ['ui_wait', { text: 'x', cdpPort: 80 }],
+    ['app_window', { action: 'list', cdpPort: 80 }],
+  ] as const) {
+    const badRes = await runtime.executeTool(toolName, args as Record<string, unknown>);
+    assert.equal(badRes.ok, false, `Expected ${toolName} to reject invalid cdpPort`);
+    assert.equal(badRes.error?.code, 'ACTION_BLOCKED');
+  }
+
+  cdpCalls.length = 0;
+  const ptrVs = await runtime.executeTool('ui_pointer', {
+    action: 'click',
+    cdpPort: 9230,
+    x: 50,
+    y: 60,
+  });
+  assert.equal(ptrVs.ok, true);
+  assert.ok(cdpCalls.some((c) => c.method === 'Input.dispatchMouseEvent' && c.cdpPort === 9230));
+
+  cdpCalls.length = 0;
+  const waitVs = await runtime.executeTool('ui_wait', { app: 'vscode', text: 'Explorer Ready', timeoutMs: 500 });
+  assert.equal(waitVs.ok, true);
+  assert.ok(cdpCalls.some((c) => c.method === 'Runtime.evaluate' && c.cdpPort === 9230));
+  assert.ok(targetQueries.includes(9230));
+});
+
+test('AppleContainerVmDriver forwards optional cdpPort to /cdp/targets and /cdp/command', async () => {
+  const seenRequests: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : undefined;
+      seenRequests.push({ method: req.method ?? 'GET', url: req.url ?? '/', body });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if ((req.url ?? '').startsWith('/cdp/targets')) {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            targets: [{ targetId: 'E1', type: 'page', title: 'VS Code', url: 'vscode-file://workbench' }],
+          }),
+        );
+      } else {
+        res.end(JSON.stringify({ ok: true, targetId: 'E1', sessionId: null, result: { value: 42 } }));
+      }
+    });
+  });
+
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  try {
+    const driver = new AppleContainerVmDriver({ launcherPort: addr.port });
+    const targets = await driver.cdpTargets(9230);
+    assert.equal(targets.length, 1);
+    assert.equal(targets[0].targetId, 'E1');
+
+    const cmd = await driver.cdpCommand('Runtime.evaluate', { expression: '1+1' }, 'E1', 9230);
+    assert.equal(cmd.ok, true);
+
+    assert.equal(seenRequests[0].url, '/cdp/targets?port=9230');
+    assert.equal(seenRequests[1].url, '/cdp/command');
+    assert.equal(seenRequests[1].body?.cdpPort, 9230);
+
+    await assert.rejects(() => driver.cdpTargets(80), /Invalid cdpPort/);
+    await assert.rejects(() => driver.cdpCommand('Runtime.evaluate', {}, undefined, 70000), /Invalid cdpPort/);
+  } finally {
+    server.close();
+  }
+});
+
+test('resolveAtspiWindowOrigin fuses geometry origin and CSD surface origin accurately', () => {
+  // No CSD shadow margin (origin === x/y): returns geometry origin
+  assert.deepEqual(
+    resolveAtspiWindowOrigin(
+      { x: 128, y: 36, originX: 128, originY: 36, width: 1024, height: 680 },
+      { x: 0, y: 0, width: 1024, height: 680 },
+    ),
+    { x: 128, y: 36 },
+  );
+  // With CSD shadow margin where AT-SPI frame bounds include shadow margins -> uses originX/originY
+  assert.deepEqual(
+    resolveAtspiWindowOrigin(
+      { x: 128, y: 36, originX: 102, originY: 13, width: 1024, height: 680 },
+      { x: 0, y: 0, width: 1076, height: 726 },
+    ),
+    { x: 102, y: 13 },
+  );
+  // With CSD shadow margin where AT-SPI frame bounds match geometry box -> uses x/y
+  assert.deepEqual(
+    resolveAtspiWindowOrigin(
+      { x: 128, y: 36, originX: 102, originY: 13, width: 1024, height: 680 },
+      { x: 0, y: 0, width: 1024, height: 680 },
+    ),
+    { x: 128, y: 36 },
+  );
+});
+
+test('guest_launcher.py CdpPortProxy RFC 6455 WS client and AT-SPI matching/fallback work cleanly', () => {
+  const pyScript = `
+import base64, hashlib, json, socket, struct, sys, threading
+sys.path.insert(0, ${JSON.stringify(resolve(repoRoot, 'container'))})
+import guest_launcher as gl
+
+# 1. Port validation & loopback-only WS path sanitization
+assert gl._validate_cdp_port(9230) == 9230
+assert gl._validate_cdp_port("9231") == 9231
+for bad in (80, 1023, 65536, -1, True, False, "abc", None):
+    try:
+        gl._validate_cdp_port(bad)
+        raise AssertionError(f"Expected ValueError for {bad!r}")
+    except ValueError:
+        pass
+
+assert gl._sanitize_loopback_ws_path("ws://127.0.0.1:9230/devtools/page/P1", "/fallback") == "/devtools/page/P1"
+for bad_ws in (
+    "ws://10.0.0.5:9230/devtools/page/P1",
+    "ws://127.0.0.1:9230/devtools/page/P1 HTTP/1.1\\r\\nX-Inject: 1",
+    "ws://127.0.0.1:9230/bad\\npath",
+):
+    try:
+        gl._sanitize_loopback_ws_path(bad_ws, "/fallback")
+        raise AssertionError(f"Should reject unsafe WS URL: {bad_ws!r}")
+    except ValueError:
+        pass
+for bad_path in ("no-leading-slash", "/has space", "/has\\r\\nheader"):
+    try:
+        gl._validate_ws_path(bad_path)
+        raise AssertionError(f"Should reject unsafe WS path: {bad_path!r}")
+    except ValueError:
+        pass
+
+# 2. Real local RFC 6455 WS + HTTP /json/list server (tests PING->PONG, unsolicited event, >65KB fragmented response)
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+big_blob = "X" * 70000
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 0))
+port = srv.getsockname()[1]
+srv.listen(5)
+
+def send_ws_frame(conn, opcode, payload, fin=True):
+    b0 = (0x80 if fin else 0x00) | (opcode & 0x0F)
+    n = len(payload)
+    if n < 126:
+        hdr = bytes([b0, n])
+    elif n < 65536:
+        hdr = bytes([b0, 126]) + struct.pack("!H", n)
+    else:
+        hdr = bytes([b0, 127]) + struct.pack("!Q", n)
+    conn.sendall(hdr + payload)
+
+def recv_ws_frame(conn):
+    def exact(n):
+        buf = bytearray()
+        while len(buf) < n:
+            ch = conn.recv(n - len(buf))
+            if not ch:
+                raise EOFError()
+            buf.extend(ch)
+        return bytes(buf)
+    b0, b1 = exact(2)
+    opcode = b0 & 0x0F
+    masked = bool(b1 & 0x80)
+    length = b1 & 0x7F
+    if length == 126:
+        (length,) = struct.unpack("!H", exact(2))
+    elif length == 127:
+        (length,) = struct.unpack("!Q", exact(8))
+    mask = exact(4) if masked else b""
+    data = exact(length) if length else b""
+    if masked:
+        data = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
+    return opcode, data
+
+stop_ev = threading.Event()
+pong_seen = []
+
+def serve():
+    srv.settimeout(0.5)
+    while not stop_ev.is_set():
+        try:
+            conn, _ = srv.accept()
+        except socket.timeout:
+            continue
+        except OSError:
+            break
+        try:
+            req = b""
+            while b"\\r\\n\\r\\n" not in req:
+                ch = conn.recv(4096)
+                if not ch:
+                    break
+                req += ch
+            first_line = req.split(b"\\r\\n", 1)[0].decode("ascii")
+            if first_line.startswith("GET /json/list"):
+                body = json.dumps([
+                    {"id": "W1", "type": "service_worker", "title": "sw", "url": "https://a/sw.js", "webSocketDebuggerUrl": f"ws://127.0.0.1:{port}/devtools/page/W1"},
+                    {"id": "P1", "type": "page", "title": "VS Code", "url": "vscode-file://workbench", "webSocketDebuggerUrl": f"ws://127.0.0.1:{port}/devtools/page/P1"},
+                ]).encode("utf-8")
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: "
+                    + str(len(body)).encode()
+                    + b"\\r\\n\\r\\n"
+                    + body
+                )
+            elif "Upgrade: websocket" in req.decode("iso-8859-1"):
+                key = ""
+                for line in req.decode("iso-8859-1").split("\\r\\n"):
+                    if line.lower().startswith("sec-websocket-key:"):
+                        key = line.split(":", 1)[1].strip()
+                accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+                conn.sendall(
+                    (
+                        "HTTP/1.1 101 Switching Protocols\\r\\n"
+                        "Upgrade: websocket\\r\\n"
+                        "Connection: Upgrade\\r\\n"
+                        f"Sec-WebSocket-Accept: {accept}\\r\\n\\r\\n"
+                    ).encode("ascii")
+                )
+                op, data = recv_ws_frame(conn)
+                msg = json.loads(data.decode("utf-8"))
+                # Send unsolicited event, PING, and fragmented >65KB response
+                send_ws_frame(conn, 0x1, json.dumps({"method": "Runtime.consoleAPICalled", "params": {}}).encode("utf-8"))
+                send_ws_frame(conn, 0x9, b"hi0ping")
+                pong_op, pong_data = recv_ws_frame(conn)
+                if pong_op == 0xA:
+                    pong_seen.append(pong_data)
+                resp_bytes = json.dumps({"id": msg["id"], "result": {"result": {"value": big_blob}}}).encode("utf-8")
+                send_ws_frame(conn, 0x1, resp_bytes[:1024], fin=False)
+                send_ws_frame(conn, 0x0, resp_bytes[1024:], fin=True)
+        finally:
+            conn.close()
+
+t = threading.Thread(target=serve, daemon=True)
+t.start()
+try:
+    proxy = gl.CdpPortProxy()
+    targets = proxy.get_targets(port)
+    assert len(targets) == 2
+    assert targets[0]["targetId"] == "P1" and targets[0]["type"] == "page"
+    res = proxy.call(port, "Runtime.evaluate", {"expression": "'big'"})
+    assert res["targetId"] == "P1"
+    assert res["result"]["result"]["value"] == big_blob
+    assert pong_seen == [b"hi0ping"]
+finally:
+    stop_ev.set()
+    srv.close()
+
+# 3. AT-SPI app matching, reverse-DNS last segment, version suffixes, aliases
+assert gl._atspi_app_matches("org.gimp.GIMP", "gimp-3.0")
+assert gl._atspi_app_matches("gimp-3.0", "org.gimp.GIMP")
+assert gl._atspi_app_matches("libreoffice-writer", "soffice.bin")
+assert gl._atspi_app_matches("libreoffice-calc", "soffice.bin")
+assert gl._atspi_app_matches("org.gnome.TwentyFortyEight", "gnome-2048")
+assert gl._atspi_app_matches("twentyfortyeight", "gnome-2048")
+assert gl._atspi_app_matches("dbeaver", "java")
+assert gl._atspi_app_matches("DBeaver", "SWT")
+assert gl._atspi_app_matches("aisleriot", "sol")
+assert gl._atspi_app_matches("sol", "aisleriot")
+assert not gl._atspi_app_matches("aisleriot", "console")
+assert not gl._atspi_app_matches("nautilus", "gnome-text-editor")
+
+# 4. AT-SPI title matching (dashes/whitespace normalization + bidirectional)
+assert gl._atspi_title_matches("Untitled 1 — LibreOffice Writer", "Untitled 1 - LibreOffice Writer")
+assert gl._atspi_title_matches("Calculator", "GNOME Calculator")
+assert gl._atspi_title_matches("GNOME Calculator", "Calculator")
+
+# 5. AtspiBridge.observe: pid matching + primary visible window fallback when title mismatches
+class FakeState:
+    def __init__(self, nick): self.value_nick = nick
+class FakeStateSet:
+    def __init__(self, nicks): self._nicks = nicks
+    def get_states(self): return [FakeState(n) for n in self._nicks]
+class FakeExt:
+    def __init__(self, x, y, w, h):
+        self.x, self.y, self.width, self.height = x, y, w, h
+class FakeComp:
+    def __init__(self, ext): self._ext = ext
+class FakeNode:
+    def __init__(self, name, role, children=None, states=None, pid=None, ext=None):
+        self._name = name
+        self._role = role
+        self._children = children or []
+        self._states = states or ["showing", "visible"]
+        self._pid = pid
+        self._comp = FakeComp(ext) if ext else None
+    def get_name(self): return self._name
+    def get_role_name(self): return self._role
+    def get_description(self): return ""
+    def get_child_count(self): return len(self._children)
+    def get_child_at_index(self, i): return self._children[i]
+    def get_component_iface(self): return self._comp
+    def get_text_iface(self): return None
+    def get_action_iface(self): return None
+    def get_state_set(self): return FakeStateSet(self._states)
+    def get_process_id(self): return self._pid
+
+btn = FakeNode("Save", "push button", states=["showing", "visible", "focusable"])
+hidden_win = FakeNode("Hidden Helper", "frame", children=[], states=[], ext=FakeExt(0, 0, 0, 0))
+primary_win = FakeNode("Actual AT-SPI Title", "frame", children=[btn], states=["showing", "visible", "active"], ext=FakeExt(0, 0, 844, 680))
+soffice_app = FakeNode("soffice.bin", "application", children=[hidden_win, primary_win], pid=4321)
+desktop = FakeNode("main", "desktop frame", children=[soffice_app])
+
+class FakeAtspi:
+    class CoordType:
+        WINDOW = 1
+        SCREEN = 0
+    class Component:
+        @staticmethod
+        def get_extents(comp, _coord): return comp._ext
+    @staticmethod
+    def get_desktop(_idx): return desktop
+
+bridge = gl.AtspiBridge()
+bridge._atspi = FakeAtspi
+# App matches via alias (libreoffice-writer -> soffice.bin), Wayland title totally differs -> falls back to primary_win!
+obs_fallback = bridge.observe(app_filter="libreoffice-writer", window_title="Completely Different Wayland Title")
+assert obs_fallback["appName"] == "soffice.bin"
+assert obs_fallback["windowTitle"] == "Actual AT-SPI Title"
+assert obs_fallback["windowBounds"] == {"x": 0, "y": 0, "width": 844, "height": 680}
+assert any(n["name"] == "Save" for n in obs_fallback["nodes"])
+
+# Multi-window priority with empty window_title picks active visible primary_win over hidden 0x0 child 0!
+obs_multi = bridge.observe(app_filter="libreoffice-writer", window_title=None)
+assert obs_multi["windowTitle"] == "Actual AT-SPI Title"
+assert obs_multi["windowBounds"] == {"x": 0, "y": 0, "width": 844, "height": 680}
+
+# Optional pid matching finds the app even with empty/unknown app_filter
+obs_pid = bridge.observe(app_filter="unknown-name", pid=4321)
+assert obs_pid["appName"] == "soffice.bin"
+assert any(n["name"] == "Save" for n in obs_pid["nodes"])
+
+# Modal dialog priority: showing modal dialog wins over background main frame
+modal_btn = FakeNode("Discard", "push button", states=["showing", "visible", "focusable"])
+modal_dlg = FakeNode("", "dialog", children=[modal_btn], states=["showing", "visible", "modal"], ext=FakeExt(0, 0, 420, 180))
+app_with_modal = FakeNode("audacity", "application", children=[primary_win, modal_dlg], pid=5555)
+desktop._children.append(app_with_modal)
+obs_modal = bridge.observe(app_filter="audacity", window_title="Save changes?")
+assert obs_modal["windowBounds"] == {"x": 0, "y": 0, "width": 420, "height": 180}
+assert any(n["name"] == "Discard" for n in obs_modal["nodes"])
+
+# Deep-tree query pushdown: finds matching node beyond max_nodes=3 filler buttons
+fillers = [FakeNode(f"Tool{i}", "push button", states=["showing", "visible"]) for i in range(15)]
+deep_target = FakeNode("StrokeStyle", "push button", states=["showing", "visible"])
+deep_win = FakeNode("Inkscape", "frame", children=[*fillers, deep_target], states=["showing", "visible", "active"], ext=FakeExt(0, 0, 844, 680))
+deep_app = FakeNode("org.inkscape.Inkscape", "application", children=[deep_win], pid=6666)
+desktop._children.append(deep_app)
+obs_q = bridge.observe(app_filter="inkscape", max_nodes=3, query="strokestyle")
+assert len(obs_q["nodes"]) == 1 and obs_q["nodes"][0]["name"] == "StrokeStyle"
+
+print("PYTHON_4TIER_OK")
+`;
+  const out = execFileSync('python3', ['-c', pyScript], { encoding: 'utf8', timeout: 15_000 });
+  assert.ok(out.includes('PYTHON_4TIER_OK'));
+});
+
+test('server autoYieldOnAgentTask reclaims AGENT_CONTROL on ui_observe so immediate ui_act never hits STALE_EPOCH', async () => {
+  const vm = makeBaseVm({
+    async cdpTargets() {
+      return [{ targetId: 'T1', type: 'page', title: 'Page', url: 'https://example.org' }];
+    },
+    async cdpCommand<T>(method: string, params?: Record<string, unknown>) {
+      if (method === 'Runtime.evaluate') {
+        const expr = String(params?.expression ?? '');
+        if (expr.includes('scrollIntoView')) {
+          return {
+            ok: true,
+            targetId: 'T1',
+            result: {
+              result: {
+                value: { x: 50, y: 40, inViewport: true, hitMatches: true, viewport: { width: 1024, height: 680 } },
+              },
+            } as T,
+          };
+        }
+        if (expr.includes('window.__hi0Refs')) {
+          return {
+            ok: true,
+            targetId: 'T1',
+            result: {
+              result: {
+                value: {
+                  url: 'https://example.org',
+                  title: 'Example',
+                  viewport: { width: 1024, height: 680 },
+                  nodes: [
+                    {
+                      tag: 'button',
+                      role: 'button',
+                      name: 'Go',
+                      text: 'Go',
+                      inViewport: true,
+                      x: 50,
+                      y: 40,
+                      width: 60,
+                      height: 28,
+                    },
+                  ],
+                },
+              },
+            } as T,
+          };
+        }
+        return {
+          ok: true,
+          targetId: 'T1',
+          result: { result: { value: { url: 'https://example.org', title: 'Example', width: 1024, height: 680 } } } as T,
+        };
+      }
+      return { ok: true, targetId: 'T1', result: {} as T };
+    },
+  });
+
+  const hub = await createHubServer({
+    port: 0,
+    host: '127.0.0.1',
+    initialControlState: 'HUMAN_TAKEOVER',
+    initialControlLocked: false,
+    initialControllerClientId: 'local-console',
+    autoYieldOnAgentTask: true,
+    vm,
+  });
+
+  try {
+    const callTool = async (tool: string, input: Record<string, unknown>) => {
+      const res = await fetch(`${hub.url}/api/mcp/call`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool, input }),
+      });
+      return (await res.json()) as { ok: boolean; epoch: number; controlState: string; data?: Record<string, unknown>; error?: { code: string } };
+    };
+
+    const obs = await callTool('ui_observe', { targetId: 'T1' });
+    assert.equal(obs.ok, true);
+    assert.equal(obs.controlState, 'AGENT_CONTROL');
+    const ref = ((obs.data?.nodes as Array<{ ref: string }>) ?? [])[0]?.ref;
+    assert.ok(ref);
+
+    // Immediately acting on the fresh ref must NOT trigger STALE_EPOCH
+    const act = await callTool('ui_act', { action: 'click', ref, returnDelta: false });
+    assert.equal(act.ok, true, `Expected ui_act ok, got error: ${JSON.stringify(act.error)}`);
+    assert.equal(act.epoch, obs.epoch);
+  } finally {
+    await hub.close();
+  }
+});
+
+test('server autoYieldOnAgentTask automatically yields back to unlocked Idle after external agent finishes', async () => {
+  const vm = makeBaseVm();
+  const hub = await createHubServer({
+    port: 0,
+    host: '127.0.0.1',
+    initialControlState: 'HUMAN_TAKEOVER',
+    initialControlLocked: false,
+    initialControllerClientId: 'local-console',
+    autoYieldOnAgentTask: true,
+    externalAgentIdleYieldMs: 60,
+    vm,
+  });
+
+  try {
+    const res = await fetch(`${hub.url}/api/mcp/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tool: 'app_list', input: {} }),
+    });
+    const body = (await res.json()) as { ok: boolean; controlState: string };
+    assert.equal(body.ok, true);
+    assert.equal(body.controlState, 'AGENT_CONTROL');
+    assert.equal(hub.arbiter.getSnapshot().state, 'AGENT_CONTROL');
+
+    // After the idle grace window expires, hub smoothly returns to unlocked HUMAN_TAKEOVER (Idle)
+    await new Promise((r) => setTimeout(r, 140));
+    const snap = hub.arbiter.getSnapshot();
+    assert.equal(snap.state, 'HUMAN_TAKEOVER');
+    assert.equal(snap.locked, false);
+  } finally {
+    await hub.close();
+  }
+});

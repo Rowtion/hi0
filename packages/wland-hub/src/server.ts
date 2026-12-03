@@ -1,0 +1,6826 @@
+import { execFile } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { cpus as osCpus, tmpdir as osTmpdir, totalmem as osTotalmem, userInfo as osUserInfo } from 'node:os';
+import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+import {
+  AgentSpaceStore,
+  Hi0AgentRunner,
+  isValidProviderId,
+  isVaultDomainMatch,
+  lookupMimeType,
+  MAX_AVATAR_BYTES,
+  MAX_UPLOAD_BYTES,
+  normalizeVaultDomain,
+  probeProvider,
+  ProviderOAuthManager,
+  seedSpaceDirectory,
+  type AgentAttachment,
+  type AgentStreamEvent,
+  type DesktopWindowSummary,
+  type FillCredentialInBrowserParams,
+  type HumanHandoffParams,
+  type MemoryCardKind,
+  type MemoryReceipt,
+  type ProviderId,
+  type ReminderSchedule,
+} from '@hi0/hi0-agent';
+import {
+  HubClientCommandSchema,
+  MCP_TOOL_NAMES,
+  type ControlState,
+  type HubServerEvent,
+  type McpToolName,
+  type TakeoverKind,
+  type ToolResponse,
+} from '@hi0/protocol';
+import { WebSocket, WebSocketServer } from 'ws';
+import { InputArbiter } from './index.js';
+import {
+  checkForHi0Update,
+  CURRENT_HI0_VERSION,
+  DEFAULT_RELEASES_PAGE_URL,
+} from './update-checker.js';
+import {
+  createMcpRuntime,
+  MCP_TOOL_DEFINITIONS,
+  type McpVmController,
+} from './mcp-runtime.js';
+import { ShadowCompositor } from './shadow-compositor.js';
+import { DisplayMux } from './display-mux.js';
+import {
+  getHostMcpOpenApps,
+  HostMcpRegistry,
+  isHostMcpClientId,
+  type HostMcpClientId,
+} from './host-mcp.js';
+import { inspectHostAgentClient } from './host-agent-inspector.js';
+import {
+  buildStoreCatalogView,
+  collectRequiredCapabilities,
+  computeCapabilitiesInUse,
+  findStoreItem,
+  STORE_CATALOG,
+  STORE_CATEGORIES,
+} from './store-registry.js';
+import {
+  buildCapabilityPackViews,
+  CAPABILITY_PRESETS,
+  computeRecommendedQuota,
+  findCapabilityPack,
+  isCapabilityPackId,
+  resolveCapabilitySelection,
+  type CapabilityPackId,
+  type GuestCapabilityState,
+} from './capability-packs.js';
+import {
+  getMcpPrompt,
+  HI0_PURE_WAYLAND_POLICY_NOTE,
+  listMcpResources,
+  MCP_PROMPTS,
+  MCP_RESOURCE_TEMPLATES,
+  readMcpResource,
+} from './mcp-extensions.js';
+import {
+  OsUserManager,
+  toPublicOsUser,
+  type OsUser,
+  type OsUserTrustLevel,
+} from './users.js';
+import {
+  resolveSafeSpacePath,
+  SpaceConfigManager,
+  validateAndPrepareSpaceDir,
+  validateLinkedHostFolder,
+  type LinkedHostFolder,
+  type SpaceState,
+} from './space-config.js';
+import {
+  emptySpaceTrash,
+  extractSpaceArchive,
+  isInstallableLinuxPackage,
+  listSpaceTrash,
+  moveEntryToTrash,
+  normalizeSpaceRelPath,
+  permanentlyDeleteTrashItem,
+  readSafeSpaceText,
+  renameSpaceEntry,
+  restoreSpaceTrashItem,
+} from './space-fs.js';
+import type { GuestAppInfo, GuestVaultEvent } from './vm-driver.js';
+import {
+  APPLE_CONTAINER_RELEASES_URL,
+  type RuntimeBootstrapManager,
+  type RuntimeBootstrapSnapshot,
+} from './runtime-bootstrap.js';
+import { AppIconStore, isValidAppIconId } from './app-icons.js';
+import {
+  diffWorkspaceTree,
+  inferActionTier,
+  listRecentWorkspaceOutputs,
+  resolveWorkspaceOpenTarget,
+  snapshotWorkspaceTree,
+  summarizeMcpToolCall,
+  type ActivityEntry,
+  type ActivityStreamEvent,
+  type OutputOwnerInfo,
+  type PendingHostFolderLinkRequest,
+} from './activity.js';
+
+export type VmController = McpVmController & {
+  setWorkspaceDir?: (dir: string) => Promise<{ changed: boolean; recreated: boolean } | void>;
+  setLinkedFolders?: (
+    folders: readonly LinkedHostFolder[],
+  ) => Promise<{ changed: boolean; recreated: boolean } | void>;
+  createWebApp?: (input: {
+    title: string;
+    url: string;
+    id?: string;
+  }) => Promise<{ ok: boolean; app?: GuestAppInfo; apps?: GuestAppInfo[]; error?: string }>;
+  deleteWebApp?: (
+    id: string,
+  ) => Promise<{ ok: boolean; apps?: GuestAppInfo[]; error?: string }>;
+  uninstallApp?: (
+    id: string,
+  ) => Promise<{ ok: boolean; uninstalled?: string; apps?: GuestAppInfo[]; error?: string }>;
+  readAppIcon?: (
+    appId: string,
+  ) => Promise<{ data: Buffer; contentType: string; ext: string } | null>;
+  getGuestClipboard?: () => Promise<string>;
+  getGuestSystemStatus?: () => Promise<Record<string, unknown>>;
+  setTheme?: (theme: 'light' | 'dark') => Promise<Record<string, unknown>>;
+  getEnvironment?: () => Promise<Record<string, unknown>>;
+  installPythonPackages?: (packages: string[]) => Promise<Record<string, unknown>>;
+  uninstallPythonPackage?: (pkg: string) => Promise<Record<string, unknown>>;
+  getCapabilities?: () => Promise<{
+    ok: boolean;
+    packs?: GuestCapabilityState[];
+    enabledIds?: string[];
+    error?: string;
+  }>;
+  installCapabilities?: (ids: string[]) => Promise<{
+    ok: boolean;
+    installed?: string[];
+    failedId?: string;
+    packs?: GuestCapabilityState[];
+    enabledIds?: string[];
+    error?: string;
+  }>;
+  uninstallCapability?: (id: string) => Promise<{
+    ok: boolean;
+    removed?: string;
+    packs?: GuestCapabilityState[];
+    enabledIds?: string[];
+    error?: string;
+  }>;
+  setResourceQuota?: (quota: { cpus?: number; memoryGb?: number }) => void;
+  pollVaultEvents?: () => Promise<GuestVaultEvent[]>;
+  replyGitCredential?: (
+    reqId: string,
+    reply: { found: boolean; username?: string; password?: string },
+  ) => Promise<void>;
+  cpus?: number;
+  memory?: string;
+  vmName?: string;
+  isVmRunning?: () => Promise<boolean>;
+};
+
+export interface HubServerOptions {
+  port?: number;
+  host?: string;
+  staticDir?: string;
+  baseDataDir?: string;
+  spaceConfig?: SpaceConfigManager;
+  wallpaperDir?: string;
+  agentDir?: string;
+  workspaceDir?: string;
+  hostHomeDir?: string;
+  usersStorePath?: string;
+  upstreamDisplayWsUrl?: string;
+  initialControlState?: ControlState;
+  initialControlLocked?: boolean;
+  initialControllerClientId?: string;
+  autoYieldOnAgentTask?: boolean;
+  /** Idle grace period (ms) before external MCP AGENT_CONTROL auto-yields back to unlocked Idle state. */
+  externalAgentIdleYieldMs?: number;
+  vm?: VmController;
+  bootstrap?: RuntimeBootstrapManager;
+  openInFinder?: (args: string[]) => Promise<void>;
+  /**
+   * Online private preview mode (`HI0_DEMO_MODE=1`): locks resource quotas,
+   * host folder mounts, space switching, container reset, and extension pack mutations.
+   */
+  demoMode?: boolean;
+  /** Optional epoch ms when an ephemeral cloud preview session expires. */
+  demoExpiresAt?: number;
+  /** Optional public MCP endpoint URL for an ephemeral cloud preview session. */
+  demoMcpUrl?: string;
+  /** Optional cloud preview session identifier (used to reset browser onboarding state per session). */
+  demoSessionId?: string;
+  /** Additional allowed HTTP Host patterns (exact host, `.suffix`, or `*`). */
+  allowedHosts?: string[];
+  /** Additional allowed Origin hostname patterns (exact host, `.suffix`, or `*`). */
+  allowedOrigins?: string[];
+}
+
+const MAX_WALLPAPER_BYTES = 35 * 1024 * 1024;
+const WALLPAPER_MIME_BY_EXT: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.heic': 'image/heic',
+  '.gif': 'image/gif',
+};
+const WALLPAPER_EXT_BY_MIME: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/avif': '.avif',
+  'image/heic': '.heic',
+  'image/gif': '.gif',
+};
+
+function findCurrentWallpaper(wallpaperDir: string | null): {
+  path: string;
+  mime: string;
+  mtimeMs: number;
+} | null {
+  if (!wallpaperDir || !existsSync(wallpaperDir)) return null;
+  for (const name of readdirSync(wallpaperDir)) {
+    if (!/^current\.(jpg|jpeg|png|webp|avif|heic|gif)$/i.test(name)) continue;
+    const ext = extname(name).toLowerCase();
+    const mime = WALLPAPER_MIME_BY_EXT[ext];
+    if (!mime) continue;
+    const full = join(wallpaperDir, name);
+    const st = statSync(full);
+    if (st.isFile()) {
+      return { path: full, mime, mtimeMs: st.mtimeMs };
+    }
+  }
+  return null;
+}
+
+function clearWallpapers(wallpaperDir: string): void {
+  if (!existsSync(wallpaperDir)) return;
+  for (const name of readdirSync(wallpaperDir)) {
+    if (/^current\.(jpg|jpeg|png|webp|avif|heic|gif)$/i.test(name)) {
+      unlinkSync(join(wallpaperDir, name));
+    }
+  }
+}
+
+class PayloadTooLargeError extends Error {
+  constructor() {
+    super('Payload exceeds maximum size');
+  }
+}
+
+async function readBinaryBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new PayloadTooLargeError();
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.woff2': 'font/woff2',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+};
+
+// STREAM v2 CALL ops allowed even while read-only (session setup / viewport sizing / window coords)
+const SETUP_CALL_OPS = new Set([1, 2, 3, 4, 5, 16, 30, 33]);
+
+/**
+ * Filter upstream viewer->wlandr STREAM v2 frames.
+ * Strips pointer/keyboard/clipboard/window-action CALLs when human control is not active.
+ */
+export function filterViewerStreamMessage(
+  raw: Buffer,
+  allowInteractiveCalls: boolean,
+): Buffer | null {
+  if (allowInteractiveCalls || raw.length === 0) return raw;
+
+  const kept: Buffer[] = [];
+  let offset = 0;
+  while (offset < raw.length) {
+    const type = raw[offset];
+    if (type !== 0x0f) {
+      // Unknown non-CALL viewer frame: keep remainder as-is
+      kept.push(raw.subarray(offset));
+      break;
+    }
+    if (offset + 7 > raw.length) break;
+    const op = raw.readUInt16LE(offset + 1);
+    const len = raw.readUInt32LE(offset + 3);
+    const end = offset + 7 + len;
+    if (end > raw.length) break;
+    if (SETUP_CALL_OPS.has(op)) {
+      kept.push(raw.subarray(offset, end));
+    }
+    offset = end;
+  }
+
+  if (kept.length === 0) return null;
+  if (kept.length === 1 && kept[0].length === raw.length) return raw;
+  return Buffer.concat(kept);
+}
+
+function toSafeWsCloseCode(code: number): number {
+  if (
+    code === 1000 ||
+    (code >= 1001 && code <= 1003) ||
+    (code >= 1007 && code <= 1014) ||
+    (code >= 3000 && code <= 4999)
+  ) {
+    return code;
+  }
+  return 1001;
+}
+
+function parseCsvList(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function matchesHostPattern(hostname: string, extraPatterns: readonly string[]): boolean {
+  const lower = hostname.toLowerCase();
+  if (lower === '127.0.0.1' || lower === 'localhost') return true;
+  for (const pat of extraPatterns) {
+    if (pat === '*') return true;
+    if (pat.startsWith('.')) {
+      if (lower === pat.slice(1) || lower.endsWith(pat)) return true;
+    } else if (lower === pat) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isAllowedOrigin(
+  origin: string | undefined,
+  extraAllowedOrigins: readonly string[] = [],
+): boolean {
+  if (!origin) return true;
+  if (origin === 'null') return false;
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    return matchesHostPattern(url.hostname, extraAllowedOrigins);
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedHost(
+  host: string | undefined,
+  extraAllowedHosts: readonly string[] = [],
+): boolean {
+  if (!host) return true;
+  const hostname = host.split(':')[0];
+  return matchesHostPattern(hostname, extraAllowedHosts);
+}
+
+const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
+
+async function readJsonBody(
+  req: IncomingMessage,
+  maxBytes = MAX_JSON_BODY_BYTES,
+): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > maxBytes) {
+      const err = new Error(`Request body exceeds ${maxBytes} byte limit`) as Error & {
+        statusCode?: number;
+      };
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(buf);
+  }
+  const text = Buffer.concat(chunks).toString('utf8').trim();
+  if (!text) return {};
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+const CREDENTIAL_FILL_FN = `function(username, secret, usernameSel, passwordSel, shouldSubmit) {
+  function setNativeValue(el, val) {
+    if (!el) return false;
+    el.focus();
+    var proto = el.tagName === 'TEXTAREA'
+      ? (window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype)
+      : (window.HTMLInputElement && window.HTMLInputElement.prototype);
+    var desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+    if (desc && typeof desc.set === 'function') {
+      desc.set.call(el, val);
+    } else if ('value' in el) {
+      el.value = val;
+    } else {
+      return false;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+  function isVisible(el) {
+    if (!el) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    var s = window.getComputedStyle(el);
+    return s.display !== 'none' && s.visibility !== 'hidden';
+  }
+  var filledUser = false;
+  var filledSecret = false;
+  var pwdEl = (passwordSel && document.querySelector(passwordSel)) ||
+    Array.from(document.querySelectorAll('input[type="password"]')).find(isVisible) ||
+    document.querySelector('input[type="password"]');
+  var userEl = (usernameSel && document.querySelector(usernameSel)) ||
+    Array.from(document.querySelectorAll('input[type="email"],input[name*="user" i],input[name*="email" i],input[name*="login" i],input[autocomplete="username"],input[type="text"]')).find(function(el) { return isVisible(el) && el !== pwdEl; }) ||
+    null;
+  if (username && userEl) {
+    filledUser = setNativeValue(userEl, username);
+  }
+  if (pwdEl) {
+    filledSecret = setNativeValue(pwdEl, secret);
+  } else {
+    var active = document.activeElement;
+    if (active && ('value' in active)) {
+      filledSecret = setNativeValue(active, secret);
+    } else if (active && active.isContentEditable) {
+      active.textContent = secret;
+      active.dispatchEvent(new Event('input', { bubbles: true }));
+      filledSecret = true;
+    }
+  }
+  if (shouldSubmit) {
+    var target = pwdEl || userEl || document.activeElement;
+    var form = target && target.form;
+    if (form && typeof form.requestSubmit === 'function') {
+      form.requestSubmit();
+    } else if (form && typeof form.submit === 'function') {
+      form.submit();
+    }
+  }
+  return { filledUser: filledUser, filledSecret: filledSecret };
+}`;
+
+function validateWebAppInput(body: Record<string, unknown>): {
+  title: string;
+  url: string;
+  id?: string;
+} {
+  const title = typeof body.title === 'string' ? body.title.trim() : '';
+  const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+  const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined;
+  if (!title) {
+    throw new Error('Web App title is required');
+  }
+  if (!rawUrl || /[\r\n\0]/.test(rawUrl)) {
+    throw new Error('Invalid Web App URL');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid Web App URL');
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.host) {
+    throw new Error('Web App URL must start with http:// or https://');
+  }
+  return { title, url: rawUrl, ...(id ? { id } : {}) };
+}
+
+function inferTakeoverKind(reason: string): TakeoverKind {
+  if (/captcha|验证码/i.test(reason)) return 'captcha';
+  if (/2fa|otp|totp|mfa|双重/i.test(reason)) return '2fa';
+  if (/login|sign\s*in|登录|密码/i.test(reason)) return 'login';
+  return 'review';
+}
+
+export async function createHubServer(options: HubServerOptions = {}) {
+  const host = options.host ?? '127.0.0.1';
+  const port = options.port ?? 17700;
+  const demoMode = options.demoMode ?? process.env.HI0_DEMO_MODE === '1';
+  const envDemoExpires = Number(process.env.HI0_DEMO_EXPIRES_AT ?? '');
+  const demoExpiresAt =
+    typeof options.demoExpiresAt === 'number' && Number.isFinite(options.demoExpiresAt)
+      ? options.demoExpiresAt
+      : Number.isFinite(envDemoExpires) && envDemoExpires > 0
+        ? envDemoExpires
+        : null;
+  const demoMcpUrl =
+    (options.demoMcpUrl ?? process.env.HI0_DEMO_MCP_URL ?? '').trim() || null;
+  const demoSessionId =
+    (options.demoSessionId ?? process.env.HI0_DEMO_SESSION_ID ?? '').trim() || null;
+  const extraAllowedHosts = [
+    ...parseCsvList(process.env.HI0_ALLOWED_HOSTS),
+    ...(options.allowedHosts ?? []).map((item) => item.trim().toLowerCase()).filter(Boolean),
+  ];
+  const extraAllowedOrigins = [
+    ...parseCsvList(process.env.HI0_ALLOWED_ORIGINS),
+    ...(options.allowedOrigins ?? []).map((item) => item.trim().toLowerCase()).filter(Boolean),
+  ];
+  const sendDemoModeLocked = (res: ServerResponse) => {
+    sendJson(res, 403, {
+      ok: false,
+      code: 'DEMO_MODE_LOCKED',
+      error: 'Not supported in online demo. Download Hi0 for macOS to run locally.',
+    });
+  };
+  // Ephemeral test servers (port: 0) must never default to the live container's 18080 display socket
+  const upstreamDisplayWsUrl =
+    options.upstreamDisplayWsUrl ?? (port === 0 ? 'ws://127.0.0.1:1/ws' : 'ws://127.0.0.1:18080/ws');
+  const staticDir = options.staticDir ? resolve(options.staticDir) : null;
+  const wallpaperDir = options.wallpaperDir ? resolve(options.wallpaperDir) : null;
+  const iconStore = new AppIconStore(
+    options.baseDataDir
+      ? join(resolve(options.baseDataDir), 'icons')
+      : wallpaperDir
+        ? join(resolve(wallpaperDir, '..'), 'icons')
+        : null,
+  );
+  let cachedAppsSnapshot: { at: number; apps: GuestAppInfo[] } | null = null;
+  const faviconCache = new Map<string, { body: Buffer | null; contentType: string }>();
+  async function getAppsSnapshot(): Promise<GuestAppInfo[]> {
+    if (!options.vm) return [];
+    if (cachedAppsSnapshot && Date.now() - cachedAppsSnapshot.at < 3_000) {
+      return cachedAppsSnapshot.apps;
+    }
+    const vmStatus = await options.vm.status();
+    const apps = Array.isArray(vmStatus.apps) ? (vmStatus.apps as GuestAppInfo[]) : [];
+    if (vmStatus.waylandReady && apps.length > 0) {
+      cachedAppsSnapshot = { at: Date.now(), apps };
+    }
+    return apps;
+  }
+  const agentDir = options.agentDir ? resolve(options.agentDir) : null;
+  const spaceConfig =
+    options.spaceConfig ?? (options.baseDataDir ? new SpaceConfigManager(options.baseDataDir) : null);
+
+  let currentSpaceState: SpaceState = spaceConfig
+    ? spaceConfig.getState()
+    : {
+        initialized: Boolean(options.workspaceDir),
+        spaceDir: options.workspaceDir ? resolve(options.workspaceDir) : '',
+        defaultSpaceDir: options.workspaceDir ? resolve(options.workspaceDir) : '',
+        linkedFolders: [],
+      };
+
+  const openInFinder =
+    options.openInFinder ??
+    (async (args: string[]) => {
+      await execFileAsync('open', args, { timeout: 5_000 });
+    });
+
+  const arbiter = new InputArbiter();
+  let lastHumanClientId = options.initialControllerClientId ?? 'local-console';
+  if (options.initialControlState === 'HUMAN_TAKEOVER') {
+    arbiter.takeover(lastHumanClientId, { locked: options.initialControlLocked ?? true });
+  } else if (options.initialControlState === 'PAUSED') {
+    arbiter.pause();
+  }
+  const autoYieldOnAgentTask = options.autoYieldOnAgentTask ?? false;
+  let activeExternalAgentTools = 0;
+  let builtinAgentHoldingControl = false;
+  let externalAgentIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  const approvedGitCredentialHosts = new Set<string>();
+
+  function clearExternalAgentIdleTimer(): void {
+    if (externalAgentIdleTimer) {
+      clearTimeout(externalAgentIdleTimer);
+      externalAgentIdleTimer = null;
+    }
+  }
+
+  function scheduleExternalAgentIdleYield(delayMs: number): void {
+    clearExternalAgentIdleTimer();
+    const safeDelay = Math.max(0, delayMs);
+    externalAgentIdleTimer = setTimeout(() => {
+      externalAgentIdleTimer = null;
+      if (
+        activeExternalAgentTools === 0 &&
+        !builtinAgentHoldingControl &&
+        arbiter.getSnapshot().state === 'AGENT_CONTROL'
+      ) {
+        shadow?.disconnect();
+        arbiter.takeover(lastHumanClientId, { locked: false });
+        broadcastControlEvent(makeStateEvent());
+      }
+    }, safeDelay);
+    externalAgentIdleTimer.unref?.();
+  }
+
+  function performHumanTakeover(clientId: string, locked: boolean | undefined): void {
+    clearExternalAgentIdleTimer();
+    const prevState = arbiter.getSnapshot().state;
+    shadow?.disconnect();
+    lastHumanClientId = clientId;
+    agentRunner?.notifyHumanTakeover();
+    const effectiveLocked = locked ?? true;
+    arbiter.takeover(clientId, { locked: effectiveLocked });
+    if (prevState === 'AGENT_CONTROL') {
+      const now = Date.now();
+      for (const ent of activityLog) {
+        if (ent.status === 'running') {
+          ent.status = 'blocked';
+          ent.finishedAt = now;
+          ent.elapsedMs = now - ent.startedAt;
+          ent.errorCode = 'HUMAN_IN_CONTROL';
+          broadcastActivityEvent({ type: 'activity.done', entry: { ...ent } });
+        }
+      }
+    }
+    broadcastControlEvent(makeStateEvent());
+  }
+
+  function performHumanHandback(clientId: string, clearClipboard?: boolean): void {
+    clearExternalAgentIdleTimer();
+    const cur = arbiter.getSnapshot();
+    if (cur.state === 'HUMAN_TAKEOVER' || cur.state === 'AWAITING_HUMAN') {
+      arbiter.handback(clientId, { clearClipboard });
+      if (shadow) {
+        void shadow.ensureConnected().catch(() => null);
+      }
+    } else if (cur.state === 'PAUSED') {
+      arbiter.resume();
+      if (shadow) {
+        void shadow.ensureConnected().catch(() => null);
+      }
+    }
+    broadcastControlEvent(makeStateEvent());
+  }
+
+  let seq = 0;
+  const controlClients = new Set<WebSocket>();
+  const agentClients = new Set<WebSocket>();
+  const activityClients = new Set<WebSocket>();
+  const activityLog: ActivityEntry[] = [];
+  const recentMcpClients = new Map<string, number>();
+  const httpMcpSessions = new Map<string, { clientName: string; userId: string }>();
+  const MAX_HTTP_MCP_SESSIONS = 500;
+  const MAX_ACTIVITY_ENTRIES = 60;
+
+  const usersStorePath =
+    options.usersStorePath ??
+    (options.baseDataDir ? join(resolve(options.baseDataDir), 'users.json') : null);
+  const osUsers = new OsUserManager({
+    storePath: usersStorePath,
+    workspaceDir: currentSpaceState.initialized
+      ? currentSpaceState.spaceDir || options.workspaceDir || null
+      : null,
+  });
+  function enforceSingleDemoAgent(keepUserId: string) {
+    if (!demoMode) return;
+    for (const u of osUsers.list()) {
+      if (u.role === 'agent' && u.id !== keepUserId) {
+        osUsers.remove(u.id);
+      }
+    }
+  }
+  const outputOwners = new Map<string, OutputOwnerInfo>();
+
+  function listOutputsWithOwners(wsRoot: string | undefined) {
+    return listRecentWorkspaceOutputs(wsRoot, 60, {
+      ownerByPath: outputOwners,
+      resolveUserById: (uid) => {
+        const u = osUsers.get(uid);
+        return u ? { userId: u.id, displayName: u.displayName, color: u.color } : null;
+      },
+    });
+  }
+
+  function extractBearerToken(req: IncomingMessage, url: URL): string | undefined {
+    const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+    if (/^Bearer\s+/i.test(auth)) {
+      const tok = auth.replace(/^Bearer\s+/i, '').trim();
+      if (tok) return tok;
+    }
+    const qTok = (url.searchParams.get('token') ?? '').trim();
+    return qTok || undefined;
+  }
+
+  const hostCpuCores = Math.max(2, osCpus().length || 4);
+  const hostMemoryGb = Math.max(4, Math.floor(osTotalmem() / (1024 ** 3)) || 16);
+  const preferencesStorePath = options.baseDataDir
+    ? join(resolve(options.baseDataDir), 'preferences.json')
+    : null;
+
+  const CANONICAL_LANGUAGES = new Set([
+    'zh-Hans',
+    'zh-Hant',
+    'en',
+    'ja',
+    'ko',
+    'fr',
+    'de',
+    'es',
+    'it',
+    'pt-BR',
+    'ru',
+  ] as const);
+
+  const LEGACY_LANGUAGE_ALIASES: Record<string, string> = {
+    'zh-CN': 'zh-Hans',
+    'zh-SG': 'zh-Hans',
+    'zh-HK': 'zh-Hant',
+    'zh-TW': 'zh-Hant',
+    'zh-MO': 'zh-Hant',
+    'en-US': 'en',
+    'en-GB': 'en',
+    'ja-JP': 'ja',
+    'ko-KR': 'ko',
+    'fr-FR': 'fr',
+    'de-DE': 'de',
+    'es-ES': 'es',
+    'it-IT': 'it',
+    pt: 'pt-BR',
+    'pt-PT': 'pt-BR',
+    'ru-RU': 'ru',
+  };
+
+  const VALID_SCENE_IDS = new Set(['office', 'dev', 'research', 'creative3d'] as const);
+  type OnboardingSceneId = 'office' | 'dev' | 'research' | 'creative3d';
+
+  interface SystemPreferences {
+    language: string;
+    resourceQuota: {
+      cpuCores: number;
+      memoryGb: number;
+    };
+    network: {
+      mode: 'standard' | 'offline';
+      followHostProxy: boolean;
+      cnMirror: boolean;
+    };
+    scenes: OnboardingSceneId[];
+  }
+
+  function normalizeLanguage(value: unknown, fallback: string): string {
+    if (typeof value !== 'string') return fallback;
+    const trimmed = value.trim().replace(/_/g, '-');
+    if (CANONICAL_LANGUAGES.has(trimmed as never)) return trimmed;
+    if (trimmed in LEGACY_LANGUAGE_ALIASES) return LEGACY_LANGUAGE_ALIASES[trimmed];
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith('zh-hant') || lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo') return 'zh-Hant';
+    if (lower.startsWith('zh')) return 'zh-Hans';
+    const base = lower.split('-')[0];
+    if (base === 'pt') return 'pt-BR';
+    if (CANONICAL_LANGUAGES.has(base as never)) return base;
+    return fallback;
+  }
+
+  function normalizeNetworkPrefs(
+    value: unknown,
+    fallback: SystemPreferences['network'],
+  ): SystemPreferences['network'] {
+    if (!value || typeof value !== 'object') return fallback;
+    const raw = value as Record<string, unknown>;
+    return {
+      mode: raw.mode === 'offline' ? 'offline' : raw.mode === 'standard' ? 'standard' : fallback.mode,
+      followHostProxy: typeof raw.followHostProxy === 'boolean' ? raw.followHostProxy : fallback.followHostProxy,
+      cnMirror: typeof raw.cnMirror === 'boolean' ? raw.cnMirror : fallback.cnMirror,
+    };
+  }
+
+  function normalizeScenes(value: unknown, fallback: OnboardingSceneId[]): OnboardingSceneId[] {
+    if (!Array.isArray(value)) return fallback;
+    const seen = new Set<OnboardingSceneId>();
+    for (const item of value) {
+      if (typeof item === 'string' && VALID_SCENE_IDS.has(item as OnboardingSceneId)) {
+        seen.add(item as OnboardingSceneId);
+      }
+    }
+    return [...seen];
+  }
+
+  function loadSystemPreferences(): SystemPreferences {
+    const defaultCpu = Math.min(hostCpuCores, options.vm?.cpus ?? 4);
+    const parsedMem = options.vm?.memory ? parseInt(options.vm.memory, 10) : 4;
+    const defaultMem = Math.min(Math.max(4, Math.floor(hostMemoryGb * 0.75)), Number.isFinite(parsedMem) ? parsedMem : 4);
+    const fallback: SystemPreferences = {
+      language: 'en',
+      resourceQuota: { cpuCores: defaultCpu, memoryGb: defaultMem },
+      network: {
+        mode: 'standard',
+        followHostProxy: false,
+        cnMirror: false,
+      },
+      scenes: [],
+    };
+    if (!preferencesStorePath || !existsSync(preferencesStorePath)) return fallback;
+    try {
+      const raw = JSON.parse(readFileSync(preferencesStorePath, 'utf8')) as Partial<SystemPreferences>;
+      const lang = normalizeLanguage(raw.language, fallback.language);
+      const cpu =
+        typeof raw.resourceQuota?.cpuCores === 'number' && Number.isFinite(raw.resourceQuota.cpuCores)
+          ? Math.max(1, Math.min(hostCpuCores, Math.round(raw.resourceQuota.cpuCores)))
+          : fallback.resourceQuota.cpuCores;
+      const mem =
+        typeof raw.resourceQuota?.memoryGb === 'number' && Number.isFinite(raw.resourceQuota.memoryGb)
+          ? Math.max(2, Math.min(Math.max(4, Math.floor(hostMemoryGb * 0.75)), Math.round(raw.resourceQuota.memoryGb)))
+          : fallback.resourceQuota.memoryGb;
+      const network = normalizeNetworkPrefs(raw.network, fallback.network);
+      const scenes = normalizeScenes(raw.scenes, fallback.scenes);
+      return { language: lang, resourceQuota: { cpuCores: cpu, memoryGb: mem }, network, scenes };
+    } catch {
+      return fallback;
+    }
+  }
+
+  let systemPreferences = loadSystemPreferences();
+  let appliedQuota = { ...systemPreferences.resourceQuota };
+  options.vm?.setResourceQuota?.({
+    cpus: systemPreferences.resourceQuota.cpuCores,
+    memoryGb: systemPreferences.resourceQuota.memoryGb,
+  });
+
+  function isQuotaRestartRequired(): boolean {
+    return (
+      systemPreferences.resourceQuota.cpuCores !== appliedQuota.cpuCores ||
+      systemPreferences.resourceQuota.memoryGb !== appliedQuota.memoryGb
+    );
+  }
+
+  function syncWorkspaceLocaleFile(lang: string): void {
+    if (!currentSpaceState.initialized) return;
+    const dir = currentSpaceState.spaceDir || options.workspaceDir || '';
+    if (!dir) return;
+    try {
+      const hi0MetaDir = join(dir, '.hi0');
+      mkdirSync(hi0MetaDir, { recursive: true });
+      writeFileSync(
+        join(hi0MetaDir, 'locale.json'),
+        JSON.stringify({ language: lang, updatedAt: Date.now() }, null, 2),
+        'utf8',
+      );
+    } catch {
+      // Non-fatal in ephemeral or read-only workspaces
+    }
+  }
+
+  function syncDrawGuessSessionFile(active: boolean, startedBy?: string | null): void {
+    if (!currentSpaceState.initialized) return;
+    const dir = currentSpaceState.spaceDir || options.workspaceDir || '';
+    if (!dir) return;
+    try {
+      const hi0MetaDir = join(dir, '.hi0');
+      mkdirSync(hi0MetaDir, { recursive: true });
+      writeFileSync(
+        join(hi0MetaDir, 'draw-guess-session.json'),
+        JSON.stringify(
+          {
+            active,
+            startedBy: active ? (startedBy || 'agent') : null,
+            updatedAt: Date.now(),
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+    } catch {
+      // Non-fatal in ephemeral or read-only workspaces
+    }
+  }
+
+  function saveSystemPreferences(next: SystemPreferences): void {
+    systemPreferences = next;
+    options.vm?.setResourceQuota?.({
+      cpus: next.resourceQuota.cpuCores,
+      memoryGb: next.resourceQuota.memoryGb,
+    });
+    syncWorkspaceLocaleFile(next.language);
+    if (!preferencesStorePath) return;
+    try {
+      mkdirSync(dirname(preferencesStorePath), { recursive: true });
+      const tmp = `${preferencesStorePath}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`;
+      writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+      renameSync(tmp, preferencesStorePath);
+    } catch {
+      // Ignore write failures in ephemeral test contexts
+    }
+  }
+
+  syncWorkspaceLocaleFile(systemPreferences.language);
+
+  function getHostMcpRegistry(): HostMcpRegistry {
+    const hubBase = `http://${host}:${actualPort ?? port}`;
+    const hereDir = dirname(fileURLToPath(import.meta.url));
+    const stdioScript =
+      process.env.HI0_MCP_STDIO_PATH?.trim() || resolve(hereDir, '../../mcp-server/dist/stdio.js');
+    return new HostMcpRegistry({
+      homeDir: options.hostHomeDir,
+      hubUrl: hubBase,
+      stdioCommand: process.execPath,
+      stdioScriptPath: stdioScript,
+    });
+  }
+  const MAX_OUTPUT_TAIL_CHARS = 16_000;
+
+  function broadcastControlEvent(event: HubServerEvent): void {
+    const payload = JSON.stringify(event);
+    for (const client of controlClients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  }
+
+  function broadcastAgentEvent(event: AgentStreamEvent): void {
+    const payload = JSON.stringify(event);
+    for (const client of agentClients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  }
+
+  interface PendingVaultCapture {
+    promptId: string;
+    domain: string;
+    label: string;
+    username: string;
+    secret: string;
+    url: string;
+    isUpdate: boolean;
+    existingId?: string;
+    expiresAt: number;
+  }
+
+  const pendingVaultCaptures = new Map<string, PendingVaultCapture>();
+  const VAULT_CAPTURE_TTL_MS = 60_000;
+  let vaultEventsTimer: ReturnType<typeof setInterval> | null = null;
+  let vaultEventsPolling = false;
+
+  function pruneExpiredVaultCaptures(): void {
+    const now = Date.now();
+    for (const [key, rec] of pendingVaultCaptures) {
+      if (rec.expiresAt <= now) {
+        rec.secret = '';
+        pendingVaultCaptures.delete(key);
+      }
+    }
+  }
+
+  function deriveSiteLabel(domain: string, pageTitle?: string): string {
+    const norm = normalizeVaultDomain(domain);
+    const storeMatch = STORE_CATALOG.find(
+      (item) => item.url && isVaultDomainMatch(norm, item.url),
+    );
+    if (storeMatch) return storeMatch.title;
+    const base = norm.replace(/^www\./, '').split('.')[0] ?? norm;
+    if (base) return base.charAt(0).toUpperCase() + base.slice(1);
+    return (pageTitle || domain || 'Web App').slice(0, 32);
+  }
+
+  function broadcastActivityEvent(event: ActivityStreamEvent): void {
+    const payload = JSON.stringify(event);
+    for (const client of activityClients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  }
+
+  function listRecentClients(): Array<{ name: string; lastSeenAt: number }> {
+    return Array.from(recentMcpClients.entries())
+      .map(([name, lastSeenAt]) => ({ name, lastSeenAt }))
+      .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
+      .slice(0, 8);
+  }
+
+  function recordMcpClient(clientName: string | undefined): string {
+    const clean = (clientName ?? '').trim().slice(0, 64) || 'external-mcp';
+    if (clean !== 'hi0-builtin') {
+      recentMcpClients.set(clean, Date.now());
+    }
+    return clean;
+  }
+
+  function makeStateEvent(): HubServerEvent {
+    const snap = arbiter.getSnapshot();
+    seq += 1;
+    return {
+      type: 'session.state',
+      seq,
+      epoch: snap.epoch,
+      state: snap.state,
+      controllerClientId: snap.controllerClientId,
+      locked: snap.locked,
+      ...(snap.takeover ? { takeover: snap.takeover } : {}),
+    };
+  }
+
+  let actionSeq = 0;
+  const SHADOW_CLIENT_ID = '__hi0_shadow__';
+  const shadow = options.vm
+    ? new ShadowCompositor({ upstreamWsUrl: upstreamDisplayWsUrl })
+    : undefined;
+
+  const displayMux = new DisplayMux({
+    upstreamWsUrl: upstreamDisplayWsUrl,
+    canForwardInput: (clientId) => {
+      if (clientId === SHADOW_CLIENT_ID) {
+        return arbiter.getSnapshot().state === 'AGENT_CONTROL';
+      }
+      return arbiter.canForwardClientDisplayCall(clientId);
+    },
+    log: (msg) => console.log(msg),
+  });
+
+  const pendingFolderLinkRequests = new Map<
+    string,
+    {
+      request: PendingHostFolderLinkRequest;
+      resolve: (res: {
+        approved: boolean;
+        alreadyInSpace?: boolean;
+        alreadyLinked?: boolean;
+        reloaded?: boolean;
+        hostPath?: string;
+        containerPath?: string;
+        spaceRelPath?: string;
+        folder?: LinkedHostFolder;
+        error?: string;
+      }) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+
+  function listPendingFolderLinkRequests(): PendingHostFolderLinkRequest[] {
+    return Array.from(pendingFolderLinkRequests.values()).map((item) => item.request);
+  }
+
+  async function linkHostFolderAndSync(
+    rawHostPath: string,
+    opts?: { name?: string; readOnly?: boolean; addedBy?: string },
+  ): Promise<{
+    folder?: LinkedHostFolder;
+    alreadyInSpace: boolean;
+    alreadyLinked: boolean;
+    changed: boolean;
+    reloaded: boolean;
+    hostPath: string;
+    containerPath: string;
+    spaceRelPath: string;
+    linkedFolders: LinkedHostFolder[];
+  }> {
+    let result: {
+      state: SpaceState;
+      folder?: LinkedHostFolder;
+      alreadyInSpace: boolean;
+      alreadyLinked: boolean;
+      changed: boolean;
+      containerPath: string;
+      spaceRelPath: string;
+    };
+
+    if (spaceConfig) {
+      result = spaceConfig.addLinkedFolder(rawHostPath, opts);
+      currentSpaceState = result.state;
+    } else {
+      const checked = validateLinkedHostFolder(rawHostPath, currentSpaceState.spaceDir);
+      if (checked.alreadyInSpace) {
+        const rel = checked.spaceRelPath ?? '';
+        result = {
+          state: currentSpaceState,
+          alreadyInSpace: true,
+          alreadyLinked: true,
+          changed: false,
+          containerPath: rel ? `/workspace/${rel}` : '/workspace',
+          spaceRelPath: rel,
+        };
+      } else {
+        const existing = currentSpaceState.linkedFolders.find(
+          (f) => f.hostPath === checked.hostPath,
+        );
+        if (existing) {
+          result = {
+            state: currentSpaceState,
+            folder: existing,
+            alreadyInSpace: false,
+            alreadyLinked: true,
+            changed: false,
+            containerPath: `/projects/${existing.mountName}`,
+            spaceRelPath: `projects/${existing.mountName}`,
+          };
+        } else {
+          const base = (opts?.name?.trim() || checked.name)
+            .replace(/[^\p{L}\p{N}._-]+/gu, '-')
+            .replace(/^-+|-+$/g, '') || 'folder';
+          const used = new Set(currentSpaceState.linkedFolders.map((f) => f.mountName.toLowerCase()));
+          let mountName = base;
+          let idx = 2;
+          while (used.has(mountName.toLowerCase())) {
+            mountName = `${base}-${idx++}`;
+          }
+          const folder: LinkedHostFolder = {
+            id: mountName,
+            name: opts?.name?.trim() || checked.name,
+            hostPath: checked.hostPath,
+            mountName,
+            ...(opts?.readOnly ? { readOnly: true } : {}),
+            addedAt: new Date().toISOString(),
+            ...(opts?.addedBy ? { addedBy: opts.addedBy } : {}),
+          };
+          currentSpaceState = {
+            ...currentSpaceState,
+            linkedFolders: [...currentSpaceState.linkedFolders, folder],
+          };
+          result = {
+            state: currentSpaceState,
+            folder,
+            alreadyInSpace: false,
+            alreadyLinked: false,
+            changed: true,
+            containerPath: `/projects/${folder.mountName}`,
+            spaceRelPath: `projects/${folder.mountName}`,
+          };
+        }
+      }
+    }
+
+    let reloaded = false;
+    if (result.changed && options.vm?.setLinkedFolders) {
+      options.bootstrap?.setVmReconfiguring?.(true);
+      try {
+        const vmRes = await options.vm.setLinkedFolders(currentSpaceState.linkedFolders);
+        reloaded = Boolean(vmRes && vmRes.recreated);
+      } finally {
+        options.bootstrap?.setVmReconfiguring?.(false);
+      }
+    }
+    if (result.changed) {
+      broadcastActivityEvent({
+        type: 'space.linked_folders.updated',
+        linkedFolders: currentSpaceState.linkedFolders,
+      });
+    }
+    return {
+      folder: result.folder,
+      alreadyInSpace: result.alreadyInSpace,
+      alreadyLinked: result.alreadyLinked,
+      changed: result.changed,
+      reloaded,
+      hostPath: result.folder?.hostPath ?? resolve(rawHostPath),
+      containerPath: result.containerPath,
+      spaceRelPath: result.spaceRelPath,
+      linkedFolders: currentSpaceState.linkedFolders,
+    };
+  }
+
+  async function unlinkHostFolderAndSync(idOrPath: string): Promise<{
+    removed: LinkedHostFolder | null;
+    changed: boolean;
+    reloaded: boolean;
+    linkedFolders: LinkedHostFolder[];
+  }> {
+    let removed: LinkedHostFolder | null = null;
+    let changed = false;
+    if (spaceConfig) {
+      const res = spaceConfig.removeLinkedFolder(idOrPath);
+      currentSpaceState = res.state;
+      removed = res.removed;
+      changed = res.changed;
+    } else {
+      const idx = currentSpaceState.linkedFolders.findIndex(
+        (f) => f.id === idOrPath || f.mountName === idOrPath || f.hostPath === idOrPath,
+      );
+      if (idx >= 0) {
+        removed = currentSpaceState.linkedFolders[idx];
+        currentSpaceState = {
+          ...currentSpaceState,
+          linkedFolders: currentSpaceState.linkedFolders.filter((_, i) => i !== idx),
+        };
+        changed = true;
+      }
+    }
+    let reloaded = false;
+    if (changed && options.vm?.setLinkedFolders) {
+      options.bootstrap?.setVmReconfiguring?.(true);
+      try {
+        const vmRes = await options.vm.setLinkedFolders(currentSpaceState.linkedFolders);
+        reloaded = Boolean(vmRes && vmRes.recreated);
+      } finally {
+        options.bootstrap?.setVmReconfiguring?.(false);
+      }
+    }
+    if (changed) {
+      broadcastActivityEvent({
+        type: 'space.linked_folders.updated',
+        linkedFolders: currentSpaceState.linkedFolders,
+      });
+    }
+    return {
+      removed,
+      changed,
+      reloaded,
+      linkedFolders: currentSpaceState.linkedFolders,
+    };
+  }
+
+  function requestHostFolderLinkFromMcp(req: {
+    hostPath: string;
+    name?: string;
+    reason?: string;
+    client?: string;
+  }) {
+    if (demoMode) {
+      return Promise.resolve({
+        approved: false,
+        error: 'Host folder linking is disabled in online preview mode.',
+      });
+    }
+    // Validate path synchronously before prompting the user
+    const checked = validateLinkedHostFolder(req.hostPath, currentSpaceState.spaceDir);
+    if (checked.alreadyInSpace) {
+      const rel = checked.spaceRelPath ?? '';
+      return Promise.resolve({
+        approved: true,
+        alreadyInSpace: true,
+        alreadyLinked: true,
+        reloaded: false,
+        hostPath: checked.hostPath,
+        containerPath: rel ? `/workspace/${rel}` : '/workspace',
+        spaceRelPath: rel,
+      });
+    }
+
+    const requestId = `flink_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const entry: PendingHostFolderLinkRequest = {
+      id: requestId,
+      hostPath: checked.hostPath,
+      name: req.name?.trim() || checked.name,
+      client: req.client?.trim() || '外部 Agent',
+      ...(req.reason ? { reason: req.reason } : {}),
+      requestedAt: Date.now(),
+    };
+
+    return new Promise<{
+      approved: boolean;
+      alreadyInSpace?: boolean;
+      alreadyLinked?: boolean;
+      reloaded?: boolean;
+      hostPath?: string;
+      containerPath?: string;
+      spaceRelPath?: string;
+      folder?: LinkedHostFolder;
+      error?: string;
+    }>((resolvePromise) => {
+      const timer = setTimeout(() => {
+        if (!pendingFolderLinkRequests.has(requestId)) return;
+        pendingFolderLinkRequests.delete(requestId);
+        broadcastActivityEvent({
+          type: 'space.folder_link.resolved',
+          id: requestId,
+          decision: 'deny',
+        });
+        resolvePromise({
+          approved: false,
+          error: 'Timed out waiting for user approval to share host folder.',
+        });
+      }, 120_000);
+
+      pendingFolderLinkRequests.set(requestId, {
+        request: entry,
+        resolve: resolvePromise,
+        timer,
+      });
+      broadcastActivityEvent({
+        type: 'space.folder_link.requested',
+        request: entry,
+      });
+    });
+  }
+
+  function listScopedVaultCredentials(user: OsUser | null) {
+    if (!agentRunner) return [];
+    const vault = agentRunner.getVault();
+    if (vault.isLocked()) return [];
+    const all = vault.list();
+    if (!user) return all;
+    return all.filter((item) => osUsers.checkCredentialAccess(user, item.domain).allowed);
+  }
+
+  async function fillVaultCredentialForMcp(req: {
+    credentialId: string;
+    targetUrl?: string;
+    submit?: boolean;
+    userId?: string;
+  }): Promise<{
+    ok: boolean;
+    error?: string;
+    filledUser?: boolean;
+    filledSecret?: boolean;
+    domain?: string;
+  }> {
+    if (!agentRunner) {
+      return { ok: false, error: 'Hi0 Vault is not initialized' };
+    }
+    const vault = agentRunner.getVault();
+    if (vault.isLocked()) {
+      return { ok: false, error: '密码库已锁定，请先在「密码」应用中解锁' };
+    }
+    const resolved = vault.resolveSecretForDomain(req.credentialId, req.targetUrl);
+    if (!resolved) {
+      return { ok: false, error: `No matching Hi0 Vault credential found for "${req.credentialId}"` };
+    }
+    const caller = req.userId ? osUsers.get(req.userId) : null;
+    if (caller) {
+      const acl = osUsers.checkCredentialAccess(caller, resolved.domain);
+      if (!acl.allowed) {
+        return { ok: false, error: acl.reason ?? `Not authorized to use credential for ${resolved.domain}` };
+      }
+    }
+    const fillRes = await fillCredentialInBrowser({
+      id: resolved.id,
+      label: resolved.label,
+      domain: resolved.domain,
+      targetUrl: req.targetUrl ?? `https://${resolved.domain}`,
+      username: resolved.username,
+      secret: resolved.secret,
+      submit: Boolean(req.submit),
+    });
+    return { ...fillRes, domain: resolved.domain };
+  }
+
+  const buildMcpRuntime = (workspaceDir?: string) =>
+    createMcpRuntime({
+      arbiter,
+      vm: options.vm,
+      shadow,
+      workspaceDir: workspaceDir || undefined,
+      getLinkedFolders: () => currentSpaceState.linkedFolders,
+      requestHostFolderLink: (req) => requestHostFolderLinkFromMcp(req),
+      onAgentAppLaunch: (app, actor) => {
+        if (app === 'draw-guess' || app === 'webapp-draw-guess') {
+          syncWorkspaceLocaleFile(systemPreferences.language);
+          syncDrawGuessSessionFile(true, actor);
+        }
+      },
+      fillVaultCredential: (req) => fillVaultCredentialForMcp(req),
+      onTakeoverRequested: (takeoverReq) => {
+        shadow?.disconnect();
+        const snap = arbiter.getSnapshot();
+        seq += 1;
+        broadcastControlEvent({
+          type: 'takeover.requested',
+          seq,
+          epoch: snap.epoch,
+          windowId: takeoverReq.windowId,
+          kind: takeoverReq.kind,
+          reason: takeoverReq.reason,
+        });
+        broadcastControlEvent(makeStateEvent());
+      },
+    });
+
+  let mcpRuntime = buildMcpRuntime(currentSpaceState.spaceDir);
+
+  async function runMcpTool(
+    tool: McpToolName,
+    input: Record<string, unknown>,
+    meta?: { client?: string; userId?: string; token?: string },
+  ): Promise<ToolResponse<unknown>> {
+    actionSeq += 1;
+    const actionId = `act_${actionSeq}`;
+    const startedAt = Date.now();
+    const intentEpoch = arbiter.getSnapshot().epoch;
+
+    const tokenUser = meta?.token ? osUsers.resolveByToken(meta.token) : null;
+    const rawIdentity = (meta?.userId || meta?.client || '').trim();
+    const isInternalAdmin = !rawIdentity || rawIdentity === 'hi0-builtin' || rawIdentity === 'admin';
+    const resolvedOsUser: OsUser | null =
+      tokenUser ??
+      (isInternalAdmin
+        ? osUsers.get('admin')!
+        : demoMode
+          ? osUsers.resolveOrCreate(rawIdentity || 'preview-agent', 'mcp-host')
+          : osUsers.resolveExisting(rawIdentity));
+    if (!resolvedOsUser) {
+      const snap = arbiter.getSnapshot();
+      return {
+        ok: false,
+        error: {
+          code: 'ACTION_BLOCKED',
+          message: `Agent user "${rawIdentity}" is not registered in Hi0 OS. Complete human-confirmed connection setup in Hi0 OS first.`,
+        },
+        epoch: intentEpoch,
+        controlState: snap.state,
+        disposition: { delivery: 'not_delivered', retry: 'safe' },
+      };
+    }
+    const osUser: OsUser = resolvedOsUser;
+    if (demoMode && osUser.role === 'agent') {
+      enforceSingleDemoAgent(osUser.id);
+    }
+
+    // Apply per-user default working directory for shell_exec (users/<id> for agents, global for admin)
+    const effectiveInput: Record<string, unknown> = { ...input };
+    if (
+      tool === 'shell_exec' &&
+      (typeof effectiveInput.cwd !== 'string' || !effectiveInput.cwd.trim())
+    ) {
+      effectiveInput.cwd = osUsers.containerHomePath(osUser);
+    }
+    if (tool === 'workspace_files' && effectiveInput.action === 'link_host_folder') {
+      effectiveInput._client = meta?.client || osUser.displayName || '外部 Agent';
+    }
+
+    const tier = inferActionTier(tool, effectiveInput);
+    const summary = summarizeMcpToolCall(tool, effectiveInput);
+    const client = recordMcpClient(
+      meta?.client === 'hi0-builtin' ? 'hi0-builtin' : meta?.client || osUser.id,
+    );
+
+    const entry: ActivityEntry = {
+      actionId,
+      client,
+      userId: osUser.id,
+      userDisplayName: osUser.displayName,
+      userColor: osUser.color,
+      tier,
+      tool,
+      summary,
+      ...(tool === 'shell_exec' && typeof effectiveInput.command === 'string'
+        ? {
+            command: effectiveInput.command,
+            cwd:
+              typeof effectiveInput.cwd === 'string' && effectiveInput.cwd.trim()
+                ? effectiveInput.cwd.trim()
+                : osUsers.containerHomePath(osUser),
+          }
+        : {}),
+      status: 'running',
+      startedAt,
+      outputTail: '',
+    };
+    activityLog.unshift(entry);
+    if (activityLog.length > MAX_ACTIVITY_ENTRIES) {
+      activityLog.length = MAX_ACTIVITY_ENTRIES;
+    }
+
+    // Enforce OS user permissions before dispatching tool execution
+    const access = osUsers.checkToolAccess(osUser, tool, effectiveInput);
+    if (!access.allowed) {
+      const deniedResult: ToolResponse<unknown> = {
+        ok: false,
+        epoch: intentEpoch,
+        controlState: arbiter.getSnapshot().state,
+        error: { code: 'ACTION_BLOCKED', message: access.reason ?? 'Permission denied' },
+        disposition: { delivery: 'not_delivered', retry: 'safe' },
+      };
+      entry.status = 'blocked';
+      entry.finishedAt = Date.now();
+      entry.elapsedMs = entry.finishedAt - startedAt;
+      entry.errorCode = 'ACTION_BLOCKED';
+      entry.errorMessage = access.reason;
+      broadcastActivityEvent({ type: 'activity.start', entry: { ...entry } });
+      broadcastActivityEvent({ type: 'activity.done', entry: { ...entry } });
+      return deniedResult;
+    }
+
+    // Enforce global workspace read/write guard when disabled for an agent user
+    if (
+      tool === 'workspace_files' &&
+      osUser.role !== 'admin' &&
+      !osUser.permissions.globalReadWrite
+    ) {
+      const rawPath =
+        typeof effectiveInput.path === 'string'
+          ? effectiveInput.path.replace(/^\/workspace\/?/, '').replace(/^\/+/, '')
+          : '';
+      const userPrefix = `users/${osUser.id}`;
+      if (!rawPath) {
+        effectiveInput.path = userPrefix;
+      } else if (rawPath !== userPrefix && !rawPath.startsWith(`${userPrefix}/`)) {
+        const deniedResult: ToolResponse<unknown> = {
+          ok: false,
+          epoch: intentEpoch,
+          controlState: arbiter.getSnapshot().state,
+          error: {
+            code: 'ACTION_BLOCKED',
+            message: `用户「${osUser.displayName}」仅允许访问自己的目录 /workspace/${userPrefix}`,
+          },
+          disposition: { delivery: 'not_delivered', retry: 'safe' },
+        };
+        entry.status = 'blocked';
+        entry.finishedAt = Date.now();
+        entry.elapsedMs = entry.finishedAt - startedAt;
+        entry.errorCode = 'ACTION_BLOCKED';
+        entry.errorMessage = deniedResult.error?.message;
+        broadcastActivityEvent({ type: 'activity.start', entry: { ...entry } });
+        broadcastActivityEvent({ type: 'activity.done', entry: { ...entry } });
+        return deniedResult;
+      }
+    }
+
+    osUsers.touch(osUser.id, true);
+
+    const shouldDiffWorkspace =
+      tool === 'shell_exec' ||
+      tool === 'workspace_files' ||
+      tool === 'ui_screenshot' ||
+      tool === 'ui_act' ||
+      tool === 'app_window';
+    const wsBefore = shouldDiffWorkspace
+      ? snapshotWorkspaceTree(currentSpaceState.spaceDir || options.workspaceDir)
+      : null;
+
+    seq += 1;
+    broadcastControlEvent({
+      type: 'action.intent',
+      seq,
+      epoch: intentEpoch,
+      actionId,
+      tier,
+      tool,
+      summary,
+    });
+    broadcastActivityEvent({ type: 'activity.start', entry: { ...entry } });
+
+    let pendingOut = '';
+    let pendingErr = '';
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const flushChunks = () => {
+      flushTimer = null;
+      if (pendingOut) {
+        const chunk = pendingOut;
+        pendingOut = '';
+        broadcastActivityEvent({ type: 'activity.chunk', actionId, stream: 'stdout', chunk });
+      }
+      if (pendingErr) {
+        const chunk = pendingErr;
+        pendingErr = '';
+        broadcastActivityEvent({ type: 'activity.chunk', actionId, stream: 'stderr', chunk });
+      }
+    };
+
+    const appendOutput = (stream: 'stdout' | 'stderr', chunk: string) => {
+      if (!chunk) return;
+      entry.outputTail = (entry.outputTail + chunk).slice(-MAX_OUTPUT_TAIL_CHARS);
+      if (stream === 'stdout') pendingOut += chunk;
+      else pendingErr += chunk;
+      if (!flushTimer) {
+        flushTimer = setTimeout(flushChunks, 100);
+      }
+    };
+
+    const isBuiltinToolCall = meta?.client === 'hi0-builtin';
+    if (autoYieldOnAgentTask && !isBuiltinToolCall) {
+      clearExternalAgentIdleTimer();
+      activeExternalAgentTools += 1;
+      const curSnap = arbiter.getSnapshot();
+      // Auto-yield into AGENT_CONTROL when an external Agent invokes a tool from the unlocked
+      // Idle desktop state, then gracefully return to Idle once the tool sequence finishes.
+      if (curSnap.state === 'HUMAN_TAKEOVER' && !curSnap.locked) {
+        if (curSnap.controllerClientId) {
+          lastHumanClientId = curSnap.controllerClientId;
+        }
+        arbiter.handback(curSnap.controllerClientId ?? lastHumanClientId, {
+          clearClipboard: false,
+        });
+        broadcastControlEvent(makeStateEvent());
+        if (shadow) {
+          await shadow.ensureConnected().catch(() => null);
+        }
+      }
+    }
+
+    let result: ToolResponse<unknown>;
+    try {
+      result = await mcpRuntime.executeTool(tool, effectiveInput, {
+        userId: osUser.id,
+        onShellChunk: appendOutput,
+        onHighlight: (rect) => {
+          const hl = { ...rect, space: 'viewport_logical' as const };
+          entry.highlight = hl;
+          seq += 1;
+          broadcastControlEvent({
+            type: 'action.intent',
+            seq,
+            epoch: arbiter.getSnapshot().epoch,
+            actionId,
+            tier,
+            tool,
+            summary,
+            highlight: hl,
+          });
+          broadcastActivityEvent({
+            type: 'activity.highlight',
+            actionId,
+            userId: osUser.id,
+            userDisplayName: osUser.displayName,
+            userColor: osUser.color,
+            tier,
+            tool,
+            summary,
+            highlight: hl,
+          });
+        },
+      });
+    } finally {
+      if (autoYieldOnAgentTask && !isBuiltinToolCall) {
+        activeExternalAgentTools = Math.max(0, activeExternalAgentTools - 1);
+        if (
+          activeExternalAgentTools === 0 &&
+          !builtinAgentHoldingControl &&
+          arbiter.getSnapshot().state === 'AGENT_CONTROL'
+        ) {
+          const isQuickReadOnly = tool === 'app_list';
+          const idleDelayMs =
+            options.externalAgentIdleYieldMs ?? (isQuickReadOnly ? 1500 : 8000);
+          scheduleExternalAgentIdleYield(idleDelayMs);
+        }
+      }
+    }
+
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushChunks();
+    }
+
+    const elapsedMs = Date.now() - startedAt;
+    const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
+    const workspaceDiff = wsBefore
+      ? diffWorkspaceTree(wsBefore, snapshotWorkspaceTree(wsRoot))
+      : [];
+
+    entry.finishedAt = Date.now();
+    entry.elapsedMs = elapsedMs;
+    const ownerInfo: OutputOwnerInfo = {
+      userId: osUser.id,
+      displayName: osUser.displayName,
+      color: osUser.color,
+    };
+    if (result.ok) {
+      entry.status = 'ok';
+      if (result.data && typeof result.data === 'object') {
+        const rd = result.data as Record<string, unknown>;
+        if (typeof rd.savedPath === 'string' && rd.savedPath) {
+          entry.savedPath = rd.savedPath;
+          outputOwners.set(rd.savedPath, ownerInfo);
+        }
+        if (typeof rd.strokeCount === 'number') {
+          entry.strokeCount = rd.strokeCount;
+        }
+      }
+      if (tool === 'shell_exec' && result.data && typeof result.data === 'object') {
+        const sh = result.data as { exitCode?: unknown; stdout?: unknown; stderr?: unknown };
+        if (typeof sh.exitCode === 'number') {
+          entry.exitCode = sh.exitCode;
+          if (sh.exitCode !== 0) entry.status = 'error';
+        }
+        if (!entry.outputTail) {
+          const combined = [
+            typeof sh.stdout === 'string' ? sh.stdout : '',
+            typeof sh.stderr === 'string' ? sh.stderr : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+          if (combined) entry.outputTail = combined.slice(-MAX_OUTPUT_TAIL_CHARS);
+        }
+      }
+    } else {
+      entry.errorCode = result.error?.code;
+      entry.errorMessage = result.error?.message;
+      entry.status = result.error?.code === 'HUMAN_IN_CONTROL' ? 'blocked' : 'error';
+    }
+    if (workspaceDiff.length > 0) {
+      entry.workspaceDiff = workspaceDiff;
+      for (const p of workspaceDiff) {
+        outputOwners.set(p, ownerInfo);
+      }
+    }
+
+    seq += 1;
+    broadcastControlEvent({
+      type: 'action.result',
+      seq,
+      epoch: result.epoch,
+      actionId,
+      ok: result.ok,
+      elapsedMs,
+      disposition: result.disposition,
+      ...(result.error ? { errorCode: result.error.code } : {}),
+      ...(workspaceDiff.length > 0 ? { workspaceDiff } : {}),
+    });
+
+    if (result.error?.code === 'HUMAN_IN_CONTROL') {
+      broadcastActivityEvent({
+        type: 'activity.blocked',
+        actionId,
+        client,
+        userId: osUser.id,
+        userDisplayName: osUser.displayName,
+        userColor: osUser.color,
+        tool,
+        summary,
+        errorCode: 'HUMAN_IN_CONTROL',
+        at: Date.now(),
+      });
+    }
+
+    broadcastActivityEvent({
+      type: 'activity.done',
+      entry: { ...entry },
+      ...(workspaceDiff.length > 0
+        ? { recentOutputs: listOutputsWithOwners(wsRoot) }
+        : {}),
+    });
+
+    return result;
+  }
+
+  const agentStore = agentDir
+    ? new AgentSpaceStore(agentDir, {
+        ...(currentSpaceState.initialized && currentSpaceState.spaceDir
+          ? { spaceDir: currentSpaceState.spaceDir }
+          : {}),
+      })
+    : null;
+  const oauthManager = agentStore ? new ProviderOAuthManager(agentStore) : null;
+
+  async function fillCredentialInBrowser(params: FillCredentialInBrowserParams): Promise<{
+    ok: boolean;
+    error?: string;
+    filledUser?: boolean;
+    filledSecret?: boolean;
+  }> {
+    if (!options.vm?.cdpCommand) {
+      return { ok: false, error: 'Chromium CDP bridge is not available' };
+    }
+
+    let targetId: string | undefined;
+    if (options.vm.cdpTargets) {
+      const targets = await options.vm.cdpTargets().catch(() => []);
+      const pageTargets = targets.filter((t) => t.type === 'page');
+      const matched =
+        pageTargets.find((t) => t.url === params.targetUrl) ??
+        pageTargets.find((t) => isVaultDomainMatch(params.domain, t.url));
+      if (matched) {
+        targetId = matched.targetId;
+      }
+    }
+
+    const hrefRes = await options.vm.cdpCommand<{
+      result?: { value?: unknown };
+      exceptionDetails?: { text?: string };
+    }>(
+      'Runtime.evaluate',
+      { expression: 'window.location.href', returnByValue: true },
+      targetId,
+    );
+    if (!hrefRes.ok || hrefRes.result?.exceptionDetails) {
+      return {
+        ok: false,
+        error:
+          hrefRes.error ??
+          hrefRes.result?.exceptionDetails?.text ??
+          'Failed to inspect current browser URL via CDP',
+      };
+    }
+
+    const currentHref =
+      typeof hrefRes.result?.result?.value === 'string' ? hrefRes.result.result.value : '';
+    if (!currentHref || !isVaultDomainMatch(params.domain, currentHref)) {
+      return {
+        ok: false,
+        error: `Current browser URL "${currentHref || 'unknown'}" does not match credential domain "${params.domain}"`,
+      };
+    }
+
+    const resolvedTargetId = hrefRes.targetId ?? targetId;
+    const objRes = await options.vm
+      .cdpCommand<{ result?: { objectId?: string } }>(
+        'Runtime.evaluate',
+        { expression: 'document.documentElement', returnByValue: false },
+        resolvedTargetId,
+      )
+      .catch(() => null);
+
+    const objectId = objRes?.ok ? objRes.result?.result?.objectId : undefined;
+    const fillRes = objectId
+      ? await options.vm.cdpCommand<{
+          result?: { value?: { filledUser?: boolean; filledSecret?: boolean } };
+          exceptionDetails?: { text?: string };
+        }>(
+          'Runtime.callFunctionOn',
+          {
+            objectId,
+            functionDeclaration: CREDENTIAL_FILL_FN,
+            arguments: [
+              { value: params.username },
+              { value: params.secret },
+              { value: params.usernameSelector ?? '' },
+              { value: params.passwordSelector ?? '' },
+              { value: Boolean(params.submit) },
+            ],
+            returnByValue: true,
+          },
+          resolvedTargetId,
+        )
+      : await options.vm.cdpCommand<{
+          result?: { value?: { filledUser?: boolean; filledSecret?: boolean } };
+          exceptionDetails?: { text?: string };
+        }>(
+          'Runtime.evaluate',
+          {
+            expression: `(${CREDENTIAL_FILL_FN})(${JSON.stringify(params.username)}, ${JSON.stringify(params.secret)}, ${JSON.stringify(params.usernameSelector ?? '')}, ${JSON.stringify(params.passwordSelector ?? '')}, ${JSON.stringify(Boolean(params.submit))})`,
+            returnByValue: true,
+          },
+          resolvedTargetId,
+        );
+
+    if (!fillRes.ok || fillRes.result?.exceptionDetails) {
+      return {
+        ok: false,
+        error:
+          fillRes.error ??
+          fillRes.result?.exceptionDetails?.text ??
+          'Failed to fill credential into browser page',
+      };
+    }
+    const fillValue = fillRes.result?.result?.value;
+    if (!fillValue?.filledSecret) {
+      return { ok: false, error: 'No matching password or active input element found on page' };
+    }
+    return {
+      ok: true,
+      filledUser: Boolean(fillValue.filledUser),
+      filledSecret: true,
+    };
+  }
+
+  async function requestHumanHandoff(params: HumanHandoffParams): Promise<void> {
+    const targetApp = params.app?.trim() || 'chromium';
+    const kind = inferTakeoverKind(params.reason);
+
+    if (shadow) {
+      if (!shadow.isConnected()) {
+        await shadow.ensureConnected(1500).catch(() => null);
+      }
+      if (shadow.isConnected()) {
+        await shadow.windowAction({ app: targetApp }, 'focus').catch(() => null);
+      }
+      shadow.disconnect();
+    }
+
+    const snap = arbiter.getSnapshot();
+    if (snap.state === 'HUMAN_TAKEOVER') {
+      arbiter.handback(snap.controllerClientId ?? lastHumanClientId, {
+        clearClipboard: false,
+      });
+    }
+    if (arbiter.getSnapshot().state === 'AGENT_CONTROL') {
+      arbiter.requestHumanTakeover({
+        windowId: targetApp,
+        kind,
+        reason: params.reason,
+      });
+    }
+
+    seq += 1;
+    broadcastControlEvent({
+      type: 'takeover.requested',
+      seq,
+      epoch: arbiter.getSnapshot().epoch,
+      windowId: targetApp,
+      kind,
+      reason: params.reason,
+    });
+    broadcastControlEvent(makeStateEvent());
+  }
+
+  let liveWindows: DesktopWindowSummary[] = [];
+
+  async function inspectSystem(): Promise<Record<string, unknown>> {
+    const vmStatus = options.vm ? await options.vm.status().catch(() => null) : null;
+    const guestTelemetry = options.vm?.getGuestSystemStatus
+      ? await options.vm.getGuestSystemStatus().catch(() => null)
+      : null;
+    return {
+      ok: true,
+      controlState: arbiter.getSnapshot().state,
+      vmRunning: vmStatus?.vmRunning ?? false,
+      waylandReady: vmStatus?.waylandReady ?? false,
+      firewallActive: vmStatus?.firewallActive ?? false,
+      workspaceDir: vmStatus?.workspaceDir ?? options.workspaceDir ?? '',
+      windowCount: liveWindows.length,
+      windows: liveWindows.map((w) => ({
+        key: w.key,
+        appId: w.appId,
+        title: w.title,
+        focused: w.focused,
+        minimized: w.minimized,
+        maximized: w.maximized,
+        fullscreen: w.fullscreen,
+      })),
+      ...(guestTelemetry ?? {}),
+    };
+  }
+
+  async function accessClipboard(params: {
+    action: 'read' | 'write';
+    text?: string;
+  }): Promise<{ ok: boolean; text?: string; error?: string }> {
+    if (!options.vm) {
+      return { ok: false, error: 'VM driver not configured' };
+    }
+    if (params.action === 'write') {
+      if (!options.vm.setGuestClipboard) {
+        return { ok: false, error: 'Clipboard write not supported' };
+      }
+      const text = params.text ?? '';
+      await options.vm.setGuestClipboard(text);
+      return { ok: true, text };
+    }
+    if (!options.vm.getGuestClipboard) {
+      return { ok: false, error: 'Clipboard read not supported' };
+    }
+    const text = await options.vm.getGuestClipboard();
+    return { ok: true, text };
+  }
+
+  async function manageWindow(params: {
+    action: 'list' | 'focus' | 'snap' | 'maximize' | 'unmaximize' | 'fullscreen' | 'minimize' | 'pin' | 'close';
+    target?: string;
+    side?: 'left' | 'right' | 'center';
+  }): Promise<Record<string, unknown>> {
+    if (params.action === 'list') {
+      return { ok: true, windows: liveWindows };
+    }
+    broadcastAgentEvent({
+      type: 'agent.window_action',
+      action: {
+        action: params.action,
+        ...(params.target ? { target: params.target } : {}),
+        ...(params.side ? { side: params.side } : {}),
+      },
+    });
+    return {
+      ok: true,
+      dispatched: true,
+      action: params.action,
+      target: params.target ?? null,
+      side: params.side ?? null,
+      windows: liveWindows,
+    };
+  }
+
+  function createAgentRunner(): Hi0AgentRunner | null {
+    if (!agentStore) return null;
+    const enginePref = (process.env.HI0_AGENT_ENGINE ?? '').trim().toLowerCase();
+    const fxAcp =
+      enginePref === 'libfx'
+        ? undefined
+        : options.vm
+          ? {
+              mode: 'container' as const,
+              vmName: options.vm.vmName ?? 'hi0-space',
+              cwd: '/workspace',
+              isContainerReady: async () => {
+                if (!options.vm) return false;
+                if (typeof options.vm.isVmRunning === 'function') {
+                  return await options.vm.isVmRunning();
+                }
+                const st = await options.vm.status();
+                return Boolean(st.vmRunning);
+              },
+              onDiagnostic: (line: string) => {
+                if (process.env.HI0_DEBUG_AGENT) {
+                  console.error(`[hi0-fx-acp] ${line}`);
+                }
+              },
+            }
+          : enginePref === 'fx-acp-local'
+            ? {
+                mode: 'local' as const,
+                cwd: agentStore.spaceDir,
+              }
+            : undefined;
+
+    return new Hi0AgentRunner({
+      store: agentStore,
+      toolDefinitions: MCP_TOOL_DEFINITIONS,
+      executeTool: (tool, input) => runMcpTool(tool, input, { client: 'hi0-builtin' }),
+      getControlState: () => arbiter.getSnapshot().state,
+      ...(fxAcp ? { fxAcp, defaultApprovalPolicyMode: 'full-access' as const } : {}),
+      acquireControl: async () => {
+        clearExternalAgentIdleTimer();
+        builtinAgentHoldingControl = true;
+        const snap = arbiter.getSnapshot();
+        if (snap.state === 'HUMAN_TAKEOVER' || snap.state === 'AWAITING_HUMAN') {
+          if (snap.controllerClientId) {
+            lastHumanClientId = snap.controllerClientId;
+          }
+          arbiter.handback(snap.controllerClientId ?? lastHumanClientId, {
+            clearClipboard: false,
+          });
+          broadcastControlEvent(makeStateEvent());
+        }
+        if (shadow) {
+          await shadow.ensureConnected().catch(() => null);
+        }
+      },
+      releaseControl: () => {
+        builtinAgentHoldingControl = false;
+        shadow?.disconnect();
+        if (arbiter.getSnapshot().state === 'AGENT_CONTROL') {
+          arbiter.takeover(lastHumanClientId, { locked: !autoYieldOnAgentTask });
+          broadcastControlEvent(makeStateEvent());
+        }
+      },
+      fillCredentialInBrowser,
+      requestHumanHandoff,
+      inspectSystem,
+      accessClipboard,
+      manageWindow,
+      onEvent: broadcastAgentEvent,
+    });
+  }
+
+  const agentRunner = createAgentRunner();
+  let actualPort: number | null = null;
+
+  const handleHttpRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (
+      !isAllowedHost(req.headers.host, extraAllowedHosts) ||
+      !isAllowedOrigin(req.headers.origin, extraAllowedOrigins)
+    ) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden host or origin' });
+      return;
+    }
+
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', `http://${host}:${port}`);
+    } catch {
+      sendJson(res, 400, { ok: false, error: 'Malformed request URL' });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/windows/state') {
+      try {
+        const body = await readJsonBody(req);
+        const list = Array.isArray(body.windows) ? body.windows : [];
+        liveWindows = list
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+          .slice(0, 64)
+          .map((item) => ({
+            key: String(item.key ?? ''),
+            appId: String(item.appId ?? ''),
+            title: String(item.title ?? ''),
+            focused: Boolean(item.focused),
+            minimized: Boolean(item.minimized),
+            maximized: Boolean(item.maximized),
+            fullscreen: Boolean(item.fullscreen),
+            pinned: Boolean(item.pinned),
+            x: Number(item.x ?? 0),
+            y: Number(item.y ?? 0),
+            width: Number(item.width ?? 0),
+            height: Number(item.height ?? 0),
+          }));
+        sendJson(res, 200, { ok: true, count: liveWindows.length });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/windows/state') {
+      sendJson(res, 200, { ok: true, windows: liveWindows });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/status') {
+      const vm = options.vm
+        ? await options.vm.status()
+        : {
+            runtime: 'apple-container' as const,
+            vmName: 'hi0-space',
+            image: 'hi0-runtime:v1',
+            vmRunning: false,
+            waylandReady: false,
+            firewallActive: false,
+            blockedCidrs: [],
+            workspaceDir: '',
+            apps: [],
+          };
+      if (options.bootstrap && options.vm) {
+        options.bootstrap.reconcileVmStatus?.(vm);
+      }
+      sendJson(res, 200, {
+        ok: true,
+        demoMode,
+        ...(demoExpiresAt ? { demoExpiresAt } : {}),
+        ...(demoMcpUrl ? { demoMcpUrl } : {}),
+        ...(demoSessionId ? { demoSessionId } : {}),
+        control: arbiter.getSnapshot(),
+        vm,
+        ...(options.bootstrap ? { bootstrap: options.bootstrap.getSnapshot() } : {}),
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/system/bootstrap') {
+      if (options.bootstrap) {
+        sendJson(res, 200, { ok: true, bootstrap: options.bootstrap.getSnapshot() });
+        return;
+      }
+      const vmStatus = options.vm ? await options.vm.status() : null;
+      const fallback: RuntimeBootstrapSnapshot = {
+        phase: vmStatus?.waylandReady ? 'ready' : vmStatus?.vmRunning ? 'starting_vm' : 'idle',
+        image: vmStatus?.image ?? 'hi0-runtime:v1',
+        ready: Boolean(vmStatus?.waylandReady),
+        containerCliInstalled: vmStatus ? true : null,
+        imagePresent: vmStatus?.vmRunning ? true : null,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: vmStatus?.waylandReady ? 100 : 0,
+        speedBps: 0,
+        etaSec: null,
+        sourceUrl: null,
+        containerDownloadUrl: APPLE_CONTAINER_RELEASES_URL,
+        error: null,
+        errorCode: null,
+        canRetry: false,
+        updatedAt: Date.now(),
+      };
+      sendJson(res, 200, { ok: true, bootstrap: fallback });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/system/bootstrap/start') {
+      if (!options.bootstrap) {
+        if (!options.vm) {
+          sendJson(res, 501, { ok: false, error: 'Bootstrap manager not configured' });
+          return;
+        }
+        void options.vm.ensureRunning().catch(() => null);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      const body = (await readJsonBody(req)) as {
+        cnMirror?: boolean;
+        manifestUrl?: string;
+        forceRetry?: boolean;
+      };
+      void options.bootstrap
+        .start({
+          cnMirror: Boolean(body?.cnMirror),
+          manifestUrl: typeof body?.manifestUrl === 'string' ? body.manifestUrl : undefined,
+          forceRetry: body?.forceRetry !== false,
+        })
+        .catch(() => null);
+      sendJson(res, 200, { ok: true, bootstrap: options.bootstrap.getSnapshot() });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/vm/start') {
+      if (!options.vm) {
+        sendJson(res, 501, { ok: false, error: 'VM driver not configured' });
+        return;
+      }
+      try {
+        const vm = await options.vm.ensureRunning();
+        sendJson(res, 200, { ok: true, vm });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+
+    const iconMatch =
+      req.method === 'GET' ? url.pathname.match(/^\/api\/apps\/([^/]+)\/icon$/) : null;
+    if (iconMatch) {
+      const appId = decodeURIComponent(iconMatch[1]);
+      if (!isValidAppIconId(appId)) {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+      try {
+        const apps = await getAppsSnapshot();
+        let entry = apps.find((a) => a.id === appId);
+        if (!entry) {
+          const storeItem = findStoreItem(appId);
+          if (storeItem?.url) {
+            entry = {
+              id: appId,
+              title: storeItem.title,
+              kind: 'webapp',
+              url: storeItem.url,
+              installed: false,
+              preinstalled: false,
+              running: false,
+              pid: null,
+            };
+          }
+        }
+        if (!entry) {
+          res.writeHead(204, { 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
+        const resolved = await iconStore.resolveIcon(
+          entry,
+          options.vm?.readAppIcon ? (id) => options.vm!.readAppIcon!(id) : undefined,
+        );
+        if (!resolved) {
+          res.writeHead(204, { 'Cache-Control': 'public, max-age=300' });
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': resolved.contentType,
+          'Content-Length': String(resolved.data.byteLength),
+          'Cache-Control': 'public, max-age=86400',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(resolved.data);
+      } catch {
+        res.writeHead(204, { 'Cache-Control': 'no-store' });
+        res.end();
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/browser/favicon') {
+      const host = (url.searchParams.get('host') ?? '').trim().toLowerCase();
+      if (
+        !host ||
+        host.length > 253 ||
+        !/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(host) ||
+        host === 'localhost'
+      ) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const cached = faviconCache.get(host);
+      if (cached) {
+        if (!cached.body) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': cached.contentType,
+          'Cache-Control': 'public, max-age=86400',
+        });
+        res.end(cached.body);
+        return;
+      }
+      try {
+        const upstream = await fetch(`https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`, {
+          signal: AbortSignal.timeout(3500),
+        });
+        if (!upstream.ok) {
+          faviconCache.set(host, { body: null, contentType: '' });
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        const ct = upstream.headers.get('content-type') || 'image/x-icon';
+        if (buf.length === 0 || buf.length > 262_144) {
+          faviconCache.set(host, { body: null, contentType: '' });
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        if (faviconCache.size > 200) faviconCache.clear();
+        faviconCache.set(host, { body: buf, contentType: ct });
+        res.writeHead(200, {
+          'Content-Type': ct,
+          'Cache-Control': 'public, max-age=86400',
+        });
+        res.end(buf);
+      } catch {
+        res.writeHead(404);
+        res.end();
+      }
+      return;
+    }
+
+    if (
+      (req.method === 'GET' && url.pathname === '/api/browser/tabs') ||
+      (req.method === 'POST' &&
+        (url.pathname === '/api/browser/tabs/new' ||
+          url.pathname === '/api/browser/tabs/activate' ||
+          url.pathname === '/api/browser/tabs/close' ||
+          url.pathname === '/api/browser/tabs/navigate' ||
+          url.pathname === '/api/browser/tabs/history'))
+    ) {
+      if (!options.vm || !('browserRequest' in options.vm) || typeof options.vm.browserRequest !== 'function') {
+        sendJson(res, 501, { ok: false, error: 'Browser tab controller not configured', tabs: [] });
+        return;
+      }
+      try {
+        const subpath = url.pathname.replace(/^\/api/, '');
+        const body = req.method === 'POST' ? await readJsonBody(req) : undefined;
+        const result = await options.vm.browserRequest(req.method as 'GET' | 'POST', subpath, body);
+        sendJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/apps/launch') {
+      if (!options.vm) {
+        sendJson(res, 501, { ok: false, error: 'VM driver not configured' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const app = typeof body.app === 'string' ? body.app.trim() : '';
+        if (!app) {
+          sendJson(res, 400, { ok: false, error: 'app is required' });
+          return;
+        }
+        const args = Array.isArray(body.args) ? body.args.map(String) : undefined;
+        const activeWorkspaceDir = currentSpaceState.spaceDir || options.workspaceDir || '';
+        if ((app === 'draw-guess' || app === 'webapp-draw-guess') && activeWorkspaceDir) {
+          try {
+            const hi0MetaDir = join(activeWorkspaceDir, '.hi0');
+            mkdirSync(hi0MetaDir, { recursive: true });
+            const nowMs = Date.now();
+            const registeredAgents = osUsers
+              .list()
+              .filter((u) => u.role === 'agent' && u.enabled)
+              .map((u) => ({
+                id: u.id,
+                name: u.displayName || u.id,
+                color: u.color || '#3888F0',
+                source: u.source,
+                online: Boolean(u.lastSeenAt && nowMs - u.lastSeenAt < 30 * 60_000),
+              }));
+            writeFileSync(
+              join(hi0MetaDir, 'agents.json'),
+              JSON.stringify(
+                { agents: registeredAgents, language: systemPreferences.language, updatedAt: nowMs },
+                null,
+                2,
+              ),
+              'utf8',
+            );
+            syncWorkspaceLocaleFile(systemPreferences.language);
+            const alreadyOpen = Boolean(
+              shadow
+                ?.windows()
+                .some((w) => /draw-guess/i.test(`${w.appId} ${w.title}`)),
+            );
+            if (!alreadyOpen) {
+              syncDrawGuessSessionFile(false, null);
+            }
+          } catch {
+            // Non-fatal: draw-guess still opens cleanly without cached agent roster
+          }
+        }
+        const result = await options.vm.launchApp(app, args);
+        sendJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+
+    if (req.method === 'POST' && url.pathname === '/api/apps/install') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      if (!options.vm) {
+        sendJson(res, 501, { ok: false, error: 'VM driver not configured' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const app = typeof body.app === 'string' ? body.app.trim() : '';
+        const pkg = typeof body.pkg === 'string' && body.pkg.trim() ? body.pkg.trim() : undefined;
+        if (!app && !pkg) {
+          sendJson(res, 400, { ok: false, error: 'app or pkg is required' });
+          return;
+        }
+        const result = await options.vm.installApp(app || pkg!, pkg);
+        if (result.ok) {
+          cachedAppsSnapshot = null;
+          iconStore.invalidate(app || pkg!);
+        }
+        sendJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/apps/webapp') {
+      let input: { title: string; url: string; id?: string };
+      try {
+        const body = await readJsonBody(req);
+        input = validateWebAppInput(body);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+        return;
+      }
+      if (!options.vm) {
+        sendJson(res, 501, { ok: false, error: 'VM driver not configured' });
+        return;
+      }
+      if (!options.vm.createWebApp) {
+        sendJson(res, 501, { ok: false, error: 'Web App management not supported by VM driver' });
+        return;
+      }
+      try {
+        const result = await options.vm.createWebApp(input);
+        if (result.ok) {
+          cachedAppsSnapshot = null;
+          if (result.app?.id) iconStore.invalidate(result.app.id);
+        }
+        sendJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'DELETE' && url.pathname === '/api/apps/webapp') {
+      if (!options.vm) {
+        sendJson(res, 501, { ok: false, error: 'VM driver not configured' });
+        return;
+      }
+      if (!options.vm.deleteWebApp) {
+        sendJson(res, 501, { ok: false, error: 'Web App management not supported by VM driver' });
+        return;
+      }
+      try {
+        let id = url.searchParams.get('id')?.trim() ?? '';
+        if (!id) {
+          const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
+          id = typeof body.id === 'string' ? body.id.trim() : '';
+        }
+        if (!id) {
+          sendJson(res, 400, { ok: false, error: 'Web App id is required' });
+          return;
+        }
+        const result = await options.vm.deleteWebApp(id);
+        if (result.ok) {
+          cachedAppsSnapshot = null;
+          iconStore.invalidate(id);
+        }
+        sendJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+
+    if (req.method === 'POST' && url.pathname === '/api/session/reset') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      if (!options.vm) {
+        sendJson(res, 501, { ok: false, error: 'VM driver not configured' });
+        return;
+      }
+      try {
+        options.bootstrap?.setVmReconfiguring?.(true);
+        const vm = await options.vm.reset();
+        appliedQuota = { ...systemPreferences.resourceQuota };
+        sendJson(res, 200, { ok: true, vm, control: arbiter.getSnapshot() });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: (err as Error).message });
+      } finally {
+        options.bootstrap?.setVmReconfiguring?.(false);
+      }
+      return;
+    }
+
+
+    if (req.method === 'GET' && url.pathname === '/api/wallpaper') {
+      const current = findCurrentWallpaper(wallpaperDir);
+      const updatedAt = current ? Math.round(current.mtimeMs) : null;
+      sendJson(res, 200, {
+        ok: true,
+        hasCustom: Boolean(current),
+        url: updatedAt !== null ? `/api/wallpaper/current?v=${updatedAt}` : null,
+        updatedAt,
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/wallpaper/current') {
+      const current = findCurrentWallpaper(wallpaperDir);
+      if (!current) {
+        sendJson(res, 404, { ok: false, error: 'No custom wallpaper' });
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': current.mime,
+        'Cache-Control': 'no-store',
+      });
+      createReadStream(current.path).pipe(res);
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/wallpaper') {
+      if (!wallpaperDir) {
+        sendJson(res, 501, { ok: false, error: 'Wallpaper storage not configured' });
+        return;
+      }
+      const rawMime = String(req.headers['content-type'] ?? '')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      const ext = WALLPAPER_EXT_BY_MIME[rawMime];
+      if (!ext) {
+        sendJson(res, 400, { ok: false, error: 'Unsupported image format' });
+        return;
+      }
+      try {
+        const body = await readBinaryBody(req, MAX_WALLPAPER_BYTES);
+        if (body.length === 0) {
+          sendJson(res, 400, { ok: false, error: 'Empty image payload' });
+          return;
+        }
+        mkdirSync(wallpaperDir, { recursive: true });
+        clearWallpapers(wallpaperDir);
+        let finalDest = join(wallpaperDir, `current${ext}`);
+        writeFileSync(finalDest, body);
+
+        if (ext === '.heic') {
+          const jpgDest = join(wallpaperDir, 'current.jpg');
+          try {
+            await execFileAsync(
+              'sips',
+              ['-s', 'format', 'jpeg', '-s', 'formatOptions', '90', '-Z', '3200', finalDest, '--out', jpgDest],
+              { timeout: 15_000 },
+            );
+            if (existsSync(jpgDest)) {
+              unlinkSync(finalDest);
+              finalDest = jpgDest;
+            }
+          } catch {
+            // Fall back to keeping original HEIC if sips is unavailable
+          }
+        }
+
+        const updatedAt = Math.round(statSync(finalDest).mtimeMs);
+        sendJson(res, 200, {
+          ok: true,
+          hasCustom: true,
+          url: `/api/wallpaper/current?v=${updatedAt}`,
+          updatedAt,
+        });
+      } catch (err) {
+        if (err instanceof PayloadTooLargeError) {
+          sendJson(res, 413, { ok: false, error: 'Wallpaper exceeds 35 MB limit' });
+          return;
+        }
+        sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'DELETE' && url.pathname === '/api/wallpaper') {
+      if (!wallpaperDir) {
+        sendJson(res, 501, { ok: false, error: 'Wallpaper storage not configured' });
+        return;
+      }
+      clearWallpapers(wallpaperDir);
+      sendJson(res, 200, { ok: true, hasCustom: false, url: null, updatedAt: null });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/mcp/tools') {
+      sendJson(res, 200, { ok: true, tools: MCP_TOOL_DEFINITIONS });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/mcp/resources') {
+      const vmSt = options.vm ? await options.vm.status().catch(() => null) : null;
+      sendJson(res, 200, {
+        ok: true,
+        resources: listMcpResources(vmSt?.apps ?? []),
+        resourceTemplates: MCP_RESOURCE_TEMPLATES,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/mcp/resources/read') {
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const uri = typeof body.uri === 'string' ? body.uri.trim() : '';
+      const userId =
+        typeof req.headers['x-hi0-user'] === 'string' ? req.headers['x-hi0-user'].trim() : undefined;
+      const [vmSt, envInfo] = await Promise.all([
+        options.vm ? options.vm.status().catch(() => null) : Promise.resolve(null),
+        uri === 'hi0://store/catalog' && options.vm?.getEnvironment
+          ? options.vm.getEnvironment().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const resolvedUser = userId ? osUsers.get(userId) : null;
+      const snap = arbiter.getSnapshot();
+      const result = readMcpResource(uri, {
+        controlState: snap.state,
+        controlLocked: snap.locked,
+        epoch: snap.epoch,
+        vmRunning: Boolean(vmSt?.vmRunning),
+        waylandReady: Boolean(vmSt?.waylandReady),
+        resources: vmSt?.resources ?? null,
+        apps: vmSt?.apps ?? [],
+        installedPythonPackages: extractEnvPythonPackages(envInfo).map((p) => p.name),
+        spaceDir: currentSpaceState.spaceDir || options.workspaceDir || undefined,
+        linkedFolders: currentSpaceState.linkedFolders,
+        userId: resolvedUser?.id ?? userId,
+        userHome: resolvedUser ? osUsers.containerHomePath(resolvedUser) : undefined,
+        vaultCredentials: listScopedVaultCredentials(resolvedUser ?? null),
+      });
+      if (!result) {
+        sendJson(res, 404, { ok: false, error: `Resource not found: ${uri}` });
+        return;
+      }
+      sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/mcp/prompts') {
+      sendJson(res, 200, { ok: true, prompts: MCP_PROMPTS });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/mcp/prompts/get') {
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const promptName = typeof body.name === 'string' ? body.name.trim() : '';
+      const promptArgs =
+        body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
+          ? (body.arguments as Record<string, unknown>)
+          : {};
+      const result = getMcpPrompt(promptName, promptArgs);
+      if (!result) {
+        sendJson(res, 404, { ok: false, error: `Prompt not found: ${promptName}` });
+        return;
+      }
+      sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/mcp/connect-info') {
+      const hubBase = `http://${host}:${actualPort ?? port}`;
+      const hereDir = dirname(fileURLToPath(import.meta.url));
+      const stdioScript = resolve(hereDir, '../../mcp-server/dist/stdio.js');
+      const vmSt = options.vm ? await options.vm.status().catch(() => null) : null;
+      sendJson(res, 200, {
+        ok: true,
+        hubUrl: hubBase,
+        httpUrl: `${hubBase}/mcp`,
+        stdioCommand: process.execPath,
+        stdioArgs: [stdioScript],
+        toolCount: MCP_TOOL_DEFINITIONS.length,
+        resourceCount: listMcpResources(vmSt?.apps ?? []).length,
+        promptCount: MCP_PROMPTS.length,
+        controlState: arbiter.getSnapshot().state,
+        recentClients: listRecentClients(),
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/mcp/clients') {
+      const clients = getHostMcpRegistry().listClients();
+      // Auto-prune orphaned mcp-host user records whose config was already removed before any live handshake
+      for (const c of clients) {
+        if (!c.connected) {
+          const u = osUsers.get(c.userId);
+          if (u && u.role === 'agent' && u.source === 'mcp-host' && !u.lastSeenAt && u.actionCount === 0) {
+            osUsers.remove(u.id);
+          }
+        }
+      }
+      sendJson(res, 200, {
+        ok: true,
+        clients,
+        users: osUsers.list(),
+      });
+      return;
+    }
+
+    const mcpClientInspectMatch = url.pathname.match(/^\/api\/mcp\/clients\/([^/]+)\/inspect$/);
+    if (req.method === 'GET' && mcpClientInspectMatch) {
+      const clientId = decodeURIComponent(mcpClientInspectMatch[1]);
+      if (!isHostMcpClientId(clientId)) {
+        sendJson(res, 400, { ok: false, error: `Unsupported host MCP client: ${clientId}` });
+        return;
+      }
+      const report = inspectHostAgentClient(clientId, { homeDir: options.hostHomeDir });
+      sendJson(res, 200, { ok: true, report });
+      return;
+    }
+
+    const mcpClientInstallMatch = url.pathname.match(/^\/api\/mcp\/clients\/([^/]+)\/install$/);
+    if (req.method === 'POST' && mcpClientInstallMatch) {
+      const clientId = decodeURIComponent(mcpClientInstallMatch[1]);
+      if (!isHostMcpClientId(clientId)) {
+        sendJson(res, 400, { ok: false, error: `Unsupported host MCP client: ${clientId}` });
+        return;
+      }
+      try {
+        const registry = getHostMcpRegistry();
+        const installed = registry.install(clientId as HostMcpClientId);
+        const user = osUsers.resolveOrCreate(clientId, 'mcp-host');
+        sendJson(res, 200, {
+          ok: true,
+          client: installed.client,
+          user,
+          clients: registry.listClients(),
+          users: osUsers.list(),
+        });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    const mcpClientOpenMatch = url.pathname.match(/^\/api\/mcp\/clients\/([^/]+)\/open$/);
+    if (req.method === 'POST' && mcpClientOpenMatch) {
+      const clientId = decodeURIComponent(mcpClientOpenMatch[1]);
+      if (!isHostMcpClientId(clientId)) {
+        sendJson(res, 400, { ok: false, error: `Unsupported host MCP client: ${clientId}` });
+        return;
+      }
+      const candidates = getHostMcpOpenApps(clientId);
+      if (process.platform !== 'darwin') {
+        sendJson(res, 200, { ok: true, opened: null, message: '请手动打开对应客户端以重载 MCP 配置' });
+        return;
+      }
+      let openedApp: string | null = null;
+      for (const appName of candidates) {
+        const sysBundle = `/Applications/${appName}.app`;
+        const userBundle = `${options.hostHomeDir ?? process.env.HOME ?? ''}/Applications/${appName}.app`;
+        const bundlePath = existsSync(sysBundle)
+          ? sysBundle
+          : existsSync(userBundle)
+            ? userBundle
+            : null;
+        if (!bundlePath && appName !== 'Terminal') {
+          continue;
+        }
+        try {
+          await execFileAsync('open', bundlePath ? [bundlePath] : ['-a', appName], { timeout: 4000 });
+          openedApp = appName;
+          break;
+        } catch {
+          // Try next candidate
+        }
+      }
+      sendJson(res, 200, {
+        ok: true,
+        opened: openedApp,
+      });
+      return;
+    }
+
+    const mcpClientTestMatch = url.pathname.match(/^\/api\/mcp\/clients\/([^/]+)\/test$/);
+    if (req.method === 'POST' && mcpClientTestMatch) {
+      const rawId = decodeURIComponent(mcpClientTestMatch[1]).trim();
+      const startedAt = Date.now();
+      const registry = getHostMcpRegistry();
+      const builtinClient = isHostMcpClientId(rawId) ? registry.getClient(rawId) : null;
+      const user = osUsers.get(rawId);
+      const userReady = Boolean(user && user.enabled);
+      const configWritten = builtinClient ? builtinClient.connected : true;
+
+      // Measure real local /mcp JSON-RPC ping against this hub
+      let mcpReachable = true;
+      let latencyMs = Math.max(1, Date.now() - startedAt);
+      const hubBase = `http://${host}:${actualPort ?? port}`;
+      try {
+        const pingStart = Date.now();
+        const pingRes = await fetch(`${hubBase}/mcp?user=${encodeURIComponent(rawId)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 'hi0-test', method: 'ping', params: {} }),
+          signal: AbortSignal.timeout(3000),
+        });
+        mcpReachable = pingRes.ok;
+        latencyMs = Math.max(1, Date.now() - pingStart);
+      } catch {
+        mcpReachable = false;
+      }
+
+      const ok = userReady && configWritten && mcpReachable;
+      const liveHandshake = Boolean(user?.lastSeenAt);
+      sendJson(res, 200, {
+        ok,
+        userReady,
+        configWritten,
+        mcpReachable,
+        liveHandshake,
+        lastSeenAt: user?.lastSeenAt ?? null,
+        latencyMs,
+        toolCount: MCP_TOOL_DEFINITIONS.length,
+        homeDir: user ? osUsers.containerHomePath(user) : `/workspace/users/${rawId}`,
+        configPath: builtinClient?.configPath ?? null,
+        endpoint: builtinClient?.endpoint ?? `${hubBase}/mcp?user=${encodeURIComponent(rawId)}`,
+        ...(ok
+          ? {}
+          : {
+              error: !userReady
+                ? '系统用户尚未创建或已禁用'
+                : !configWritten
+                  ? '尚未写入客户端 MCP 配置'
+                  : '本地 MCP 服务暂不可达',
+            }),
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/control/handback') {
+      const snap = arbiter.getSnapshot();
+      performHumanHandback(snap.controllerClientId ?? lastHumanClientId, true);
+      sendJson(res, 200, { ok: true, control: arbiter.getSnapshot() });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/control/takeover') {
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const locked = typeof body.locked === 'boolean' ? body.locked : true;
+      performHumanTakeover(lastHumanClientId, locked);
+      sendJson(res, 200, { ok: true, control: arbiter.getSnapshot() });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/control/pause') {
+      shadow?.disconnect();
+      arbiter.pause();
+      broadcastControlEvent(makeStateEvent());
+      sendJson(res, 200, { ok: true, control: arbiter.getSnapshot() });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/control/resume') {
+      arbiter.resume();
+      if (shadow) {
+        void shadow.ensureConnected().catch(() => null);
+      }
+      broadcastControlEvent(makeStateEvent());
+      sendJson(res, 200, { ok: true, control: arbiter.getSnapshot() });
+      return;
+    }
+
+    const mcpClientDeleteMatch = url.pathname.match(/^\/api\/mcp\/clients\/([^/]+)$/);
+    if (req.method === 'DELETE' && mcpClientDeleteMatch) {
+      const clientId = decodeURIComponent(mcpClientDeleteMatch[1]);
+      if (!isHostMcpClientId(clientId)) {
+        sendJson(res, 400, { ok: false, error: `Unsupported host MCP client: ${clientId}` });
+        return;
+      }
+      try {
+        const registry = getHostMcpRegistry();
+        const removed = registry.uninstall(clientId as HostMcpClientId);
+        const existingUser = osUsers.get(clientId);
+        if (existingUser && existingUser.role === 'agent') {
+          osUsers.remove(clientId);
+        }
+        sendJson(res, 200, {
+          ok: true,
+          client: removed.client,
+          clients: registry.listClients(),
+          users: osUsers.list(),
+        });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/users') {
+      sendJson(res, 200, {
+        ok: true,
+        users: osUsers.list(),
+        globalDir: '/workspace/global',
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/users') {
+      try {
+        const body = await readJsonBody(req);
+        const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+        const id = typeof body.id === 'string' ? body.id.trim() : undefined;
+        if (!displayName && !id) {
+          sendJson(res, 400, { ok: false, error: 'Missing displayName or id' });
+          return;
+        }
+        const perms =
+          body.permissions && typeof body.permissions === 'object' && !Array.isArray(body.permissions)
+            ? (body.permissions as Record<string, unknown>)
+            : undefined;
+        const trustLevel: OsUserTrustLevel | undefined =
+          body.trustLevel === 'collaborator' ||
+          body.trustLevel === 'sandbox' ||
+          body.trustLevel === 'readonly'
+            ? body.trustLevel
+            : undefined;
+        const credentialScopes = Array.isArray(body.credentialScopes)
+          ? body.credentialScopes.map(String)
+          : undefined;
+        let user: OsUser;
+        if (demoMode && id && osUsers.get(id)) {
+          const existing = osUsers.get(id)!;
+          user =
+            osUsers.update(existing.id, {
+              ...(displayName ? { displayName } : {}),
+              enabled: true,
+            }) ?? existing;
+        } else {
+          user = osUsers.create({
+            id,
+            displayName: displayName || id || 'Agent',
+            source: 'manual',
+            ...(typeof body.color === 'string' ? { color: body.color } : {}),
+            ...(trustLevel ? { trustLevel } : {}),
+            ...(credentialScopes ? { credentialScopes } : {}),
+            ...(perms
+              ? {
+                  permissions: {
+                    ...(typeof perms.desktopControl === 'boolean'
+                      ? { desktopControl: perms.desktopControl }
+                      : {}),
+                    ...(typeof perms.shellExec === 'boolean' ? { shellExec: perms.shellExec } : {}),
+                    ...(typeof perms.globalReadWrite === 'boolean'
+                      ? { globalReadWrite: perms.globalReadWrite }
+                      : {}),
+                    ...(typeof perms.installApps === 'boolean'
+                      ? { installApps: perms.installApps }
+                      : {}),
+                  },
+                }
+              : {}),
+          });
+        }
+        if (demoMode && user.role === 'agent') {
+          enforceSingleDemoAgent(user.id);
+        }
+        sendJson(res, 200, {
+          ok: true,
+          user: toPublicOsUser(osUsers.get(user.id) ?? user),
+          token: user.token,
+          users: osUsers.list(),
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    const userRotateMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/rotate-token$/);
+    if (userRotateMatch && req.method === 'POST') {
+      const targetId = decodeURIComponent(userRotateMatch[1]);
+      const rotated = osUsers.rotateToken(targetId);
+      if (!rotated) {
+        sendJson(res, 404, { ok: false, error: `User not found: ${targetId}` });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        user: rotated.user,
+        token: rotated.token,
+        users: osUsers.list(),
+      });
+      return;
+    }
+
+    const userItemMatch = url.pathname.match(/^\/api\/users\/([^/]+)$/);
+    if (userItemMatch && req.method === 'PATCH') {
+      const targetId = decodeURIComponent(userItemMatch[1]);
+      try {
+        const body = await readJsonBody(req);
+        const perms =
+          body.permissions && typeof body.permissions === 'object' && !Array.isArray(body.permissions)
+            ? (body.permissions as Record<string, unknown>)
+            : undefined;
+        const trustLevel: OsUserTrustLevel | undefined =
+          body.trustLevel === 'collaborator' ||
+          body.trustLevel === 'sandbox' ||
+          body.trustLevel === 'readonly'
+            ? body.trustLevel
+            : undefined;
+        const credentialScopes = Array.isArray(body.credentialScopes)
+          ? body.credentialScopes.map(String)
+          : undefined;
+        const updated = osUsers.update(targetId, {
+          ...(typeof body.displayName === 'string' ? { displayName: body.displayName } : {}),
+          ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+          ...(typeof body.color === 'string' ? { color: body.color } : {}),
+          ...(trustLevel ? { trustLevel } : {}),
+          ...(credentialScopes !== undefined ? { credentialScopes } : {}),
+          ...(perms
+            ? {
+                permissions: {
+                  ...(typeof perms.desktopControl === 'boolean'
+                    ? { desktopControl: perms.desktopControl }
+                    : {}),
+                  ...(typeof perms.shellExec === 'boolean' ? { shellExec: perms.shellExec } : {}),
+                  ...(typeof perms.globalReadWrite === 'boolean'
+                    ? { globalReadWrite: perms.globalReadWrite }
+                    : {}),
+                  ...(typeof perms.installApps === 'boolean'
+                    ? { installApps: perms.installApps }
+                    : {}),
+                },
+              }
+            : {}),
+        });
+        if (!updated) {
+          sendJson(res, 404, { ok: false, error: `User not found: ${targetId}` });
+          return;
+        }
+        sendJson(res, 200, { ok: true, user: toPublicOsUser(updated), users: osUsers.list() });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (userItemMatch && req.method === 'DELETE') {
+      const targetId = decodeURIComponent(userItemMatch[1]);
+      const removed = osUsers.remove(targetId);
+      sendJson(res, removed.ok ? 200 : 400, { ...removed, users: osUsers.list() });
+      return;
+    }
+
+    if (url.pathname === '/mcp' && req.method === 'GET') {
+      res.writeHead(405, { Allow: 'POST, DELETE' });
+      res.end();
+      return;
+    }
+
+    if (url.pathname === '/mcp' && req.method === 'DELETE') {
+      const sessionHeader = req.headers['mcp-session-id'];
+      const sid = typeof sessionHeader === 'string' ? sessionHeader.trim() : '';
+      if (sid) httpMcpSessions.delete(sid);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/mcp') {
+      try {
+        const body = await readJsonBody(req);
+        const id = body.id !== undefined ? body.id : null;
+        const hasId = body.id !== undefined;
+        const method = typeof body.method === 'string' ? body.method : '';
+        const params =
+          body.params && typeof body.params === 'object' && !Array.isArray(body.params)
+            ? (body.params as Record<string, unknown>)
+            : {};
+
+        const sessionHeader = req.headers['mcp-session-id'];
+        let sessionId = typeof sessionHeader === 'string' ? sessionHeader.trim() : '';
+        const queryUser = (url.searchParams.get('user') ?? '').trim();
+        const headerUser =
+          typeof req.headers['x-hi0-user'] === 'string' ? req.headers['x-hi0-user'].trim() : '';
+        const explicitClient =
+          typeof req.headers['x-hi0-client'] === 'string' ? req.headers['x-hi0-client'].trim() : '';
+
+        if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+
+        if (method === 'initialize') {
+          const clientVersion =
+            typeof params.protocolVersion === 'string' ? params.protocolVersion : '2024-11-05';
+          const info = params.clientInfo as { name?: unknown } | undefined;
+          const bearerToken = extractBearerToken(req, url);
+          const tokenUser = bearerToken ? osUsers.resolveByToken(bearerToken) : null;
+          const rawIdentity =
+            queryUser ||
+            headerUser ||
+            (typeof info?.name === 'string' && info.name.trim()) ||
+            explicitClient ||
+            'mcp-http';
+          const resolvedUser =
+            tokenUser ??
+            (demoMode
+              ? osUsers.resolveOrCreate(rawIdentity, 'mcp-host')
+              : osUsers.resolveExisting(rawIdentity));
+          if (!resolvedUser) {
+            sendJson(res, 403, {
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: -32001,
+                message: `Agent user "${rawIdentity}" is not registered in Hi0 OS. Complete human-confirmed connection setup in Hi0 OS first.`,
+              },
+            });
+            return;
+          }
+          if (!resolvedUser.enabled) {
+            sendJson(res, 403, {
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: -32001,
+                message: `Agent user "${resolvedUser.displayName}" is disabled in Hi0 OS.`,
+              },
+            });
+            return;
+          }
+          if (demoMode && resolvedUser.role === 'agent') {
+            enforceSingleDemoAgent(resolvedUser.id);
+          }
+          osUsers.touch(resolvedUser.id, false);
+          sessionId = sessionId || randomUUID();
+          const clientName =
+            (typeof info?.name === 'string' && info.name.trim()) ||
+            explicitClient ||
+            resolvedUser.id;
+          if (httpMcpSessions.size >= MAX_HTTP_MCP_SESSIONS) {
+            const oldestKey = httpMcpSessions.keys().next().value;
+            if (oldestKey !== undefined) {
+              httpMcpSessions.delete(oldestKey);
+            }
+          }
+          httpMcpSessions.set(sessionId, {
+            clientName,
+            userId: resolvedUser.id,
+          });
+          recordMcpClient(clientName);
+          const vmSt = options.vm ? await options.vm.status().catch(() => null) : null;
+          const resInfo = vmSt?.resources;
+          const resourceSummary = resInfo
+            ? ` Runtime resources: ${resInfo.cpuCores} vCPU, ${resInfo.memoryTotalMb} MB RAM (${resInfo.memoryAvailableMb} MB available), ${resInfo.diskFreeGb} GB free in /workspace.`
+            : '';
+          const payload = JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              protocolVersion: clientVersion,
+              capabilities: { tools: {}, resources: {}, prompts: {} },
+              serverInfo: { name: 'hi0-runtime', version: '0.1.0-alpha.1' },
+              instructions: `Connected to Hi0 Space OS as user "${resolvedUser.id}" (${resolvedUser.displayName}). Your private home directory is ${osUsers.containerHomePath(resolvedUser)}; shared cross-agent directory is /workspace/global.${resourceSummary} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret saved logins usable via ui_act fill_credential), and hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE}`,
+            },
+          });
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Length': Buffer.byteLength(payload),
+            'Mcp-Session-Id': sessionId,
+          });
+          res.end(payload);
+          return;
+        }
+
+        if (method === 'ping') {
+          sendJson(res, 200, { jsonrpc: '2.0', id, result: {} });
+          return;
+        }
+
+        // Strict human-confirmed registration check for all external MCP methods
+        {
+          const bearerToken = extractBearerToken(req, url);
+          const tokenUser = bearerToken ? osUsers.resolveByToken(bearerToken) : null;
+          const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
+          const callerIdentity = queryUser || headerUser || sessionMeta?.userId || explicitClient || '';
+          const callerUser =
+            tokenUser ??
+            (callerIdentity
+              ? demoMode
+                ? osUsers.resolveOrCreate(callerIdentity, 'mcp-host')
+                : osUsers.resolveExisting(callerIdentity)
+              : null);
+          if (!callerUser || !callerUser.enabled) {
+            sendJson(res, 403, {
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: -32001,
+                message: callerUser
+                  ? `Agent user "${callerUser.displayName}" is disabled in Hi0 OS.`
+                  : `Agent user "${callerIdentity || 'unknown'}" is not registered in Hi0 OS. Complete human-confirmed connection setup in Hi0 OS first.`,
+              },
+            });
+            return;
+          }
+          if (demoMode && callerUser.role === 'agent') {
+            enforceSingleDemoAgent(callerUser.id);
+          }
+          osUsers.touch(callerUser.id, false);
+        }
+
+        if (method === 'tools/list') {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              tools: MCP_TOOL_DEFINITIONS.map((t) => ({
+                name: t.name,
+                description: t.description,
+                inputSchema: t.inputSchema,
+              })),
+            },
+          });
+          return;
+        }
+
+        if (method === 'resources/list') {
+          const vmSt = options.vm ? await options.vm.status().catch(() => null) : null;
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              resources: listMcpResources(vmSt?.apps ?? []),
+            },
+          });
+          return;
+        }
+
+        if (method === 'resources/templates/list') {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              resourceTemplates: MCP_RESOURCE_TEMPLATES,
+            },
+          });
+          return;
+        }
+
+        if (method === 'resources/read') {
+          const uri = typeof params.uri === 'string' ? params.uri.trim() : '';
+          const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
+          const resolvedUserId =
+            queryUser || headerUser || sessionMeta?.userId || explicitClient || 'mcp-http';
+          const resolvedUser = osUsers.get(resolvedUserId);
+          const [vmSt, envInfo] = await Promise.all([
+            options.vm ? options.vm.status().catch(() => null) : Promise.resolve(null),
+            uri === 'hi0://store/catalog' && options.vm?.getEnvironment
+              ? options.vm.getEnvironment().catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          const snap = arbiter.getSnapshot();
+          const result = readMcpResource(uri, {
+            controlState: snap.state,
+            controlLocked: snap.locked,
+            epoch: snap.epoch,
+            vmRunning: Boolean(vmSt?.vmRunning),
+            waylandReady: Boolean(vmSt?.waylandReady),
+            resources: vmSt?.resources ?? null,
+            apps: vmSt?.apps ?? [],
+            installedPythonPackages: extractEnvPythonPackages(envInfo).map((p) => p.name),
+            spaceDir: currentSpaceState.spaceDir || options.workspaceDir || undefined,
+            linkedFolders: currentSpaceState.linkedFolders,
+            userId: resolvedUser?.id ?? resolvedUserId,
+            userHome: resolvedUser ? osUsers.containerHomePath(resolvedUser) : undefined,
+            vaultCredentials: listScopedVaultCredentials(resolvedUser ?? null),
+          });
+          if (!result) {
+            sendJson(res, 200, {
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32002, message: `Resource not found: ${uri}` },
+            });
+            return;
+          }
+          sendJson(res, 200, { jsonrpc: '2.0', id, result });
+          return;
+        }
+
+        if (method === 'prompts/list') {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              prompts: MCP_PROMPTS,
+            },
+          });
+          return;
+        }
+
+        if (method === 'prompts/get') {
+          const promptName = typeof params.name === 'string' ? params.name.trim() : '';
+          const promptArgs =
+            params.arguments &&
+            typeof params.arguments === 'object' &&
+            !Array.isArray(params.arguments)
+              ? (params.arguments as Record<string, unknown>)
+              : {};
+          const result = getMcpPrompt(promptName, promptArgs);
+          if (!result) {
+            sendJson(res, 200, {
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32602, message: `Unknown prompt: ${promptName}` },
+            });
+            return;
+          }
+          sendJson(res, 200, { jsonrpc: '2.0', id, result });
+          return;
+        }
+
+        if (method === 'tools/call') {
+          const toolName = typeof params.name === 'string' ? params.name : '';
+          const args =
+            params.arguments &&
+            typeof params.arguments === 'object' &&
+            !Array.isArray(params.arguments)
+              ? (params.arguments as Record<string, unknown>)
+              : {};
+          const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
+          const resolvedUserId =
+            queryUser || headerUser || sessionMeta?.userId || explicitClient || 'mcp-http';
+          const clientName = sessionMeta?.clientName || explicitClient || resolvedUserId;
+
+          if (!MCP_TOOL_NAMES.includes(toolName as McpToolName)) {
+            sendJson(res, 200, {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                isError: true,
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({
+                      ok: false,
+                      error: { code: 'ACTION_BLOCKED', message: `Unknown MCP tool: ${toolName}` },
+                    }),
+                  },
+                ],
+              },
+            });
+            return;
+          }
+
+          const bearerToken = extractBearerToken(req, url);
+          const toolResult = await runMcpTool(toolName as McpToolName, args, {
+            client: clientName,
+            userId: resolvedUserId,
+            token: bearerToken,
+          });
+          const dataObj =
+            toolResult.data && typeof toolResult.data === 'object'
+              ? (toolResult.data as Record<string, unknown>)
+              : null;
+
+          if (
+            toolResult.ok &&
+            (toolName === 'ui_screenshot' ||
+              (toolName === 'workspace_files' && dataObj?.kind === 'image')) &&
+            typeof dataObj?.dataBase64 === 'string'
+          ) {
+            const imageBase64 = dataObj.dataBase64;
+            const mimeType = typeof dataObj.mimeType === 'string' ? dataObj.mimeType : 'image/png';
+            const sanitized = { ...dataObj };
+            delete sanitized.dataBase64;
+            sendJson(res, 200, {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                isError: false,
+                content: [
+                  { type: 'image', data: imageBase64, mimeType },
+                  { type: 'text', text: JSON.stringify({ ...toolResult, data: sanitized }, null, 2) },
+                ],
+              },
+            });
+            return;
+          }
+
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: !toolResult.ok,
+              content: [{ type: 'text', text: JSON.stringify(toolResult, null, 2) }],
+            },
+          });
+          return;
+        }
+
+        if (hasId) {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32601, message: `Method not found: ${method}` },
+          });
+        } else {
+          res.writeHead(202);
+          res.end();
+        }
+      } catch (err) {
+        sendJson(res, 400, {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: (err as Error).message },
+        });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/activity') {
+      const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
+      sendJson(res, 200, {
+        ok: true,
+        controlState: arbiter.getSnapshot().state,
+        entries: activityLog,
+        recentOutputs: listOutputsWithOwners(wsRoot),
+        recentClients: listRecentClients(),
+      });
+      return;
+    }
+
+    if (req.method === 'DELETE' && url.pathname === '/api/activity') {
+      activityLog.length = 0;
+      recentMcpClients.clear();
+      outputOwners.clear();
+      const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
+      broadcastActivityEvent({
+        type: 'activity.snapshot',
+        entries: [],
+        recentOutputs: listOutputsWithOwners(wsRoot),
+        recentClients: listRecentClients(),
+      });
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/workspace/open') {
+      if (!options.vm) {
+        sendJson(res, 501, { ok: false, error: 'VM driver not configured' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const targetPath = typeof body.path === 'string' ? body.path.trim() : '';
+        if (!targetPath) {
+          sendJson(res, 400, { ok: false, error: 'path is required' });
+          return;
+        }
+        const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
+        let isDir = false;
+        if (wsRoot) {
+          try {
+            const rel = targetPath.replace(/^\/workspace\/?/, '').replace(/^\/+/, '');
+            const abs = resolveSafeSpacePath(wsRoot, rel);
+            isDir = existsSync(abs) && statSync(abs).isDirectory();
+          } catch {
+            // Fall through to path validator
+          }
+        }
+        const target = resolveWorkspaceOpenTarget(targetPath, isDir);
+        const launched = await options.vm.launchApp(target.app, target.args);
+        sendJson(res, launched.ok ? 200 : 400, { ...launched, openedWith: target });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/mcp/call') {
+      try {
+        const body = await readJsonBody(req);
+        const toolName = String(body.tool ?? '');
+        if (!MCP_TOOL_NAMES.includes(toolName as McpToolName)) {
+          const snap = arbiter.getSnapshot();
+          sendJson(res, 400, {
+            ok: false,
+            epoch: snap.epoch,
+            controlState: snap.state,
+            error: { code: 'ACTION_BLOCKED', message: `Unknown MCP tool: ${toolName}` },
+            disposition: { delivery: 'not_delivered', retry: 'safe' },
+          });
+          return;
+        }
+        const tool = toolName as McpToolName;
+        const input =
+          body.input && typeof body.input === 'object' && !Array.isArray(body.input)
+            ? (body.input as Record<string, unknown>)
+            : {};
+        const clientHeader =
+          typeof req.headers['x-hi0-client'] === 'string'
+            ? req.headers['x-hi0-client'].trim()
+            : typeof body.client === 'string'
+              ? body.client.trim()
+              : undefined;
+        const userHeader =
+          typeof req.headers['x-hi0-user'] === 'string'
+            ? req.headers['x-hi0-user'].trim()
+            : typeof body.userId === 'string'
+              ? body.userId.trim()
+              : undefined;
+
+        const bearerToken = extractBearerToken(req, url);
+        const result = await runMcpTool(tool, input, {
+          client: clientHeader,
+          userId: userHeader,
+          token: bearerToken,
+        });
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/system/open-external') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+        const parsed = new URL(rawUrl);
+        const allowedHosts = new Set([
+          'auth.openai.com',
+          'chatgpt.com',
+          'accounts.x.ai',
+          'x.ai',
+        ]);
+        if (parsed.protocol !== 'https:' || !allowedHosts.has(parsed.hostname)) {
+          sendJson(res, 400, { ok: false, error: 'Unsupported external sign-in URL' });
+          return;
+        }
+        await execFileAsync('open', [parsed.toString()], { timeout: 5_000 });
+        sendJson(res, 200, { ok: true });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/space') {
+      sendJson(res, 200, {
+        ok: true,
+        initialized: currentSpaceState.initialized,
+        spaceDir: currentSpaceState.spaceDir,
+        defaultSpaceDir: currentSpaceState.defaultSpaceDir,
+        linkedFolders: currentSpaceState.linkedFolders,
+        pendingFolderLinkRequests: listPendingFolderLinkRequests(),
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/space/linked-folders') {
+      sendJson(res, 200, {
+        ok: true,
+        spaceDir: currentSpaceState.spaceDir,
+        linkedFolders: currentSpaceState.linkedFolders,
+        pendingRequests: listPendingFolderLinkRequests(),
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/space/linked-folders') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const hostPath = typeof body.hostPath === 'string' ? body.hostPath : '';
+        const name = typeof body.name === 'string' ? body.name : undefined;
+        const readOnly = body.readOnly === true;
+        const linked = await linkHostFolderAndSync(hostPath, {
+          name,
+          readOnly,
+          addedBy: 'user',
+        });
+        sendJson(res, 200, {
+          ok: true,
+          ...linked,
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (
+      req.method === 'DELETE' &&
+      (url.pathname === '/api/space/linked-folders' ||
+        url.pathname.startsWith('/api/space/linked-folders/'))
+    ) {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      try {
+        const rawId = url.pathname.startsWith('/api/space/linked-folders/')
+          ? decodeURIComponent(url.pathname.slice('/api/space/linked-folders/'.length))
+          : (url.searchParams.get('id') ?? '');
+        if (!rawId.trim()) {
+          sendJson(res, 400, { ok: false, error: 'Linked folder id is required' });
+          return;
+        }
+        const removed = await unlinkHostFolderAndSync(rawId);
+        if (!removed.removed) {
+          sendJson(res, 404, { ok: false, error: 'Linked folder not found' });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          ...removed,
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (
+      req.method === 'POST' &&
+      url.pathname.startsWith('/api/space/linked-folders/requests/') &&
+      url.pathname.endsWith('/resolve')
+    ) {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      const reqId = decodeURIComponent(
+        url.pathname.slice(
+          '/api/space/linked-folders/requests/'.length,
+          -'/resolve'.length,
+        ),
+      );
+      const pending = pendingFolderLinkRequests.get(reqId);
+      if (!pending) {
+        sendJson(res, 404, { ok: false, error: 'Folder link request not found or already resolved' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const decision = body.decision === 'allow' ? 'allow' : 'deny';
+        pendingFolderLinkRequests.delete(reqId);
+        clearTimeout(pending.timer);
+
+        if (decision === 'deny') {
+          broadcastActivityEvent({
+            type: 'space.folder_link.resolved',
+            id: reqId,
+            decision: 'deny',
+          });
+          pending.resolve({ approved: false, error: 'User declined host folder access' });
+          sendJson(res, 200, { ok: true, id: reqId, decision: 'deny' });
+          return;
+        }
+
+        const linked = await linkHostFolderAndSync(pending.request.hostPath, {
+          name: pending.request.name,
+          addedBy: pending.request.client,
+        });
+        broadcastActivityEvent({
+          type: 'space.folder_link.resolved',
+          id: reqId,
+          decision: 'allow',
+          containerPath: linked.containerPath,
+        });
+        pending.resolve({
+          approved: true,
+          alreadyInSpace: linked.alreadyInSpace,
+          alreadyLinked: linked.alreadyLinked,
+          reloaded: linked.reloaded,
+          hostPath: linked.hostPath,
+          containerPath: linked.containerPath,
+          spaceRelPath: linked.spaceRelPath,
+          folder: linked.folder,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          id: reqId,
+          decision: 'allow',
+          ...linked,
+        });
+      } catch (err) {
+        pending.resolve({ approved: false, error: (err as Error).message });
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/space/select') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const requestedDir = typeof body.spaceDir === 'string' ? body.spaceDir : '';
+        const prevSpaceDir = currentSpaceState.spaceDir;
+
+        if (spaceConfig) {
+          const selected = spaceConfig.selectSpace(requestedDir);
+          currentSpaceState = {
+            initialized: selected.initialized,
+            spaceDir: selected.spaceDir,
+            defaultSpaceDir: selected.defaultSpaceDir,
+            linkedFolders: selected.linkedFolders ?? [],
+          };
+        } else {
+          const resolved = validateAndPrepareSpaceDir(requestedDir);
+          currentSpaceState = {
+            initialized: true,
+            spaceDir: resolved,
+            defaultSpaceDir: currentSpaceState.defaultSpaceDir || resolved,
+            linkedFolders: currentSpaceState.linkedFolders ?? [],
+          };
+        }
+
+        seedSpaceDirectory(currentSpaceState.spaceDir);
+        syncWorkspaceLocaleFile(systemPreferences.language);
+        osUsers.setWorkspaceDir(currentSpaceState.spaceDir);
+        mcpRuntime = buildMcpRuntime(currentSpaceState.spaceDir);
+        await agentRunner?.notifySpaceUpdated(currentSpaceState.spaceDir);
+
+        if (options.vm?.setWorkspaceDir && prevSpaceDir !== currentSpaceState.spaceDir) {
+          options.bootstrap?.setVmReconfiguring?.(true);
+          try {
+            await options.vm.setWorkspaceDir(currentSpaceState.spaceDir);
+          } finally {
+            options.bootstrap?.setVmReconfiguring?.(false);
+          }
+          const latestVm = await options.vm.status().catch(() => null);
+          if (latestVm) {
+            options.bootstrap?.reconcileVmStatus?.(latestVm);
+          }
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          initialized: true,
+          spaceDir: currentSpaceState.spaceDir,
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/space/open-finder') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      if (!currentSpaceState.spaceDir) {
+        sendJson(res, 400, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const rel = typeof body.path === 'string' ? body.path.trim() : '';
+        const target = resolveSafeSpacePath(
+          currentSpaceState.spaceDir,
+          rel,
+          currentSpaceState.linkedFolders,
+        );
+        if (!existsSync(target)) {
+          sendJson(res, 404, { ok: false, error: 'Path does not exist in Space' });
+          return;
+        }
+        const mode = body.mode === 'open' ? 'open' : 'reveal';
+        const isFile = statSync(target).isFile();
+        const lowerTarget = target.toLowerCase();
+        const isUnsafeDirectOpen =
+          /\.(sh|bash|zsh|command|tool|app|dmg|pkg|mpkg|deb|appimage|run|bin|exe|msi|bat|cmd|scpt|applescript|workflow|action)$/i.test(
+            lowerTarget,
+          );
+        const openArgs =
+          isFile && (mode === 'reveal' || isUnsafeDirectOpen) ? ['-R', target] : [target];
+        await openInFinder(openArgs);
+        sendJson(res, 200, { ok: true, path: target, mode: openArgs[0] === '-R' ? 'reveal' : 'open' });
+      } catch (err) {
+        const msg = (err as Error).message;
+        sendJson(res, msg.includes('escapes') ? 403 : 400, { ok: false, error: msg });
+      }
+      return;
+    }
+
+    function extractEnvPythonPackages(
+      env: Record<string, unknown> | null,
+    ): Array<{ name: string; version: string }> {
+      const py = env?.python as { packages?: Array<{ name?: string; version?: string }> } | undefined;
+      if (!Array.isArray(py?.packages)) return [];
+      return py.packages
+        .filter((p) => typeof p?.name === 'string' && p.name.length > 0)
+        .map((p) => ({ name: String(p.name), version: String(p.version ?? '') }));
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/store/catalog') {
+      const [vmStatus, envInfo] = await Promise.all([
+        options.vm ? options.vm.status().catch(() => null) : Promise.resolve(null),
+        options.vm?.getEnvironment ? options.vm.getEnvironment().catch(() => null) : Promise.resolve(null),
+      ]);
+      const apps = vmStatus?.apps ?? [];
+      const installedPythonPackages = extractEnvPythonPackages(envInfo).map((p) => p.name);
+      const items = buildStoreCatalogView({
+        apps,
+        installedPythonPackages,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        categories: STORE_CATEGORIES,
+        items,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/store/install') {
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const itemId = typeof body.itemId === 'string' ? body.itemId.trim() : '';
+      const item = findStoreItem(itemId);
+      if (!item) {
+        sendJson(res, 404, { ok: false, error: `Unknown store item: ${itemId || '(empty)'}` });
+        return;
+      }
+      if (demoMode && item.kind !== 'webapp') {
+        sendDemoModeLocked(res);
+        return;
+      }
+      const errors: string[] = [];
+      let clientAborted = false;
+      const onReqClose = () => {
+        if (!res.writableEnded) {
+          clientAborted = true;
+        }
+      };
+      req.once('close', onReqClose);
+      const installedCapabilities: CapabilityPackId[] = [];
+      const requiredCaps = collectRequiredCapabilities(item);
+      if (requiredCaps.length > 0 && options.vm?.getCapabilities) {
+        const capState = await options.vm.getCapabilities().catch(() => ({ ok: false, packs: [] as GuestCapabilityState[] }));
+        const installedCapSet = new Set(
+          (capState.packs ?? []).filter((p) => p.installed).map((p) => p.id),
+        );
+        const missingCaps = requiredCaps.filter((cid) => !installedCapSet.has(cid));
+        if (missingCaps.length > 0) {
+          if (body.autoInstallCapabilities === false) {
+            sendJson(res, 409, {
+              ok: false,
+              code: 'CAPABILITIES_REQUIRED',
+              error: `需要启用能力扩展包：${missingCaps.map((cid) => findCapabilityPack(cid)?.title ?? cid).join('、')}`,
+              missingCapabilities: missingCaps.map((cid) => findCapabilityPack(cid)).filter(Boolean),
+            });
+            return;
+          }
+          if (options.vm.installCapabilities) {
+            const capRes = await options.vm.installCapabilities(missingCaps);
+            if (!capRes.ok) {
+              sendJson(res, 500, {
+                ok: false,
+                error: capRes.error ?? `Failed to install required capabilities: ${missingCaps.join(', ')}`,
+              });
+              return;
+            }
+            installedCapabilities.push(...missingCaps);
+          }
+        }
+      }
+
+      if (item.kind === 'webapp') {
+        if (!options.vm?.createWebApp || !item.url) {
+          sendJson(res, 501, { ok: false, error: 'Web App registration unavailable' });
+          return;
+        }
+        const addRes = await options.vm.createWebApp({
+          id: item.appId,
+          title: item.title,
+          url: item.url,
+        });
+        if (!addRes.ok) {
+          sendJson(res, 400, { ok: false, error: addRes.error ?? 'Failed to install Web App' });
+          return;
+        }
+      } else if (
+        item.kind === 'apt' ||
+        item.kind === 'deb-url' ||
+        item.kind === 'tarball' ||
+        item.kind === 'local-service'
+      ) {
+        if (!options.vm || !item.appId) {
+          sendJson(res, 501, { ok: false, error: 'App installer unavailable' });
+          return;
+        }
+        const instRes = await options.vm.installApp(item.appId, item.pkg, {
+          extraPackages: item.extraPackages,
+          kind: item.kind,
+          artifactUrl: item.artifactUrl,
+          artifactSha256: item.artifactSha256,
+        });
+        if (!instRes.ok) {
+          sendJson(res, 500, { ok: false, error: instRes.error ?? 'Failed to install Linux app' });
+          return;
+        }
+      } else if (item.kind === 'builtin') {
+        // Built-in apps are already preinstalled in the base runtime image
+      } else if (item.kind === 'bundle') {
+        if (item.bundleAppIds?.length) {
+          for (const subId of item.bundleAppIds) {
+            if (clientAborted) break;
+            const subItem = findStoreItem(subId);
+            if (!subItem) continue;
+            if (subItem.kind === 'webapp' && subItem.url && options.vm?.createWebApp) {
+              const r = await options.vm.createWebApp({
+                id: subItem.appId,
+                title: subItem.title,
+                url: subItem.url,
+              });
+              if (!r.ok) errors.push(`${subItem.title}: ${r.error ?? 'failed'}`);
+            } else if (
+              (subItem.kind === 'apt' ||
+                subItem.kind === 'deb-url' ||
+                subItem.kind === 'tarball' ||
+                subItem.kind === 'local-service') &&
+              subItem.appId &&
+              options.vm
+            ) {
+              const r = await options.vm.installApp(subItem.appId, subItem.pkg, {
+                extraPackages: subItem.extraPackages,
+                kind: subItem.kind,
+                artifactUrl: subItem.artifactUrl,
+                artifactSha256: subItem.artifactSha256,
+              });
+              if (!r.ok) errors.push(`${subItem.title}: ${r.error ?? 'failed'}`);
+            }
+          }
+        }
+        if (!clientAborted && item.webApps?.length && options.vm?.createWebApp) {
+          for (const wa of item.webApps) {
+            if (clientAborted) break;
+            const r = await options.vm.createWebApp({ id: wa.id, title: wa.title, url: wa.url });
+            if (!r.ok) errors.push(`${wa.title}: ${r.error ?? 'failed'}`);
+          }
+        }
+        if (!clientAborted && item.aptPackages?.length && options.vm) {
+          for (const pkg of item.aptPackages) {
+            if (clientAborted) break;
+            const r = await options.vm.installApp(pkg, pkg);
+            if (!r.ok) errors.push(`${pkg}: ${r.error ?? 'failed'}`);
+          }
+        }
+        if (!clientAborted && item.pythonPackages?.length && options.vm?.installPythonPackages) {
+          const pyRes = await options.vm.installPythonPackages(item.pythonPackages);
+          if (pyRes.ok === false) {
+            errors.push(`python: ${pyRes.error ?? 'install failed'}`);
+          }
+        }
+      }
+
+      req.off('close', onReqClose);
+      if (clientAborted || res.writableEnded) {
+        return;
+      }
+
+      if (errors.length > 0) {
+        sendJson(res, 500, { ok: false, error: errors.join('; ') });
+        return;
+      }
+
+      cachedAppsSnapshot = null;
+      const [vmStatus, envInfo] = await Promise.all([
+        options.vm ? options.vm.status().catch(() => null) : Promise.resolve(null),
+        options.vm?.getEnvironment ? options.vm.getEnvironment().catch(() => null) : Promise.resolve(null),
+      ]);
+      const apps = vmStatus?.apps ?? [];
+      const items = buildStoreCatalogView({
+        apps,
+        installedPythonPackages: extractEnvPythonPackages(envInfo).map((p) => p.name),
+      });
+
+      sendJson(res, 200, {
+        ok: true,
+        itemId: item.id,
+        appId: item.appId ?? null,
+        installedCapabilities,
+        apps,
+        categories: STORE_CATEGORIES,
+        items,
+      });
+      return;
+    }
+
+    if (
+      (req.method === 'DELETE' && url.pathname === '/api/store/app') ||
+      (req.method === 'POST' && url.pathname === '/api/store/uninstall')
+    ) {
+      if (!options.vm) {
+        sendJson(res, 501, { ok: false, error: 'VM driver not configured' });
+        return;
+      }
+      let targetId = url.searchParams.get('id')?.trim() ?? '';
+      if (!targetId) {
+        const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+        targetId = typeof body.appId === 'string'
+          ? body.appId.trim()
+          : typeof body.itemId === 'string'
+            ? body.itemId.trim()
+            : typeof body.id === 'string'
+              ? body.id.trim()
+              : '';
+      }
+      const item = findStoreItem(targetId);
+      const appId = item?.appId ?? targetId;
+      if (!appId) {
+        sendJson(res, 400, { ok: false, error: 'Missing app id' });
+        return;
+      }
+      const resUninstall =
+        item?.kind === 'webapp' && options.vm.deleteWebApp
+          ? await options.vm.deleteWebApp(appId)
+          : options.vm.uninstallApp
+            ? await options.vm.uninstallApp(appId)
+            : options.vm.deleteWebApp
+              ? await options.vm.deleteWebApp(appId)
+              : { ok: false, error: 'App uninstall unavailable' };
+      if (!resUninstall.ok) {
+        sendJson(res, 400, { ok: false, error: resUninstall.error ?? 'Failed to uninstall app' });
+        return;
+      }
+      cachedAppsSnapshot = null;
+      // Preserve cached official Store WebApp icons across uninstall so Store cards remain instant & crisp.
+      if (item?.kind !== 'webapp') {
+        iconStore.invalidate(appId);
+      }
+      const [vmStatus, envInfo] = await Promise.all([
+        options.vm.status().catch(() => null),
+        options.vm.getEnvironment ? options.vm.getEnvironment().catch(() => null) : Promise.resolve(null),
+      ]);
+      const apps = vmStatus?.apps ?? resUninstall.apps ?? [];
+      const items = buildStoreCatalogView({
+        apps,
+        installedPythonPackages: extractEnvPythonPackages(envInfo).map((p) => p.name),
+      });
+      sendJson(res, 200, { ok: true, appId, apps, categories: STORE_CATEGORIES, items });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/store/export') {
+      const [vmStatus, envInfo] = await Promise.all([
+        options.vm ? options.vm.status().catch(() => null) : Promise.resolve(null),
+        options.vm?.getEnvironment ? options.vm.getEnvironment().catch(() => null) : Promise.resolve(null),
+      ]);
+      const apps = vmStatus?.apps ?? [];
+      const manifest = {
+        schema: 'hi0.space-manifest.v1',
+        exportedAt: new Date().toISOString(),
+        resources: appliedQuota,
+        webApps: apps
+          .filter((a) => a.kind === 'webapp' && a.installed && a.url)
+          .map((a) => ({ id: a.id, title: a.title, url: a.url })),
+        linuxApps: apps
+          .filter((a) => (a.kind === 'catalog' || a.kind === 'desktop') && a.installed)
+          .map((a) => ({ id: a.id, title: a.title })),
+        pythonPackages: extractEnvPythonPackages(envInfo).map((p) =>
+          p.version ? `${p.name}==${p.version}` : p.name,
+        ),
+      };
+      sendJson(res, 200, { ok: true, manifest });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/system/theme') {
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const theme = body.theme === 'light' ? 'light' : 'dark';
+      if (options.vm?.setTheme) {
+        const result = await options.vm.setTheme(theme);
+        sendJson(res, 200, { ok: true, ...result, theme });
+      } else {
+        sendJson(res, 200, { ok: true, theme, synced: false });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/system/env') {
+      if (!options.vm?.getEnvironment) {
+        sendJson(res, 200, {
+          ok: true,
+          python: { executable: 'python3', version: '', pipAvailable: false, uvAvailable: false, venvs: [], packages: [] },
+          cliTools: [],
+          services: [],
+          systemPackageCount: 0,
+        });
+        return;
+      }
+      const env = await options.vm.getEnvironment();
+      sendJson(res, env.ok === false ? 502 : 200, env);
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/system/env/python/install') {
+      if (!options.vm?.installPythonPackages) {
+        sendJson(res, 501, { ok: false, error: 'Container environment manager unavailable' });
+        return;
+      }
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const raw = body.packages;
+      const packages = Array.isArray(raw)
+        ? raw.map((v) => String(v).trim()).filter(Boolean)
+        : typeof raw === 'string'
+          ? raw.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
+          : [];
+      if (packages.length === 0) {
+        sendJson(res, 400, { ok: false, error: 'Provide at least one Python package name' });
+        return;
+      }
+      const result = await options.vm.installPythonPackages(packages);
+      sendJson(res, result.ok === false ? 400 : 200, result);
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/system/env/python/uninstall') {
+      if (!options.vm?.uninstallPythonPackage) {
+        sendJson(res, 501, { ok: false, error: 'Container environment manager unavailable' });
+        return;
+      }
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const pkg = typeof body.package === 'string' ? body.package.trim() : '';
+      if (!pkg) {
+        sendJson(res, 400, { ok: false, error: 'Missing package name' });
+        return;
+      }
+      const result = await options.vm.uninstallPythonPackage(pkg);
+      sendJson(res, result.ok === false ? 400 : 200, result);
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/system/update-check') {
+      if (demoMode) {
+        sendJson(res, 200, {
+          ok: true,
+          demoMode: true,
+          currentVersion: CURRENT_HI0_VERSION,
+          latestVersion: CURRENT_HI0_VERSION,
+          updateAvailable: false,
+          prerelease: false,
+          releaseName: null,
+          releaseUrl: DEFAULT_RELEASES_PAGE_URL,
+          downloadUrl: DEFAULT_RELEASES_PAGE_URL,
+          publishedAt: null,
+          notes: null,
+          checkedAt: Date.now(),
+        });
+        return;
+      }
+      const force = url.searchParams.get('force') === '1';
+      const result = await checkForHi0Update({ force });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/system/preferences') {
+      sendJson(res, 200, {
+        ok: true,
+        demoMode,
+        preferences: systemPreferences,
+        appliedQuota,
+        restartRequired: isQuotaRestartRequired(),
+        limits: {
+          maxCpuCores: hostCpuCores,
+          maxMemoryGb: Math.max(4, Math.floor(hostMemoryGb * 0.75)),
+          hostCpuCores,
+          hostMemoryGb,
+        },
+      });
+      return;
+    }
+
+    if (req.method === 'PUT' && url.pathname === '/api/system/preferences') {
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const nextLang = normalizeLanguage(body.language, systemPreferences.language);
+      const quotaIn = (body.resourceQuota && typeof body.resourceQuota === 'object'
+        ? body.resourceQuota
+        : {}) as Record<string, unknown>;
+      const maxMem = Math.max(4, Math.floor(hostMemoryGb * 0.75));
+      const nextCpu =
+        typeof quotaIn.cpuCores === 'number' && Number.isFinite(quotaIn.cpuCores)
+          ? Math.max(1, Math.min(hostCpuCores, Math.round(quotaIn.cpuCores)))
+          : systemPreferences.resourceQuota.cpuCores;
+      const nextMem =
+        typeof quotaIn.memoryGb === 'number' && Number.isFinite(quotaIn.memoryGb)
+          ? Math.max(2, Math.min(maxMem, Math.round(quotaIn.memoryGb)))
+          : systemPreferences.resourceQuota.memoryGb;
+
+      if (
+        demoMode &&
+        (nextCpu !== systemPreferences.resourceQuota.cpuCores ||
+          nextMem !== systemPreferences.resourceQuota.memoryGb)
+      ) {
+        sendDemoModeLocked(res);
+        return;
+      }
+
+      const nextNetwork = normalizeNetworkPrefs(body.network, systemPreferences.network);
+      const nextScenes = normalizeScenes(body.scenes, systemPreferences.scenes);
+
+      saveSystemPreferences({
+        language: nextLang,
+        resourceQuota: { cpuCores: nextCpu, memoryGb: nextMem },
+        network: nextNetwork,
+        scenes: nextScenes,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        preferences: systemPreferences,
+        appliedQuota,
+        restartRequired: isQuotaRestartRequired(),
+        limits: {
+          maxCpuCores: hostCpuCores,
+          maxMemoryGb: maxMem,
+          hostCpuCores,
+          hostMemoryGb,
+        },
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/capabilities') {
+      const [guestCaps, vmStatus] = await Promise.all([
+        options.vm?.getCapabilities
+          ? options.vm.getCapabilities().catch(() => ({ ok: false, packs: [] as GuestCapabilityState[] }))
+          : Promise.resolve({ ok: false, packs: [] as GuestCapabilityState[] }),
+        options.vm ? options.vm.status().catch(() => null) : Promise.resolve(null),
+      ]);
+      const inUse = computeCapabilitiesInUse(vmStatus?.apps ?? []);
+      const packs = buildCapabilityPackViews(guestCaps.packs ?? [], inUse);
+      const enabledIds = packs.filter((p) => p.installed).map((p) => p.id);
+      const maxMem = Math.max(4, Math.floor(hostMemoryGb * 0.75));
+      const recommendedQuota = computeRecommendedQuota(enabledIds, [], {
+        maxCpuCores: hostCpuCores,
+        maxMemoryGb: maxMem,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        packs,
+        presets: CAPABILITY_PRESETS,
+        enabledIds,
+        recommendedQuota,
+        currentQuota: systemPreferences.resourceQuota,
+        appliedQuota,
+        restartRequired: isQuotaRestartRequired(),
+        limits: {
+          maxCpuCores: hostCpuCores,
+          maxMemoryGb: maxMem,
+          hostCpuCores,
+          hostMemoryGb,
+        },
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/capabilities/install') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      if (!options.vm?.installCapabilities) {
+        sendJson(res, 501, { ok: false, error: 'Capability pack manager unavailable' });
+        return;
+      }
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const rawIds: string[] = [];
+      if (typeof body.id === 'string' && body.id.trim()) rawIds.push(body.id.trim());
+      if (Array.isArray(body.ids)) {
+        for (const v of body.ids) {
+          if (typeof v === 'string' && v.trim()) rawIds.push(v.trim());
+        }
+      }
+      const rawPresetIds: string[] = [];
+      if (typeof body.presetId === 'string' && body.presetId.trim()) rawPresetIds.push(body.presetId.trim());
+      if (Array.isArray(body.presetIds)) {
+        for (const v of body.presetIds) {
+          if (typeof v === 'string' && v.trim()) rawPresetIds.push(v.trim());
+        }
+      }
+      const resolved = resolveCapabilitySelection({ ids: rawIds, presetIds: rawPresetIds });
+      if (resolved.unknown.length > 0) {
+        sendJson(res, 400, {
+          ok: false,
+          error: `Unknown capability pack or preset: ${resolved.unknown.join(', ')}`,
+        });
+        return;
+      }
+      if (resolved.ids.length === 0) {
+        sendJson(res, 400, { ok: false, error: 'Provide at least one capability id or presetId' });
+        return;
+      }
+
+      const instRes = await options.vm.installCapabilities(resolved.ids);
+      const maxMem = Math.max(4, Math.floor(hostMemoryGb * 0.75));
+      const recommendedQuota = computeRecommendedQuota(resolved.ids, rawPresetIds, {
+        maxCpuCores: hostCpuCores,
+        maxMemoryGb: maxMem,
+      });
+
+      if (instRes.ok && body.applyRecommendedQuota === true && recommendedQuota) {
+        const nextCpu = Math.max(systemPreferences.resourceQuota.cpuCores, recommendedQuota.cpuCores);
+        const nextMem = Math.max(systemPreferences.resourceQuota.memoryGb, recommendedQuota.memoryGb);
+        if (
+          nextCpu !== systemPreferences.resourceQuota.cpuCores ||
+          nextMem !== systemPreferences.resourceQuota.memoryGb
+        ) {
+          saveSystemPreferences({
+            ...systemPreferences,
+            resourceQuota: { cpuCores: nextCpu, memoryGb: nextMem },
+          });
+        }
+      }
+
+      const vmStatus = options.vm ? await options.vm.status().catch(() => null) : null;
+      const inUse = computeCapabilitiesInUse(vmStatus?.apps ?? []);
+      const packs = buildCapabilityPackViews(instRes.packs ?? [], inUse);
+      const enabledIds = packs.filter((p) => p.installed).map((p) => p.id);
+
+      sendJson(res, instRes.ok ? 200 : 500, {
+        ok: instRes.ok,
+        ...(instRes.error ? { error: instRes.error } : {}),
+        ...(instRes.failedId ? { failedId: instRes.failedId } : {}),
+        installed: instRes.installed ?? [],
+        packs,
+        presets: CAPABILITY_PRESETS,
+        enabledIds,
+        recommendedQuota,
+        currentQuota: systemPreferences.resourceQuota,
+        appliedQuota,
+        restartRequired: isQuotaRestartRequired(),
+      });
+      return;
+    }
+
+    if (
+      (req.method === 'POST' && url.pathname === '/api/capabilities/uninstall') ||
+      (req.method === 'DELETE' && url.pathname === '/api/capabilities')
+    ) {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      if (!options.vm?.uninstallCapability) {
+        sendJson(res, 501, { ok: false, error: 'Capability pack manager unavailable' });
+        return;
+      }
+      const body =
+        req.method === 'POST'
+          ? ((await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>)
+          : ({} as Record<string, unknown>);
+      const packId = (
+        (typeof body.id === 'string' ? body.id : '') ||
+        url.searchParams.get('id') ||
+        ''
+      ).trim();
+      const force = body.force === true || url.searchParams.get('force') === 'true';
+      if (!packId || !isCapabilityPackId(packId)) {
+        sendJson(res, 400, { ok: false, error: `Unknown capability pack: ${packId || '(empty)'}` });
+        return;
+      }
+      const vmStatus = options.vm ? await options.vm.status().catch(() => null) : null;
+      const inUse = computeCapabilitiesInUse(vmStatus?.apps ?? []);
+      const dependents = inUse[packId] ?? [];
+      if (dependents.length > 0 && !force) {
+        sendJson(res, 409, {
+          ok: false,
+          code: 'CAPABILITY_IN_USE',
+          error: `以下已安装应用依赖该能力包：${dependents.join('、')}`,
+          inUseBy: dependents,
+        });
+        return;
+      }
+      const rmRes = await options.vm.uninstallCapability(packId);
+      const packs = buildCapabilityPackViews(rmRes.packs ?? [], inUse);
+      const enabledIds = packs.filter((p) => p.installed).map((p) => p.id);
+      sendJson(res, rmRes.ok ? 200 : 500, {
+        ok: rmRes.ok,
+        ...(rmRes.error ? { error: rmRes.error } : {}),
+        removed: rmRes.removed ?? null,
+        packs,
+        presets: CAPABILITY_PRESETS,
+        enabledIds,
+        currentQuota: systemPreferences.resourceQuota,
+        appliedQuota,
+        restartRequired: isQuotaRestartRequired(),
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/space/ls') {
+      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
+      if (!spaceRoot) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      const rel = (url.searchParams.get('path') ?? '').replace(/^\/workspace\/?/, '').replace(/^\/+/, '');
+      try {
+        const target = resolveSafeSpacePath(spaceRoot, rel, currentSpaceState.linkedFolders);
+        if (!existsSync(target) || !statSync(target).isDirectory()) {
+          sendJson(res, 404, { ok: false, error: 'Directory not found' });
+          return;
+        }
+        const rawEntries = readdirSync(target, { withFileTypes: true });
+        const entries = rawEntries
+          .filter((d) => !d.name.startsWith('.DS_Store'))
+          .map((d) => {
+            const full = join(target, d.name);
+            let size = 0;
+            let mtimeMs = 0;
+            try {
+              const st = statSync(full);
+              size = st.size;
+              mtimeMs = st.mtimeMs;
+            } catch {
+              // Ignore dangling symlinks
+            }
+            const relPath = rel ? `${rel.replace(/\/+$/, '')}/${d.name}` : d.name;
+            return {
+              name: d.name,
+              path: relPath,
+              isDirectory: d.isDirectory(),
+              size,
+              mtimeMs,
+              ext: d.isDirectory() ? '' : extname(d.name).toLowerCase(),
+            };
+          })
+          .sort((a, b) => {
+            if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+            return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+          });
+        sendJson(res, 200, { ok: true, path: rel, entries });
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/space/text') {
+      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
+      if (!spaceRoot) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      const rel = normalizeSpaceRelPath(url.searchParams.get('path') ?? '');
+      if (!rel) {
+        sendJson(res, 400, { ok: false, error: 'path query parameter is required' });
+        return;
+      }
+      const result = readSafeSpaceText(spaceRoot, rel, currentSpaceState.linkedFolders);
+      if (!result.ok) {
+        sendJson(res, result.status, {
+          ok: false,
+          code: result.code,
+          size: result.size,
+          limitBytes: result.limitBytes,
+          error: result.error,
+        });
+        return;
+      }
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (req.method === 'PUT' && url.pathname === '/api/space/text') {
+      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
+      if (!spaceRoot) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      try {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const rel = String(body.path ?? '').replace(/^\/workspace\/?/, '').replace(/^\/+/, '').trim();
+        const content = typeof body.content === 'string' ? body.content : '';
+        if (!rel) {
+          sendJson(res, 400, { ok: false, error: 'path is required' });
+          return;
+        }
+        if (Buffer.byteLength(content, 'utf8') > 2 * 1024 * 1024) {
+          sendJson(res, 413, { ok: false, error: 'Content exceeds 2 MB limit' });
+          return;
+        }
+        const target = resolveSafeSpacePath(spaceRoot, rel, currentSpaceState.linkedFolders);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, content, 'utf8');
+        const st = statSync(target);
+        sendJson(res, 200, { ok: true, path: rel, size: st.size, mtimeMs: st.mtimeMs });
+      } catch (err) {
+        const msg = (err as Error).message;
+        sendJson(res, msg.includes('escapes') ? 403 : 400, { ok: false, error: msg });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/space/mkdir') {
+      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
+      if (!spaceRoot) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      try {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const rel = String(body.path ?? '').replace(/^\/workspace\/?/, '').replace(/^\/+/, '').trim();
+        if (!rel) {
+          sendJson(res, 400, { ok: false, error: 'path is required' });
+          return;
+        }
+        const target = resolveSafeSpacePath(spaceRoot, rel, currentSpaceState.linkedFolders);
+        mkdirSync(target, { recursive: true });
+        sendJson(res, 200, { ok: true, path: rel });
+      } catch (err) {
+        const msg = (err as Error).message;
+        sendJson(res, msg.includes('escapes') ? 403 : 400, { ok: false, error: msg });
+      }
+      return;
+    }
+
+    if (req.method === 'DELETE' && url.pathname === '/api/space/entry') {
+      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
+      if (!spaceRoot) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      const rel = normalizeSpaceRelPath(url.searchParams.get('path') ?? '');
+      if (!rel) {
+        sendJson(res, 400, { ok: false, error: 'Cannot delete workspace root' });
+        return;
+      }
+      try {
+        const item = moveEntryToTrash(spaceRoot, rel, currentSpaceState.linkedFolders);
+        sendJson(res, 200, { ok: true, path: rel, trashed: true, item });
+      } catch (err) {
+        const status = typeof (err as { status?: unknown }).status === 'number'
+          ? ((err as { status: number }).status)
+          : 403;
+        sendJson(res, status, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/space/trash') {
+      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
+      if (!spaceRoot) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, items: listSpaceTrash(spaceRoot) });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/space/trash/restore') {
+      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
+      if (!spaceRoot) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      try {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const id = typeof body.id === 'string' ? body.id.trim() : '';
+        const restored = restoreSpaceTrashItem(spaceRoot, id);
+        sendJson(res, 200, { ok: true, ...restored });
+      } catch (err) {
+        const status = typeof (err as { status?: unknown }).status === 'number'
+          ? ((err as { status: number }).status)
+          : 400;
+        sendJson(res, status, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'DELETE' && url.pathname === '/api/space/trash') {
+      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
+      if (!spaceRoot) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      try {
+        const emptyAll = url.searchParams.get('all') === '1' || url.searchParams.get('all') === 'true';
+        if (emptyAll) {
+          const result = emptySpaceTrash(spaceRoot);
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+        const id = (url.searchParams.get('id') ?? '').trim();
+        const removed = permanentlyDeleteTrashItem(spaceRoot, id);
+        sendJson(res, 200, { ok: true, item: removed });
+      } catch (err) {
+        const status = typeof (err as { status?: unknown }).status === 'number'
+          ? ((err as { status: number }).status)
+          : 400;
+        sendJson(res, status, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/space/rename') {
+      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
+      if (!spaceRoot) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      try {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const from = typeof body.from === 'string' ? body.from : '';
+        const to = typeof body.to === 'string' ? body.to : '';
+        const result = renameSpaceEntry(spaceRoot, from, to, currentSpaceState.linkedFolders);
+        sendJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        const status = typeof (err as { status?: unknown }).status === 'number'
+          ? ((err as { status: number }).status)
+          : 400;
+        sendJson(res, status, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/space/extract') {
+      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
+      if (!spaceRoot) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      try {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const rel = typeof body.path === 'string' ? body.path : '';
+        const result = await extractSpaceArchive(spaceRoot, rel);
+        sendJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        const status = typeof (err as { status?: unknown }).status === 'number'
+          ? ((err as { status: number }).status)
+          : 400;
+        sendJson(res, status, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/space/install-file') {
+      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
+      if (!spaceRoot) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      if (!options.vm) {
+        sendJson(res, 501, { ok: false, error: '容器运行环境尚未就绪' });
+        return;
+      }
+      try {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const clean = normalizeSpaceRelPath(typeof body.path === 'string' ? body.path : '');
+        if (!clean || !isInstallableLinuxPackage(clean)) {
+          sendJson(res, 400, { ok: false, error: '该文件不是受支持的 Linux 安装包或归档' });
+          return;
+        }
+        const abs = resolveSafeSpacePath(spaceRoot, clean);
+        if (!existsSync(abs) || !statSync(abs).isFile()) {
+          sendJson(res, 404, { ok: false, error: '安装包文件不存在' });
+          return;
+        }
+        const launched = await options.vm.launchApp('foot', [
+          '--title',
+          'Hi0 App Installer',
+          '/usr/local/bin/hi0-app',
+          'install',
+          '--interactive',
+          '--launch',
+          `/workspace/${clean}`,
+        ]);
+        sendJson(res, launched.ok ? 200 : 400, launched);
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/space/shell') {
+      if (!options.vm?.execShell) {
+        sendJson(res, 501, { ok: false, error: 'Container shell unavailable' });
+        return;
+      }
+      try {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const command = typeof body.command === 'string' ? body.command : '';
+        const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : '/workspace';
+        if (!command.trim()) {
+          sendJson(res, 400, { ok: false, error: 'command is required' });
+          return;
+        }
+        const result = await options.vm.execShell(command, {
+          cwd,
+          timeoutMs: 30_000,
+        });
+        sendJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    // Human User Profile (Identity) & Space Memory APIs for Settings -> User
+    interface HumanUserProfile {
+      displayName: string;
+      role: string;
+      avatarColor: string;
+      avatarDataUrl?: string;
+      bio: string;
+      preferences: string;
+      updatedAt: string;
+    }
+
+    const sanitizeAvatarDataUrl = (raw: unknown): string | undefined => {
+      if (raw === '') return '';
+      if (typeof raw !== 'string') return undefined;
+      const trimmed = raw.trim();
+      if (!trimmed) return '';
+      if (
+        trimmed.length <= 512 * 1024 &&
+        /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+      ) {
+        return trimmed;
+      }
+      return undefined;
+    };
+
+    const resolveUserProfilePath = (): string => {
+      if (currentSpaceState.spaceDir) {
+        return join(currentSpaceState.spaceDir, '.hi0', 'user-profile.json');
+      }
+      if (options.baseDataDir) {
+        return join(resolve(options.baseDataDir), 'user-profile.json');
+      }
+      return join(osTmpdir(), 'hi0-user-profile.json');
+    };
+
+    const resolveUserMemoryPath = (): string => {
+      if (currentSpaceState.spaceDir) {
+        return join(currentSpaceState.spaceDir, '.hi0', 'user-memory.md');
+      }
+      if (options.baseDataDir) {
+        return join(resolve(options.baseDataDir), 'user-memory.md');
+      }
+      return join(osTmpdir(), 'hi0-user-memory.md');
+    };
+
+    const readUserProfile = (): HumanUserProfile => {
+      const defaultName = (() => {
+        try {
+          return osUserInfo().username || 'User';
+        } catch {
+          return 'User';
+        }
+      })();
+      const fallback: HumanUserProfile = {
+        displayName: defaultName,
+        role: '工作空间所有者',
+        avatarColor: '#3888f0',
+        bio: '',
+        preferences: '',
+        updatedAt: new Date(0).toISOString(),
+      };
+      const file = resolveUserProfilePath();
+      if (!existsSync(file)) return fallback;
+      try {
+        const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<HumanUserProfile>;
+        return {
+          displayName:
+            typeof parsed.displayName === 'string' && parsed.displayName.trim()
+              ? parsed.displayName.trim().slice(0, 48)
+              : fallback.displayName,
+          role:
+            typeof parsed.role === 'string' && parsed.role.trim()
+              ? parsed.role.trim().slice(0, 48)
+              : fallback.role,
+          avatarColor:
+            typeof parsed.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.avatarColor)
+              ? parsed.avatarColor
+              : fallback.avatarColor,
+          ...(sanitizeAvatarDataUrl(parsed.avatarDataUrl)
+            ? { avatarDataUrl: sanitizeAvatarDataUrl(parsed.avatarDataUrl) }
+            : {}),
+          bio: typeof parsed.bio === 'string' ? parsed.bio.slice(0, 600) : '',
+          preferences: typeof parsed.preferences === 'string' ? parsed.preferences.slice(0, 1200) : '',
+          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : fallback.updatedAt,
+        };
+      } catch {
+        return fallback;
+      }
+    };
+
+    if (req.method === 'GET' && url.pathname === '/api/user/profile') {
+      const profile = readUserProfile();
+      const memPath = resolveUserMemoryPath();
+      let memory = '';
+      if (existsSync(memPath)) {
+        try {
+          memory = readFileSync(memPath, 'utf8');
+        } catch {
+          memory = '';
+        }
+      } else if (agentStore) {
+        memory = agentStore.getMemorySnapshot().memory ?? '';
+      }
+      sendJson(res, 200, { ok: true, profile, memory });
+      return;
+    }
+
+    if (req.method === 'PUT' && url.pathname === '/api/user/profile') {
+      try {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const current = readUserProfile();
+        const next: HumanUserProfile = {
+          displayName:
+            typeof body.displayName === 'string' && body.displayName.trim()
+              ? body.displayName.trim().slice(0, 48)
+              : current.displayName,
+          role:
+            typeof body.role === 'string' && body.role.trim()
+              ? body.role.trim().slice(0, 48)
+              : current.role,
+          avatarColor:
+            typeof body.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.avatarColor)
+              ? body.avatarColor
+              : current.avatarColor,
+          ...(() => {
+            const nextAvatar = sanitizeAvatarDataUrl(body.avatarDataUrl);
+            if (nextAvatar === undefined) {
+              return current.avatarDataUrl ? { avatarDataUrl: current.avatarDataUrl } : {};
+            }
+            return nextAvatar ? { avatarDataUrl: nextAvatar } : {};
+          })(),
+          bio: typeof body.bio === 'string' ? body.bio.slice(0, 600) : current.bio,
+          preferences:
+            typeof body.preferences === 'string'
+              ? body.preferences.slice(0, 1200)
+              : current.preferences,
+          updatedAt: new Date().toISOString(),
+        };
+        const file = resolveUserProfilePath();
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, JSON.stringify(next, null, 2), 'utf8');
+        sendJson(res, 200, { ok: true, profile: next });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'PUT' && url.pathname === '/api/user/memory') {
+      try {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const memory = typeof body.memory === 'string' ? body.memory.slice(0, 24_000) : '';
+        const memPath = resolveUserMemoryPath();
+        mkdirSync(dirname(memPath), { recursive: true });
+        writeFileSync(memPath, memory, 'utf8');
+        if (agentStore) {
+          agentStore.updateMemory({ memory });
+        }
+        sendJson(res, 200, { ok: true, memory });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/space/thumb') {
+      if (!currentSpaceState.spaceDir) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      const rel = url.searchParams.get('path') ?? '';
+      if (!rel.trim()) {
+        sendJson(res, 400, { ok: false, error: 'path query parameter is required' });
+        return;
+      }
+      const rawW = Number(url.searchParams.get('w') ?? 360);
+      const maxDim = Number.isFinite(rawW) ? Math.max(120, Math.min(720, Math.round(rawW))) : 360;
+      try {
+        const target = resolveSafeSpacePath(
+          currentSpaceState.spaceDir,
+          rel,
+          currentSpaceState.linkedFolders,
+        );
+        if (!existsSync(target) || !statSync(target).isFile()) {
+          sendJson(res, 404, { ok: false, error: 'File not found' });
+          return;
+        }
+        const st = statSync(target);
+        const etag = `"thumb-${Math.round(st.mtimeMs)}-${st.size}-${maxDim}"`;
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { ETag: etag, 'Cache-Control': 'public, max-age=31536000, immutable' });
+          res.end();
+          return;
+        }
+        const ext = extname(target).toLowerCase();
+        const thumbCapable =
+          process.platform === 'darwin' &&
+          st.size > 48 * 1024 &&
+          ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tiff', '.tif'].includes(ext);
+
+        let servePath = target;
+        let serveMime = lookupMimeType(target);
+        if (thumbCapable) {
+          const thumbDir = options.baseDataDir
+            ? join(resolve(options.baseDataDir), 'thumb-cache')
+            : join(osTmpdir(), 'hi0-thumb-cache');
+          mkdirSync(thumbDir, { recursive: true });
+          const hash = createHash('sha1')
+            .update(`${target}:${Math.round(st.mtimeMs)}:${st.size}:${maxDim}`)
+            .digest('hex');
+          const outExt = ext === '.jpg' || ext === '.jpeg' ? 'jpg' : 'png';
+          const cachedPath = join(thumbDir, `${hash}.${outExt}`);
+          if (!existsSync(cachedPath)) {
+            try {
+              await execFileAsync('sips', ['-Z', String(maxDim), target, '--out', cachedPath], {
+                timeout: 4_000,
+              });
+            } catch {
+              // Fall back to original file
+            }
+          }
+          if (existsSync(cachedPath)) {
+            servePath = cachedPath;
+            serveMime = outExt === 'jpg' ? 'image/jpeg' : 'image/png';
+          }
+        }
+        const outStat = statSync(servePath);
+        res.writeHead(200, {
+          'Content-Type': serveMime,
+          'Content-Length': outStat.size,
+          ETag: etag,
+          'Cache-Control': url.searchParams.has('t')
+            ? 'public, max-age=31536000, immutable'
+            : 'private, max-age=60',
+        });
+        createReadStream(servePath).pipe(res);
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/space/file') {
+      if (!currentSpaceState.spaceDir) {
+        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
+        return;
+      }
+      const rel = url.searchParams.get('path') ?? '';
+      if (!rel.trim()) {
+        sendJson(res, 400, { ok: false, error: 'path query parameter is required' });
+        return;
+      }
+      try {
+        const target = resolveSafeSpacePath(
+          currentSpaceState.spaceDir,
+          rel,
+          currentSpaceState.linkedFolders,
+        );
+        if (!existsSync(target) || !statSync(target).isFile()) {
+          sendJson(res, 404, { ok: false, error: 'File not found' });
+          return;
+        }
+        const st = statSync(target);
+        const etag = `"file-${Math.round(st.mtimeMs)}-${st.size}"`;
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { ETag: etag, 'Cache-Control': 'private, max-age=30' });
+          res.end();
+          return;
+        }
+        const contentType = lookupMimeType(target);
+        const fileExt = extname(target).toLowerCase();
+        const isActiveMarkup =
+          fileExt === '.html' ||
+          fileExt === '.htm' ||
+          fileExt === '.xhtml' ||
+          fileExt === '.svg' ||
+          contentType.startsWith('text/html') ||
+          contentType.startsWith('image/svg+xml');
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Content-Length': st.size,
+          'X-Content-Type-Options': 'nosniff',
+          ...(isActiveMarkup
+            ? { 'Content-Security-Policy': 'sandbox allow-scripts' }
+            : {}),
+          ETag: etag,
+          'Cache-Control': url.searchParams.has('t')
+            ? 'private, max-age=300'
+            : 'no-store',
+        });
+        createReadStream(target).pipe(res);
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (
+      url.pathname.startsWith('/api/agent/') &&
+      url.pathname !== '/api/agent/preview.png' &&
+      url.pathname !== '/api/agent/screenshot.png' &&
+      url.pathname !== '/api/agent/stage' &&
+      url.pathname !== '/api/agent/stage/focus' &&
+      url.pathname !== '/api/agent/window-preview.png'
+    ) {
+      if (demoMode && url.pathname.startsWith('/api/agent/vault')) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      if (!agentStore || !agentRunner || !oauthManager) {
+        sendJson(res, 501, { ok: false, error: 'Built-in agent not configured' });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/agent/state') {
+        const q = url.searchParams.get('q');
+        const messages = q && q.trim() ? agentStore.searchMessages(q) : agentStore.listMessages();
+        sendJson(res, 200, {
+          ok: true,
+          status: agentRunner.getStatus(),
+          config: agentStore.getPublicConfig(),
+          messages,
+          spaces: agentStore.listSpaces(),
+          threads: agentStore.listThreads(),
+          pendingApprovals: agentRunner.getApprovalGate().listPending(),
+          handoff: agentRunner.getActiveHandoff(),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/config') {
+        try {
+          const body = await readJsonBody(req);
+          const rawActive =
+            typeof body.activeProvider === 'string' && isValidProviderId(body.activeProvider)
+              ? (body.activeProvider as ProviderId)
+              : undefined;
+          const rawTarget =
+            typeof body.providerId === 'string' && isValidProviderId(body.providerId)
+              ? (body.providerId as ProviderId)
+              : undefined;
+
+          agentStore.updateConfig({
+            ...(rawActive ? { activeProvider: rawActive } : {}),
+            ...(rawTarget ? { providerId: rawTarget } : {}),
+            ...(typeof body.name === 'string' ? { name: body.name } : {}),
+            ...(typeof body.model === 'string' ? { model: body.model } : {}),
+            ...(typeof body.apiKey === 'string' && body.apiKey.trim()
+              ? { apiKey: body.apiKey }
+              : {}),
+            ...(body.clearApiKey === true ? { clearApiKey: true } : {}),
+            ...(body.clearOAuth === true ? { clearOAuth: true } : {}),
+            ...(typeof body.baseUrl === 'string' ? { baseUrl: body.baseUrl } : {}),
+            ...(typeof body.persona === 'string' ? { persona: body.persona } : {}),
+            ...(typeof body.memoryReflectModel === 'string'
+              ? { memoryReflectModel: body.memoryReflectModel }
+              : {}),
+            ...(body.onboarding && typeof body.onboarding === 'object'
+              ? (() => {
+                  const prev = agentStore.getConfig().onboarding ?? {
+                    completed: false,
+                    completedAt: null,
+                    userNickname: '',
+                    selfCheckAnswers: {},
+                  };
+                  const rawOb = body.onboarding as Record<string, unknown>;
+                  const completed =
+                    typeof rawOb.completed === 'boolean' ? rawOb.completed : prev.completed;
+                  return {
+                    onboarding: {
+                      completed,
+                      completedAt: completed ? prev.completedAt ?? new Date().toISOString() : null,
+                      userNickname:
+                        typeof rawOb.userNickname === 'string' ? rawOb.userNickname : prev.userNickname,
+                      selfCheckAnswers: prev.selfCheckAnswers,
+                    },
+                  };
+                })()
+              : {}),
+          });
+          const status = await agentRunner.notifyConfigUpdated();
+          sendJson(res, 200, {
+            ok: true,
+            config: agentStore.getPublicConfig(),
+            status,
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/onboarding') {
+        try {
+          const body = await readJsonBody(req);
+          const rawAnswers =
+            body.selfCheckAnswers && typeof body.selfCheckAnswers === 'object' && !Array.isArray(body.selfCheckAnswers)
+              ? Object.fromEntries(
+                  Object.entries(body.selfCheckAnswers as Record<string, unknown>)
+                    .filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+                )
+              : undefined;
+          agentStore.completeOnboarding({
+            ...(typeof body.name === 'string' ? { name: body.name } : {}),
+            ...(typeof body.userNickname === 'string' ? { userNickname: body.userNickname } : {}),
+            ...(rawAnswers ? { selfCheckAnswers: rawAnswers } : {}),
+            ...(body.skipped === true ? { skipped: true } : {}),
+          });
+          const status = await agentRunner.notifyConfigUpdated();
+          agentRunner.emitMemoryUpdated();
+          sendJson(res, 200, {
+            ok: true,
+            config: agentStore.getPublicConfig(),
+            status,
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/providers/probe') {
+        try {
+          const body = await readJsonBody(req);
+          const providerId =
+            typeof body.providerId === 'string' && isValidProviderId(body.providerId)
+              ? (body.providerId as ProviderId)
+              : agentStore.getConfig().activeProvider;
+          const suppliedKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+          const effectiveKey =
+            suppliedKey || agentStore.resolveProviderApiKey(providerId).apiKey;
+          const baseUrl =
+            typeof body.baseUrl === 'string' && body.baseUrl.trim()
+              ? body.baseUrl.trim()
+              : agentStore.resolveProviderBaseUrl(providerId);
+          const model =
+            typeof body.model === 'string' && body.model.trim()
+              ? body.model.trim()
+              : agentStore.resolveProviderModel(providerId);
+          const oauth = agentStore.resolveProviderOAuth(providerId);
+
+          const result = await probeProvider({
+            providerId,
+            apiKey: effectiveKey,
+            baseUrl,
+            model,
+            oauthCredentials: oauth,
+          });
+          if (result.refreshedCredentials && (providerId === 'codex' || providerId === 'grok')) {
+            agentStore.updateProvider(providerId, { oauth: result.refreshedCredentials });
+          }
+          sendJson(res, 200, {
+            ok: result.ok,
+            providerId: result.providerId,
+            models: result.models,
+            latencyMs: result.latencyMs,
+            ...(result.error ? { error: result.error } : {}),
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/oauth/start') {
+        try {
+          const body = await readJsonBody(req);
+          const providerId = body.providerId;
+          if (providerId !== 'codex' && providerId !== 'grok') {
+            sendJson(res, 400, { ok: false, error: 'Unsupported OAuth provider' });
+            return;
+          }
+          const started = await oauthManager.start(providerId);
+          sendJson(res, 200, started);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/oauth/finish') {
+        try {
+          const body = await readJsonBody(req);
+          const flowId = typeof body.flowId === 'string' ? body.flowId : '';
+          const callbackUrl = typeof body.callbackUrl === 'string' ? body.callbackUrl : '';
+          const finished = await oauthManager.finish(flowId, callbackUrl);
+          const status = await agentRunner.notifyConfigUpdated();
+          sendJson(res, 200, {
+            ...finished,
+            config: agentStore.getPublicConfig(),
+            status,
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/oauth/poll') {
+        try {
+          const body = await readJsonBody(req);
+          const flowId = typeof body.flowId === 'string' ? body.flowId : '';
+          const polled = await oauthManager.poll(flowId);
+          if (polled.status === 'authorized') {
+            const status = await agentRunner.notifyConfigUpdated();
+            sendJson(res, 200, {
+              ...polled,
+              config: agentStore.getPublicConfig(),
+              status,
+            });
+            return;
+          }
+          sendJson(res, 200, polled);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/oauth/disconnect') {
+        try {
+          const body = await readJsonBody(req);
+          const providerId = body.providerId;
+          if (providerId !== 'codex' && providerId !== 'grok') {
+            sendJson(res, 400, { ok: false, error: 'Unsupported OAuth provider' });
+            return;
+          }
+          oauthManager.disconnect(providerId);
+          const status = await agentRunner.notifyConfigUpdated();
+          sendJson(res, 200, {
+            ok: true,
+            config: agentStore.getPublicConfig(),
+            status,
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/messages') {
+        try {
+          const body = await readJsonBody(req);
+          const content = typeof body.content === 'string' ? body.content : '';
+          const dialogOpen = typeof body.dialogOpen === 'boolean' ? body.dialogOpen : undefined;
+          const threadId = typeof body.threadId === 'string' && body.threadId.trim() ? body.threadId.trim() : undefined;
+          const attachments = Array.isArray(body.attachments)
+            ? (body.attachments as AgentAttachment[]).filter(
+                (a) => a && typeof a === 'object' && typeof a.relPath === 'string' && typeof a.name === 'string',
+              )
+            : undefined;
+          const result = await agentRunner.sendMessage(content, {
+            dialogOpen,
+            threadId,
+            attachments,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            queued: result.queued,
+            userMessage: result.userMessage,
+            status: agentRunner.getStatus(),
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/upload') {
+        try {
+          const body = await readBinaryBody(req, MAX_UPLOAD_BYTES);
+          const rawHeaderName = String(req.headers['x-file-name'] ?? 'attachment.bin');
+          let decodedName = rawHeaderName;
+          try {
+            decodedName = decodeURIComponent(rawHeaderName);
+          } catch {
+            // Keep raw name
+          }
+          const attachment = agentStore.saveInputAttachment(decodedName, body);
+          sendJson(res, 200, { ok: true, attachment });
+        } catch (err) {
+          if (err instanceof PayloadTooLargeError) {
+            sendJson(res, 413, { ok: false, error: '附件超过 25 MB 限制' });
+            return;
+          }
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/agent/spaces') {
+        sendJson(res, 200, {
+          ok: true,
+          spaces: agentStore.listSpaces(),
+          threads: agentStore.listThreads(),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/spaces') {
+        try {
+          const body = await readJsonBody(req);
+          const name = typeof body.name === 'string' ? body.name : '';
+          const space = agentStore.createSpace(name);
+          agentRunner.emitThreadsUpdated();
+          sendJson(res, 200, {
+            ok: true,
+            space,
+            spaces: agentStore.listSpaces(),
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/agent/threads') {
+        sendJson(res, 200, {
+          ok: true,
+          spaces: agentStore.listSpaces(),
+          threads: agentStore.listThreads(),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/threads') {
+        try {
+          const body = await readJsonBody(req);
+          const spaceId = typeof body.spaceId === 'string' ? body.spaceId : undefined;
+          const title = typeof body.title === 'string' ? body.title : undefined;
+          const thread = agentStore.createThread({ spaceId, title });
+          agentRunner.emitThreadsUpdated();
+          sendJson(res, 200, {
+            ok: true,
+            thread,
+            threads: agentStore.listThreads(),
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (url.pathname.startsWith('/api/agent/threads/')) {
+        const threadId = decodeURIComponent(url.pathname.slice('/api/agent/threads/'.length)).trim();
+        if (req.method === 'GET') {
+          const thread = agentStore.markThreadRead(threadId);
+          if (!thread) {
+            sendJson(res, 404, { ok: false, error: '专题会话不存在' });
+            return;
+          }
+          agentRunner.emitThreadsUpdated();
+          sendJson(res, 200, { ok: true, thread });
+          return;
+        }
+        if (req.method === 'DELETE') {
+          const deleted = agentStore.deleteThread(threadId);
+          if (!deleted) {
+            sendJson(res, 404, { ok: false, error: '专题会话不存在' });
+            return;
+          }
+          agentRunner.emitThreadsUpdated();
+          sendJson(res, 200, { ok: true, id: threadId, threads: agentStore.listThreads() });
+          return;
+        }
+      }
+
+      if (req.method === 'DELETE' && url.pathname === '/api/agent/messages') {
+        await agentRunner.clearHistory();
+        sendJson(res, 200, { ok: true, status: agentRunner.getStatus() });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/hi') {
+        try {
+          const body = await readJsonBody(req);
+          const dialogOpen = typeof body.dialogOpen === 'boolean' ? body.dialogOpen : undefined;
+          const result = agentRunner.triggerHiTap({ dialogOpen });
+          sendJson(res, 200, {
+            ok: true,
+            queued: result.queued,
+            turnId: result.turnId,
+            status: agentRunner.getStatus(),
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/cancel') {
+        await agentRunner.cancel();
+        sendJson(res, 200, { ok: true, status: agentRunner.getStatus() });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/compact') {
+        try {
+          const result = await agentRunner.compact();
+          sendJson(res, result.ok ? 200 : 400, {
+            ...result,
+            status: agentRunner.getStatus(),
+          });
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/read') {
+        try {
+          const body = await readJsonBody(req);
+          const open = typeof body.dialogOpen === 'boolean' ? body.dialogOpen : true;
+          agentRunner.setDialogOpen(open);
+          sendJson(res, 200, { ok: true, status: agentRunner.getStatus() });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/agent/avatar') {
+        const avatar = agentStore.getAvatar();
+        if (!avatar) {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': avatar.mime,
+          'Cache-Control': 'no-store',
+        });
+        createReadStream(avatar.path).pipe(res);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/avatar') {
+        try {
+          const body = await readBinaryBody(req, MAX_AVATAR_BYTES);
+          const contentType = String(req.headers['content-type'] ?? '');
+          const saved = await agentStore.saveAvatar(body, contentType);
+          const status = agentRunner.notifyAvatarUpdated();
+          sendJson(res, 200, { ok: true, ...saved, status });
+        } catch (err) {
+          if (err instanceof PayloadTooLargeError) {
+            sendJson(res, 413, { ok: false, error: 'Avatar exceeds 15 MB limit' });
+            return;
+          }
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'DELETE' && url.pathname === '/api/agent/avatar') {
+        agentStore.clearAvatar();
+        const status = agentRunner.notifyAvatarUpdated();
+        sendJson(res, 200, { ok: true, status });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/agent/memory') {
+        sendJson(res, 200, { ok: true, ...agentStore.getMemorySnapshot() });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/memory') {
+        try {
+          const body = await readJsonBody(req);
+          const snap = agentStore.updateMemory({
+            ...(typeof body.identity === 'string' ? { identity: body.identity } : {}),
+            ...(typeof body.memory === 'string' ? { memory: body.memory } : {}),
+          });
+          const status = await agentRunner.notifyConfigUpdated();
+          agentRunner.emitMemoryUpdated();
+          sendJson(res, 200, { ok: true, ...snap, status });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/agent/memory/cards') {
+        const scope = url.searchParams.get('scope') || 'all';
+        const includeInactive = url.searchParams.get('includeInactive') === '1';
+        const soulUser = agentStore.memoryEngine.getSoulAndUser();
+        const cards = agentStore.memoryEngine.listCards({ scope, includeInactive });
+        sendJson(res, 200, {
+          ok: true,
+          soul: soulUser.soul,
+          user: soulUser.user,
+          rootDir: soulUser.rootDir,
+          cards,
+          stats: agentStore.memoryEngine.getStats(),
+          revision: agentStore.memoryEngine.getRevision(),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/memory/cards') {
+        try {
+          const body = await readJsonBody(req);
+          const title = typeof body.title === 'string' ? body.title : '';
+          const content = typeof body.content === 'string' ? body.content : '';
+          const rawKind = typeof body.kind === 'string' ? body.kind : 'fact';
+          const allowedKinds: MemoryCardKind[] = ['constraint', 'preference', 'relational', 'fact', 'foresight'];
+          const kind: MemoryCardKind = allowedKinds.includes(rawKind as MemoryCardKind)
+            ? (rawKind as MemoryCardKind)
+            : 'fact';
+          const scope = typeof body.scope === 'string' && body.scope.trim() ? body.scope.trim() : 'global';
+          const pinned = typeof body.pinned === 'boolean' ? body.pinned : kind === 'constraint';
+          const resCard = agentStore.memoryEngine.rememberCard({
+            title,
+            content,
+            kind,
+            scope,
+            provenance: 'user_confirmed',
+            pinned,
+          });
+          if (!resCard.ok) {
+            sendJson(res, 400, { ok: false, error: resCard.blockedReason ?? '无法保存记忆卡片' });
+            return;
+          }
+          agentRunner.emitMemoryUpdated();
+          sendJson(res, 200, {
+            ok: true,
+            card: resCard.card,
+            receipt: resCard.receipt,
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (url.pathname.startsWith('/api/agent/memory/cards/')) {
+        const cardId = decodeURIComponent(url.pathname.slice('/api/agent/memory/cards/'.length)).trim();
+        if (req.method === 'PATCH') {
+          try {
+            const body = await readJsonBody(req);
+            const allowedKinds: MemoryCardKind[] = ['constraint', 'preference', 'relational', 'fact', 'foresight'];
+            const nextKind =
+              typeof body.kind === 'string' && allowedKinds.includes(body.kind as MemoryCardKind)
+                ? (body.kind as MemoryCardKind)
+                : undefined;
+            const updated = agentStore.memoryEngine.updateCardByUser(cardId, {
+              ...(typeof body.title === 'string' ? { title: body.title } : {}),
+              ...(typeof body.content === 'string' ? { content: body.content } : {}),
+              ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
+              ...(nextKind ? { kind: nextKind } : {}),
+            });
+            if (!updated) {
+              sendJson(res, 404, { ok: false, error: '记忆卡片不存在' });
+              return;
+            }
+            agentRunner.emitMemoryUpdated();
+            sendJson(res, 200, { ok: true, card: updated });
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: (err as Error).message });
+          }
+          return;
+        }
+        if (req.method === 'DELETE') {
+          const forgot = agentStore.memoryEngine.forgetCard(cardId);
+          if (!forgot.ok) {
+            sendJson(res, 404, { ok: false, error: '记忆卡片不存在' });
+            return;
+          }
+          agentRunner.emitMemoryUpdated();
+          sendJson(res, 200, { ok: true, card: forgot.card, receipt: forgot.receipt });
+          return;
+        }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/memory/soul') {
+        try {
+          const body = await readJsonBody(req);
+          const updated = agentStore.memoryEngine.updateSoulAndUser({
+            ...(typeof body.soul === 'string' ? { soul: body.soul } : {}),
+            ...(typeof body.user === 'string' ? { user: body.user } : {}),
+          });
+          const status = await agentRunner.notifyConfigUpdated();
+          agentRunner.emitMemoryUpdated();
+          sendJson(res, 200, { ok: true, ...updated, status });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/memory/undo') {
+        try {
+          const body = await readJsonBody(req);
+          const receipt = body.receipt as MemoryReceipt | undefined;
+          if (!receipt || typeof receipt.cardId !== 'string' || typeof receipt.action !== 'string') {
+            sendJson(res, 400, { ok: false, error: '无效的撤销回执' });
+            return;
+          }
+          const undone = agentStore.memoryEngine.undoReceipt(receipt);
+          agentRunner.emitMemoryUpdated();
+          sendJson(res, 200, { ok: true, undone });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/memory/clear') {
+        try {
+          agentStore.memoryEngine.clearAllMemoriesKeepingSoul();
+          const status = await agentRunner.notifyConfigUpdated();
+          agentRunner.emitMemoryUpdated();
+          sendJson(res, 200, { ok: true, status });
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/memory/open-folder') {
+        try {
+          agentStore.memoryEngine.ensureInitialized();
+          await openInFinder([agentStore.memoryEngine.rootDir]);
+          sendJson(res, 200, { ok: true, path: agentStore.memoryEngine.rootDir });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/agent/skills') {
+        const loaded = await agentStore.loadSkills();
+        sendJson(res, 200, {
+          ok: true,
+          skillsDir: loaded.skillsDir,
+          skills: loaded.skills,
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/agent/reminders') {
+        const scheduler = agentRunner.getReminderScheduler();
+        sendJson(res, 200, {
+          ok: true,
+          reminders: scheduler.list(),
+          remindersPath: scheduler.remindersPath,
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/reminders') {
+        try {
+          const body = await readJsonBody(req);
+          const scheduler = agentRunner.getReminderScheduler();
+          const id = typeof body.id === 'string' ? body.id.trim() : '';
+          const rawSchedule =
+            body.schedule && typeof body.schedule === 'object'
+              ? (body.schedule as Record<string, unknown>)
+              : body;
+          const inferredKind =
+            rawSchedule.kind === 'once' || rawSchedule.kind === 'interval'
+              ? rawSchedule.kind
+              : typeof rawSchedule.runAt === 'string' && rawSchedule.runAt.trim()
+                ? 'once'
+                : typeof rawSchedule.everyMinutes === 'number' && Number.isFinite(rawSchedule.everyMinutes)
+                  ? 'interval'
+                  : undefined;
+          const schedule: ReminderSchedule | undefined =
+            inferredKind === 'once'
+              ? { kind: 'once', runAt: String(rawSchedule.runAt ?? '') }
+              : inferredKind === 'interval'
+                ? { kind: 'interval', everyMinutes: Number(rawSchedule.everyMinutes) }
+                : undefined;
+
+          if (id) {
+            const updated = scheduler.update(id, {
+              ...(typeof body.title === 'string' ? { title: body.title } : {}),
+              ...(typeof body.prompt === 'string' ? { prompt: body.prompt } : {}),
+              ...(schedule ? { schedule } : {}),
+              ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+            });
+            if (!updated) {
+              sendJson(res, 404, { ok: false, error: 'Reminder not found' });
+              return;
+            }
+            sendJson(res, 200, {
+              ok: true,
+              reminder: updated,
+              reminders: scheduler.list(),
+            });
+            return;
+          }
+
+          if (!schedule) {
+            sendJson(res, 400, { ok: false, error: 'Reminder schedule is required' });
+            return;
+          }
+          const created = scheduler.add({
+            title: typeof body.title === 'string' ? body.title : '',
+            prompt: typeof body.prompt === 'string' ? body.prompt : '',
+            schedule,
+            ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+          });
+          sendJson(res, 200, {
+            ok: true,
+            reminder: created,
+            reminders: scheduler.list(),
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'DELETE' && url.pathname === '/api/agent/reminders') {
+        try {
+          const scheduler = agentRunner.getReminderScheduler();
+          let id = url.searchParams.get('id')?.trim() ?? '';
+          if (!id) {
+            const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
+            id = typeof body.id === 'string' ? body.id.trim() : '';
+          }
+          if (!id) {
+            sendJson(res, 400, { ok: false, error: 'Reminder id is required' });
+            return;
+          }
+          const removed = scheduler.remove(id);
+          if (!removed) {
+            sendJson(res, 404, { ok: false, error: 'Reminder not found' });
+            return;
+          }
+          sendJson(res, 200, { ok: true, id, reminders: scheduler.list() });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/agent/mcp') {
+        const servers = agentRunner.getMcpManager().list();
+        sendJson(res, 200, { ok: true, servers });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/mcp') {
+        try {
+          const body = await readJsonBody(req);
+          const mcp = agentRunner.getMcpManager();
+          const id = typeof body.id === 'string' ? body.id.trim() : '';
+          const hasEnabled = typeof body.enabled === 'boolean';
+          const hasName = typeof body.name === 'string';
+          const hasTransport = typeof body.transport === 'string';
+
+          if (id && hasEnabled && !hasName && !hasTransport) {
+            const updated = await mcp.setEnabled(id, body.enabled as boolean);
+            if (!updated) {
+              sendJson(res, 404, { ok: false, error: 'MCP server not found' });
+              return;
+            }
+            sendJson(res, 200, { ok: true, server: updated, servers: mcp.list() });
+            return;
+          }
+
+          if (id && hasEnabled) {
+            const existing = mcp.list().find((s) => s.id === id);
+            const nextArgs = Array.isArray(body.args) ? body.args.map(String) : [];
+            const sameConfig =
+              existing &&
+              existing.name === String(body.name ?? '') &&
+              existing.transport === body.transport &&
+              (existing.url ?? '') === (typeof body.url === 'string' ? body.url : '') &&
+              (existing.command ?? '') === (typeof body.command === 'string' ? body.command : '') &&
+              JSON.stringify(existing.args ?? []) === JSON.stringify(nextArgs);
+            if (sameConfig) {
+              const updated = await mcp.setEnabled(id, body.enabled as boolean);
+              sendJson(res, 200, { ok: true, server: updated, servers: mcp.list() });
+              return;
+            }
+          }
+
+          const transport =
+            body.transport === 'stdio' ? 'stdio' : body.transport === 'http' ? 'http' : null;
+          if (!transport) {
+            sendJson(res, 400, { ok: false, error: "MCP transport must be 'http' or 'stdio'" });
+            return;
+          }
+          const headers =
+            body.headers && typeof body.headers === 'object' && !Array.isArray(body.headers)
+              ? (Object.fromEntries(
+                  Object.entries(body.headers as Record<string, unknown>).filter(
+                    (entry): entry is [string, string] => typeof entry[1] === 'string',
+                  ),
+                ) as Record<string, string>)
+              : undefined;
+          const server = mcp.add({
+            ...(id ? { id } : {}),
+            name: typeof body.name === 'string' ? body.name : '',
+            transport,
+            ...(typeof body.url === 'string' ? { url: body.url } : {}),
+            ...(headers ? { headers } : {}),
+            ...(typeof body.command === 'string' ? { command: body.command } : {}),
+            ...(Array.isArray(body.args) ? { args: body.args.map(String) } : {}),
+            ...(hasEnabled ? { enabled: body.enabled as boolean } : {}),
+          });
+          sendJson(res, 200, { ok: true, server, servers: mcp.list() });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/mcp/test') {
+        try {
+          const body = await readJsonBody(req);
+          const id = typeof body.id === 'string' ? body.id.trim() : '';
+          if (!id) {
+            sendJson(res, 400, { ok: false, error: 'MCP server id is required' });
+            return;
+          }
+          const mcp = agentRunner.getMcpManager();
+          if (!mcp.list().some((s) => s.id === id)) {
+            sendJson(res, 404, { ok: false, error: `MCP server not found: ${id}` });
+            return;
+          }
+          const result = await mcp.test(id);
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'DELETE' && url.pathname === '/api/agent/mcp') {
+        try {
+          const mcp = agentRunner.getMcpManager();
+          let id = url.searchParams.get('id')?.trim() ?? '';
+          if (!id) {
+            const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
+            id = typeof body.id === 'string' ? body.id.trim() : '';
+          }
+          if (!id) {
+            sendJson(res, 400, { ok: false, error: 'MCP server id is required' });
+            return;
+          }
+          const removed = await mcp.remove(id);
+          if (!removed) {
+            sendJson(res, 404, { ok: false, error: 'MCP server not found' });
+            return;
+          }
+          sendJson(res, 200, { ok: true, id, servers: mcp.list() });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/agent/approvals') {
+        const gate = agentRunner.getApprovalGate();
+        sendJson(res, 200, {
+          ok: true,
+          policyMode: gate.getPolicyMode(),
+          pending: gate.listPending(),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/approvals/policy') {
+        try {
+          const body = await readJsonBody(req);
+          if (
+            body.mode !== 'strict' &&
+            body.mode !== 'permissive' &&
+            body.mode !== 'full-access'
+          ) {
+            sendJson(res, 400, {
+              ok: false,
+              error: "mode must be 'full-access', 'permissive', or 'strict'",
+            });
+            return;
+          }
+          const policyMode = agentRunner.getApprovalGate().setPolicyMode(body.mode);
+          sendJson(res, 200, { ok: true, policyMode });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/approvals/resolve') {
+        try {
+          const body = await readJsonBody(req);
+          const id = typeof body.id === 'string' ? body.id.trim() : '';
+          const decision = body.decision;
+          if (!id) {
+            sendJson(res, 400, { ok: false, error: 'Approval id is required' });
+            return;
+          }
+          if (decision !== 'approve' && decision !== 'deny') {
+            sendJson(res, 400, { ok: false, error: "decision must be 'approve' or 'deny'" });
+            return;
+          }
+          const resolved = agentRunner.getApprovalGate().resolve(id, decision);
+          if (!resolved) {
+            sendJson(res, 404, { ok: false, error: 'Approval request not found' });
+            return;
+          }
+          sendJson(res, 200, { ok: true, id, decision });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (demoMode && url.pathname.startsWith('/api/agent/vault')) {
+        sendDemoModeLocked(res);
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/agent/vault/lock') {
+        const lock = agentRunner.getVault().getLockStatus();
+        sendJson(res, 200, { ok: true, lock });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/vault/lock/unlock') {
+        try {
+          const body = await readJsonBody(req);
+          const passcode = typeof body.passcode === 'string' ? body.passcode : '';
+          const vault = agentRunner.getVault();
+          const result = vault.unlock(passcode);
+          if (!result.ok) {
+            sendJson(res, 403, { ok: false, error: result.error, lock: result.status });
+            return;
+          }
+          sendJson(res, 200, { ok: true, lock: result.status, items: vault.list() });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/vault/lock/lock') {
+        approvedGitCredentialHosts.clear();
+        const lock = agentRunner.getVault().lock();
+        sendJson(res, 200, { ok: true, lock });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/vault/lock/setup') {
+        try {
+          const body = await readJsonBody(req);
+          const vault = agentRunner.getVault();
+          const result = vault.setPasscode({
+            passcode: typeof body.passcode === 'string' ? body.passcode : '',
+            currentPasscode: typeof body.currentPasscode === 'string' ? body.currentPasscode : undefined,
+            autoLockMinutes: typeof body.autoLockMinutes === 'number' ? body.autoLockMinutes : undefined,
+          });
+          if (!result.ok) {
+            sendJson(res, 400, { ok: false, error: result.error, lock: result.status });
+            return;
+          }
+          sendJson(res, 200, { ok: true, lock: result.status, items: vault.list() });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/vault/lock/disable') {
+        try {
+          const body = await readJsonBody(req);
+          const currentPasscode = typeof body.currentPasscode === 'string' ? body.currentPasscode : '';
+          const vault = agentRunner.getVault();
+          const result = vault.disablePasscode(currentPasscode);
+          if (!result.ok) {
+            sendJson(res, 403, { ok: false, error: result.error, lock: result.status });
+            return;
+          }
+          sendJson(res, 200, { ok: true, lock: result.status, items: vault.list() });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/agent/vault') {
+        const vault = agentRunner.getVault();
+        const lock = vault.getLockStatus();
+        if (lock.locked) {
+          sendJson(res, 200, { ok: true, locked: true, lock, items: [] });
+          return;
+        }
+        vault.touchUnlockSession();
+        const items = vault.list();
+        sendJson(res, 200, { ok: true, locked: false, lock, items });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/vault') {
+        try {
+          const vault = agentRunner.getVault();
+          const lock = vault.getLockStatus();
+          if (lock.locked) {
+            sendJson(res, 423, { ok: false, locked: true, lock, error: '密码已锁定，请先输入二级密码解锁' });
+            return;
+          }
+          vault.touchUnlockSession();
+          const body = await readJsonBody(req);
+          const kind =
+            body.kind === 'login' || body.kind === 'token' || body.kind === 'note'
+              ? body.kind
+              : undefined;
+          const item = vault.add({
+            label: typeof body.label === 'string' ? body.label : '',
+            domain: typeof body.domain === 'string' ? body.domain : '',
+            username: typeof body.username === 'string' ? body.username : '',
+            secret: typeof body.secret === 'string' ? body.secret : '',
+            ...(kind ? { kind } : {}),
+          });
+          sendJson(res, 200, { ok: true, item, items: vault.list() });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'DELETE' && url.pathname === '/api/agent/vault') {
+        try {
+          const vault = agentRunner.getVault();
+          const lock = vault.getLockStatus();
+          if (lock.locked) {
+            sendJson(res, 423, { ok: false, locked: true, lock, error: '密码已锁定，请先输入二级密码解锁' });
+            return;
+          }
+          vault.touchUnlockSession();
+          let id = url.searchParams.get('id')?.trim() ?? '';
+          if (!id) {
+            const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
+            id = typeof body.id === 'string' ? body.id.trim() : '';
+          }
+          if (!id) {
+            sendJson(res, 400, { ok: false, error: 'Vault credential id is required' });
+            return;
+          }
+          const removed = vault.remove(id);
+          if (!removed) {
+            sendJson(res, 404, { ok: false, error: 'Vault credential not found' });
+            return;
+          }
+          sendJson(res, 200, { ok: true, id, items: vault.list() });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/vault/capture/commit') {
+        try {
+          const vault = agentRunner.getVault();
+          const lock = vault.getLockStatus();
+          if (lock.locked) {
+            sendJson(res, 423, { ok: false, locked: true, lock, error: '密码库已锁定，请先解锁' });
+            return;
+          }
+          vault.touchUnlockSession();
+          pruneExpiredVaultCaptures();
+          const body = await readJsonBody(req);
+          const promptId = typeof body.promptId === 'string' ? body.promptId.trim() : '';
+          const pending = promptId ? pendingVaultCaptures.get(promptId) : undefined;
+          if (!pending) {
+            sendJson(res, 404, { ok: false, error: '该保存请求已过期，请重新登录触发保存' });
+            return;
+          }
+          pendingVaultCaptures.delete(promptId);
+          const customLabel =
+            typeof body.label === 'string' && body.label.trim() ? body.label.trim() : pending.label;
+          let saved;
+          if (pending.isUpdate && pending.existingId) {
+            saved =
+              vault.update(pending.existingId, {
+                label: customLabel,
+                secret: pending.secret,
+              }) ??
+              vault.add({
+                label: customLabel,
+                domain: pending.domain,
+                username: pending.username,
+                secret: pending.secret,
+                kind: 'login',
+              });
+          } else {
+            saved = vault.add({
+              label: customLabel,
+              domain: pending.domain,
+              username: pending.username,
+              secret: pending.secret,
+              kind: 'login',
+            });
+          }
+          pending.secret = '';
+          sendJson(res, 200, { ok: true, item: saved, items: vault.list() });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/vault/capture/dismiss') {
+        try {
+          const body = await readJsonBody(req);
+          const promptId = typeof body.promptId === 'string' ? body.promptId.trim() : '';
+          const pending = promptId ? pendingVaultCaptures.get(promptId) : undefined;
+          if (pending) {
+            pending.secret = '';
+            pendingVaultCaptures.delete(promptId);
+          }
+          sendJson(res, 200, { ok: true });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/vault/autofill') {
+        try {
+          const vault = agentRunner.getVault();
+          const lock = vault.getLockStatus();
+          if (lock.locked) {
+            sendJson(res, 423, { ok: false, locked: true, lock, error: '密码库已锁定，请先解锁' });
+            return;
+          }
+          vault.touchUnlockSession();
+          const body = await readJsonBody(req);
+          const credentialId = typeof body.credentialId === 'string' ? body.credentialId.trim() : '';
+          const targetUrl = typeof body.targetUrl === 'string' ? body.targetUrl.trim() : '';
+          const submit = Boolean(body.submit);
+          if (!credentialId || !targetUrl) {
+            sendJson(res, 400, { ok: false, error: 'credentialId and targetUrl are required' });
+            return;
+          }
+          const resolved = vault.resolveSecretForDomain(credentialId, targetUrl);
+          if (!resolved) {
+            sendJson(res, 404, { ok: false, error: '未找到与当前站点匹配的凭据' });
+            return;
+          }
+          const fillRes = await fillCredentialInBrowser({
+            id: resolved.id,
+            label: resolved.label,
+            domain: resolved.domain,
+            targetUrl,
+            username: resolved.username,
+            secret: resolved.secret,
+            submit,
+          });
+          sendJson(res, fillRes.ok ? 200 : 400, fillRes);
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/vault/import') {
+        try {
+          const vault = agentRunner.getVault();
+          const lock = vault.getLockStatus();
+          if (lock.locked) {
+            sendJson(res, 423, { ok: false, locked: true, lock, error: '密码已锁定，请先输入二级密码解锁' });
+            return;
+          }
+          vault.touchUnlockSession();
+          const body = await readJsonBody(req);
+          const rawEntries = Array.isArray(body.entries) ? body.entries : [];
+          if (rawEntries.length === 0) {
+            sendJson(res, 400, { ok: false, error: '请选择至少一条要导入的凭据' });
+            return;
+          }
+          if (rawEntries.length > 500) {
+            sendJson(res, 400, { ok: false, error: '单次最多导入 500 条凭据' });
+            return;
+          }
+          let importedCount = 0;
+          let updatedCount = 0;
+          let skippedCount = 0;
+          for (const raw of rawEntries) {
+            if (!raw || typeof raw !== 'object') {
+              skippedCount += 1;
+              continue;
+            }
+            const rec = raw as Record<string, unknown>;
+            const domain = normalizeVaultDomain(typeof rec.domain === 'string' ? rec.domain : '');
+            const username = typeof rec.username === 'string' ? rec.username.trim() : '';
+            const secret = typeof rec.secret === 'string' ? rec.secret : '';
+            const label =
+              typeof rec.label === 'string' && rec.label.trim()
+                ? rec.label.trim()
+                : deriveSiteLabel(domain);
+            const kind =
+              rec.kind === 'token' || rec.kind === 'note' ? rec.kind : 'login';
+            if (!domain || !secret) {
+              skippedCount += 1;
+              continue;
+            }
+            const existing = vault.findByDomainAndUsername(domain, username);
+            if (existing) {
+              if (existing.secret === secret) {
+                skippedCount += 1;
+                continue;
+              }
+              vault.update(existing.id, { label, secret });
+              updatedCount += 1;
+            } else {
+              vault.add({ label, domain, username, secret, kind });
+              importedCount += 1;
+            }
+          }
+          sendJson(res, 200, {
+            ok: true,
+            importedCount,
+            updatedCount,
+            skippedCount,
+            items: vault.list(),
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agent/handoff/resume') {
+        try {
+          const body = await readJsonBody(req);
+          const note = typeof body.note === 'string' ? body.note : undefined;
+          const requestedMode = body.mode === 'external_ready' ? 'external_ready' : 'builtin_resumed';
+          const snap = arbiter.getSnapshot();
+          const hasBuiltinHandoff = Boolean(agentRunner.getActiveHandoff());
+          if (requestedMode === 'external_ready' && !hasBuiltinHandoff) {
+            // External MCP agent (e.g. Cursor / Claude Code / Codex) requested human_takeover
+            // and ended its turn. Unlock the desktop so the live Wayland canvas stays intact
+            // (never blanking out into an idle AGENT_CONTROL stage) while allowing the external
+            // agent to seamlessly re-acquire control on its very next MCP tool call.
+            if (snap.state === 'AWAITING_HUMAN' || (snap.state === 'HUMAN_TAKEOVER' && snap.locked)) {
+              const clientId = snap.controllerClientId ?? lastHumanClientId;
+              arbiter.takeover(clientId, { locked: false });
+              broadcastControlEvent(makeStateEvent());
+            }
+            sendJson(res, 200, { ok: true, mode: 'external_ready', control: arbiter.getSnapshot() });
+          } else {
+            if (snap.state === 'HUMAN_TAKEOVER' || snap.state === 'AWAITING_HUMAN') {
+              const clientId = snap.controllerClientId ?? lastHumanClientId;
+              arbiter.handback(clientId, { clearClipboard: false });
+              if (shadow) {
+                void shadow.ensureConnected().catch(() => null);
+              }
+              broadcastControlEvent(makeStateEvent());
+            }
+            await agentRunner.resumeFromHandoff(note);
+            sendJson(res, 200, { ok: true, mode: 'builtin_resumed', control: arbiter.getSnapshot() });
+          }
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+    }
+
+
+    if (req.method === 'GET' && url.pathname === '/api/agent/stage') {
+      if (!shadow || arbiter.getSnapshot().state !== 'AGENT_CONTROL') {
+        sendJson(res, 200, {
+          ok: true,
+          active: false,
+          viewport: { width: 1280, height: 800 },
+          focusedKey: null,
+          commitSeq: 0,
+          windows: [],
+        });
+        return;
+      }
+      try {
+        await shadow.ensureConnected();
+        const snap = shadow.getStageSnapshot();
+        sendJson(res, 200, {
+          ok: true,
+          active: true,
+          viewport: snap?.viewport ?? { width: 1280, height: 800 },
+          focusedKey: snap?.focusedKey ?? null,
+          commitSeq: snap?.commitSeq ?? 0,
+          windows: snap?.windows ?? [],
+        });
+      } catch {
+        sendJson(res, 200, {
+          ok: true,
+          active: false,
+          viewport: { width: 1280, height: 800 },
+          focusedKey: null,
+          commitSeq: 0,
+          windows: [],
+        });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/agent/stage/focus') {
+      if (!shadow || arbiter.getSnapshot().state !== 'AGENT_CONTROL') {
+        sendJson(res, 409, { ok: false, error: 'Agent control is not active' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const key = typeof body.key === 'string' ? body.key.trim() : '';
+        if (!key) {
+          sendJson(res, 400, { ok: false, error: 'key is required' });
+          return;
+        }
+        await shadow.ensureConnected();
+        shadow.arrangeStrip(key);
+        const snap = shadow.getStageSnapshot();
+        sendJson(res, 200, { ok: true, ...(snap ?? {}) });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/agent/window-preview.png') {
+      if (!shadow || arbiter.getSnapshot().state !== 'AGENT_CONTROL') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      const key = url.searchParams.get('key')?.trim() ?? '';
+      if (!key) {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+      try {
+        await shadow.ensureConnected();
+        const png = await shadow.getWindowPreviewPng(key);
+        if (!png) {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': png.length,
+          'Cache-Control': 'no-store',
+        });
+        res.end(png);
+      } catch {
+        res.writeHead(204);
+        res.end();
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/agent/screenshot.png') {
+      if (!shadow) {
+        sendJson(res, 404, { ok: false, error: '当前没有运行中的桌面画面可截取' });
+        return;
+      }
+      try {
+        await shadow.ensureConnected(3000);
+        const png = await shadow.getPreviewPng();
+        if (!png || png.length === 0) {
+          sendJson(res, 404, { ok: false, error: '当前桌面没有打开的应用窗口可截取' });
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': png.length,
+          'Cache-Control': 'no-store',
+        });
+        res.end(png);
+      } catch {
+        sendJson(res, 503, { ok: false, error: '暂时无法获取桌面截图，请稍后重试' });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/agent/preview.png') {
+      if (!shadow || arbiter.getSnapshot().state !== 'AGENT_CONTROL') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      try {
+        await shadow.ensureConnected();
+        const png = await shadow.getPreviewPng();
+        if (!png) {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': png.length,
+          'Cache-Control': 'no-store',
+        });
+        res.end(png);
+      } catch {
+        res.writeHead(204);
+        res.end();
+      }
+      return;
+    }
+
+    if (staticDir && req.method === 'GET') {
+      const reqPath = url.pathname === '/' ? '/index.html' : url.pathname;
+      const safeRel = normalize(reqPath).replace(/^(\.\.(\/|\\|$))+/, '');
+      let filePath = join(staticDir, safeRel);
+      if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
+        filePath = join(staticDir, 'index.html');
+      }
+      if (existsSync(filePath)) {
+        const ext = extname(filePath);
+        const cacheControl =
+          ext === '.html'
+            ? 'no-store'
+            : safeRel.startsWith('assets/')
+              ? 'public, max-age=31536000, immutable'
+              : 'no-cache';
+        res.writeHead(200, {
+          'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
+          'Cache-Control': cacheControl,
+        });
+        createReadStream(filePath).pipe(res);
+        return;
+      }
+    }
+
+    sendJson(res, 404, { ok: false, error: 'Not found' });
+  };
+
+  const httpServer = createServer((req, res) => {
+    void handleHttpRequest(req, res).catch((err) => {
+      const e = err as Error & { statusCode?: number };
+      const status =
+        typeof e?.statusCode === 'number' && e.statusCode >= 400 && e.statusCode < 600
+          ? e.statusCode
+          : err instanceof SyntaxError
+            ? 400
+            : 500;
+      if (!res.headersSent) {
+        sendJson(res, status, { ok: false, error: e?.message || 'Internal server error' });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+  });
+
+  const controlWss = new WebSocketServer({ noServer: true });
+  const displayWss = new WebSocketServer({ noServer: true });
+  const agentWss = new WebSocketServer({ noServer: true });
+  const activityWss = new WebSocketServer({ noServer: true });
+
+  activityWss.on('connection', (ws) => {
+    activityClients.add(ws);
+    const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
+    ws.send(
+      JSON.stringify({
+        type: 'activity.snapshot',
+        entries: activityLog,
+        recentOutputs: listOutputsWithOwners(wsRoot),
+        recentClients: listRecentClients(),
+        pendingFolderLinkRequests: listPendingFolderLinkRequests(),
+      } satisfies ActivityStreamEvent),
+    );
+    ws.on('close', () => {
+      activityClients.delete(ws);
+    });
+  });
+
+  agentWss.on('connection', (ws) => {
+    agentClients.add(ws);
+    if (agentRunner) {
+      ws.send(JSON.stringify({ type: 'agent.status', status: agentRunner.getStatus() } satisfies AgentStreamEvent));
+      for (const request of agentRunner.getApprovalGate().listPending()) {
+        ws.send(JSON.stringify({ type: 'agent.approval.requested', request } satisfies AgentStreamEvent));
+      }
+      const handoff = agentRunner.getActiveHandoff();
+      if (handoff?.active) {
+        ws.send(JSON.stringify({ type: 'agent.handoff', ...handoff } satisfies AgentStreamEvent));
+      }
+    }
+    ws.on('close', () => {
+      agentClients.delete(ws);
+    });
+  });
+
+  controlWss.on('connection', (ws) => {
+    controlClients.add(ws);
+    ws.send(JSON.stringify(makeStateEvent()));
+
+    ws.on('message', async (raw) => {
+      try {
+        const parsed = HubClientCommandSchema.parse(JSON.parse(raw.toString('utf8')));
+        if (parsed.type === 'control.takeover') {
+          performHumanTakeover(parsed.clientId, parsed.locked);
+        } else if (parsed.type === 'control.handback') {
+          performHumanHandback(parsed.clientId, parsed.clearClipboard);
+        } else if (parsed.type === 'control.pause') {
+          shadow?.disconnect();
+          arbiter.pause();
+          broadcastControlEvent(makeStateEvent());
+        } else if (parsed.type === 'control.resume') {
+          arbiter.resume();
+          if (shadow) {
+            void shadow.ensureConnected().catch(() => null);
+          }
+          broadcastControlEvent(makeStateEvent());
+        } else if (parsed.type === 'session.reset' && options.vm) {
+          options.bootstrap?.setVmReconfiguring?.(true);
+          try {
+            await options.vm.reset();
+          } finally {
+            options.bootstrap?.setVmReconfiguring?.(false);
+          }
+          broadcastControlEvent(makeStateEvent());
+        }
+      } catch (err) {
+        ws.send(
+          JSON.stringify({
+            type: 'error',
+            message: (err as Error).message,
+          }),
+        );
+      }
+    });
+
+    ws.on('close', () => {
+      controlClients.delete(ws);
+    });
+  });
+
+  displayWss.on('connection', (clientWs, req) => {
+    const reqUrl = new URL(req.url ?? '/ws/display', `http://${host}:${port}`);
+    const clientId = reqUrl.searchParams.get('clientId') ?? 'local-console';
+    displayMux.attachViewer(clientWs, clientId);
+  });
+
+  httpServer.on('upgrade', (req, socket, head) => {
+    if (
+      !isAllowedHost(req.headers.host, extraAllowedHosts) ||
+      !isAllowedOrigin(req.headers.origin, extraAllowedOrigins)
+    ) {
+      console.error(
+        `[hi0-hub] WS upgrade rejected 403 host=${String(req.headers.host)} origin=${String(req.headers.origin)}`,
+      );
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const url = new URL(req.url ?? '/', `http://${host}:${port}`);
+    if (url.pathname === '/ws/control') {
+      console.log(`[hi0-hub] WS upgrade /ws/control origin=${String(req.headers.origin)}`);
+      controlWss.handleUpgrade(req, socket, head, (ws) => {
+        controlWss.emit('connection', ws, req);
+      });
+      return;
+    }
+    if (url.pathname === '/ws/display') {
+      console.log(`[hi0-hub] WS upgrade /ws/display origin=${String(req.headers.origin)}`);
+      displayWss.handleUpgrade(req, socket, head, (ws) => {
+        displayWss.emit('connection', ws, req);
+      });
+      return;
+    }
+    if (url.pathname === '/ws/agent') {
+      console.log(`[hi0-hub] WS upgrade /ws/agent origin=${String(req.headers.origin)}`);
+      agentWss.handleUpgrade(req, socket, head, (ws) => {
+        agentWss.emit('connection', ws, req);
+      });
+      return;
+    }
+    if (url.pathname === '/ws/activity') {
+      console.log(`[hi0-hub] WS upgrade /ws/activity origin=${String(req.headers.origin)}`);
+      activityWss.handleUpgrade(req, socket, head, (ws) => {
+        activityWss.emit('connection', ws, req);
+      });
+      return;
+    }
+
+    socket.destroy();
+  });
+
+  await new Promise<void>((resolveListen) => {
+    httpServer.listen(port, host, resolveListen);
+  });
+
+  const addr = httpServer.address();
+  actualPort = typeof addr === 'object' && addr ? addr.port : port;
+
+  if (shadow) {
+    // Route ShadowCompositor through DisplayMux so wlandr's single upstream slot is never stolen (no 4000 takeover)
+    shadow.setUpstreamWsUrl(`ws://${host}:${actualPort}/ws/display?clientId=${SHADOW_CLIENT_ID}`);
+    if (arbiter.getSnapshot().state === 'AGENT_CONTROL') {
+      void shadow.ensureConnected().catch(() => null);
+    }
+  }
+
+  if (options.vm?.pollVaultEvents && agentRunner) {
+    const vmWithVault = options.vm;
+    const runnerWithVault = agentRunner;
+    vaultEventsTimer = setInterval(() => {
+      if (vaultEventsPolling) return;
+      vaultEventsPolling = true;
+      void (async () => {
+        try {
+          pruneExpiredVaultCaptures();
+          const events = await vmWithVault.pollVaultEvents?.();
+          if (!Array.isArray(events) || events.length === 0) return;
+          const vault = runnerWithVault.getVault();
+          for (const ev of events) {
+            if (ev.type === 'credential_submitted') {
+              if (vault.isLocked()) continue;
+              const domain = normalizeVaultDomain(ev.domain || ev.url);
+              const username = (ev.username || '').trim();
+              const secret = ev.secret || '';
+              if (!domain || !secret) continue;
+              const existing = vault.findByDomainAndUsername(domain, username);
+              if (existing && existing.secret === secret) {
+                continue;
+              }
+              const promptId = `vcap_${randomUUID().slice(0, 10)}`;
+              const label = deriveSiteLabel(domain, ev.title);
+              pendingVaultCaptures.set(promptId, {
+                promptId,
+                domain,
+                label,
+                username: username || domain,
+                secret,
+                url: ev.url,
+                isUpdate: Boolean(existing),
+                ...(existing ? { existingId: existing.id } : {}),
+                expiresAt: Date.now() + VAULT_CAPTURE_TTL_MS,
+              });
+              broadcastAgentEvent({
+                type: 'vault.capture_prompt',
+                prompt: {
+                  promptId,
+                  domain,
+                  label,
+                  username: username || domain,
+                  url: ev.url,
+                  isUpdate: Boolean(existing),
+                  ...(existing ? { existingId: existing.id } : {}),
+                },
+              });
+            } else if (ev.type === 'login_form_detected') {
+              if (vault.isLocked()) continue;
+              const domain = normalizeVaultDomain(ev.domain || ev.url);
+              if (!domain) continue;
+              const matches = vault
+                .list()
+                .filter((item) => item.kind !== 'note' && isVaultDomainMatch(item.domain, ev.url || domain));
+              if (matches.length === 0) continue;
+              broadcastAgentEvent({
+                type: 'vault.autofill_offer',
+                offer: {
+                  offerId: `vfill_${randomUUID().slice(0, 8)}`,
+                  domain,
+                  targetUrl: ev.url,
+                  credentials: matches.slice(0, 5).map((m) => ({
+                    id: m.id,
+                    label: m.label,
+                    username: m.username,
+                  })),
+                },
+              });
+            } else if (ev.type === 'git_credential_request' && vmWithVault.replyGitCredential) {
+              const reqId = ev.reqId;
+              const reqHost = normalizeVaultDomain(ev.host);
+              if (vault.isLocked() || !reqHost) {
+                await vmWithVault.replyGitCredential(reqId, { found: false });
+                continue;
+              }
+              // Only token-kind credentials are eligible for Git HTTPS injection (never website logins)
+              const resolved = vault.resolveBestForHost(reqHost, 'token', { strictKind: true });
+              if (!resolved) {
+                await vmWithVault.replyGitCredential(reqId, { found: false });
+                continue;
+              }
+              const replyFn = vmWithVault.replyGitCredential.bind(vmWithVault);
+              if (approvedGitCredentialHosts.has(reqHost)) {
+                await replyFn(reqId, {
+                  found: true,
+                  username: resolved.username,
+                  password: resolved.secret,
+                });
+                continue;
+              }
+              // Require explicit user approval via ApprovalGate (async so 850ms poll loop never stalls)
+              void (async () => {
+                try {
+                  const gate = runnerWithVault.getApprovalGate();
+                  const outcome = await gate.requestApproval({
+                    tool: 'git_credential',
+                    risk: 'privileged',
+                    title: `授权 Git 访问 ${reqHost} 令牌`,
+                    summary: `容器内进程请求使用密码库中的「${resolved.label}」令牌访问 https://${reqHost}`,
+                    target: `https://${reqHost}`,
+                  });
+                  if (!outcome.approved || vault.isLocked()) {
+                    await replyFn(reqId, { found: false });
+                    return;
+                  }
+                  approvedGitCredentialHosts.add(reqHost);
+                  await replyFn(reqId, {
+                    found: true,
+                    username: resolved.username,
+                    password: resolved.secret,
+                  });
+                } catch {
+                  await replyFn(reqId, { found: false }).catch(() => undefined);
+                }
+              })();
+            }
+          }
+        } catch {
+          // Ignore transient poll errors while container restarts
+        } finally {
+          vaultEventsPolling = false;
+        }
+      })();
+    }, 850);
+  }
+
+  return {
+    host,
+    port: actualPort,
+    url: `http://${host}:${actualPort}`,
+    arbiter,
+    agentRunner,
+    fillCredentialInBrowser,
+    requestHumanHandoff,
+    async close() {
+      clearExternalAgentIdleTimer();
+      if (vaultEventsTimer) {
+        clearInterval(vaultEventsTimer);
+        vaultEventsTimer = null;
+      }
+      for (const pending of pendingVaultCaptures.values()) {
+        pending.secret = '';
+      }
+      pendingVaultCaptures.clear();
+      for (const pending of pendingFolderLinkRequests.values()) {
+        clearTimeout(pending.timer);
+        pending.resolve({ approved: false, error: 'Hub server closing' });
+      }
+      pendingFolderLinkRequests.clear();
+      approvedGitCredentialHosts.clear();
+      mcpRuntime.close();
+      await agentRunner?.close();
+      shadow?.disconnect();
+      displayMux.close();
+      for (const client of agentClients) client.close();
+      for (const client of controlClients) client.close();
+      for (const client of activityClients) client.close();
+      agentWss.close();
+      controlWss.close();
+      displayWss.close();
+      activityWss.close();
+      httpServer.closeIdleConnections?.();
+      httpServer.closeAllConnections?.();
+      await new Promise<void>((resolveClose, rejectClose) => {
+        httpServer.close((err) => (err ? rejectClose(err) : resolveClose()));
+      });
+    },
+  };
+}

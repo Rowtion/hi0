@@ -1,0 +1,53 @@
+/* Shared reading and interaction rules. Business state stays in the owning Cell. */
+.hi0-prose { font:400 var(--text-body)/var(--leading-reading) var(--font-ui); white-space:normal; overflow-wrap:anywhere; min-width:0; }
+.hi0-prose p { margin:0 0 1em; }
+.hi0-prose :is(h1,h2,h3,h4) { font-weight:600; line-height:1.4; margin:1.5em 0 .65em; text-wrap:pretty; }
+.hi0-prose h1 { font-size:var(--text-section); }
+.hi0-prose h2 { font-size:var(--text-title); }
+.hi0-prose :is(h3,h4) { font-size:var(--text-body); }
+.hi0-prose :is(ul,ol) { margin:.75em 0 1em; padding-inline-start:1.5em; }
+.hi0-prose li { padding-inline-start:.2em; margin:.4em 0; }
+.hi0-prose li>p { margin:.35em 0; }
+.hi0-prose blockquote { margin:1em 0; padding:12px 16px; border-inline-start:1px solid var(--line-strong); background:var(--surface-sunken); color:var(--ink-muted); }
+.hi0-prose code { font: .875em/1.6 var(--font-mono); white-space:break-spaces; }
+.hi0-prose pre { max-width:100%; overflow:auto; padding:16px; border-radius:var(--radius-sm); background:var(--surface-sunken); margin:1em 0; }
+.hi0-prose pre code { white-space:pre; overflow-wrap:normal; }
+.hi0-prose table { width:100%; font-size:var(--text-small); border-collapse:collapse; }
+.hi0-prose :is(td,th) { padding:10px 12px; border-bottom:1px solid var(--line); text-align:start; vertical-align:top; }
+.hi0-prose th { background:var(--surface-sunken); font-weight:600; }
+.hi0-prose [data-streamdown="table-wrapper"] { max-width:100%; overflow:auto; }
+.hi0-prose> :first-child { margin-top:0; }
+.hi0-prose> :last-child { margin-bottom:0; }
+.chat-page__conversation .talk__body { padding-inline:max(24px,calc((100% - var(--measure-chat))/2)); }
+.chat-page__conversation .talk__text,.chat-page__conversation .talk__bubble { font-size:var(--text-body); line-height:var(--leading-body); }
+.chat-page__conversation .talk__bubble { max-width:min(48ch,100%); }
+.chat-page__conversation .talk__bubble .hi0-prose { font-size:inherit; line-height:inherit; }
+.chat-page__conversation .talk__bubble .hi0-prose p+p { margin-top:.65em; }
+.chat-page__conversation .talk__text--prose { max-width:var(--measure-prose); padding:16px 20px; border-radius:var(--radius-md); background:var(--surface-reading); }
+.chat-page__conversation button.talk__document { max-width:min(var(--measure-prose),100%); background:var(--surface-reading); padding:20px; gap:10px; }
+.chat-page__conversation .talk__document>strong { font-size:var(--text-title); line-height:1.45; }
+.chat-page__conversation .talk__document>span { font-size:var(--text-small); line-height:var(--leading-body); }
+.chat-reader__body { width:100%; max-width:var(--measure-prose); margin-inline:auto; padding:24px; }
+.space-chat-page::before { opacity:.45; }
+.chat-header,.chat-search,.chat-composer [data-slot="input-group"],.discovery-reader,.discovery-settings { background:var(--surface-reading); }
+.desktop-pages__switches,.desktop-notifications { background:var(--surface-control); }
+.desktop-notifications,.chat-reader { background:var(--surface-overlay); }
+.discovery-daily,.discovery-feed { background:var(--surface-reading); }
+.discovery-interests { background:var(--surface-reading); }
+.discovery-post h3,.discovery-reader h2 { font-size:var(--text-title); line-height:1.5; }
+.discovery-inline p,.discovery-reader p { font-size:var(--text-body); line-height:var(--leading-reading); }
+.discovery-inline { max-width:var(--measure-prose); }
+.discovery-daily h2 { font-size:var(--text-section); }
+.app-launch[data-state="failed"] .app-launch__identity { animation:none; }
+.app-launch[data-state="ready"] .app-launch__content { transition-duration:var(--duration-normal); }
+:where(.shell) button:not(:disabled):not([aria-disabled="true"]):active { filter:brightness(.96); }
+:where(.shell) button { -webkit-tap-highlight-color:transparent; }
+@media(max-width:640px) {
+  .chat-page__conversation .talk__body { padding-inline:16px; }
+  .chat-page__conversation .talk__text--prose { padding:14px 16px; }
+  .chat-reader__body { padding:20px 18px; }
+}
+@media(prefers-reduced-motion:reduce) {
+  .space-desktop .desktop-tile,.space-desktop .desktop-tile__open,.space-desktop .desktop-tile__action svg { transition:none; }
+  .space-desktop .desktop-tile__open:active:not(:disabled),.space-desktop .desktop-tile__open:hover .desktop-tile__action svg { transform:none; }
+}

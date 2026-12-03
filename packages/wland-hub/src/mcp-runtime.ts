@@ -1,0 +1,3400 @@
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, extname, join, posix, resolve, sep } from 'node:path';
+import {
+  formatNodeRef,
+  parseNodeRef,
+  TakeoverKindSchema,
+  type ErrorCode,
+  type McpToolName,
+  type TakeoverKind,
+  type ToolDelta,
+  type ToolResponse,
+} from '@hi0/protocol';
+import type { Button } from 'wland/headless';
+import { describeControlContext, type InputArbiter } from './index.js';
+import type { ShadowCompositor } from './shadow-compositor.js';
+import { STORE_CATALOG, type StoreAppSpecV2 } from './store-registry.js';
+import {
+  resolveHostPathMapping,
+  resolveSafeSpacePath,
+  type LinkedHostFolder,
+} from './space-config.js';
+import type {
+  AtspiActResult,
+  AtspiAppInfo,
+  AtspiObserveResult,
+  CdpCommandResult,
+  CdpTarget,
+  GuestAppInfo,
+  LaunchAppResult,
+  LaunchCompatibilityIssue,
+  ShellExecResult,
+  VmStatus,
+} from './vm-driver.js';
+
+export interface McpToolSchemaDescriptor {
+  name: McpToolName;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
+  {
+    name: 'app_list',
+    description:
+      'List live container apps, compositor Wayland window geometry (windowId, bounds, focused), CDP targets, AT-SPI apps, and current human/agent control state.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'app_launch',
+    description:
+      'Launch any pure-Wayland GUI app: a registered app id (builtin, catalog, .desktop, user/Agent-registered, or webapp), a direct http(s):// URL or /workspace/*.html (opens as chromeless Web App window), or a custom GUI script/binary under /workspace or /opt/hi0-apps/user. Note: Hi0 runs 100% pure Wayland (no XWayland) — X11-only GUI apps fail with WAYLAND_INCOMPATIBLE; prefer verified Store apps (hi0://store/catalog), WebApps, local web services, or Wayland-native toolkits.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        app: {
+          type: 'string',
+          description:
+            'Registered app id, http(s):// URL, /workspace/*.html, or executable/script path under /workspace or /opt/hi0-apps/user',
+        },
+        args: { type: 'array', items: { type: 'string' } },
+        installIfMissing: { type: 'boolean' },
+      },
+      required: ['app'],
+    },
+  },
+  {
+    name: 'app_window',
+    description:
+      'Focus, move, resize, maximize, minimize, restore, close, or navigate any Wayland window or Chromium CDP target.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'list',
+            'focus',
+            'move',
+            'resize',
+            'maximize',
+            'minimize',
+            'restore',
+            'close',
+            'navigate',
+            'bounds',
+          ],
+        },
+        windowId: { type: 'string' },
+        targetId: { type: 'string' },
+        cdpPort: { type: 'number' },
+        app: { type: 'string' },
+        url: { type: 'string' },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        width: { type: 'number' },
+        height: { type: 'number' },
+        maximized: { type: 'boolean' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'ui_observe',
+    description:
+      'Auto-route semantic observation: Chromium CDP (T1) or Linux native AT-SPI2 (T2) with epoch-scoped @e<epoch> refs, optional substring query filtering, and fused desktop coordinates.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        app: { type: 'string' },
+        windowId: { type: 'string' },
+        targetId: { type: 'string' },
+        cdpPort: { type: 'number' },
+        channel: { type: 'string', enum: ['auto', 'cdp', 'atspi'] },
+        maxNodes: { type: 'number' },
+        query: {
+          type: 'string',
+          description: 'Optional case-insensitive substring filter over node role/name/text/value.',
+        },
+        includeOffscreen: {
+          type: 'boolean',
+          description: 'When false, omits nodes outside the visible viewport.',
+        },
+      },
+    },
+  },
+  {
+    name: 'ui_act',
+    description:
+      'Execute semantic @e<epoch> ref, Tier-2.5 desktop coordinate actions, or zero-secret Hi0 Vault credential fill (action="fill_credential" with credentialId from hi0://vault/credentials) across CDP, AT-SPI2, and wland Shadow compositor fallback.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['click', 'fill', 'type', 'press', 'navigate', 'scroll', 'hover', 'fill_credential'],
+        },
+        ref: { type: 'string' },
+        credentialId: {
+          type: 'string',
+          description: 'Authorized Hi0 Vault credential id from hi0://vault/credentials (used with action="fill_credential"; secrets are never exposed).',
+        },
+        channel: { type: 'string', enum: ['auto', 'cdp', 'atspi', 'compositor'] },
+        windowId: { type: 'string' },
+        app: { type: 'string' },
+        targetId: { type: 'string' },
+        cdpPort: { type: 'number' },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        text: { type: 'string' },
+        key: { type: 'string' },
+        url: { type: 'string' },
+        deltaX: { type: 'number' },
+        deltaY: { type: 'number' },
+        submit: { type: 'boolean' },
+        returnDelta: { type: 'boolean' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'ui_pointer',
+    description:
+      'Inject Tier 3 compositor pointer, drag, smooth multi-point stroke (for canvases/whiteboards/design apps), wheel, or key combo globally across any desktop window (or CDP when targetId/channel=cdp is specified).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['move', 'click', 'dblclick', 'down', 'up', 'wheel', 'drag', 'stroke', 'key'],
+        },
+        channel: { type: 'string', enum: ['auto', 'compositor', 'cdp'] },
+        app: { type: 'string' },
+        windowId: { type: 'string' },
+        targetId: { type: 'string' },
+        cdpPort: { type: 'number' },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        endX: { type: 'number' },
+        endY: { type: 'number' },
+        points: {
+          type: 'array',
+          description: 'Polyline of {x, y} coordinates for a single continuous stroke.',
+          items: {
+            type: 'object',
+            properties: {
+              x: { type: 'number' },
+              y: { type: 'number' },
+            },
+            required: ['x', 'y'],
+          },
+        },
+        strokes: {
+          type: 'array',
+          description: 'Batch of polylines (Array<Array<{x, y}>>) for multi-stroke drawing in one call.',
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                x: { type: 'number' },
+                y: { type: 'number' },
+              },
+              required: ['x', 'y'],
+            },
+          },
+        },
+        stepDelayMs: {
+          type: 'number',
+          description: 'Optional per-interpolation-step delay in ms (0-60, default 6).',
+        },
+        button: { type: 'string', enum: ['left', 'right', 'middle'] },
+        deltaX: { type: 'number' },
+        deltaY: { type: 'number' },
+        key: { type: 'string' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'ui_type',
+    description:
+      'Type Unicode/CJK text into any focused desktop window (via text_input_commit or race-free wl-copy paste fallback) or Chromium CDP target.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string' },
+        app: { type: 'string' },
+        windowId: { type: 'string' },
+        targetId: { type: 'string' },
+        cdpPort: { type: 'number' },
+        channel: { type: 'string', enum: ['auto', 'compositor', 'cdp'] },
+        pressEnter: { type: 'boolean' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'ui_screenshot',
+    description:
+      'Capture lossless PNG screenshot from Shadow compositor (full desktop or single window) or Chromium CDP, optionally saving into /workspace/out.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string', enum: ['desktop', 'window', 'cdp'] },
+        windowId: { type: 'string' },
+        app: { type: 'string' },
+        targetId: { type: 'string' },
+        cdpPort: { type: 'number' },
+        fullPage: { type: 'boolean' },
+        saveAs: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'ui_wait',
+    description:
+      'Wait for window map, page/AT-SPI text, URL substring, CSS selector, settled compositor damage, or fixed delay.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        app: { type: 'string' },
+        window: { type: 'string' },
+        targetId: { type: 'string' },
+        cdpPort: { type: 'number' },
+        text: { type: 'string' },
+        urlContains: { type: 'string' },
+        selector: { type: 'string' },
+        settled: { type: 'boolean' },
+        ms: { type: 'number' },
+        timeoutMs: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'shell_exec',
+    description:
+      'Run an isolated /bin/bash -lc command as shelluser inside /workspace (physically isolated from guiuser GUI/CDP). Supports long-running background jobs via background=true and jobAction=status|log|cancel|list. Use `hi0-app install <pkg1> [pkg2 ...]` to batch-install APT packages without sudo password (or pass a .deb/.tar.gz/.zip/.AppImage), and `hi0-app register` to add apps to Hi0 Launcher. Pure Wayland ARM64 policy (no XWayland): do NOT install X11-only GUI apps (e.g. Blender GUI, ONLYOFFICE Desktop, WeChat/DingTalk native, Krita, VLC 3, JetBrains Swing, WPS, Bruno, RStudio, Xmind) — prefer WebApps, verified Store apps (hi0://store/catalog), Wayland-native GUI apps, or headless CLI.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+        cwd: { type: 'string' },
+        timeoutMs: { type: 'number' },
+        background: {
+          type: 'boolean',
+          description: 'Run asynchronously in background and immediately return jobId for polling.',
+        },
+        jobAction: {
+          type: 'string',
+          enum: ['status', 'log', 'cancel', 'list'],
+          description: 'Inspect, tail logs of, cancel, or list background shell jobs.',
+        },
+        jobId: { type: 'string' },
+        tailBytes: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'workspace_files',
+    description:
+      'List, read (text or inline image preview), stat, write, mkdir, or copy files inside /workspace or any linked host folder (/projects/<name>). Also supports action="resolve_host_path" and action="link_host_folder" to map or request one-click user approval to mount a host project directory into /projects/<name>.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'list',
+            'read',
+            'stat',
+            'write',
+            'mkdir',
+            'copy',
+            'resolve_host_path',
+            'link_host_folder',
+          ],
+        },
+        path: { type: 'string' },
+        destPath: { type: 'string' },
+        name: { type: 'string' },
+        reason: { type: 'string' },
+        content: { type: 'string' },
+        append: { type: 'boolean' },
+        maxBytes: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'human_takeover',
+    description:
+      'Pause agent actions and request human takeover for login, 2FA, captcha, or manual review.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        windowId: { type: 'string' },
+        kind: { type: 'string', enum: ['login', '2fa', 'captcha', 'review'] },
+        reason: { type: 'string' },
+      },
+      required: ['reason'],
+    },
+  },
+] as const;
+
+export interface McpVmController {
+  status(): Promise<VmStatus>;
+  ensureRunning(): Promise<VmStatus>;
+  launchApp(app: string, args?: string[]): Promise<LaunchAppResult>;
+  getLaunchIssues?(app?: string): Promise<LaunchCompatibilityIssue[]>;
+  installApp(
+    app: string,
+    pkg?: string,
+    options?: {
+      extraPackages?: string[];
+      kind?: string;
+      artifactUrl?: string;
+      artifactSha256?: string;
+    },
+  ): Promise<{ ok: boolean; error?: string }>;
+  reset(): Promise<VmStatus>;
+  cdpTargets?(cdpPort?: number): Promise<CdpTarget[]>;
+  cdpCommand?<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+    targetId?: string,
+    cdpPort?: number,
+  ): Promise<CdpCommandResult<T>>;
+  execShell?(
+    command: string,
+    options?: {
+      cwd?: string;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      onChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+    },
+  ): Promise<ShellExecResult>;
+  atspiApps?(): Promise<AtspiAppInfo[]>;
+  atspiObserve?(params?: {
+    app?: string;
+    windowTitle?: string;
+    maxNodes?: number;
+    pid?: number;
+    query?: string;
+  }): Promise<AtspiObserveResult>;
+  atspiAct?(params: {
+    path: number[];
+    action: 'click' | 'activate' | 'focus' | 'set_text';
+    text?: string;
+  }): Promise<AtspiActResult>;
+  setGuestClipboard?(text: string): Promise<void>;
+}
+
+interface ObservedNodeRecord {
+  ref: string;
+  channel: 'cdp' | 'atspi';
+  role: string;
+  tag?: string;
+  name: string;
+  text: string;
+  href?: string;
+  value?: string;
+  inputType?: string;
+  attrName?: string;
+  checked?: boolean;
+  selected?: boolean;
+  disabled?: boolean;
+  inViewport?: boolean;
+  actions?: string[];
+  atspiPath?: number[];
+  windowKey?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface SnapshotRecord {
+  epoch: number;
+  channel: 'cdp' | 'atspi';
+  scopeKey: string;
+  targetId?: string;
+  cdpPort?: number;
+  windowKey?: string;
+  appName?: string;
+  nodes: Map<string, ObservedNodeRecord>;
+}
+
+const OBSERVE_EXPRESSION = `(snapId, maxNodes) => {
+  const limit = Math.max(1, Math.min(Number(maxNodes) || 60, 120));
+  const selector = 'a[href],button,input,textarea,select,option,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="option"],[role="tab"],[role="menuitem"],h1,h2,h3';
+  const els = Array.from(document.querySelectorAll(selector));
+  const reg = (window.__hi0Refs = window.__hi0Refs || {});
+  // Keep only the latest snapshot map so stale refs cannot resolve to old DOM handles
+  for (const k of Object.keys(reg)) {
+    delete reg[k];
+  }
+  const snapMap = (reg[snapId] = {});
+  const vw = window.innerWidth || 0;
+  const vh = window.innerHeight || 0;
+
+  const cleanText = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+  const resolveAccessibleName = (el, tag) => {
+    const labelledBy = el.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      const parts = labelledBy.split(/\\s+/).map((id) => {
+        const ref = document.getElementById(id);
+        return ref ? cleanText(ref.innerText || ref.textContent) : '';
+      }).filter(Boolean);
+      if (parts.length > 0) return parts.join(' ').slice(0, 120);
+    }
+    const ariaLabel = cleanText(el.getAttribute('aria-label'));
+    if (ariaLabel) return ariaLabel.slice(0, 120);
+    if ('labels' in el && el.labels && el.labels.length > 0) {
+      const lbl = Array.from(el.labels).map((l) => cleanText(l.innerText || l.textContent)).filter(Boolean).join(' ');
+      if (lbl) return lbl.slice(0, 120);
+    }
+    const wrappingLabel = el.closest && el.closest('label');
+    if (wrappingLabel) {
+      const lbl = cleanText(wrappingLabel.innerText || wrappingLabel.textContent);
+      if (lbl) return lbl.slice(0, 120);
+    }
+    const placeholder = cleanText(el.getAttribute('placeholder'));
+    if (placeholder) return placeholder.slice(0, 120);
+    const title = cleanText(el.getAttribute('title'));
+    if (title) return title.slice(0, 120);
+    const alt = cleanText(el.getAttribute('alt'));
+    if (alt) return alt.slice(0, 120);
+    if (tag === 'input') {
+      const t = (el.getAttribute('type') || 'text').toLowerCase();
+      if ((t === 'submit' || t === 'button' || t === 'reset') && el.value) {
+        return cleanText(el.value).slice(0, 120);
+      }
+    }
+    const inner = cleanText(el.innerText || el.textContent);
+    if (inner) return inner.slice(0, 120);
+    const attrName = cleanText(el.getAttribute('name'));
+    if (attrName) return attrName.slice(0, 120);
+    const id = cleanText(el.id);
+    if (id) return id.slice(0, 120);
+    return '';
+  };
+
+  const nodes = [];
+  for (const el of els) {
+    if (nodes.length >= limit) break;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'option') continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    const style = window.getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none') continue;
+    const nodeId = 'n' + (nodes.length + 1);
+    snapMap[nodeId] = el;
+    const inputType = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : undefined;
+    const role =
+      el.getAttribute('role') ||
+      (tag === 'a'
+        ? 'link'
+        : tag === 'button'
+          ? 'button'
+          : tag === 'input' && (inputType === 'checkbox' || inputType === 'radio')
+            ? inputType
+            : tag === 'input' && (inputType === 'submit' || inputType === 'button' || inputType === 'reset')
+              ? 'button'
+              : tag.startsWith('h')
+                ? 'heading'
+                : tag);
+    const cx = Math.round(rect.left + rect.width / 2);
+    const cy = Math.round(rect.top + rect.height / 2);
+    const inViewport = cx >= 0 && cy >= 0 && cx <= vw && cy <= vh;
+    const ariaChecked = el.getAttribute('aria-checked');
+    const checked =
+      tag === 'input' && (inputType === 'checkbox' || inputType === 'radio')
+        ? Boolean(el.checked)
+        : ariaChecked === 'true'
+          ? true
+          : ariaChecked === 'false'
+            ? false
+            : undefined;
+    const ariaSelected = el.getAttribute('aria-selected');
+    const selected =
+      ariaSelected === 'true' ? true : ariaSelected === 'false' ? false : undefined;
+    const disabled =
+      Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true' ? true : undefined;
+    const attrName = el.getAttribute('name') || undefined;
+    const node = {
+      tag,
+      role,
+      name: resolveAccessibleName(el, tag),
+      text: cleanText(el.innerText || el.textContent).slice(0, 120),
+      href: el instanceof HTMLAnchorElement ? el.href : undefined,
+      value: 'value' in el && typeof el.value === 'string' ? el.value.slice(0, 120) : undefined,
+      ...(inputType ? { inputType } : {}),
+      ...(attrName ? { attrName } : {}),
+      ...(checked !== undefined ? { checked } : {}),
+      ...(selected !== undefined ? { selected } : {}),
+      ...(disabled ? { disabled } : {}),
+      inViewport,
+      x: cx,
+      y: cy,
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    };
+    nodes.push(node);
+  }
+
+  const rawBodyText = (document.body && (document.body.innerText || document.body.textContent)) ||
+    (document.documentElement && document.documentElement.textContent) || '';
+  const textSample = rawBodyText.trim().slice(0, 4000);
+  if (nodes.length === 0 && textSample) {
+    const contentEl = document.querySelector('pre, main, article') || document.body || document.documentElement;
+    if (contentEl) {
+      const r = contentEl.getBoundingClientRect();
+      snapMap['n1'] = contentEl;
+      nodes.push({
+        tag: contentEl.tagName ? contentEl.tagName.toLowerCase() : 'body',
+        role: 'document',
+        name: document.title || location.pathname || 'document',
+        text: textSample.slice(0, 400),
+        inViewport: true,
+        x: Math.max(0, Math.round(r.left + Math.min(r.width, vw) / 2)),
+        y: Math.max(0, Math.round(r.top + Math.min(r.height, vh) / 2)),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      });
+    }
+  }
+
+  return {
+    url: location.href,
+    title: document.title || '',
+    textSample,
+    viewport: { width: vw, height: vh },
+    nodes,
+  };
+}`;
+
+const SCROLL_REF_INTO_VIEW_EXPRESSION = `async (snapId, nodeId) => {
+  const el = window.__hi0Refs && window.__hi0Refs[snapId] && window.__hi0Refs[snapId][nodeId];
+  if (!el || !el.isConnected) return null;
+  const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  if (typeof el.scrollIntoView === 'function') {
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  }
+  await waitFrame();
+  let r = el.getBoundingClientRect();
+  let vw = window.innerWidth || 0;
+  let vh = window.innerHeight || 0;
+  let cx = Math.round(r.left + r.width / 2);
+  let cy = Math.round(r.top + r.height / 2);
+  if (cy < 0 || cy > vh || cx < 0 || cx > vw) {
+    window.scrollBy({ left: cx - vw / 2, top: cy - vh / 2, behavior: 'instant' });
+    await waitFrame();
+    r = el.getBoundingClientRect();
+    cx = Math.round(r.left + r.width / 2);
+    cy = Math.round(r.top + r.height / 2);
+  }
+  const inViewport = r.width > 0 && r.height > 0 && cx >= 0 && cy >= 0 && cx <= vw && cy <= vh;
+  const hit = inViewport ? document.elementFromPoint(cx, cy) : null;
+  const hitMatches = !hit || hit === el || el.contains(hit) || hit.contains(el);
+  return { x: cx, y: cy, inViewport, hitMatches, viewport: { width: vw, height: vh } };
+}`;
+
+const PAGE_SUMMARY_EXPRESSION = `() => ({
+  url: location.href,
+  title: document.title,
+  width: window.innerWidth,
+  height: window.innerHeight,
+})`;
+
+const KEY_CODE_MAP: Record<string, { code: string; key: string; keyCode: number }> = {
+  Enter: { code: 'Enter', key: 'Enter', keyCode: 13 },
+  Return: { code: 'Enter', key: 'Enter', keyCode: 13 },
+  Tab: { code: 'Tab', key: 'Tab', keyCode: 9 },
+  Escape: { code: 'Escape', key: 'Escape', keyCode: 27 },
+  Backspace: { code: 'Backspace', key: 'Backspace', keyCode: 8 },
+  Space: { code: 'Space', key: ' ', keyCode: 32 },
+  ArrowUp: { code: 'ArrowUp', key: 'ArrowUp', keyCode: 38 },
+  ArrowDown: { code: 'ArrowDown', key: 'ArrowDown', keyCode: 40 },
+  ArrowLeft: { code: 'ArrowLeft', key: 'ArrowLeft', keyCode: 37 },
+  ArrowRight: { code: 'ArrowRight', key: 'ArrowRight', keyCode: 39 },
+};
+
+function resolveSafeWorkspacePath(
+  baseDir: string,
+  relPath: string,
+  linkedFolders: readonly LinkedHostFolder[] = [],
+): string {
+  const trimmed = relPath.trim();
+  if (trimmed.startsWith('~/') || /^\/(Users|home|Volumes|private|tmp)\//.test(trimmed)) {
+    const mapped = resolveHostPathMapping(trimmed, baseDir, linkedFolders);
+    if (mapped.linked && mapped.containerPath) {
+      return resolveSafeSpacePath(baseDir, mapped.containerPath, linkedFolders);
+    }
+    throw new Error(
+      `Host folder is not shared with Hi0 yet (${trimmed}). Call workspace_files with action="link_host_folder" and path="${trimmed}" to request user approval.`,
+    );
+  }
+  return resolveSafeSpacePath(baseDir, relPath, linkedFolders);
+}
+
+export function isAllowedNavigationUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (/^https?:\/\/|^about:/i.test(trimmed)) return true;
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'file:') return false;
+      const decoded = decodeURIComponent(parsed.pathname);
+      const normalized = posix.normalize(decoded);
+      return normalized === '/workspace' || normalized.startsWith('/workspace/');
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function buildAppWindowNeedles(app: string, info?: GuestAppInfo): string[] {
+  const needles: string[] = [];
+  const push = (val?: string) => {
+    const clean = val?.trim().toLowerCase();
+    if (clean && clean.length >= 2 && !needles.includes(clean)) {
+      needles.push(clean);
+    }
+  };
+  push(app);
+  if (info?.title) push(info.title);
+  if (app.startsWith('webapp-')) {
+    push(app.slice(7));
+  }
+  if (info?.url) {
+    try {
+      const host = new URL(info.url).hostname.replace(/^www\./i, '');
+      push(host);
+    } catch {
+      // Ignore malformed URL
+    }
+  }
+  return needles;
+}
+
+function isDirectLaunchTarget(app: string): boolean {
+  const trimmed = app.trim();
+  return (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('file://') ||
+    trimmed.startsWith('/')
+  );
+}
+
+async function waitForLaunchedWindow(
+  shadow: ShadowCompositor,
+  app: string,
+  info?: GuestAppInfo,
+  timeoutMs = 3500,
+  options?: { beforeKeys?: Set<string>; args?: string[] },
+) {
+  const needles = buildAppWindowNeedles(app, info);
+  const directTarget = isDirectLaunchTarget(app);
+  const argNeedles: string[] = [];
+  for (const rawArg of options?.args ?? []) {
+    const clean = rawArg.trim();
+    if (!clean || clean.startsWith('-')) continue;
+    const base = clean.split('/').filter(Boolean).pop()?.toLowerCase();
+    if (base && base.length >= 2 && !argNeedles.includes(base)) {
+      argNeedles.push(base);
+    }
+  }
+  const beforeKeys = options?.beforeKeys;
+  const preferNewUntil = Date.now() + Math.min(1100, Math.floor(timeoutMs / 2));
+
+  await shadow.ensureConnected();
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const wins = shadow.windows();
+    const matchesApp = (w: { appId: string; title: string }) => {
+      const appId = w.appId.toLowerCase();
+      const title = w.title.toLowerCase();
+      return needles.some((n) => appId.includes(n) || title.includes(n));
+    };
+    const matchesArg = (w: { title: string }) => {
+      const title = w.title.toLowerCase();
+      return argNeedles.length > 0 && argNeedles.some((n) => title.includes(n));
+    };
+
+    // 1. Prefer a brand-new window matching arg or app (or any newly mapped window for direct custom/Agent launches)
+    if (beforeKeys && beforeKeys.size > 0) {
+      const brandNew =
+        wins.find((w) => !beforeKeys.has(w.key) && matchesArg(w)) ??
+        wins.find((w) => !beforeKeys.has(w.key) && matchesApp(w)) ??
+        (directTarget ? wins.find((w) => !beforeKeys.has(w.key)) : undefined);
+      if (brandNew) return brandNew;
+    } else if (directTarget && wins.length > 0) {
+      return wins[wins.length - 1];
+    }
+    // 2. Or an existing window whose title already reflects the requested file/arg
+    const byArg = wins.find((w) => matchesArg(w));
+    if (byArg) return byArg;
+
+    // 3. Fall back to existing app window once brief new-window grace period passes
+    if (!beforeKeys || beforeKeys.size === 0 || Date.now() >= preferNewUntil) {
+      const existing = wins.find((w) => matchesApp(w));
+      if (existing) return existing;
+    }
+
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  return undefined;
+}
+
+function computeWindowVisibility(w: { x: number; y: number; width: number; height: number }): {
+  offscreen: boolean;
+  partiallyOffscreen: boolean;
+} {
+  const vw = 1280;
+  const vh = 800;
+  const ix1 = Math.max(0, w.x);
+  const iy1 = Math.max(0, w.y);
+  const ix2 = Math.min(vw, w.x + w.width);
+  const iy2 = Math.min(vh, w.y + w.height);
+  const visW = Math.max(0, ix2 - ix1);
+  const visH = Math.max(0, iy2 - iy1);
+  const totalArea = Math.max(1, w.width * w.height);
+  const visibleArea = visW * visH;
+  const partiallyOffscreen = w.x < 0 || w.y < 0 || w.x + w.width > vw || w.y + w.height > vh;
+  const offscreen = visibleArea === 0 || visibleArea / totalArea < 0.5;
+  return { offscreen, partiallyOffscreen };
+}
+
+export interface CdpRouteResolution {
+  useCdp: boolean;
+  cdpPort?: number;
+  storeApp?: StoreAppSpecV2;
+  isWebApp?: boolean;
+}
+
+export function parseValidCdpPort(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1024 && raw <= 65535) {
+    return raw;
+  }
+  return undefined;
+}
+
+function parseOptionalCdpPortInput(raw: unknown): { port?: number; error?: string } {
+  if (raw === undefined) return {};
+  const port = parseValidCdpPort(raw);
+  if (port === undefined) {
+    return {
+      error: `Invalid cdpPort: ${JSON.stringify(raw)} (must be an integer between 1024 and 65535)`,
+    };
+  }
+  return { port };
+}
+
+function parseChromeAppIdHint(appId: string): { host?: string; path?: string } | null {
+  const trimmed = appId.trim();
+  if (!/^chrome-/i.test(trimmed)) return null;
+  let body = trimmed.replace(/^chrome-/i, '');
+  body = body.replace(/-(?:Default|Profile_\d+)$/i, '');
+  const splitIdx = body.indexOf('__');
+  const rawHost = (splitIdx >= 0 ? body.slice(0, splitIdx) : body).trim().toLowerCase();
+  const rawPath = splitIdx >= 0 ? body.slice(splitIdx + 2).trim() : '';
+  const host = rawHost ? rawHost.replace(/^www\./i, '') : undefined;
+  const path = rawPath
+    ? '/' + rawPath.replace(/^_+/, '').replace(/_+/g, '/').toLowerCase()
+    : undefined;
+  return { host, path };
+}
+
+function extractUrlHostPath(rawUrl?: string): { host?: string; path?: string; isLoopback: boolean } {
+  if (!rawUrl) return { isLoopback: false };
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const path = (parsed.pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
+    const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    return { host, path, isLoopback };
+  } catch {
+    return { isLoopback: false };
+  }
+}
+
+function matchStoreAppForRoute(
+  app?: string,
+  win?: { appId: string; title: string },
+): StoreAppSpecV2 | undefined {
+  const appClean = app?.trim().toLowerCase();
+  if (appClean) {
+    for (const item of STORE_CATALOG) {
+      if (item.kind === 'bundle') continue;
+      if (
+        item.id.toLowerCase() === appClean ||
+        item.appId?.toLowerCase() === appClean ||
+        item.title.toLowerCase() === appClean ||
+        item.wmAppIds?.some((w) => w.toLowerCase() === appClean)
+      ) {
+        return item;
+      }
+    }
+    if (appClean.startsWith('http://') || appClean.startsWith('https://')) {
+      const targetInfo = extractUrlHostPath(appClean);
+      for (const item of STORE_CATALOG) {
+        if (item.kind !== 'webapp' || !item.url) continue;
+        const itemInfo = extractUrlHostPath(item.url);
+        if (itemInfo.host && itemInfo.host === targetInfo.host) {
+          if (!itemInfo.isLoopback || itemInfo.path === targetInfo.path) {
+            return item;
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
+  if (win) {
+    const winAppLower = (win.appId || '').trim().toLowerCase();
+    const winTitleLower = (win.title || '').trim().toLowerCase();
+    const chromeHint = parseChromeAppIdHint(win.appId || '');
+
+    for (const item of STORE_CATALOG) {
+      if (item.kind === 'bundle') continue;
+      if (
+        winAppLower &&
+        (item.wmAppIds?.some((w) => w.toLowerCase() === winAppLower) ||
+          item.appId?.toLowerCase() === winAppLower)
+      ) {
+        return item;
+      }
+    }
+
+    if (chromeHint?.host) {
+      for (const item of STORE_CATALOG) {
+        if (item.kind !== 'webapp' || !item.url) continue;
+        const itemInfo = extractUrlHostPath(item.url);
+        if (!itemInfo.host) continue;
+        const hostMatches =
+          chromeHint.host === itemInfo.host ||
+          chromeHint.host.endsWith(`.${itemInfo.host}`) ||
+          itemInfo.host.endsWith(`.${chromeHint.host}`);
+        if (!hostMatches) continue;
+        if (itemInfo.isLoopback) {
+          if (chromeHint.path && itemInfo.path && itemInfo.path !== '/' && chromeHint.path.startsWith(itemInfo.path)) {
+            return item;
+          }
+          continue;
+        }
+        return item;
+      }
+    }
+
+    for (const item of STORE_CATALOG) {
+      if (item.kind === 'bundle') continue;
+      if (
+        winAppLower &&
+        item.wmAppIds?.some((w) => {
+          const wl = w.toLowerCase();
+          return wl.length >= 4 && winAppLower.includes(wl);
+        })
+      ) {
+        return item;
+      }
+      if (item.kind === 'webapp' && winTitleLower && item.title.length >= 3) {
+        if (winTitleLower === item.title.toLowerCase() || winTitleLower.startsWith(`${item.title.toLowerCase()} `)) {
+          return item;
+        }
+      }
+    }
+  }
+
+  return undefined;
+}
+
+export function resolveCdpRoute(
+  app?: string,
+  win?: { appId: string; title: string },
+  explicitCdpPort?: number,
+): CdpRouteResolution {
+  const validExplicitPort = parseValidCdpPort(explicitCdpPort);
+  const storeApp = matchStoreAppForRoute(app, app ? undefined : win) ?? (app ? undefined : matchStoreAppForRoute(undefined, win));
+
+  if (validExplicitPort !== undefined) {
+    return {
+      useCdp: true,
+      cdpPort: validExplicitPort,
+      ...(storeApp ? { storeApp } : {}),
+      isWebApp: storeApp?.kind === 'webapp',
+    };
+  }
+
+  if (storeApp) {
+    const storePort = parseValidCdpPort(storeApp.cdpPort);
+    if (storePort !== undefined) {
+      return { useCdp: true, cdpPort: storePort, storeApp, isWebApp: false };
+    }
+    if (storeApp.kind === 'webapp' || storeApp.channels.includes('cdp')) {
+      return { useCdp: true, storeApp, isWebApp: storeApp.kind === 'webapp' };
+    }
+    return { useCdp: false, storeApp };
+  }
+
+  if (app) {
+    const l = app.trim().toLowerCase();
+    if (l.startsWith('webapp-') || l.startsWith('http://') || l.startsWith('https://')) {
+      return { useCdp: true, isWebApp: true };
+    }
+    if (l.includes('chrom') || l.includes('browser')) {
+      return { useCdp: true, isWebApp: false };
+    }
+    return { useCdp: false };
+  }
+
+  if (win) {
+    const a = (win.appId || '').toLowerCase();
+    const t = (win.title || '').toLowerCase();
+    if (a.startsWith('chrome-')) {
+      return { useCdp: true, isWebApp: true };
+    }
+    if (a.includes('chrom') || t.includes('chromium')) {
+      return { useCdp: true, isWebApp: false };
+    }
+  }
+
+  return { useCdp: false };
+}
+
+export function selectCdpTargetForApp(
+  targets: readonly CdpTarget[],
+  ctx: {
+    app?: string;
+    win?: { appId: string; title: string };
+    storeApp?: StoreAppSpecV2;
+  },
+): CdpTarget | undefined {
+  const pages = targets.filter((t) => t.type === 'page' && t.targetId);
+  if (pages.length === 0) return undefined;
+
+  const expectedUrls: string[] = [];
+  if (ctx.storeApp?.url) expectedUrls.push(ctx.storeApp.url);
+  if (ctx.app && /^https?:\/\//i.test(ctx.app.trim())) expectedUrls.push(ctx.app.trim());
+
+  const chromeHint = ctx.win?.appId ? parseChromeAppIdHint(ctx.win.appId) : null;
+  const cleanWinTitle = (ctx.win?.title || '')
+    .replace(/\s*[-—–]\s*chromium\s*$/i, '')
+    .trim()
+    .toLowerCase();
+  const storeTitle = ctx.storeApp?.title?.trim().toLowerCase() ?? '';
+  const slugHint =
+    ctx.app?.trim().toLowerCase().startsWith('webapp-')
+      ? ctx.app.trim().toLowerCase().slice(7)
+      : '';
+
+  let best: CdpTarget | undefined;
+  let bestScore = 0;
+
+  for (const target of pages) {
+    const tUrlRaw = (target.url || '').trim();
+    const tUrlLower = tUrlRaw.toLowerCase();
+    const tTitleLower = (target.title || '').trim().toLowerCase();
+    if (tUrlLower.startsWith('devtools://')) continue;
+
+    const tInfo = extractUrlHostPath(tUrlRaw);
+    let score = 0;
+
+    for (const rawExpected of expectedUrls) {
+      const expClean = rawExpected.replace(/\/+$/, '').toLowerCase();
+      const tClean = tUrlLower.replace(/\/+$/, '');
+      if (tClean === expClean) {
+        score = Math.max(score, 130);
+        continue;
+      }
+      const eInfo = extractUrlHostPath(rawExpected);
+      if (eInfo.host && tInfo.host) {
+        const hostMatch =
+          tInfo.host === eInfo.host ||
+          tInfo.host.endsWith(`.${eInfo.host}`) ||
+          eInfo.host.endsWith(`.${tInfo.host}`);
+        if (hostMatch) {
+          if (eInfo.path && eInfo.path !== '/' && tInfo.path?.startsWith(eInfo.path)) {
+            score = Math.max(score, 110);
+          } else if (!eInfo.isLoopback) {
+            score = Math.max(score, 85);
+          }
+        }
+      }
+    }
+
+    if (chromeHint?.host && tInfo.host) {
+      const hostMatch =
+        tInfo.host === chromeHint.host ||
+        tInfo.host.endsWith(`.${chromeHint.host}`) ||
+        chromeHint.host.endsWith(`.${tInfo.host}`);
+      if (hostMatch) {
+        if (chromeHint.path && chromeHint.path !== '/' && tInfo.path?.startsWith(chromeHint.path)) {
+          score = Math.max(score, 105);
+        } else if (!tInfo.isLoopback) {
+          score = Math.max(score, 80);
+        }
+      }
+    }
+
+    if (cleanWinTitle && cleanWinTitle !== 'chromium' && cleanWinTitle !== 'new tab') {
+      if (tTitleLower === cleanWinTitle) {
+        score += 65;
+      } else if (
+        cleanWinTitle.length >= 3 &&
+        tTitleLower.length >= 3 &&
+        (tTitleLower.includes(cleanWinTitle) || cleanWinTitle.includes(tTitleLower))
+      ) {
+        score += 40;
+      }
+    }
+
+    if (storeTitle && storeTitle.length >= 2) {
+      if (tTitleLower === storeTitle) {
+        score += 45;
+      } else if (tTitleLower.includes(storeTitle)) {
+        score += 25;
+      }
+    }
+
+    if (slugHint && slugHint.length >= 3) {
+      if (tUrlLower.includes(slugHint) || tTitleLower.includes(slugHint)) {
+        score += 30;
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = target;
+    }
+  }
+
+  return bestScore > 0 ? best : undefined;
+}
+
+export function resolveAtspiWindowOrigin(
+  win?: {
+    x: number;
+    y: number;
+    originX?: number;
+    originY?: number;
+    width?: number;
+    height?: number;
+  },
+  windowBounds?: { x: number; y: number; width: number; height: number } | null,
+): { x: number; y: number } {
+  if (win) {
+    const hasSurfaceOffset =
+      typeof win.originX === 'number' &&
+      typeof win.originY === 'number' &&
+      (win.originX !== win.x || win.originY !== win.y);
+    if (hasSurfaceOffset && windowBounds && typeof win.width === 'number' && typeof win.height === 'number') {
+      const gx = win.x - win.originX!;
+      const gy = win.y - win.originY!;
+      // If AT-SPI frame dimensions include the CSD surface shadow margins (~2*gx, ~2*gy),
+      // AT-SPI WINDOW coordinates are relative to the wl_surface origin (originX, originY).
+      const surfaceW = win.width + Math.max(0, gx * 2);
+      const surfaceH = win.height + Math.max(0, gy * 2);
+      const distToSurface = Math.abs(windowBounds.width - surfaceW) + Math.abs(windowBounds.height - surfaceH);
+      const distToGeometry = Math.abs(windowBounds.width - win.width) + Math.abs(windowBounds.height - win.height);
+      if (distToSurface + 4 < distToGeometry) {
+        return { x: win.originX!, y: win.originY! };
+      }
+    }
+    return { x: win.x, y: win.y };
+  }
+  return { x: windowBounds?.x ?? 0, y: windowBounds?.y ?? 0 };
+}
+
+export interface HostFolderLinkApprovalResult {
+  approved: boolean;
+  alreadyInSpace?: boolean;
+  alreadyLinked?: boolean;
+  reloaded?: boolean;
+  hostPath?: string;
+  containerPath?: string;
+  spaceRelPath?: string;
+  folder?: LinkedHostFolder;
+  error?: string;
+}
+
+export function createMcpRuntime(options: {
+  arbiter: InputArbiter;
+  vm?: McpVmController;
+  shadow?: ShadowCompositor;
+  workspaceDir?: string;
+  getLinkedFolders?: () => LinkedHostFolder[];
+  requestHostFolderLink?: (req: {
+    hostPath: string;
+    name?: string;
+    reason?: string;
+    client?: string;
+  }) => Promise<HostFolderLinkApprovalResult>;
+  onAgentAppLaunch?: (app: string, actor?: string) => void;
+  fillVaultCredential?: (req: {
+    credentialId: string;
+    targetUrl?: string;
+    submit?: boolean;
+    userId?: string;
+  }) => Promise<{
+    ok: boolean;
+    error?: string;
+    filledUser?: boolean;
+    filledSecret?: boolean;
+    domain?: string;
+  }>;
+  onTakeoverRequested?: (req: { windowId: string; kind: TakeoverKind; reason: string }) => void;
+}) {
+  const { arbiter, vm, shadow } = options;
+  const snapshots = new Map<string, SnapshotRecord>();
+  const latestSnapByScope = new Map<string, string>();
+  const lastClickAtByRef = new Map<string, number>();
+  let snapSeq = 0;
+
+  interface BackgroundShellJob {
+    jobId: string;
+    command: string;
+    cwd: string;
+    status: 'running' | 'completed' | 'failed' | 'cancelled';
+    startedAt: number;
+    finishedAt: number | null;
+    exitCode: number | null;
+    stdout: string;
+    stderr: string;
+    logPath: string | null;
+    controller: AbortController;
+  }
+  const backgroundJobs = new Map<string, BackgroundShellJob>();
+  const MAX_FINISHED_JOBS = 50;
+  let jobSeq = 0;
+
+  function pruneFinishedJobs(): void {
+    const finished = [...backgroundJobs.entries()]
+      .filter(([, j]) => j.status !== 'running')
+      .sort(([, a], [, b]) => (a.finishedAt ?? a.startedAt) - (b.finishedAt ?? b.startedAt));
+    while (finished.length > MAX_FINISHED_JOBS) {
+      const oldest = finished.shift();
+      if (oldest) backgroundJobs.delete(oldest[0]);
+    }
+  }
+
+  const MAX_JOB_RING_BYTES = 262_144;
+  function appendRing(current: string, chunk: string): string {
+    const combined = current + chunk;
+    return combined.length > MAX_JOB_RING_BYTES
+      ? combined.slice(combined.length - MAX_JOB_RING_BYTES)
+      : combined;
+  }
+
+  function filterObservedNodes(
+    nodes: ObservedNodeRecord[],
+    query?: string,
+    includeOffscreen?: boolean,
+  ): ObservedNodeRecord[] {
+    let filtered = nodes;
+    if (includeOffscreen === false) {
+      filtered = filtered.filter((n) => n.inViewport !== false);
+    }
+    const q = query?.trim().toLowerCase();
+    if (q) {
+      filtered = filtered.filter((n) => {
+        const hay = [n.role, n.name, n.text, n.tag, n.attrName, n.href, n.value]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(q);
+      });
+    }
+    return filtered;
+  }
+
+  function normalizeStrokesInput(
+    input: Record<string, unknown>,
+  ): Array<Array<{ x: number; y: number }>> {
+    const parsePolyline = (raw: unknown): Array<{ x: number; y: number }> => {
+      if (!Array.isArray(raw)) return [];
+      const out: Array<{ x: number; y: number }> = [];
+      for (const pt of raw) {
+        if (pt && typeof pt === 'object') {
+          const px = Number((pt as Record<string, unknown>).x);
+          const py = Number((pt as Record<string, unknown>).y);
+          if (Number.isFinite(px) && Number.isFinite(py)) {
+            out.push({ x: Math.round(px), y: Math.round(py) });
+          }
+        }
+      }
+      return out;
+    };
+
+    if (Array.isArray(input.strokes)) {
+      return input.strokes.map(parsePolyline).filter((s) => s.length > 0);
+    }
+    if (Array.isArray(input.points)) {
+      const single = parsePolyline(input.points);
+      return single.length > 0 ? [single] : [];
+    }
+    return [];
+  }
+
+  function invalidateScopeSnapshots(scopeKey: string): void {
+    const prevId = latestSnapByScope.get(scopeKey);
+    if (prevId) {
+      snapshots.delete(prevId);
+    }
+    for (const [sid, rec] of snapshots.entries()) {
+      if (rec.scopeKey === scopeKey) {
+        snapshots.delete(sid);
+      }
+    }
+    latestSnapByScope.delete(scopeKey);
+  }
+
+  function invalidateCdpSnapshots(targetId?: string, cdpPort?: number): void {
+    for (const [sid, rec] of snapshots.entries()) {
+      const portMatches = rec.cdpPort === cdpPort;
+      if (
+        rec.channel === 'cdp' &&
+        portMatches &&
+        (!targetId || rec.targetId === targetId || !rec.targetId)
+      ) {
+        snapshots.delete(sid);
+        if (latestSnapByScope.get(rec.scopeKey) === sid) {
+          latestSnapByScope.delete(rec.scopeKey);
+        }
+      }
+    }
+  }
+
+  function makeFail(
+    code: ErrorCode,
+    message: string,
+    retry: 'safe' | 'reobserve_first' = 'safe',
+    delivery: 'not_delivered' | 'dispatched' = 'not_delivered',
+    extra?: { hint?: string; details?: Record<string, unknown> },
+  ): ToolResponse<never> {
+    const snap = arbiter.getSnapshot();
+    return {
+      ok: false,
+      epoch: snap.epoch,
+      controlState: snap.state,
+      ...(snap.state !== 'AGENT_CONTROL' ? { control: describeControlContext(snap) } : {}),
+      error: {
+        code,
+        message,
+        ...(extra?.hint ? { hint: extra.hint } : {}),
+        ...(extra?.details ? { details: extra.details } : {}),
+      },
+      disposition: { delivery, retry },
+    };
+  }
+
+  function makeOk<T>(data: T, delta?: ToolDelta): ToolResponse<T> {
+    const snap = arbiter.getSnapshot();
+    return {
+      ok: true,
+      epoch: snap.epoch,
+      controlState: snap.state,
+      ...(snap.state !== 'AGENT_CONTROL' ? { control: describeControlContext(snap) } : {}),
+      data,
+      disposition: { delivery: 'confirmed', retry: 'safe' },
+      ...(delta ? { delta } : {}),
+    };
+  }
+
+  async function requireCdp(): Promise<NonNullable<McpVmController['cdpCommand']>> {
+    if (!vm?.cdpCommand) {
+      throw new Error('CDP bridge is not configured');
+    }
+    return vm.cdpCommand.bind(vm);
+  }
+
+  async function evalPage<T>(
+    expression: string,
+    targetId?: string,
+    cdpPort?: number,
+  ): Promise<{ targetId?: string | null; value: T }> {
+    const cdp = await requireCdp();
+    const res = await cdp<{ result?: { value?: T }; exceptionDetails?: { text?: string } }>(
+      'Runtime.evaluate',
+      {
+        expression,
+        returnByValue: true,
+        awaitPromise: true,
+      },
+      targetId,
+      cdpPort,
+    );
+    if (!res.ok) {
+      throw new Error(res.error ?? 'CDP Runtime.evaluate failed');
+    }
+    if (res.result?.exceptionDetails) {
+      throw new Error(res.result.exceptionDetails.text ?? 'Page evaluation exception');
+    }
+    return { targetId: res.targetId, value: res.result?.result?.value as T };
+  }
+
+  function findMatchingWindow(query: { windowId?: string; app?: string }) {
+    if (!shadow) return undefined;
+    if (query.windowId) {
+      return shadow.findWindow({ windowId: query.windowId });
+    }
+    if (query.app && typeof shadow.windows === 'function') {
+      const list = shadow.windows();
+      const storeApp = matchStoreAppForRoute(query.app);
+      const needles: string[] = [];
+      const pushNeedle = (val?: string) => {
+        const clean = val?.trim().toLowerCase();
+        if (clean && clean.length >= 2 && !needles.includes(clean)) {
+          needles.push(clean);
+        }
+      };
+      pushNeedle(query.app);
+      if (query.app.toLowerCase().startsWith('webapp-')) {
+        pushNeedle(query.app.slice(7));
+      }
+      if (storeApp) {
+        pushNeedle(storeApp.appId);
+        pushNeedle(storeApp.title);
+        for (const wmId of storeApp.wmAppIds ?? []) pushNeedle(wmId);
+        if (storeApp.url) {
+          const info = extractUrlHostPath(storeApp.url);
+          if (info.host && !info.isLoopback) pushNeedle(info.host);
+          if (info.path && info.path !== '/') {
+            const seg = info.path.split('/').filter(Boolean).pop();
+            if (seg) pushNeedle(seg);
+          }
+        }
+      }
+      const matched =
+        list.find((w) => needles.some((n) => (w.appId || '').toLowerCase() === n)) ??
+        list.find((w) => needles.some((n) => (w.appId || '').toLowerCase().includes(n))) ??
+        list.find((w) => needles.some((n) => (w.title || '').toLowerCase().includes(n)));
+      if (matched) return matched;
+      // Avoid returning an unrelated focused window when a specific app was requested and is not mapped.
+      return undefined;
+    }
+    return shadow.findWindow(query);
+  }
+
+  async function resolveCdpTargetId(
+    explicitTargetId: string | undefined,
+    cdpRoute: CdpRouteResolution,
+    ctx: { app?: string; win?: { appId: string; title: string } },
+  ): Promise<string | undefined> {
+    if (explicitTargetId) return explicitTargetId;
+    if (!vm?.cdpTargets) return undefined;
+    const shouldResolve =
+      Boolean(cdpRoute.isWebApp) ||
+      Boolean(cdpRoute.storeApp) ||
+      Boolean(ctx.win?.appId?.toLowerCase().startsWith('chrome-')) ||
+      Boolean(ctx.win?.title?.trim());
+    if (!shouldResolve) return undefined;
+    const targets = await vm.cdpTargets(cdpRoute.cdpPort).catch(() => []);
+    const picked = selectCdpTargetForApp(targets, {
+      app: ctx.app,
+      win: ctx.win,
+      storeApp: cdpRoute.storeApp,
+    });
+    return picked?.targetId;
+  }
+
+  async function resolveWorkspaceRoot(): Promise<string> {
+    if (options.workspaceDir) return options.workspaceDir;
+    if (vm) {
+      const st = await vm.status();
+      if (st.workspaceDir) return st.workspaceDir;
+    }
+    throw new Error('Workspace directory not configured');
+  }
+
+  async function saveOutPng(png: Buffer, saveAs: string): Promise<string> {
+    const wsRoot = await resolveWorkspaceRoot();
+    const raw = saveAs.trim();
+    const isAbsoluteWorkspace = raw === '/workspace' || raw.startsWith('/workspace/');
+    const baseDir = isAbsoluteWorkspace ? wsRoot : join(wsRoot, 'out');
+    const rel = isAbsoluteWorkspace ? raw.replace(/^\/workspace\/?/, '') : raw.replace(/^\/+/, '');
+    if (!rel) {
+      throw new Error('saveAs must include a filename');
+    }
+    const targetPath = resolveSafeWorkspacePath(baseDir, rel);
+    mkdirSync(dirname(targetPath), { recursive: true });
+    writeFileSync(targetPath, png);
+    return isAbsoluteWorkspace ? `/workspace/${rel}` : `/workspace/out/${rel}`;
+  }
+
+  async function dispatchCdpKey(
+    keyName: string,
+    targetId?: string,
+    cdpPort?: number,
+  ): Promise<void> {
+    const cdp = await requireCdp();
+    const info = KEY_CODE_MAP[keyName] ?? {
+      code: keyName.length === 1 ? `Key${keyName.toUpperCase()}` : keyName,
+      key: keyName,
+      keyCode: keyName.length === 1 ? keyName.toUpperCase().charCodeAt(0) : 0,
+    };
+    await cdp(
+      'Input.dispatchKeyEvent',
+      {
+        type: 'keyDown',
+        key: info.key,
+        code: info.code,
+        windowsVirtualKeyCode: info.keyCode,
+        nativeVirtualKeyCode: info.keyCode,
+        ...(info.key === '\r' || info.key === 'Enter' ? { text: '\r' } : {}),
+      },
+      targetId,
+      cdpPort,
+    );
+    await cdp(
+      'Input.dispatchKeyEvent',
+      {
+        type: 'keyUp',
+        key: info.key,
+        code: info.code,
+        windowsVirtualKeyCode: info.keyCode,
+        nativeVirtualKeyCode: info.keyCode,
+      },
+      targetId,
+      cdpPort,
+    );
+  }
+
+  async function dispatchCdpClick(
+    x: number,
+    y: number,
+    button: 'left' | 'right' | 'middle' = 'left',
+    clickCount = 1,
+    targetId?: string,
+    cdpPort?: number,
+  ): Promise<void> {
+    const cdp = await requireCdp();
+    await cdp(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseMoved', x, y, button: 'none' },
+      targetId,
+      cdpPort,
+    );
+    await cdp(
+      'Input.dispatchMouseEvent',
+      { type: 'mousePressed', x, y, button, clickCount },
+      targetId,
+      cdpPort,
+    );
+    await cdp(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseReleased', x, y, button, clickCount },
+      targetId,
+      cdpPort,
+    );
+  }
+
+  async function executeTool(
+    tool: McpToolName,
+    input: Record<string, unknown> = {},
+    hooks?: {
+      onShellChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+      onHighlight?: (highlight: { x: number; y: number; width: number; height: number }) => void;
+      userId?: string;
+    },
+  ): Promise<ToolResponse<unknown>> {
+    const ref = typeof input.ref === 'string' ? input.ref : undefined;
+
+    if (tool === 'human_takeover') {
+      const snap = arbiter.getSnapshot();
+      if (snap.state !== 'AGENT_CONTROL') {
+        return makeFail('HUMAN_IN_CONTROL', `Cannot request takeover from state ${snap.state}.`);
+      }
+      const parsedKind = TakeoverKindSchema.safeParse(input.kind ?? 'review');
+      if (!parsedKind.success) {
+        return makeFail(
+          'ACTION_BLOCKED',
+          'Invalid takeover kind; expected login, 2fa, captcha, or review.',
+        );
+      }
+      const reason =
+        typeof input.reason === 'string' && input.reason.trim()
+          ? input.reason.trim()
+          : '需要人工接管操作';
+      const windowId =
+        typeof input.windowId === 'string' && input.windowId.trim()
+          ? input.windowId.trim()
+          : 'chromium';
+      arbiter.requestHumanTakeover({ windowId, kind: parsedKind.data, reason });
+      shadow?.disconnect();
+      options.onTakeoverRequested?.({ windowId, kind: parsedKind.data, reason });
+      return makeOk({ state: 'AWAITING_HUMAN', windowId, kind: parsedKind.data, reason });
+    }
+
+    const blocked = arbiter.guardMcpTool(tool, { ref });
+    if (blocked) {
+      return blocked;
+    }
+
+    try {
+      if (tool === 'app_list') {
+        if (!vm) return makeFail('INTERNAL_ERROR', 'VM controller not configured');
+        const [st, targets, atspiApps] = await Promise.all([
+          vm.status(),
+          vm.cdpTargets ? vm.cdpTargets().catch(() => []) : Promise.resolve([]),
+          vm.atspiApps ? vm.atspiApps().catch(() => []) : Promise.resolve([]),
+        ]);
+        if (shadow) {
+          await shadow.ensureConnected().catch(() => null);
+        }
+        const liveWindows = shadow?.windows() ?? [];
+        const hasCdpTargets = targets.length > 0;
+        const atspiNames = new Set(atspiApps.map((a) => a.name.toLowerCase()));
+
+        // Probe active multi-port Electron CDP endpoints referenced by currently open windows
+        const activePorts = new Set<number>();
+        for (const w of liveWindows) {
+          const route = resolveCdpRoute(undefined, w);
+          if (route.useCdp && route.cdpPort !== undefined) {
+            activePorts.add(route.cdpPort);
+          }
+        }
+        const portTargetsMap = new Map<number, CdpTarget[]>();
+        if (activePorts.size > 0 && vm.cdpTargets) {
+          await Promise.all(
+            Array.from(activePorts).map(async (p) => {
+              const list = await vm.cdpTargets!(p).catch(() => []);
+              portTargetsMap.set(p, list);
+            }),
+          );
+        }
+
+        const windows = liveWindows.map((w) => {
+          const route = resolveCdpRoute(undefined, w);
+          const channels: Array<'cdp' | 'atspi' | 'compositor'> = [];
+          if (route.useCdp) {
+            const portHasTargets =
+              route.cdpPort !== undefined
+                ? (portTargetsMap.get(route.cdpPort)?.length ?? 0) > 0
+                : hasCdpTargets;
+            if (portHasTargets) {
+              channels.push('cdp');
+            }
+          }
+          const appIdLower = (w.appId || '').toLowerCase();
+          const hasAtspi =
+            atspiApps.length > 0 &&
+            (atspiNames.has(appIdLower) ||
+              Array.from(atspiNames).some(
+                (n) => (appIdLower && n.includes(appIdLower)) || (n && appIdLower.includes(n)),
+              ) ||
+              !route.useCdp);
+          if (hasAtspi) {
+            channels.push('atspi');
+          }
+          channels.push('compositor');
+          const vis = computeWindowVisibility(w);
+          return {
+            windowId: w.key,
+            connId: w.conn,
+            surfaceId: w.surface,
+            appId: w.appId,
+            title: w.title,
+            x: w.x,
+            y: w.y,
+            width: w.width,
+            height: w.height,
+            z: w.z,
+            focused: w.focused,
+            maximized: w.maximized,
+            minimized: w.minimized,
+            offscreen: vis.offscreen,
+            partiallyOffscreen: vis.partiallyOffscreen,
+            ...(route.cdpPort !== undefined ? { cdpPort: route.cdpPort } : {}),
+            channels,
+          };
+        });
+        const hasChromiumWindow = liveWindows.some((w) => {
+          const r = resolveCdpRoute(undefined, w);
+          return r.useCdp && r.cdpPort === undefined;
+        });
+        const reconciledApps = st.apps.map((a) => {
+          if (a.id === 'chromium' && a.running && shadow && !hasChromiumWindow && !hasCdpTargets) {
+            return { ...a, running: false, pid: null };
+          }
+          return a;
+        });
+        const controlSnap = arbiter.getSnapshot();
+        return makeOk({
+          vmRunning: st.vmRunning,
+          waylandReady: st.waylandReady,
+          control: {
+            state: controlSnap.state,
+            locked: controlSnap.locked,
+            epoch: controlSnap.epoch,
+            reason: controlSnap.takeover?.reason ?? null,
+            windowId: controlSnap.takeover?.windowId ?? null,
+            kind: controlSnap.takeover?.kind ?? null,
+          },
+          ...(st.resources ? { resources: st.resources } : {}),
+          apps: reconciledApps,
+          windows,
+          cdpTargets: targets,
+          atspiApps,
+        });
+      }
+
+      if (tool === 'app_launch') {
+        if (!vm) return makeFail('INTERNAL_ERROR', 'VM controller not configured');
+        const app = String(input.app ?? '').trim();
+        if (!app) {
+          return makeFail('ACTION_BLOCKED', 'app id is required');
+        }
+        const args = Array.isArray(input.args) ? input.args.map(String) : undefined;
+        const installIfMissing = Boolean(input.installIfMissing);
+        const st =
+          installIfMissing || shadow ? await vm.status().catch(() => null) : null;
+        const appInfo = st?.apps.find((a) => a.id === app);
+        if (installIfMissing && !isDirectLaunchTarget(app) && (!appInfo || !appInfo.installed)) {
+          const installed = await vm.installApp(app);
+          if (!installed.ok) {
+            return makeFail('ACTION_BLOCKED', installed.error ?? `Failed to install ${app}`);
+          }
+        }
+        const beforeKeys = shadow
+          ? new Set(shadow.windows().map((w) => w.key))
+          : undefined;
+        options.onAgentAppLaunch?.(app, hooks?.userId);
+        const res = await vm.launchApp(app, args);
+        if (!res.ok) {
+          if (res.code === 'WAYLAND_INCOMPATIBLE') {
+            return makeFail(
+              'ACTION_BLOCKED',
+              res.error ?? `App "${app}" is incompatible with Hi0 pure Wayland (no XWayland).`,
+              'safe',
+              'not_delivered',
+              {
+                hint: res.suggestion ?? res.reason,
+                details: {
+                  reasonCode: 'WAYLAND_INCOMPATIBLE',
+                  app: res.app ?? app,
+                  ...(res.reason ? { reason: res.reason } : {}),
+                  ...(res.suggestion ? { suggestion: res.suggestion } : {}),
+                  ...(res.logSnippet ? { logSnippet: res.logSnippet } : {}),
+                },
+              },
+            );
+          }
+          return makeFail('ACTION_BLOCKED', res.error ?? `Failed to launch ${app}`);
+        }
+        let windowInfo: Record<string, unknown> | undefined;
+        if (shadow) {
+          const win = await waitForLaunchedWindow(shadow, app, appInfo, 3500, {
+            beforeKeys,
+            args,
+          }).catch(() => undefined);
+          if (win) {
+            shadow.arrangeStrip(win.key);
+            const settledWin = shadow.findWindow({ windowId: win.key }) ?? win;
+            windowInfo = {
+              windowId: settledWin.key,
+              title: settledWin.title,
+              appId: settledWin.appId,
+              x: settledWin.x,
+              y: settledWin.y,
+              width: settledWin.width,
+              height: settledWin.height,
+            };
+          } else if (vm.getLaunchIssues) {
+            const issues = await vm.getLaunchIssues(res.app ?? app).catch(() => []);
+            const incompat = issues.find((i) => i.code === 'WAYLAND_INCOMPATIBLE');
+            if (incompat) {
+              return makeFail(
+                'ACTION_BLOCKED',
+                incompat.error ?? incompat.message ?? `App "${app}" exited because it requires X11 (Hi0 is pure Wayland, no XWayland).`,
+                'safe',
+                'not_delivered',
+                {
+                  hint: incompat.suggestion ?? incompat.reason,
+                  details: {
+                    reasonCode: 'WAYLAND_INCOMPATIBLE',
+                    app: incompat.app ?? app,
+                    ...(incompat.reason ? { reason: incompat.reason } : {}),
+                    ...(incompat.suggestion ? { suggestion: incompat.suggestion } : {}),
+                    ...(incompat.logSnippet ? { logSnippet: incompat.logSnippet } : {}),
+                  },
+                },
+              );
+            }
+          }
+        }
+        return makeOk(
+          { ...res, ...(windowInfo ? { window: windowInfo } : {}) },
+          { settled: true, ...(windowInfo ? { focusedWindowId: String(windowInfo.windowId) } : {}) },
+        );
+      }
+
+      if (tool === 'app_window') {
+        const action = String(input.action ?? 'list');
+        const windowId = typeof input.windowId === 'string' ? input.windowId : undefined;
+        let targetId = typeof input.targetId === 'string' ? input.targetId : undefined;
+        const app = typeof input.app === 'string' ? input.app : undefined;
+        const parsedPort = parseOptionalCdpPortInput(input.cdpPort);
+        if (parsedPort.error) return makeFail('ACTION_BLOCKED', parsedPort.error);
+        const reqCdpPort = parsedPort.port;
+
+        if (action === 'list') {
+          if (shadow) await shadow.ensureConnected().catch(() => null);
+          const windows = (shadow?.windows() ?? []).map((w) => {
+            const vis = computeWindowVisibility(w);
+            return {
+              windowId: w.key,
+              appId: w.appId,
+              title: w.title,
+              x: w.x,
+              y: w.y,
+              width: w.width,
+              height: w.height,
+              z: w.z,
+              focused: w.focused,
+              maximized: w.maximized,
+              minimized: w.minimized,
+              offscreen: vis.offscreen,
+              partiallyOffscreen: vis.partiallyOffscreen,
+            };
+          });
+          const targets = vm?.cdpTargets ? await vm.cdpTargets(reqCdpPort).catch(() => []) : [];
+          return makeOk({ windows, targets });
+        }
+
+        if (action === 'navigate') {
+          const url = typeof input.url === 'string' ? input.url.trim() : '';
+          if (!isAllowedNavigationUrl(url)) {
+            return makeFail('ACTION_BLOCKED', 'URL must use http://, https://, about:, or file:///workspace/...');
+          }
+          if (shadow && (windowId || app)) {
+            await shadow.ensureConnected().catch(() => null);
+          }
+          const matchedWin = windowId || app ? findMatchingWindow({ windowId, app }) : undefined;
+          const cdpRoute = resolveCdpRoute(app, matchedWin, reqCdpPort);
+          const effectivePort = reqCdpPort ?? cdpRoute.cdpPort;
+          targetId = await resolveCdpTargetId(targetId, cdpRoute, { app, win: matchedWin });
+          const cdp = await requireCdp();
+          const nav = await cdp<{ errorText?: string }>(
+            'Page.navigate',
+            { url },
+            targetId,
+            effectivePort,
+          );
+          if (!nav.ok || nav.result?.errorText) {
+            return makeFail(
+              'ACTION_BLOCKED',
+              nav.error ?? nav.result?.errorText ?? 'Navigation failed',
+              'reobserve_first',
+              'dispatched',
+            );
+          }
+          invalidateCdpSnapshots(nav.targetId ?? targetId, effectivePort);
+          await new Promise((r) => setTimeout(r, 250));
+          const summary = await evalPage<{ url: string; title: string }>(
+            `(${PAGE_SUMMARY_EXPRESSION})()`,
+            nav.targetId ?? targetId,
+            effectivePort,
+          );
+          return makeOk(
+            {
+              targetId: summary.targetId,
+              ...(effectivePort !== undefined ? { cdpPort: effectivePort } : {}),
+              url: summary.value.url,
+              title: summary.value.title,
+            },
+            { settled: true, urlChanged: summary.value.url, titleChanged: summary.value.title },
+          );
+        }
+
+        if (action === 'close' && targetId) {
+          const cdp = await requireCdp();
+          const cdpRoute = resolveCdpRoute(app, undefined, reqCdpPort);
+          const effectivePort = reqCdpPort ?? cdpRoute.cdpPort;
+          const res = await cdp('Target.closeTarget', { targetId }, undefined, effectivePort);
+          if (!res.ok) return makeFail('WINDOW_NOT_FOUND', res.error ?? 'Close failed');
+          return makeOk({ closed: true, targetId });
+        }
+
+        if (
+          shadow &&
+          (action === 'focus' ||
+            action === 'move' ||
+            action === 'resize' ||
+            action === 'maximize' ||
+            action === 'minimize' ||
+            action === 'restore' ||
+            action === 'close' ||
+            action === 'bounds')
+        ) {
+          await shadow.ensureConnected();
+          if (action === 'bounds') {
+            const win = shadow.findWindow({ windowId, app });
+            if (!win) return makeFail('WINDOW_NOT_FOUND', 'Window not found');
+            return makeOk({
+              windowId: win.key,
+              appId: win.appId,
+              title: win.title,
+              x: win.x,
+              y: win.y,
+              width: win.width,
+              height: win.height,
+              focused: win.focused,
+            });
+          }
+          const updated = await shadow.windowAction(
+            { windowId, app },
+            action,
+            {
+              x: typeof input.x === 'number' ? input.x : undefined,
+              y: typeof input.y === 'number' ? input.y : undefined,
+              width: typeof input.width === 'number' ? input.width : undefined,
+              height: typeof input.height === 'number' ? input.height : undefined,
+              maximized: typeof input.maximized === 'boolean' ? input.maximized : undefined,
+            },
+          );
+          const isFocusAction = action === 'focus' || action === 'restore';
+          const effectiveFocused = action === 'minimize' || action === 'close' ? false : updated.focused || isFocusAction;
+          return makeOk(
+            {
+              windowId: updated.key,
+              action,
+              appId: updated.appId,
+              title: updated.title,
+              x: updated.x,
+              y: updated.y,
+              width: updated.width,
+              height: updated.height,
+              focused: effectiveFocused,
+            },
+            { settled: true, ...(effectiveFocused ? { focusedWindowId: updated.key } : {}) },
+          );
+        }
+
+        return makeFail('ACTION_BLOCKED', `Unsupported app_window action: ${action}`);
+      }
+
+      if (tool === 'ui_observe') {
+        const currentEpoch = arbiter.getSnapshot().epoch;
+        const maxNodes = typeof input.maxNodes === 'number' ? input.maxNodes : 60;
+        const reqChannel = typeof input.channel === 'string' ? input.channel : 'auto';
+        const reqApp = typeof input.app === 'string' ? input.app : undefined;
+        const reqWindowId = typeof input.windowId === 'string' ? input.windowId : undefined;
+        const reqTargetId = typeof input.targetId === 'string' ? input.targetId : undefined;
+        const parsedPort = parseOptionalCdpPortInput(input.cdpPort);
+        if (parsedPort.error) return makeFail('ACTION_BLOCKED', parsedPort.error);
+        const reqCdpPort = parsedPort.port;
+        const reqQuery = typeof input.query === 'string' ? input.query.trim() : undefined;
+        const reqIncludeOffscreen =
+          typeof input.includeOffscreen === 'boolean' ? input.includeOffscreen : undefined;
+
+        for (const [key, rec] of snapshots.entries()) {
+          if (rec.epoch !== currentEpoch) snapshots.delete(key);
+        }
+
+        if (shadow && (reqWindowId || reqApp || reqChannel === 'atspi')) {
+          await shadow.ensureConnected().catch(() => null);
+        }
+        let matchedWin = findMatchingWindow({ windowId: reqWindowId, app: reqApp });
+        const cdpRoute = resolveCdpRoute(reqApp, matchedWin, reqCdpPort);
+
+        const useAtspi =
+          reqChannel === 'atspi' ||
+          (reqChannel === 'auto' &&
+            !reqTargetId &&
+            reqCdpPort === undefined &&
+            Boolean(reqApp || matchedWin) &&
+            !cdpRoute.useCdp);
+
+        if (useAtspi) {
+          if (!vm?.atspiObserve) {
+            return makeFail('SEMANTIC_UNAVAILABLE', 'AT-SPI bridge is not configured');
+          }
+          if (matchedWin && shadow) {
+            const focusedWin = await shadow
+              .windowAction({ windowId: matchedWin.key }, 'focus')
+              .catch(() => null);
+            // Re-read post-focus window bounds after arrangeStrip centers the window onto 1280x800
+            matchedWin =
+              shadow.findWindow({ windowId: matchedWin.key }) ?? focusedWin ?? matchedWin;
+          }
+          const res = await vm.atspiObserve({
+            app: reqApp ?? matchedWin?.appId,
+            windowTitle: matchedWin?.title || undefined,
+            maxNodes: Math.round(maxNodes),
+            ...(reqQuery ? { query: reqQuery } : {}),
+          });
+          if (!res.ok) {
+            return makeFail('SEMANTIC_UNAVAILABLE', res.error ?? 'AT-SPI observe failed');
+          }
+
+          snapSeq += 1;
+          const snapId = `s${snapSeq}`;
+          const nodeMap = new Map<string, ObservedNodeRecord>();
+          const origin = resolveAtspiWindowOrigin(matchedWin, res.windowBounds);
+          const winOriginX = origin.x;
+          const winOriginY = origin.y;
+
+          const nodes: ObservedNodeRecord[] = res.nodes.map((raw, idx) => {
+            const nodeId = `n${idx + 1}`;
+            const nodeRef = formatNodeRef(currentEpoch, snapId, nodeId);
+            const rel = raw.bounds ?? { x: 0, y: 0, width: 0, height: 0 };
+            // Fuse AT-SPI window-relative rect with post-focus Shadow Compositor window origin
+            const gx = Math.round(winOriginX + rel.x + rel.width / 2);
+            const gy = Math.round(winOriginY + rel.y + rel.height / 2);
+            const item: ObservedNodeRecord = {
+              ref: nodeRef,
+              channel: 'atspi',
+              role: raw.role,
+              name: raw.name,
+              text: raw.text,
+              actions: raw.actions,
+              atspiPath: raw.path,
+              windowKey: matchedWin?.key,
+              inViewport: gx >= 0 && gy >= 0 && gx <= 1280 && gy <= 800,
+              x: gx,
+              y: gy,
+              width: rel.width,
+              height: rel.height,
+            };
+            nodeMap.set(nodeId, item);
+            return item;
+          });
+
+          const atspiScopeKey = `atspi:${matchedWin?.key ?? res.appName ?? reqApp ?? 'default'}`;
+          invalidateScopeSnapshots(atspiScopeKey);
+          snapshots.set(snapId, {
+            epoch: currentEpoch,
+            channel: 'atspi',
+            scopeKey: atspiScopeKey,
+            windowKey: matchedWin?.key,
+            appName: res.appName,
+            nodes: nodeMap,
+          });
+          latestSnapByScope.set(atspiScopeKey, snapId);
+
+          const filteredAtspiNodes = filterObservedNodes(nodes, reqQuery, reqIncludeOffscreen);
+
+          return makeOk({
+            channel: 'atspi',
+            coordinateSpace: 'desktop',
+            bboxAnchor: 'center',
+            windowOrigin: { x: winOriginX, y: winOriginY },
+            snapshotId: snapId,
+            appName: res.appName,
+            windowTitle: res.windowTitle || matchedWin?.title || '',
+            windowId: matchedWin?.key ?? null,
+            totalNodes: nodes.length,
+            ...(reqQuery ? { query: reqQuery } : {}),
+            nodes: filteredAtspiNodes,
+          });
+        }
+
+        // Default T1: Chromium / WebApp / Multi-port Electron CDP semantic observation
+        const effectiveCdpPort = reqCdpPort ?? cdpRoute.cdpPort;
+        const effectiveTargetId = await resolveCdpTargetId(reqTargetId, cdpRoute, {
+          app: reqApp,
+          win: matchedWin,
+        });
+
+        snapSeq += 1;
+        const snapId = `s${snapSeq}`;
+        const evaluated = await evalPage<{
+          url: string;
+          title: string;
+          textSample?: string;
+          viewport: { width: number; height: number };
+          nodes: Array<{
+            tag: string;
+            role: string;
+            name: string;
+            text: string;
+            href?: string;
+            value?: string;
+            inputType?: string;
+            attrName?: string;
+            checked?: boolean;
+            selected?: boolean;
+            disabled?: boolean;
+            inViewport?: boolean;
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+          }>;
+        }>(
+          `(${OBSERVE_EXPRESSION})(${JSON.stringify(snapId)}, ${Math.round(maxNodes)})`,
+          effectiveTargetId,
+          effectiveCdpPort,
+        );
+
+        const resolvedTargetId = evaluated.targetId ?? effectiveTargetId;
+        const cdpScopeKey = `cdp:${effectiveCdpPort ?? 'pipe'}:${resolvedTargetId ?? 'default'}`;
+        invalidateScopeSnapshots(cdpScopeKey);
+
+        const nodeMap = new Map<string, ObservedNodeRecord>();
+        const nodes: ObservedNodeRecord[] = evaluated.value.nodes.map((raw, idx) => {
+          const nodeId = `n${idx + 1}`;
+          const nodeRef = formatNodeRef(currentEpoch, snapId, nodeId);
+          const item: ObservedNodeRecord = {
+            ref: nodeRef,
+            channel: 'cdp',
+            ...raw,
+          };
+          nodeMap.set(nodeId, item);
+          return item;
+        });
+
+        snapshots.set(snapId, {
+          epoch: currentEpoch,
+          channel: 'cdp',
+          scopeKey: cdpScopeKey,
+          targetId: resolvedTargetId,
+          ...(effectiveCdpPort !== undefined ? { cdpPort: effectiveCdpPort } : {}),
+          windowKey: matchedWin?.key,
+          nodes: nodeMap,
+        });
+        latestSnapByScope.set(cdpScopeKey, snapId);
+
+        const effectiveTitle =
+          evaluated.value.title || matchedWin?.title || evaluated.value.url || '';
+
+        const filteredCdpNodes = filterObservedNodes(nodes, reqQuery, reqIncludeOffscreen);
+
+        return makeOk({
+          channel: 'cdp',
+          coordinateSpace: 'viewport',
+          bboxAnchor: 'center',
+          targetId: resolvedTargetId ?? null,
+          ...(effectiveCdpPort !== undefined ? { cdpPort: effectiveCdpPort } : {}),
+          snapshotId: snapId,
+          url: evaluated.value.url,
+          title: effectiveTitle,
+          ...(evaluated.value.textSample ? { textSample: evaluated.value.textSample } : {}),
+          viewport: evaluated.value.viewport,
+          totalNodes: nodes.length,
+          ...(reqQuery ? { query: reqQuery } : {}),
+          nodes: filteredCdpNodes,
+        });
+      }
+
+      if (tool === 'ui_act') {
+        const action = String(input.action ?? '');
+        const reqChannel = typeof input.channel === 'string' ? input.channel : 'auto';
+        const reqApp = typeof input.app === 'string' ? input.app : undefined;
+        const reqWindowId = typeof input.windowId === 'string' ? input.windowId : undefined;
+        const parsedPort = parseOptionalCdpPortInput(input.cdpPort);
+        if (parsedPort.error) return makeFail('ACTION_BLOCKED', parsedPort.error);
+        const reqCdpPort = parsedPort.port;
+        let targetId = typeof input.targetId === 'string' ? input.targetId : undefined;
+        let cdpPort: number | undefined = reqCdpPort;
+
+        if (action === 'fill_credential') {
+          if (!options.fillVaultCredential) {
+            return makeFail('ACTION_BLOCKED', 'Hi0 Vault credential fill is not configured on this Hub.');
+          }
+          const credentialId = typeof input.credentialId === 'string' ? input.credentialId.trim() : '';
+          if (!credentialId) {
+            return makeFail(
+              'ACTION_BLOCKED',
+              'credentialId is required for action="fill_credential" (read hi0://vault/credentials for authorized IDs).',
+            );
+          }
+          const targetUrl = typeof input.url === 'string' && input.url.trim() ? input.url.trim() : undefined;
+          const fillRes = await options.fillVaultCredential({
+            credentialId,
+            targetUrl,
+            submit: Boolean(input.submit),
+            userId: hooks?.userId,
+          });
+          if (!fillRes.ok) {
+            return makeFail('ACTION_BLOCKED', fillRes.error ?? 'Failed to fill Vault credential');
+          }
+          return makeOk(
+            {
+              action,
+              credentialId,
+              domain: fillRes.domain,
+              filledUser: Boolean(fillRes.filledUser),
+              filledSecret: Boolean(fillRes.filledSecret),
+              submitted: Boolean(input.submit),
+            },
+            { settled: true },
+          );
+        }
+
+        if (action === 'navigate') {
+          const url = typeof input.url === 'string' ? input.url.trim() : '';
+          if (!isAllowedNavigationUrl(url)) {
+            return makeFail('ACTION_BLOCKED', 'URL must use http://, https://, about:, or file:///workspace/...');
+          }
+          if (shadow && (reqWindowId || reqApp)) {
+            await shadow.ensureConnected().catch(() => null);
+          }
+          const matchedWin =
+            reqWindowId || reqApp ? findMatchingWindow({ windowId: reqWindowId, app: reqApp }) : undefined;
+          const cdpRoute = resolveCdpRoute(reqApp, matchedWin, reqCdpPort);
+          cdpPort = reqCdpPort ?? cdpRoute.cdpPort;
+          targetId = await resolveCdpTargetId(targetId, cdpRoute, { app: reqApp, win: matchedWin });
+          const cdp = await requireCdp();
+          const nav = await cdp<{ errorText?: string }>('Page.navigate', { url }, targetId, cdpPort);
+          if (!nav.ok || nav.result?.errorText) {
+            return makeFail(
+              'ACTION_BLOCKED',
+              nav.error ?? nav.result?.errorText ?? 'Navigation failed',
+              'reobserve_first',
+              'dispatched',
+            );
+          }
+          invalidateCdpSnapshots(nav.targetId ?? targetId, cdpPort);
+          await new Promise((r) => setTimeout(r, 250));
+          const after = await evalPage<{ url: string; title: string }>(
+            `(${PAGE_SUMMARY_EXPRESSION})()`,
+            nav.targetId ?? targetId,
+            cdpPort,
+          );
+          return makeOk(
+            {
+              action,
+              ...(cdpPort !== undefined ? { cdpPort } : {}),
+              url: after.value.url,
+              title: after.value.title,
+            },
+            { settled: true, urlChanged: after.value.url, titleChanged: after.value.title },
+          );
+        }
+
+        let cx = typeof input.x === 'number' ? input.x : undefined;
+        let cy = typeof input.y === 'number' ? input.y : undefined;
+        let resolvedNode: ObservedNodeRecord | undefined;
+        let snapRecord: SnapshotRecord | undefined;
+        let atspiDegraded = false;
+
+        if (ref !== undefined) {
+          const parsed = parseNodeRef(ref);
+          snapRecord = parsed ? snapshots.get(parsed.snapId) : undefined;
+          const currentEpoch = arbiter.getSnapshot().epoch;
+          if (!parsed || !snapRecord || snapRecord.epoch !== currentEpoch) {
+            return makeFail('STALE_REF', `Snapshot ref is missing or expired: ${ref}`, 'reobserve_first');
+          }
+          const latestForScope = latestSnapByScope.get(snapRecord.scopeKey);
+          if (latestForScope && latestForScope !== parsed.snapId) {
+            return makeFail(
+              'STALE_REF',
+              `Snapshot ref ${ref} was superseded by ${latestForScope}; call ui_observe again.`,
+              'reobserve_first',
+            );
+          }
+          resolvedNode = snapRecord.nodes.get(parsed.nodeId);
+          if (!resolvedNode) {
+            return makeFail(
+              'STALE_REF',
+              `Node ${parsed.nodeId} no longer exists in snapshot ${parsed.snapId}`,
+              'reobserve_first',
+            );
+          }
+          cx = resolvedNode.x;
+          cy = resolvedNode.y;
+          targetId = targetId ?? snapRecord.targetId;
+          cdpPort = cdpPort ?? snapRecord.cdpPort;
+
+          // Throttle rapid repeat clicks on GTK AT-SPI controls per frozen V1 rule (>= 260ms)
+          if (action === 'click' && resolvedNode.channel === 'atspi') {
+            const last = lastClickAtByRef.get(ref) ?? 0;
+            const gap = Date.now() - last;
+            if (gap < 260) {
+              await new Promise((r) => setTimeout(r, 260 - gap));
+            }
+            lastClickAtByRef.set(ref, Date.now());
+          }
+
+          if (resolvedNode.channel === 'atspi' && reqChannel !== 'compositor') {
+            const atspiPath = resolvedNode.atspiPath;
+            let atspiErr: string | undefined;
+            if ((action === 'click' || action === 'hover') && atspiPath && vm?.atspiAct) {
+              const res = await vm.atspiAct({
+                path: atspiPath,
+                action: action === 'hover' ? 'focus' : 'click',
+              });
+              if (res.ok) {
+                return makeOk(
+                  {
+                    action,
+                    channel: 'atspi',
+                    ref,
+                    method: res.method ?? 'atspi_do_action',
+                    ...(res.actionName ? { actionUsed: res.actionName } : {}),
+                    targetLabel: resolvedNode.name,
+                  },
+                  { settled: true },
+                );
+              }
+              atspiErr = res.error;
+            } else if (action === 'fill' && atspiPath && vm?.atspiAct) {
+              const text = typeof input.text === 'string' ? input.text : '';
+              const res = await vm.atspiAct({ path: atspiPath, action: 'set_text', text });
+              if (res.ok) {
+                return makeOk(
+                  {
+                    action,
+                    channel: 'atspi',
+                    ref,
+                    method: res.method ?? 'atspi_editable_text',
+                    actionUsed: res.actionName ?? 'set_text_contents',
+                    targetLabel: resolvedNode.name,
+                  },
+                  { settled: true },
+                );
+              }
+              atspiErr = res.error;
+            }
+            if (reqChannel === 'atspi') {
+              return makeFail(
+                'SEMANTIC_UNAVAILABLE',
+                atspiErr ??
+                  `AT-SPI does not expose ${action} on this node (${resolvedNode.role}); retry with channel="auto" or channel="compositor".`,
+                'reobserve_first',
+              );
+            }
+            atspiDegraded = true;
+          }
+
+          if (resolvedNode.channel === 'cdp' && (action === 'click' || action === 'hover' || action === 'fill')) {
+            const scrolled = await evalPage<{
+              x: number;
+              y: number;
+              inViewport: boolean;
+              hitMatches?: boolean;
+              viewport?: { width: number; height: number };
+            } | null>(
+              `(${SCROLL_REF_INTO_VIEW_EXPRESSION})(${JSON.stringify(parsed.snapId)}, ${JSON.stringify(parsed.nodeId)})`,
+              targetId,
+              cdpPort,
+            ).catch(() => null);
+            if (scrolled && scrolled.value === null) {
+              return makeFail(
+                'STALE_REF',
+                `Referenced DOM element ${ref} is detached or no longer exists; call ui_observe again.`,
+                'reobserve_first',
+              );
+            }
+            if (scrolled?.value) {
+              cx = scrolled.value.x;
+              cy = scrolled.value.y;
+              if (!scrolled.value.inViewport && action === 'click') {
+                const vw = scrolled.value.viewport?.width ?? 0;
+                const vh = scrolled.value.viewport?.height ?? 0;
+                return makeFail(
+                  'ACTION_BLOCKED',
+                  `Element ${ref} at (${cx}, ${cy}) remains outside viewport (${vw}x${vh}) after scrollIntoView; scroll container first.`,
+                  'reobserve_first',
+                );
+              }
+            }
+          }
+        }
+
+        if (cx !== undefined && cy !== undefined) {
+          const hw = resolvedNode?.width && resolvedNode.width > 8 ? resolvedNode.width : 44;
+          const hh = resolvedNode?.height && resolvedNode.height > 8 ? resolvedNode.height : 32;
+          hooks?.onHighlight?.({
+            x: Math.max(0, Math.round(cx - hw / 2)),
+            y: Math.max(0, Math.round(cy - hh / 2)),
+            width: Math.round(hw),
+            height: Math.round(hh),
+          });
+        }
+
+        if (shadow && ref === undefined && (reqWindowId || reqApp)) {
+          await shadow.ensureConnected().catch(() => null);
+        }
+        const matchedActWin =
+          ref === undefined ? findMatchingWindow({ windowId: reqWindowId, app: reqApp }) : undefined;
+        const actCdpRoute =
+          ref === undefined
+            ? resolveCdpRoute(reqApp, matchedActWin, reqCdpPort)
+            : { useCdp: resolvedNode?.channel === 'cdp', cdpPort };
+        if (cdpPort === undefined && actCdpRoute.cdpPort !== undefined) {
+          cdpPort = actCdpRoute.cdpPort;
+        }
+
+        // Route Tier 2.5 / compositor fallback when AT-SPI node needed fallback OR explicit compositor coordinate mode
+        const useCompositor =
+          shadow &&
+          (reqChannel === 'compositor' ||
+            resolvedNode?.channel === 'atspi' ||
+            (reqChannel === 'auto' &&
+              ref === undefined &&
+              !targetId &&
+              cdpPort === undefined &&
+              !actCdpRoute.useCdp &&
+              Boolean(reqWindowId || reqApp)));
+
+        if (useCompositor && shadow) {
+          const targetWin = shadow.findWindow({
+            windowId:
+              reqWindowId ??
+              resolvedNode?.windowKey ??
+              snapRecord?.windowKey,
+            app: reqApp ?? snapRecord?.appName,
+          });
+          if (targetWin) {
+            await shadow.windowAction({ windowId: targetWin.key }, 'focus');
+          }
+          if (action === 'click') {
+            if (cx === undefined || cy === undefined) {
+              return makeFail('ACTION_BLOCKED', 'click requires ref or x/y coordinates');
+            }
+            await shadow.pointerAction({ action: 'click', x: cx, y: cy });
+          } else if (action === 'hover') {
+            if (cx === undefined || cy === undefined) {
+              return makeFail('ACTION_BLOCKED', 'hover requires ref or x/y coordinates');
+            }
+            await shadow.pointerAction({ action: 'move', x: cx, y: cy });
+          } else if (action === 'scroll') {
+            await shadow.pointerAction({
+              action: 'wheel',
+              x: cx ?? (targetWin ? targetWin.x + Math.round(targetWin.width / 2) : 640),
+              y: cy ?? (targetWin ? targetWin.y + Math.round(targetWin.height / 2) : 400),
+              deltaX: typeof input.deltaX === 'number' ? input.deltaX : 0,
+              deltaY: typeof input.deltaY === 'number' ? input.deltaY : 240,
+            });
+          } else if (action === 'press') {
+            const key = typeof input.key === 'string' ? input.key : 'Enter';
+            await shadow.pointerAction({ action: 'key', key });
+          } else if (action === 'type' || action === 'fill') {
+            if (cx !== undefined && cy !== undefined) {
+              await shadow.pointerAction({ action: 'click', x: cx, y: cy });
+            }
+            if (action === 'fill') {
+              await shadow.pointerAction({ action: 'key', key: 'ControlLeft+KeyA' });
+              await shadow.pointerAction({ action: 'key', key: 'Backspace' });
+            }
+            const text = typeof input.text === 'string' ? input.text : '';
+            if (text) {
+              await shadow.typeText(text, {
+                pressEnter: Boolean(input.submit),
+                clipboardCopy: vm?.setGuestClipboard ? (t) => vm.setGuestClipboard!(t) : undefined,
+                terminalPaste: (targetWin?.appId ?? '').toLowerCase().includes('foot'),
+                windowKey: targetWin?.key,
+              });
+            }
+          } else {
+            return makeFail('ACTION_BLOCKED', `Unsupported compositor ui_act action: ${action}`);
+          }
+          return makeOk(
+            {
+              action,
+              channel: 'compositor',
+              ...(atspiDegraded ? { degradedFrom: 'atspi' } : {}),
+              ...(ref ? { ref } : {}),
+              ...(cx !== undefined && cy !== undefined ? { x: cx, y: cy } : {}),
+              ...(resolvedNode ? { targetLabel: resolvedNode.name } : {}),
+            },
+            { settled: true },
+          );
+        }
+
+        // T1 Chromium / WebApp / Multi-port Electron CDP action path
+        if (!targetId && ref === undefined) {
+          targetId = await resolveCdpTargetId(targetId, actCdpRoute, {
+            app: reqApp,
+            win: matchedActWin,
+          });
+        }
+        const before =
+          input.returnDelta !== false
+            ? await evalPage<{ url: string; title: string }>(
+                `(${PAGE_SUMMARY_EXPRESSION})()`,
+                targetId,
+                cdpPort,
+              ).catch(() => null)
+            : null;
+
+        if (action === 'click') {
+          if (cx === undefined || cy === undefined) {
+            return makeFail('ACTION_BLOCKED', 'click requires either a valid @e ref or numeric x/y coordinates');
+          }
+          if (ref === undefined) {
+            const vp = await evalPage<{ width: number; height: number }>(
+              `(() => ({ width: window.innerWidth || 0, height: window.innerHeight || 0 }))()`,
+              targetId,
+              cdpPort,
+            ).catch(() => null);
+            if (
+              vp?.value &&
+              vp.value.width > 0 &&
+              vp.value.height > 0 &&
+              (cx < 0 || cy < 0 || cx > vp.value.width || cy > vp.value.height)
+            ) {
+              return makeFail(
+                'ACTION_BLOCKED',
+                `Click coordinates (${cx}, ${cy}) are outside CDP viewport (${vp.value.width}x${vp.value.height}); scroll first or pass a @e ref.`,
+                'reobserve_first',
+              );
+            }
+          }
+          await dispatchCdpClick(cx, cy, 'left', 1, targetId, cdpPort);
+        } else if (action === 'hover') {
+          if (cx === undefined || cy === undefined) {
+            return makeFail('ACTION_BLOCKED', 'hover requires either a valid @e ref or numeric x/y coordinates');
+          }
+          const cdp = await requireCdp();
+          await cdp(
+            'Input.dispatchMouseEvent',
+            { type: 'mouseMoved', x: cx, y: cy, button: 'none' },
+            targetId,
+            cdpPort,
+          );
+        } else if (action === 'fill') {
+          const text = typeof input.text === 'string' ? input.text : '';
+          if (cx !== undefined && cy !== undefined) {
+            await dispatchCdpClick(cx, cy, 'left', 1, targetId, cdpPort);
+          }
+          await evalPage(
+            `(() => { const el = document.activeElement; if (el && 'value' in el) { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); } })()`,
+            targetId,
+            cdpPort,
+          );
+          const cdp = await requireCdp();
+          if (text) {
+            await cdp('Input.insertText', { text }, targetId, cdpPort);
+          }
+          if (input.submit) {
+            await dispatchCdpKey('Enter', targetId, cdpPort);
+          }
+        } else if (action === 'type') {
+          const text = typeof input.text === 'string' ? input.text : '';
+          const cdp = await requireCdp();
+          await cdp('Input.insertText', { text }, targetId, cdpPort);
+          if (input.submit) {
+            await dispatchCdpKey('Enter', targetId, cdpPort);
+          }
+        } else if (action === 'press') {
+          const key = typeof input.key === 'string' ? input.key : 'Enter';
+          await dispatchCdpKey(key, targetId, cdpPort);
+        } else if (action === 'scroll') {
+          const sx = cx ?? 640;
+          const sy = cy ?? 400;
+          const deltaX = typeof input.deltaX === 'number' ? input.deltaX : 0;
+          const deltaY = typeof input.deltaY === 'number' ? input.deltaY : 320;
+          const cdp = await requireCdp();
+          await cdp(
+            'Input.dispatchMouseEvent',
+            { type: 'mouseWheel', x: sx, y: sy, deltaX, deltaY },
+            targetId,
+            cdpPort,
+          );
+        } else {
+          return makeFail('ACTION_BLOCKED', `Unsupported ui_act action: ${action}`);
+        }
+
+        let delta: ToolDelta = { settled: true };
+        if (input.returnDelta !== false) {
+          await new Promise((r) => setTimeout(r, 150));
+          const after = await evalPage<{ url: string; title: string }>(
+            `(${PAGE_SUMMARY_EXPRESSION})()`,
+            targetId,
+            cdpPort,
+          ).catch(() => null);
+          if (after) {
+            delta = {
+              settled: true,
+              ...(before && after.value.url !== before.value.url ? { urlChanged: after.value.url } : {}),
+              ...(before && after.value.title !== before.value.title ? { titleChanged: after.value.title } : {}),
+            };
+          }
+        }
+
+        return makeOk(
+          {
+            action,
+            channel: 'cdp',
+            ...(cdpPort !== undefined ? { cdpPort } : {}),
+            ...(targetId ? { targetId } : {}),
+            ...(ref ? { ref } : {}),
+            ...(cx !== undefined && cy !== undefined ? { x: cx, y: cy } : {}),
+            ...(resolvedNode ? { targetLabel: resolvedNode.name || resolvedNode.tag } : {}),
+          },
+          delta,
+        );
+      }
+
+      if (tool === 'ui_pointer') {
+        const action = String(input.action ?? '');
+        const reqChannel = typeof input.channel === 'string' ? input.channel : 'auto';
+        const reqApp = typeof input.app === 'string' ? input.app : undefined;
+        const reqWindowId = typeof input.windowId === 'string' ? input.windowId : undefined;
+        const parsedPort = parseOptionalCdpPortInput(input.cdpPort);
+        if (parsedPort.error) return makeFail('ACTION_BLOCKED', parsedPort.error);
+        const reqCdpPort = parsedPort.port;
+        let targetId = typeof input.targetId === 'string' ? input.targetId : undefined;
+        const x = typeof input.x === 'number' ? input.x : 0;
+        const y = typeof input.y === 'number' ? input.y : 0;
+        const button = (input.button === 'right' || input.button === 'middle' ? input.button : 'left') as Button;
+        const wantCdp = reqChannel === 'cdp' || Boolean(targetId) || reqCdpPort !== undefined;
+        if (wantCdp && shadow && (reqWindowId || reqApp)) {
+          await shadow.ensureConnected().catch(() => null);
+        }
+        const matchedPtrWin =
+          wantCdp && shadow && (reqWindowId || reqApp)
+            ? findMatchingWindow({ windowId: reqWindowId, app: reqApp })
+            : undefined;
+        const ptrCdpRoute = wantCdp
+          ? resolveCdpRoute(reqApp, matchedPtrWin, reqCdpPort)
+          : { useCdp: false };
+        const ptrCdpPort = reqCdpPort ?? ptrCdpRoute.cdpPort;
+
+        if (action === 'stroke') {
+          const strokes = normalizeStrokesInput(input);
+          if (strokes.length === 0) {
+            return makeFail(
+              'ACTION_BLOCKED',
+              'stroke requires non-empty points ([{x,y}, ...]) or strokes ([[{x,y}, ...], ...])',
+            );
+          }
+          const stepDelayMs =
+            typeof input.stepDelayMs === 'number'
+              ? Math.max(0, Math.min(Math.round(input.stepDelayMs), 60))
+              : 6;
+
+          // Compute stroke bounding box for gentle human focus highlight
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (const s of strokes) {
+            for (const p of s) {
+              if (p.x < minX) minX = p.x;
+              if (p.y < minY) minY = p.y;
+              if (p.x > maxX) maxX = p.x;
+              if (p.y > maxY) maxY = p.y;
+            }
+          }
+          if (Number.isFinite(minX) && Number.isFinite(minY)) {
+            hooks?.onHighlight?.({
+              x: Math.max(0, Math.round(minX - 6)),
+              y: Math.max(0, Math.round(minY - 6)),
+              width: Math.max(24, Math.round(maxX - minX + 12)),
+              height: Math.max(24, Math.round(maxY - minY + 12)),
+            });
+          }
+
+          if (shadow && !wantCdp) {
+            const res = await shadow.pointerStroke(strokes, { button, stepDelayMs });
+            return makeOk({
+              action: 'stroke',
+              channel: 'compositor',
+              strokeCount: res.strokeCount,
+              pointCount: res.pointCount,
+              eventCount: res.eventCount,
+            });
+          }
+
+          // CDP stroke dispatch: mouseMoved -> mousePressed -> interpolated mouseMoved (buttons:1) -> mouseReleased
+          targetId = await resolveCdpTargetId(targetId, ptrCdpRoute, {
+            app: reqApp,
+            win: matchedPtrWin,
+          });
+          const cdp = await requireCdp();
+          const buttonsMask = button === 'right' ? 2 : button === 'middle' ? 4 : 1;
+          let pointCount = 0;
+          let eventCount = 0;
+          for (const stroke of strokes) {
+            pointCount += stroke.length;
+            let prev = stroke[0];
+            await cdp(
+              'Input.dispatchMouseEvent',
+              { type: 'mouseMoved', x: prev.x, y: prev.y, button: 'none', buttons: 0 },
+              targetId,
+              ptrCdpPort,
+            );
+            await cdp(
+              'Input.dispatchMouseEvent',
+              { type: 'mousePressed', x: prev.x, y: prev.y, button, buttons: buttonsMask, clickCount: 1 },
+              targetId,
+              ptrCdpPort,
+            );
+            eventCount += 2;
+            if (stroke.length === 1) {
+              await cdp(
+                'Input.dispatchMouseEvent',
+                { type: 'mouseMoved', x: prev.x + 1, y: prev.y, button, buttons: buttonsMask },
+                targetId,
+                ptrCdpPort,
+              );
+              eventCount += 1;
+            } else {
+              for (let i = 1; i < stroke.length; i += 1) {
+                const next = stroke[i];
+                const dist = Math.hypot(next.x - prev.x, next.y - prev.y);
+                const steps = Math.max(1, Math.min(10, Math.ceil(dist / 16)));
+                for (let s = 1; s <= steps; s += 1) {
+                  const t = s / steps;
+                  const ix = Math.round(prev.x + (next.x - prev.x) * t);
+                  const iy = Math.round(prev.y + (next.y - prev.y) * t);
+                  await cdp(
+                    'Input.dispatchMouseEvent',
+                    { type: 'mouseMoved', x: ix, y: iy, button, buttons: buttonsMask },
+                    targetId,
+                    ptrCdpPort,
+                  );
+                  eventCount += 1;
+                  if (stepDelayMs > 0) {
+                    await new Promise((r) => setTimeout(r, stepDelayMs));
+                  }
+                }
+                prev = next;
+              }
+            }
+            const last = stroke[stroke.length - 1];
+            await cdp(
+              'Input.dispatchMouseEvent',
+              { type: 'mouseReleased', x: last.x, y: last.y, button, buttons: 0, clickCount: 1 },
+              targetId,
+              ptrCdpPort,
+            );
+            eventCount += 1;
+          }
+          return makeOk({
+            action: 'stroke',
+            channel: 'cdp',
+            ...(ptrCdpPort !== undefined ? { cdpPort: ptrCdpPort } : {}),
+            strokeCount: strokes.length,
+            pointCount,
+            eventCount,
+          });
+        }
+
+        if (action !== 'key' && (typeof input.x === 'number' || typeof input.y === 'number')) {
+          hooks?.onHighlight?.({
+            x: Math.max(0, Math.round(x - 18)),
+            y: Math.max(0, Math.round(y - 18)),
+            width: 36,
+            height: 36,
+          });
+        }
+
+        if (shadow && !wantCdp) {
+          const endX = typeof input.endX === 'number' ? input.endX : undefined;
+          const endY = typeof input.endY === 'number' ? input.endY : undefined;
+          await shadow.pointerAction({
+            action: action as 'move' | 'click' | 'dblclick' | 'down' | 'up' | 'wheel' | 'drag' | 'key',
+            x,
+            y,
+            endX,
+            endY,
+            button,
+            deltaX: typeof input.deltaX === 'number' ? input.deltaX : undefined,
+            deltaY: typeof input.deltaY === 'number' ? input.deltaY : undefined,
+            key: typeof input.key === 'string' ? input.key : undefined,
+          });
+          return makeOk({
+            action,
+            channel: 'compositor',
+            x,
+            y,
+            ...(endX !== undefined ? { endX } : {}),
+            ...(endY !== undefined ? { endY } : {}),
+          });
+        }
+
+        targetId = await resolveCdpTargetId(targetId, ptrCdpRoute, {
+          app: reqApp,
+          win: matchedPtrWin,
+        });
+        const cdp = await requireCdp();
+        if (action === 'move') {
+          await cdp(
+            'Input.dispatchMouseEvent',
+            { type: 'mouseMoved', x, y, button: 'none' },
+            targetId,
+            ptrCdpPort,
+          );
+        } else if (action === 'click') {
+          await dispatchCdpClick(x, y, button as 'left' | 'right' | 'middle', 1, targetId, ptrCdpPort);
+        } else if (action === 'dblclick') {
+          await dispatchCdpClick(x, y, button as 'left' | 'right' | 'middle', 2, targetId, ptrCdpPort);
+        } else if (action === 'down') {
+          await cdp(
+            'Input.dispatchMouseEvent',
+            { type: 'mousePressed', x, y, button, clickCount: 1 },
+            targetId,
+            ptrCdpPort,
+          );
+        } else if (action === 'up') {
+          await cdp(
+            'Input.dispatchMouseEvent',
+            { type: 'mouseReleased', x, y, button, clickCount: 1 },
+            targetId,
+            ptrCdpPort,
+          );
+        } else if (action === 'wheel') {
+          const deltaX = typeof input.deltaX === 'number' ? input.deltaX : 0;
+          const deltaY = typeof input.deltaY === 'number' ? input.deltaY : 240;
+          await cdp(
+            'Input.dispatchMouseEvent',
+            { type: 'mouseWheel', x, y, deltaX, deltaY },
+            targetId,
+            ptrCdpPort,
+          );
+        } else if (action === 'key') {
+          const key = typeof input.key === 'string' ? input.key : '';
+          if (!key) return makeFail('ACTION_BLOCKED', 'key is required for ui_pointer key action');
+          await dispatchCdpKey(key, targetId, ptrCdpPort);
+        } else {
+          return makeFail('ACTION_BLOCKED', `Unsupported ui_pointer action: ${action}`);
+        }
+        return makeOk({
+          action,
+          channel: 'cdp',
+          ...(ptrCdpPort !== undefined ? { cdpPort: ptrCdpPort } : {}),
+          x,
+          y,
+        });
+      }
+
+      if (tool === 'ui_type') {
+        const text = typeof input.text === 'string' ? input.text : '';
+        const reqChannel = typeof input.channel === 'string' ? input.channel : 'auto';
+        let targetId = typeof input.targetId === 'string' ? input.targetId : undefined;
+        const app = typeof input.app === 'string' ? input.app : undefined;
+        const windowId = typeof input.windowId === 'string' ? input.windowId : undefined;
+        const parsedPort = parseOptionalCdpPortInput(input.cdpPort);
+        if (parsedPort.error) return makeFail('ACTION_BLOCKED', parsedPort.error);
+        const reqCdpPort = parsedPort.port;
+        let activeWin: ReturnType<ShadowCompositor['findWindow']>;
+
+        if (
+          shadow &&
+          (reqChannel === 'compositor' || (!targetId && reqCdpPort === undefined && reqChannel !== 'cdp'))
+        ) {
+          await shadow.ensureConnected();
+          activeWin = findMatchingWindow({ windowId, app });
+          if (windowId || app) {
+            if (!activeWin) {
+              return makeFail('WINDOW_NOT_FOUND', `Window not found (${windowId ?? app})`);
+            }
+            activeWin = await shadow.windowAction({ windowId: activeWin.key }, 'focus');
+          }
+          const typeRoute = resolveCdpRoute(app, activeWin, reqCdpPort);
+          if (reqChannel === 'compositor' || !typeRoute.useCdp) {
+            const res = await shadow.typeText(text, {
+              pressEnter: Boolean(input.pressEnter),
+              clipboardCopy: vm?.setGuestClipboard ? (t) => vm.setGuestClipboard!(t) : undefined,
+              terminalPaste: (activeWin?.appId ?? '').toLowerCase().includes('foot'),
+              windowKey: activeWin?.key,
+            });
+            return makeOk({
+              channel: 'compositor',
+              method: res.method,
+              windowId: activeWin?.key ?? null,
+              typedLength: text.length,
+              pressEnter: Boolean(input.pressEnter),
+            });
+          }
+        } else if (shadow && (windowId || app)) {
+          await shadow.ensureConnected().catch(() => null);
+          activeWin = findMatchingWindow({ windowId, app });
+        }
+
+        const cdpRoute = resolveCdpRoute(app, activeWin, reqCdpPort);
+        const typeCdpPort = reqCdpPort ?? cdpRoute.cdpPort;
+        targetId = await resolveCdpTargetId(targetId, cdpRoute, { app, win: activeWin });
+        const cdp = await requireCdp();
+        const cdpLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+        for (let i = 0; i < cdpLines.length; i += 1) {
+          if (cdpLines[i].length > 0) {
+            await cdp('Input.insertText', { text: cdpLines[i] }, targetId, typeCdpPort);
+          }
+          if (i < cdpLines.length - 1) {
+            await dispatchCdpKey('Enter', targetId, typeCdpPort);
+          }
+        }
+        if (input.pressEnter) {
+          await dispatchCdpKey('Enter', targetId, typeCdpPort);
+        }
+        return makeOk({
+          channel: 'cdp',
+          ...(typeCdpPort !== undefined ? { cdpPort: typeCdpPort } : {}),
+          ...(targetId ? { targetId } : {}),
+          typedLength: text.length,
+          pressEnter: Boolean(input.pressEnter),
+        });
+      }
+
+      if (tool === 'ui_screenshot') {
+        let targetId = typeof input.targetId === 'string' ? input.targetId : undefined;
+        const windowId = typeof input.windowId === 'string' ? input.windowId : undefined;
+        const app = typeof input.app === 'string' ? input.app : undefined;
+        const parsedPort = parseOptionalCdpPortInput(input.cdpPort);
+        if (parsedPort.error) return makeFail('ACTION_BLOCKED', parsedPort.error);
+        const reqCdpPort = parsedPort.port;
+        const scope =
+          typeof input.scope === 'string'
+            ? input.scope
+            : targetId || reqCdpPort !== undefined || input.fullPage
+              ? 'cdp'
+              : windowId || app
+                ? 'window'
+                : shadow
+                  ? 'desktop'
+                  : 'cdp';
+
+        if (shadow && (scope === 'desktop' || scope === 'window')) {
+          await shadow.ensureConnected();
+          let winRef: string | undefined;
+          if (scope === 'window') {
+            const win = findMatchingWindow({ windowId, app });
+            if (!win) {
+              return makeFail('WINDOW_NOT_FOUND', `Window not found (${windowId ?? app ?? 'active'})`);
+            }
+            winRef = win.key;
+          }
+          const { png, width, height } = await shadow.screenshotPng(winRef);
+          const dataBase64 = png.toString('base64');
+          const savedPath =
+            typeof input.saveAs === 'string' && input.saveAs.trim()
+              ? await saveOutPng(png, input.saveAs)
+              : undefined;
+          return makeOk({
+            mimeType: 'image/png',
+            scope,
+            windowId: winRef ?? null,
+            width,
+            height,
+            dataBase64,
+            bytes: png.length,
+            ...(savedPath ? { savedPath } : {}),
+          });
+        }
+
+        if (shadow && (windowId || app)) {
+          await shadow.ensureConnected().catch(() => null);
+        }
+        const matchedShotWin =
+          shadow && (windowId || app) ? findMatchingWindow({ windowId, app }) : undefined;
+        const shotCdpRoute = resolveCdpRoute(app, matchedShotWin, reqCdpPort);
+        const shotCdpPort = reqCdpPort ?? shotCdpRoute.cdpPort;
+        targetId = await resolveCdpTargetId(targetId, shotCdpRoute, { app, win: matchedShotWin });
+        const cdp = await requireCdp();
+        const shot = await cdp<{ data?: string }>(
+          'Page.captureScreenshot',
+          { format: 'png', ...(input.fullPage ? { captureBeyondViewport: true } : {}) },
+          targetId,
+          shotCdpPort,
+        );
+        if (!shot.ok || !shot.result?.data) {
+          return makeFail('SEMANTIC_UNAVAILABLE', shot.error ?? 'Failed to capture screenshot');
+        }
+        const pngBuf = Buffer.from(shot.result.data, 'base64');
+        const savedPath =
+          typeof input.saveAs === 'string' && input.saveAs.trim()
+            ? await saveOutPng(pngBuf, input.saveAs)
+            : undefined;
+        return makeOk({
+          mimeType: 'image/png',
+          scope: 'cdp',
+          targetId: shot.targetId ?? targetId ?? null,
+          ...(shotCdpPort !== undefined ? { cdpPort: shotCdpPort } : {}),
+          dataBase64: shot.result.data,
+          bytes: pngBuf.length,
+          ...(savedPath ? { savedPath } : {}),
+        });
+      }
+
+      if (tool === 'ui_wait') {
+        let targetId = typeof input.targetId === 'string' ? input.targetId : undefined;
+        const reqApp = typeof input.app === 'string' ? input.app : undefined;
+        const parsedPort = parseOptionalCdpPortInput(input.cdpPort);
+        if (parsedPort.error) return makeFail('ACTION_BLOCKED', parsedPort.error);
+        const reqCdpPort = parsedPort.port;
+        const timeoutMs = Math.max(100, Math.min(Number(input.timeoutMs ?? 5000), 30_000));
+        if (typeof input.ms === 'number' && input.ms > 0) {
+          const waitMs = Math.min(input.ms, 30_000);
+          await new Promise((r) => setTimeout(r, waitMs));
+          return makeOk({ waitedMs: waitMs }, { settled: true });
+        }
+        const waitWin =
+          typeof input.window === 'string'
+            ? input.window
+            : typeof input.app === 'string' && !input.text && !input.urlContains && !input.selector
+              ? input.app
+              : undefined;
+        if (waitWin && shadow) {
+          const win = await shadow.waitForWindow(waitWin, timeoutMs);
+          if (!win) return makeFail('TIMEOUT', `Window ${waitWin} did not appear within ${timeoutMs}ms`);
+          return makeOk({ matched: true, windowId: win.key, title: win.title }, { settled: true, focusedWindowId: win.key });
+        }
+        if (input.settled === true && shadow) {
+          const settled = await shadow.waitForSettle(180, timeoutMs);
+          return makeOk({ settled }, { settled });
+        }
+
+        if (shadow && reqApp) {
+          await shadow.ensureConnected().catch(() => null);
+        }
+        const matchedWaitWin = shadow && reqApp ? findMatchingWindow({ app: reqApp }) : undefined;
+        const waitCdpRoute = resolveCdpRoute(reqApp, matchedWaitWin, reqCdpPort);
+
+        // If non-CDP app is specified with `text`, poll AT-SPI tree
+        if (
+          reqApp &&
+          reqCdpPort === undefined &&
+          !targetId &&
+          !waitCdpRoute.useCdp &&
+          typeof input.text === 'string' &&
+          vm?.atspiObserve
+        ) {
+          const needle = input.text;
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            const obs = await vm.atspiObserve({ app: reqApp, maxNodes: 80 }).catch(() => null);
+            if (obs?.nodes.some((n) => n.name.includes(needle) || n.text.includes(needle))) {
+              return makeOk({ matched: true, channel: 'atspi', appName: obs.appName }, { settled: true });
+            }
+            await new Promise((r) => setTimeout(r, 200));
+          }
+          return makeFail('TIMEOUT', `ui_wait AT-SPI text "${needle}" did not appear`);
+        }
+
+        const waitCdpPort = reqCdpPort ?? waitCdpRoute.cdpPort;
+        targetId = await resolveCdpTargetId(targetId, waitCdpRoute, {
+          app: reqApp,
+          win: matchedWaitWin,
+        });
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const check = await evalPage<{
+            url: string;
+            title: string;
+            bodyText: string;
+            hasSelector: boolean;
+          }>(
+            `(() => ({
+              url: location.href,
+              title: document.title,
+              bodyText: (document.body?.innerText || '').slice(0, 8000),
+              hasSelector: ${typeof input.selector === 'string' ? `Boolean(document.querySelector(${JSON.stringify(input.selector)}))` : 'true'},
+            }))()`,
+            targetId,
+            waitCdpPort,
+          );
+          const textOk =
+            typeof input.text !== 'string' || check.value.bodyText.includes(input.text);
+          const urlOk =
+            typeof input.urlContains !== 'string' || check.value.url.includes(input.urlContains);
+          const selOk = typeof input.selector !== 'string' || check.value.hasSelector;
+          if (textOk && urlOk && selOk) {
+            return makeOk(
+              {
+                matched: true,
+                ...(waitCdpPort !== undefined ? { cdpPort: waitCdpPort } : {}),
+                url: check.value.url,
+                title: check.value.title,
+              },
+              { settled: true },
+            );
+          }
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        return makeFail('TIMEOUT', 'ui_wait condition did not become true before timeout');
+      }
+
+      if (tool === 'shell_exec') {
+        if (!vm?.execShell) {
+          return makeFail('INTERNAL_ERROR', 'Isolated shell runner not configured');
+        }
+        const jobAction = typeof input.jobAction === 'string' ? input.jobAction : undefined;
+        if (jobAction) {
+          if (jobAction === 'list') {
+            const jobs = Array.from(backgroundJobs.values()).map((j) => ({
+              jobId: j.jobId,
+              status: j.status,
+              command: j.command,
+              cwd: j.cwd,
+              startedAt: j.startedAt,
+              finishedAt: j.finishedAt,
+              exitCode: j.exitCode,
+              logPath: j.logPath,
+            }));
+            return makeOk({ jobs });
+          }
+          const jobId = typeof input.jobId === 'string' ? input.jobId.trim() : '';
+          const job = jobId ? backgroundJobs.get(jobId) : undefined;
+          if (!job) {
+            return makeFail('ACTION_BLOCKED', `Background job not found: ${jobId || '(missing jobId)'}`);
+          }
+          if (jobAction === 'cancel') {
+            if (job.status === 'running') {
+              job.status = 'cancelled';
+              job.controller.abort();
+            }
+            return makeOk({
+              jobId: job.jobId,
+              status: job.status,
+              exitCode: job.exitCode,
+              logPath: job.logPath,
+            });
+          }
+          if (jobAction === 'log') {
+            const tailBytes = Math.max(256, Math.min(Number(input.tailBytes ?? 16_384), 262_144));
+            return makeOk({
+              jobId: job.jobId,
+              status: job.status,
+              exitCode: job.exitCode,
+              stdout: job.stdout.slice(-tailBytes),
+              stderr: job.stderr.slice(-tailBytes),
+              logPath: job.logPath,
+            });
+          }
+          // status
+          return makeOk({
+            jobId: job.jobId,
+            status: job.status,
+            command: job.command,
+            cwd: job.cwd,
+            startedAt: job.startedAt,
+            finishedAt: job.finishedAt,
+            exitCode: job.exitCode,
+            stdoutTail: job.stdout.slice(-2048),
+            stderrTail: job.stderr.slice(-2048),
+            logPath: job.logPath,
+          });
+        }
+
+        const command = typeof input.command === 'string' ? input.command : '';
+        if (!command.trim()) {
+          return makeFail('ACTION_BLOCKED', 'command is required');
+        }
+        const cwd = typeof input.cwd === 'string' ? input.cwd : undefined;
+        const timeoutMs = typeof input.timeoutMs === 'number' ? input.timeoutMs : undefined;
+
+        if (input.background === true) {
+          jobSeq += 1;
+          const jobId = `job-${jobSeq}`;
+          const controller = new AbortController();
+          let logFileAbs: string | null = null;
+          let logPath: string | null = null;
+          try {
+            const wsRoot = await resolveWorkspaceRoot();
+            const logsDir = join(wsRoot, 'out', 'logs');
+            mkdirSync(logsDir, { recursive: true });
+            logFileAbs = join(logsDir, `${jobId}.log`);
+            logPath = `/workspace/out/logs/${jobId}.log`;
+            writeFileSync(logFileAbs, `$ ${command}\n`, 'utf8');
+          } catch {
+            // Optional log file
+          }
+
+          const job: BackgroundShellJob = {
+            jobId,
+            command,
+            cwd: cwd ?? '/workspace',
+            status: 'running',
+            startedAt: Date.now(),
+            finishedAt: null,
+            exitCode: null,
+            stdout: '',
+            stderr: '',
+            logPath,
+            controller,
+          };
+          backgroundJobs.set(jobId, job);
+
+          void vm
+            .execShell(command, {
+              cwd,
+              timeoutMs: timeoutMs ?? 1_800_000,
+              signal: controller.signal,
+              onChunk: (stream, chunk) => {
+                if (stream === 'stdout') {
+                  job.stdout = appendRing(job.stdout, chunk);
+                } else {
+                  job.stderr = appendRing(job.stderr, chunk);
+                }
+                if (logFileAbs) {
+                  try {
+                    appendFileSync(logFileAbs, chunk, 'utf8');
+                  } catch {
+                    // Ignore log write errors
+                  }
+                }
+                hooks?.onShellChunk?.(stream, chunk);
+              },
+            })
+            .then((res) => {
+              if (!job.stdout && res.stdout) job.stdout = appendRing(job.stdout, res.stdout);
+              if (!job.stderr && res.stderr) job.stderr = appendRing(job.stderr, res.stderr);
+              job.exitCode = res.exitCode;
+              job.finishedAt = Date.now();
+              if (job.status !== 'cancelled') {
+                job.status = res.exitCode === 0 ? 'completed' : 'failed';
+              }
+              pruneFinishedJobs();
+            })
+            .catch((err) => {
+              job.stderr = appendRing(job.stderr, `${(err as Error).message}\n`);
+              job.exitCode = 1;
+              job.finishedAt = Date.now();
+              if (job.status !== 'cancelled') {
+                job.status = 'failed';
+              }
+              pruneFinishedJobs();
+            });
+
+          return makeOk({
+            jobId,
+            status: 'running',
+            command,
+            cwd: job.cwd,
+            startedAt: job.startedAt,
+            logPath,
+          });
+        }
+
+        const out = await vm.execShell(command, {
+          cwd,
+          timeoutMs,
+          onChunk: hooks?.onShellChunk,
+        });
+        const SPILL_THRESHOLD = 65_536;
+        if (out.stdout.length > SPILL_THRESHOLD) {
+          let logPath: string | undefined;
+          try {
+            const wsRoot = await resolveWorkspaceRoot();
+            const logsDir = join(wsRoot, 'out', 'logs');
+            mkdirSync(logsDir, { recursive: true });
+            const fname = `shell-${Date.now()}.log`;
+            writeFileSync(join(logsDir, fname), out.stdout, 'utf8');
+            logPath = `/workspace/out/logs/${fname}`;
+          } catch {
+            // Best effort
+          }
+          return makeOk({
+            ...out,
+            stdout:
+              out.stdout.slice(0, 16_384) +
+              `\n... [truncated ${out.stdout.length - 32_768} chars${logPath ? `, full log at ${logPath}` : ''}] ...\n` +
+              out.stdout.slice(-16_384),
+            stdoutTruncated: true,
+            totalStdoutBytes: out.stdout.length,
+            ...(logPath ? { logPath } : {}),
+          });
+        }
+        return makeOk(out);
+      }
+
+      if (tool === 'workspace_files') {
+        const wsRoot = await resolveWorkspaceRoot();
+        mkdirSync(wsRoot, { recursive: true });
+        const linkedFolders = options.getLinkedFolders?.() ?? [];
+        const action = typeof input.action === 'string' ? input.action : 'list';
+        const rel = typeof input.path === 'string' ? input.path : '';
+
+        if (action === 'resolve_host_path') {
+          if (!rel.trim()) {
+            return makeFail('ACTION_BLOCKED', 'path is required for workspace_files resolve_host_path');
+          }
+          const mapped = resolveHostPathMapping(rel, wsRoot, linkedFolders);
+          return makeOk({
+            ...mapped,
+            mainSpaceHostPath: wsRoot,
+            linkedFolders: linkedFolders.map((f) => ({
+              id: f.id,
+              name: f.name,
+              hostPath: f.hostPath,
+              containerPath: `/projects/${f.mountName}`,
+            })),
+          });
+        }
+
+        if (action === 'link_host_folder') {
+          if (!rel.trim()) {
+            return makeFail('ACTION_BLOCKED', 'path is required for workspace_files link_host_folder');
+          }
+          const mapped = resolveHostPathMapping(rel, wsRoot, linkedFolders);
+          if (mapped.linked && mapped.containerPath) {
+            return makeOk({
+              linked: true,
+              alreadyInSpace: Boolean(mapped.alreadyInSpace),
+              alreadyLinked: !mapped.alreadyInSpace,
+              reloaded: false,
+              hostPath: mapped.hostPath,
+              containerPath: mapped.containerPath,
+              spaceRelPath: mapped.spaceRelPath ?? '',
+              ...(mapped.folder ? { folder: mapped.folder } : {}),
+            });
+          }
+          if (!options.requestHostFolderLink) {
+            return makeFail(
+              'ACTION_BLOCKED',
+              'Host folder linking is not enabled in this runtime.',
+            );
+          }
+          const approval = await options.requestHostFolderLink({
+            hostPath: rel.trim(),
+            name: typeof input.name === 'string' ? input.name.trim() || undefined : undefined,
+            reason: typeof input.reason === 'string' ? input.reason.trim() || undefined : undefined,
+            client: typeof input._client === 'string' ? input._client : undefined,
+          });
+          if (!approval.approved) {
+            return makeFail(
+              'ACTION_BLOCKED',
+              approval.error || 'User declined sharing this host folder with Hi0.',
+            );
+          }
+          return makeOk({
+            linked: true,
+            alreadyInSpace: Boolean(approval.alreadyInSpace),
+            alreadyLinked: Boolean(approval.alreadyLinked),
+            reloaded: Boolean(approval.reloaded),
+            hostPath: approval.hostPath,
+            containerPath: approval.containerPath,
+            spaceRelPath: approval.spaceRelPath ?? '',
+            ...(approval.folder ? { folder: approval.folder } : {}),
+          });
+        }
+
+        const target = resolveSafeWorkspacePath(wsRoot, rel, linkedFolders);
+
+        if (action === 'list') {
+          const entries = readdirSync(target, { withFileTypes: true }).map((d) => ({
+            name: d.name,
+            type: d.isDirectory() ? 'directory' : 'file',
+          }));
+          return makeOk({ path: rel || '/workspace', entries });
+        }
+        if (action === 'stat') {
+          const st = statSync(target);
+          return makeOk({
+            path: rel,
+            size: st.size,
+            isDirectory: st.isDirectory(),
+            mtimeMs: Math.round(st.mtimeMs),
+          });
+        }
+        if (action === 'read') {
+          const IMAGE_MIMES: Record<string, string> = {
+            '.png': 'image/png',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.webp': 'image/webp',
+            '.gif': 'image/gif',
+          };
+          const imgMime = IMAGE_MIMES[extname(target).toLowerCase()];
+          const raw = readFileSync(target);
+          if (imgMime && raw.length <= 4 * 1024 * 1024) {
+            return makeOk({
+              path: rel,
+              kind: 'image',
+              mimeType: imgMime,
+              size: raw.length,
+              dataBase64: raw.toString('base64'),
+            });
+          }
+          const maxBytes = Math.max(1, Math.min(Number(input.maxBytes ?? 65536), 512_000));
+          const sliced = raw.subarray(0, maxBytes);
+          return makeOk({
+            path: rel,
+            size: raw.length,
+            truncated: raw.length > maxBytes,
+            content: sliced.toString('utf8'),
+          });
+        }
+        if (action === 'write') {
+          if (!rel.trim()) {
+            return makeFail('ACTION_BLOCKED', 'path is required for workspace_files write');
+          }
+          if (typeof input.content !== 'string') {
+            return makeFail('ACTION_BLOCKED', 'content string is required for workspace_files write');
+          }
+          const buf = Buffer.from(input.content, 'utf8');
+          const MAX_WRITE_BYTES = 2 * 1024 * 1024;
+          if (buf.length > MAX_WRITE_BYTES) {
+            return makeFail(
+              'ACTION_BLOCKED',
+              `File content exceeds 2MB limit (${buf.length} bytes)`,
+            );
+          }
+          mkdirSync(dirname(target), { recursive: true });
+          const append = input.append === true;
+          if (append) {
+            appendFileSync(target, buf);
+          } else {
+            writeFileSync(target, buf);
+          }
+          return makeOk({
+            path: rel,
+            bytes: buf.length,
+            appended: append,
+          });
+        }
+        if (action === 'mkdir') {
+          if (!rel.trim()) {
+            return makeFail('ACTION_BLOCKED', 'path is required for workspace_files mkdir');
+          }
+          mkdirSync(target, { recursive: true });
+          return makeOk({
+            path: rel,
+            created: true,
+          });
+        }
+        if (action === 'copy') {
+          const destRel = typeof input.destPath === 'string' ? input.destPath.trim() : '';
+          if (!rel.trim() || !destRel) {
+            return makeFail('ACTION_BLOCKED', 'path and destPath are required for workspace_files copy');
+          }
+          if (!existsSync(target)) {
+            return makeFail('ACTION_BLOCKED', `Source path does not exist: ${rel}`);
+          }
+          const destTarget = resolveSafeWorkspacePath(wsRoot, destRel, linkedFolders);
+          mkdirSync(dirname(destTarget), { recursive: true });
+          cpSync(target, destTarget, { recursive: true });
+          return makeOk({
+            path: rel,
+            destPath: destRel,
+            copied: true,
+          });
+        }
+        return makeFail('ACTION_BLOCKED', `Unsupported workspace_files action: ${action}`);
+      }
+
+      return makeFail('ACTION_BLOCKED', `Unsupported tool: ${String(tool)}`);
+    } catch (err) {
+      return makeFail('INTERNAL_ERROR', (err as Error).message, 'reobserve_first', 'dispatched');
+    }
+  }
+
+  function close(): void {
+    for (const job of backgroundJobs.values()) {
+      if (job.status === 'running') {
+        job.status = 'cancelled';
+        job.finishedAt = Date.now();
+        try {
+          job.controller.abort();
+        } catch {
+          // Ignore abort errors on shutdown
+        }
+      }
+    }
+    backgroundJobs.clear();
+  }
+
+  return { executeTool, close };
+}

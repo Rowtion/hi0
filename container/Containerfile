@@ -1,0 +1,183 @@
+# Hi0 App Runtime V1 — ARM64 Debian Trixie + wlandr + Chromium + Foot
+FROM docker.io/library/debian:trixie-slim
+
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+# Exclude unused Mesa/LLVM/Gallium/Vulkan/cursor bloat (~190MB)
+COPY configs/dpkg-hi0-wland /etc/dpkg/dpkg.cfg.d/hi0-wland
+
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    tar \
+    gzip \
+    bzip2 \
+    xz-utils \
+    zstd \
+    unzip \
+    file-roller \
+    xdg-utils \
+    desktop-file-utils \
+    chromium \
+    foot \
+    nautilus \
+    eog \
+    gnome-text-editor \
+    papers \
+    adwaita-icon-theme \
+    hicolor-icon-theme \
+    at-spi2-core \
+    dbus-x11 \
+    fonts-noto-cjk \
+    fonts-dejavu-core \
+    wl-clipboard \
+    procps \
+    iproute2 \
+    iptables \
+    sudo \
+    python3 \
+ && if apt-cache show xwayland-satellite >/dev/null 2>&1; then \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xwayland-satellite; \
+    fi \
+ && apt-get clean \
+ && rm -rf /var/lib/apt/lists/*
+
+# Pinned wlandr ARM64 relay binary (from pithings/wland v0.1.0-261125-0023837)
+RUN set -eu; \
+    mkdir -p /tmp/wlandr-dl; \
+    curl -fsSL "https://github.com/pithings/wland/releases/download/v0.1.0-261125-0023837/wlandr-linux-arm64.tar.gz" -o /tmp/wlandr-dl/wlandr.tar.gz; \
+    tar -xzf /tmp/wlandr-dl/wlandr.tar.gz -C /tmp/wlandr-dl; \
+    bin="$(find /tmp/wlandr-dl -name wlandr -type f | head -n 1)"; \
+    test -n "$bin"; \
+    install -m 0755 "$bin" /usr/local/bin/wlandr; \
+    rm -rf /tmp/wlandr-dl
+
+# Pinned Vercel Labs fx ARM64 native Zig agent binary (Tier-0 Hi0 System Agent harness)
+ARG FX_VERSION=0.0.17
+RUN set -eu; \
+    mkdir -p /tmp/fx-dl /run/hi0-agent; \
+    chmod 0700 /run/hi0-agent; \
+    curl -fsSL "https://github.com/vercel-labs/fx/releases/download/v${FX_VERSION}/fx-linux-aarch64.tar.gz" -o /tmp/fx-dl/fx.tar.gz; \
+    tar -xzf /tmp/fx-dl/fx.tar.gz -C /tmp/fx-dl; \
+    fx_bin="$(find /tmp/fx-dl -name fx -type f | head -n 1)"; \
+    test -n "$fx_bin"; \
+    install -m 0755 "$fx_bin" /usr/local/bin/fx; \
+    rm -rf /tmp/fx-dl
+
+# Dual non-root UIDs: guiuser (1000) for GUI/wlandr/browser, shelluser (1001) for isolated shell_exec
+RUN groupadd --gid 2000 hi0ws \
+ && useradd --uid 1000 --gid 2000 --create-home --shell /bin/bash guiuser \
+ && useradd --uid 1001 --gid 2000 --create-home --shell /bin/bash shelluser \
+ && mkdir -p /run/hi0-gui /var/lib/hi0-browser-profile /opt/hi0-apps /opt/hi0-apps/apt-cache/partial /workspace/input /workspace/downloads /workspace/out /usr/local/lib/hi0 \
+ && chown -R guiuser:hi0ws /run/hi0-gui /var/lib/hi0-browser-profile /opt/hi0-apps \
+ && chmod 0700 /run/hi0-gui /var/lib/hi0-browser-profile \
+ && chown -R guiuser:hi0ws /workspace \
+ && chmod 0755 /workspace /workspace/input \
+ && chmod 0775 /workspace/downloads /workspace/out
+
+# Validated on-demand app & package installer (single/batch APT packages + local .deb files) with persistent cache
+COPY hi0-install-app /usr/local/sbin/hi0-install-app
+RUN chmod 0755 /usr/local/sbin/hi0-install-app \
+ && echo "guiuser ALL=(root) NOPASSWD: /usr/local/sbin/hi0-install-app *" > /etc/sudoers.d/hi0-apps \
+ && chmod 0440 /etc/sudoers.d/hi0-apps
+
+# Safe app uninstaller: removes ONLY program binary/package or /opt/<appId>, NEVER /workspace or user config/data
+COPY hi0-uninstall-app /usr/local/sbin/hi0-uninstall-app
+COPY hi0-capability /usr/local/sbin/hi0-capability
+RUN chmod 0755 /usr/local/sbin/hi0-uninstall-app /usr/local/sbin/hi0-capability \
+ && echo "guiuser ALL=(root) NOPASSWD: /usr/local/sbin/hi0-uninstall-app *" >> /etc/sudoers.d/hi0-apps \
+ && echo "guiuser ALL=(root) NOPASSWD: /usr/local/sbin/hi0-capability *" >> /etc/sudoers.d/hi0-apps \
+ && chmod 0440 /etc/sudoers.d/hi0-apps
+
+# AT-SPI2 GObject bindings + SVG icon loader + XDG portal + dummy audio sink + modern UI typography
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    python3-gi \
+    gir1.2-atspi-2.0 \
+    librsvg2-common \
+    adwaita-icon-theme-legacy \
+    xdg-desktop-portal \
+    xdg-desktop-portal-gtk \
+    qtwayland5 \
+    qt6-wayland \
+    qt5ct \
+    qt6ct \
+    adwaita-qt \
+    adwaita-qt6 \
+    pulseaudio \
+    pulseaudio-utils \
+    fonts-inter \
+    fonts-jetbrains-mono \
+    fonts-noto-color-emoji \
+ && apt-get clean \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY configs/fonts-local.conf /etc/fonts/local.conf
+RUN chmod 0644 /etc/fonts/local.conf && fc-cache -f || true
+
+COPY configs/foot.ini /etc/xdg/foot/foot.ini
+COPY configs/foot.ini /home/guiuser/.config/foot/foot.ini
+COPY configs/gtk-settings.ini /etc/gtk-3.0/settings.ini
+COPY configs/gtk-settings.ini /home/guiuser/.config/gtk-3.0/settings.ini
+COPY configs/gtk-4.0-settings.ini /etc/gtk-4.0/settings.ini
+COPY configs/gtk-4.0-settings.ini /home/guiuser/.config/gtk-4.0/settings.ini
+COPY configs/gtk.css /etc/gtk-3.0/gtk.css
+COPY configs/gtk.css /home/guiuser/.config/gtk-3.0/gtk.css
+COPY configs/gtk-4.0.css /etc/gtk-4.0/gtk.css
+COPY configs/gtk-4.0.css /home/guiuser/.config/gtk-4.0/gtk.css
+COPY configs/pcmanfm.conf /etc/xdg/pcmanfm/default/pcmanfm.conf
+COPY configs/pcmanfm.conf /home/guiuser/.config/pcmanfm/default/pcmanfm.conf
+COPY configs/mimeapps.list /etc/xdg/mimeapps.list
+COPY configs/mimeapps.list /home/guiuser/.config/mimeapps.list
+COPY configs/hi0-app-installer.desktop /usr/share/applications/hi0-app-installer.desktop
+COPY configs/hi0-profile.sh /etc/profile.d/hi0-tools.sh
+RUN printf '\n[ -f /etc/profile.d/hi0-tools.sh ] && . /etc/profile.d/hi0-tools.sh\n' >> /etc/bash.bashrc \
+ && chmod 0644 /etc/profile.d/hi0-tools.sh /etc/xdg/mimeapps.list /home/guiuser/.config/mimeapps.list /usr/share/applications/hi0-app-installer.desktop \
+ && update-desktop-database /usr/share/applications || true
+RUN printf '%s\n' \
+    'file:///workspace Workspace' \
+    'file:///workspace/downloads Downloads' \
+    'file:///workspace/out Outputs' \
+    > /home/guiuser/.config/gtk-3.0/bookmarks \
+ && chown -R guiuser:hi0ws /home/guiuser/.config \
+ && chmod 0644 \
+    /etc/xdg/foot/foot.ini \
+    /etc/gtk-3.0/settings.ini \
+    /etc/gtk-3.0/gtk.css \
+    /etc/gtk-4.0/settings.ini \
+    /etc/gtk-4.0/gtk.css \
+    /etc/xdg/pcmanfm/default/pcmanfm.conf \
+    /home/guiuser/.config/foot/foot.ini \
+    /home/guiuser/.config/gtk-3.0/settings.ini \
+    /home/guiuser/.config/gtk-3.0/gtk.css \
+    /home/guiuser/.config/gtk-4.0/settings.ini \
+    /home/guiuser/.config/gtk-4.0/gtk.css \
+    /home/guiuser/.config/pcmanfm/default/pcmanfm.conf
+
+COPY app-catalog.json /usr/local/lib/hi0/app-catalog.json
+COPY capability-packs.json /usr/local/lib/hi0/capability-packs.json
+COPY draw_guess.html /usr/local/lib/hi0/draw_guess.html
+COPY configs/gtk-4.0-light.css /usr/local/lib/hi0/themes/gtk-4.0-light.css
+COPY configs/gtk-4.0-dark.css /usr/local/lib/hi0/themes/gtk-4.0-dark.css
+COPY configs/gtk-light.css /usr/local/lib/hi0/themes/gtk-light.css
+COPY configs/gtk-dark.css /usr/local/lib/hi0/themes/gtk-dark.css
+COPY configs/qt-light.qss /usr/local/lib/hi0/themes/qt-light.qss
+COPY configs/qt-dark.qss /usr/local/lib/hi0/themes/qt-dark.qss
+COPY configs/foot-light.ini /usr/local/lib/hi0/themes/foot-light.ini
+COPY configs/foot-dark.ini /usr/local/lib/hi0/themes/foot-dark.ini
+COPY configs/hi0-app.css /usr/local/lib/hi0/themes/hi0-app.css
+COPY guest_launcher.py /usr/local/lib/hi0/guest_launcher.py
+COPY hi0_agent_bridge.py /usr/local/lib/hi0/hi0_agent_bridge.py
+COPY hi0_kernel_mcp.py /usr/local/bin/hi0-kernel-mcp
+COPY hi0_app.py /usr/local/bin/hi0-app
+COPY git-credential-hi0 /usr/local/bin/git-credential-hi0
+RUN chmod 755 /usr/local/bin/git-credential-hi0
+COPY firewall.sh /usr/local/bin/hi0-firewall.sh
+COPY entrypoint.sh /usr/local/bin/hi0-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/hi0-entrypoint.sh /usr/local/bin/hi0-firewall.sh /usr/local/bin/hi0-app /usr/local/bin/hi0-kernel-mcp /usr/local/lib/hi0/hi0_agent_bridge.py
+
+EXPOSE 48080 48081
+
+ENTRYPOINT ["/usr/local/bin/hi0-entrypoint.sh"]
