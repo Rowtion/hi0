@@ -16,7 +16,7 @@ test('resolveSafeSpacePath rejects symlink parent escape even when target file d
   try {
     const spaceDir = join(root, 'space');
     mkdirSync(spaceDir, { recursive: true });
-    symlinkSync(outside, join(spaceDir, 'escape'));
+    symlinkSync(outside, join(spaceDir, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
 
     assert.throws(
       () => resolveSafeSpacePath(spaceDir, 'escape/new-file.txt'),
@@ -29,7 +29,7 @@ test('resolveSafeSpacePath rejects symlink parent escape even when target file d
 
     // Safe non-existent path inside space still resolves cleanly
     const safeTarget = resolveSafeSpacePath(spaceDir, 'docs/new-note.md');
-    assert.ok(safeTarget.endsWith('/docs/new-note.md'));
+    assert.ok(safeTarget.endsWith(join('docs', 'new-note.md')));
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });

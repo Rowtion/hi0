@@ -29,6 +29,14 @@ function withTempDir(fn: (dir: string) => Promise<void> | void) {
   };
 }
 
+async function waitFor(predicate: () => boolean, timeoutMs = 4000, stepMs = 15): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+}
+
 function makeToolDefs() {
   return [
     {
@@ -226,7 +234,7 @@ test(
     assert.equal(sent.queued, false);
 
     // Wait for background drain to finish
-    await new Promise((r) => setTimeout(r, 40));
+    await waitFor(() => store.getUnreadCount() === 1 && controlState === 'HUMAN_TAKEOVER');
 
     assert.equal(controlState, 'HUMAN_TAKEOVER');
     assert.deepEqual(controlHistory, [
@@ -246,7 +254,7 @@ test(
     // Trigger Hi Tap
     const hi = runner.triggerHiTap({ dialogOpen: true });
     assert.equal(hi.queued, false);
-    await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => store.listMessages().at(-1)?.kind === 'hi');
     const last = store.listMessages().at(-1);
     assert.equal(last?.kind, 'hi');
     assert.equal(last?.read, true);
@@ -273,7 +281,7 @@ test(
     });
 
     await unconfiguredRunner.sendMessage('hello', { dialogOpen: false });
-    await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => store.listMessages().at(-1)?.error === 'API_KEY_MISSING');
     const errReply = store.listMessages().at(-1);
     assert.equal(errReply?.error, 'API_KEY_MISSING');
     assert.equal(store.getUnreadCount(), 1);
@@ -367,7 +375,7 @@ test(
     runner.notifyHumanTakeover();
     releaseSlowTurn();
 
-    await new Promise((r) => setTimeout(r, 50));
+    await waitFor(() => Boolean(blockedToolResponse) && capturedPrompts.length >= 2);
     assert.equal((blockedToolResponse as { error?: { code?: string } })?.error?.code, 'HUMAN_IN_CONTROL');
     assert.equal(capturedPrompts.length, 2);
     assert.ok(capturedPrompts[1]?.includes('turn-2'));

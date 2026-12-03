@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import {
   buildCapabilityPackViews,
@@ -149,11 +150,12 @@ test('Hub /api/capabilities endpoints and /api/store/install auto-ensure capabil
     },
   };
 
+  const baseDataDir = mkdtempSync(join(tmpdir(), 'hi0-cap-test-'));
   const hub = await createHubServer({
     port: 0,
     host: '127.0.0.1',
     vm: mockVm,
-    baseDataDir: `/tmp/hi0-cap-test-${Date.now()}`,
+    baseDataDir,
   });
   const base = `http://127.0.0.1:${hub.port}`;
 
@@ -230,5 +232,6 @@ test('Hub /api/capabilities endpoints and /api/store/install auto-ensure capabil
     assert.deepEqual(dBlocked.inUseBy, ['Okular']);
   } finally {
     await hub.close();
+    rmSync(baseDataDir, { recursive: true, force: true });
   }
 });
