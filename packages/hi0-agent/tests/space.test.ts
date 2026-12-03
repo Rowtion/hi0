@@ -19,7 +19,11 @@ function withTempDir(fn: (dir: string) => Promise<void> | void) {
     try {
       await fn(dir);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch {
+        // Windows SQLite file handles may finish releasing on process exit
+      }
     }
   };
 }

@@ -1212,6 +1212,10 @@ export class AgentSpaceStore {
     this.writeThreadRecord(rec);
   }
 
+  close(): void {
+    this.memoryEngine.close();
+  }
+
   saveInputAttachment(rawFileName: string, bytes: Buffer): AgentAttachment {
     if (bytes.length === 0) {
       throw new Error('附件内容为空');

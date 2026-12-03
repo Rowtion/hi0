@@ -74,14 +74,16 @@ test(
     assert.ok(existsSync(join(customSpace, 'out')));
     assert.ok(existsSync(join(customSpace, '.hi0', 'skills')));
 
-    // Space dirs must NOT be chmod 0777
-    assert.notEqual(statSync(customSpace).mode & 0o777, 0o777);
-    assert.notEqual(statSync(join(customSpace, 'downloads')).mode & 0o777, 0o777);
-    assert.notEqual(statSync(join(customSpace, 'out')).mode & 0o777, 0o777);
+    if (process.platform !== 'win32') {
+      // Space dirs must NOT be chmod 0777
+      assert.notEqual(statSync(customSpace).mode & 0o777, 0o777);
+      assert.notEqual(statSync(join(customSpace, 'downloads')).mode & 0o777, 0o777);
+      assert.notEqual(statSync(join(customSpace, 'out')).mode & 0o777, 0o777);
 
-    // Internal profileDir & appsDir remain 0777
-    assert.equal(statSync(vm.profileDir).mode & 0o777, 0o777);
-    assert.equal(statSync(vm.appsDir).mode & 0o777, 0o777);
+      // Internal profileDir & appsDir remain 0777
+      assert.equal(statSync(vm.profileDir).mode & 0o777, 0o777);
+      assert.equal(statSync(vm.appsDir).mode & 0o777, 0o777);
+    }
 
     const runArgs = vm.buildContainerRunArgs();
     const uid = typeof process.getuid === 'function' ? process.getuid() : 501;

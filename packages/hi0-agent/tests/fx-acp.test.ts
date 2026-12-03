@@ -128,6 +128,7 @@ test('composeAgentInstructions uses Tier-0 in-container framing for fx-acp-conta
 
 test(
   'Hi0AgentRunner runs end-to-end over hi0_agent_bridge.py + hi0_kernel_mcp.py with streaming, compaction, and MCP tools',
+  { skip: process.platform === 'win32' },
   withTempDir(async (dir) => {
     const agentDir = join(dir, 'agent');
     const spaceDir = join(dir, 'space');
