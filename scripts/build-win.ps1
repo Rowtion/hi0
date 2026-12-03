@@ -141,8 +141,8 @@ if (Test-Path $PortableZip) {
   Remove-Item -Force $PortableZip
 }
 $TarExe = Get-Command tar.exe -ErrorAction SilentlyContinue
-if ($TarExe) {
-  & $TarExe.FullName -a -c -f $PortableZip -C $StageDir .
+if ($TarExe -and $TarExe.Source) {
+  & $TarExe.Source -a -c -f $PortableZip -C $StageDir .
   if ($LASTEXITCODE -ne 0) {
     throw "tar.exe portable ZIP creation failed with exit code $LASTEXITCODE"
   }
@@ -153,17 +153,20 @@ Write-Host "Built portable archive: $PortableZip"
 
 # 7. Build NSIS per-user single-file Setup installer
 if (-not $SkipInstaller) {
-  $MakeNsis = Get-Command makensis.exe -ErrorAction SilentlyContinue
-  if (-not $MakeNsis -and (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) {
-    $MakeNsis = Get-Item 'C:\Program Files (x86)\NSIS\makensis.exe'
+  $MakeNsisPath = $null
+  $MakeNsisCmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
+  if ($MakeNsisCmd -and $MakeNsisCmd.Source) {
+    $MakeNsisPath = $MakeNsisCmd.Source
+  } elseif (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe') {
+    $MakeNsisPath = 'C:\Program Files (x86)\NSIS\makensis.exe'
   }
-  if (-not $MakeNsis) {
+  if (-not $MakeNsisPath) {
     Write-Warning 'makensis.exe not found; skipping NSIS installer build (install NSIS or pass -SkipInstaller).'
   } else {
     $SetupOut = Join-Path $RootDir "dist\Hi0-$Version-win-$Arch-setup.exe"
     $NsiScript = Join-Path $RootDir 'scripts\hi0-installer.nsi'
     $IconPath = Join-Path $RootDir 'apps\win-shell\resources\AppIcon.ico'
-    & $MakeNsis.FullName `
+    & $MakeNsisPath `
       "/DPRODUCT_VERSION=$Version" `
       "/DPRODUCT_ARCH=$Arch" `
       "/DSTAGE_DIR=$StageDir" `
