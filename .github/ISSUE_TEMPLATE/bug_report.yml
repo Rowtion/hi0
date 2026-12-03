@@ -1,0 +1,47 @@
+name: Bug Report
+description: Report a bug, crash, or broken workflow in Hi0
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Hi0 during Early Alpha! Please share a few environment details so we can reproduce and fix this quickly.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+      placeholder: Describe the issue and steps to reproduce...
+    validations:
+      required: true
+
+  - type: input
+    id: hi0-version
+    attributes:
+      label: Hi0 Version
+      placeholder: e.g. v0.1.0-alpha.1
+    validations:
+      required: true
+
+  - type: input
+    id: os-hardware
+    attributes:
+      label: macOS Version & Chip
+      placeholder: e.g. macOS 15.4, Apple M3 Pro (18 GB)
+    validations:
+      required: true
+
+  - type: input
+    id: agent-client
+    attributes:
+      label: Connected AI Agent / MCP Client (if applicable)
+      placeholder: e.g. Claude Code, Grok Build, Codex, Antigravity, OpenClaw, or None
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Screenshots, Error Messages, or Logs
+      description: Paste any error messages or drag screenshots here. Never include real passwords or API keys.
+      render: text
