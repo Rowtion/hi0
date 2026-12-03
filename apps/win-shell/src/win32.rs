@@ -1,0 +1,183 @@
+//! Windows-specific native integrations:
+//! - Single-instance Named Mutex + foreground activation of existing window
+//! - Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so embedded `node.exe` never leaks
+//! - Windows 11 DWM rounded corners & dark-mode titlebar hint
+//! - System UI locale detection
+
+use std::process::Child;
+
+#[cfg(windows)]
+mod imp {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_ROUND,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    fn to_wide_null(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    pub struct SingleInstanceGuard {
+        handle: HANDLE,
+    }
+
+    impl SingleInstanceGuard {
+        pub fn acquire(mutex_name: &str, existing_window_title: &str) -> Option<Self> {
+            unsafe {
+                let wide_name = to_wide_null(mutex_name);
+                let handle = CreateMutexW(std::ptr::null(), 0, wide_name.as_ptr());
+                if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                    return None;
+                }
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    let wide_title = to_wide_null(existing_window_title);
+                    let hwnd = FindWindowW(std::ptr::null(), wide_title.as_ptr());
+                    if !hwnd.is_null() {
+                        ShowWindow(hwnd, SW_RESTORE);
+                        SetForegroundWindow(hwnd);
+                    }
+                    CloseHandle(handle);
+                    return None;
+                }
+                Some(Self { handle })
+            }
+        }
+    }
+
+    impl Drop for SingleInstanceGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
+                    CloseHandle(self.handle);
+                }
+            }
+        }
+    }
+
+    pub struct JobObjectGuard {
+        handle: HANDLE,
+    }
+
+    impl JobObjectGuard {
+        pub fn new() -> Option<Self> {
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                    return None;
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if ok == 0 {
+                    CloseHandle(handle);
+                    return None;
+                }
+                Some(Self { handle })
+            }
+        }
+
+        pub fn assign_child(&self, child: &Child) {
+            unsafe {
+                let raw = child.as_raw_handle() as HANDLE;
+                let _ = AssignProcessToJobObject(self.handle, raw);
+            }
+        }
+    }
+
+    impl Drop for JobObjectGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
+                    CloseHandle(self.handle);
+                }
+            }
+        }
+    }
+
+    pub fn apply_window_chrome(hwnd: isize) {
+        unsafe {
+            let hwnd_ptr = hwnd as windows_sys::Win32::Foundation::HWND;
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd_ptr,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                (&dark as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+            let corner = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd_ptr,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&corner as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+
+    pub fn detect_system_locale() -> String {
+        unsafe {
+            let mut buf = [0u16; 85];
+            let len = GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32);
+            if len > 1 {
+                return String::from_utf16_lossy(&buf[..(len as usize - 1)]);
+            }
+        }
+        "en-US".to_string()
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use std::process::Child;
+
+    pub struct SingleInstanceGuard;
+    impl SingleInstanceGuard {
+        pub fn acquire(_mutex_name: &str, _existing_window_title: &str) -> Option<Self> {
+            Some(Self)
+        }
+    }
+
+    pub struct JobObjectGuard;
+    impl JobObjectGuard {
+        pub fn new() -> Option<Self> {
+            Some(Self)
+        }
+        pub fn assign_child(&self, _child: &Child) {}
+    }
+
+    pub fn apply_window_chrome(_hwnd: isize) {}
+
+    pub fn detect_system_locale() -> String {
+        std::env::var("LANG").unwrap_or_else(|_| "en-US".to_string())
+    }
+}
+
+pub use imp::{apply_window_chrome, detect_system_locale, JobObjectGuard, SingleInstanceGuard};
+
+pub fn assign_child_to_job(job: &Option<JobObjectGuard>, child: &Child) {
+    if let Some(guard) = job {
+        guard.assign_child(child);
+    }
+}

@@ -21,6 +21,7 @@ import {
   type MessageDict,
   type MessageVars,
 } from './types';
+import { detectClientHostOs } from '../lib/host-platform';
 
 export {
   DEFAULT_LOCALE,
@@ -146,12 +147,47 @@ export async function setLocale(
   return normalized;
 }
 
-function interpolate(template: string, vars?: MessageVars): string {
-  if (!vars) return template;
-  return template.replace(/\{\{(\w+)\}\}/g, (_, name: string) => {
-    const val = vars[name];
-    return val === undefined || val === null ? '' : String(val);
-  });
+const WIN_EXPLORER_LABEL: Record<LocaleId, string> = {
+  'zh-Hans': '文件资源管理器',
+  'zh-Hant': '檔案總管',
+  en: 'File Explorer',
+  ja: 'エクスプローラー',
+  ko: '파일 탐색기',
+  fr: 'Explorateur',
+  de: 'Explorer',
+  es: 'Explorador',
+  it: 'Esplora file',
+  'pt-BR': 'Explorador de Arquivos',
+  ru: 'Проводник',
+};
+
+function adaptTextForHostOs(text: string, locale: LocaleId): string {
+  if (detectClientHostOs() !== 'windows') return text;
+  let out = text;
+  if (out.includes('⌘')) {
+    out = out.replace(/⌘/g, 'Ctrl+');
+  }
+  if (out.includes('访达') || out.includes('訪達') || out.includes('Finder')) {
+    const explorer = WIN_EXPLORER_LABEL[locale] ?? 'File Explorer';
+    out = out.replace(/访达|訪達|Finder/g, explorer);
+  }
+  if (out.includes('macOS 钥匙串') || out.includes('macOS 鑰匙圈') || out.includes('macOS Keychain')) {
+    out = out
+      .replace(/macOS 钥匙串/g, 'Windows 凭据保护')
+      .replace(/macOS 鑰匙圈/g, 'Windows 認證保護')
+      .replace(/macOS Keychain/g, 'Windows DPAPI');
+  }
+  return out;
+}
+
+function interpolate(template: string, vars?: MessageVars, locale: LocaleId = DEFAULT_LOCALE): string {
+  const rendered = !vars
+    ? template
+    : template.replace(/\{\{(\w+)\}\}/g, (_, name: string) => {
+        const val = vars[name];
+        return val === undefined || val === null ? '' : String(val);
+      });
+  return adaptTextForHostOs(rendered, locale);
 }
 
 function lookupRaw(key: string, locale: LocaleId): string | undefined {
@@ -177,7 +213,7 @@ function lookupRaw(key: string, locale: LocaleId): string | undefined {
 export function t(key: MessageKey, vars?: MessageVars, localeOverride?: LocaleId): string {
   const locale = localeOverride ?? currentSnapshot.locale;
   const raw = lookupRaw(key, locale) ?? key;
-  return interpolate(raw, vars);
+  return interpolate(raw, vars, locale);
 }
 
 /**
@@ -186,7 +222,7 @@ export function t(key: MessageKey, vars?: MessageVars, localeOverride?: LocaleId
 export function tDynamic(key: string, fallback: string, vars?: MessageVars, localeOverride?: LocaleId): string {
   const locale = localeOverride ?? currentSnapshot.locale;
   const raw = lookupRaw(key, locale) ?? fallback;
-  return interpolate(raw, vars);
+  return interpolate(raw, vars, locale);
 }
 
 function getPluralRules(locale: LocaleId): Intl.PluralRules {

@@ -18,7 +18,9 @@
     "hub:start": "node packages/wland-hub/dist/cli.js",
     "mcp:start": "node packages/mcp-server/dist/stdio.js",
     "mac:build": "bash apps/mac-shell/build.sh",
-    "mac:dmg": "bash scripts/build-dmg.sh"
+    "mac:dmg": "bash scripts/build-dmg.sh",
+    "win:build": "pwsh -File scripts/build-win.ps1 -Arch x64",
+    "win:portable": "pwsh -File scripts/build-win.ps1 -Arch x64 -SkipInstaller"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

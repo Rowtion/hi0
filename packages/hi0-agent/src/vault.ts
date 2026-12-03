@@ -52,6 +52,7 @@ export class VaultLockedError extends Error {
 const KEYCHAIN_SERVICE = 'ai.hi0.space.vault';
 const VAULT_FILE = 'vault.enc.json';
 const KEY_FILE = 'vault.key';
+const DPAPI_KEY_FILE = 'vault.key.dpapi';
 const LOCK_FILE = 'vault.lock.json';
 const DEFAULT_AUTO_LOCK_MINUTES = 10;
 const MAX_FAILED_ATTEMPTS = 5;
@@ -125,6 +126,7 @@ export class CredentialVault {
   readonly agentDir: string;
   private readonly vaultPath: string;
   private readonly keyFilePath: string;
+  private readonly dpapiKeyFilePath: string;
   private readonly lockFilePath: string;
   private readonly keychainAccount: string;
   private cachedKey: Buffer | null = null;
@@ -136,6 +138,7 @@ export class CredentialVault {
     this.agentDir = resolve(agentDir);
     this.vaultPath = join(this.agentDir, VAULT_FILE);
     this.keyFilePath = join(this.agentDir, KEY_FILE);
+    this.dpapiKeyFilePath = join(this.agentDir, DPAPI_KEY_FILE);
     this.lockFilePath = join(this.agentDir, LOCK_FILE);
     this.keychainAccount = createHash('sha256').update(this.agentDir).digest('hex').slice(0, 32);
   }
@@ -145,14 +148,97 @@ export class CredentialVault {
   }
 
   private shouldUseKeyfileOnly(): boolean {
-    return process.env.HI0_VAULT_KEYFILE_ONLY === '1' || process.platform !== 'darwin';
+    return (
+      process.env.HI0_VAULT_KEYFILE_ONLY === '1' ||
+      (process.platform !== 'darwin' && process.platform !== 'win32')
+    );
+  }
+
+  private runWindowsDpapi(mode: 'protect' | 'unprotect', inputBase64: string): string {
+    const script =
+      mode === 'protect'
+        ? [
+            'Add-Type -AssemblyName System.Security',
+            '$raw = [Console]::In.ReadToEnd().Trim()',
+            '$bytes = [Convert]::FromBase64String($raw)',
+            '$protected = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
+            '[Console]::Out.Write([Convert]::ToBase64String($protected))',
+          ].join('; ')
+        : [
+            'Add-Type -AssemblyName System.Security',
+            '$raw = [Console]::In.ReadToEnd().Trim()',
+            '$bytes = [Convert]::FromBase64String($raw)',
+            '$plain = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
+            '[Console]::Out.Write([Convert]::ToBase64String($plain))',
+          ].join('; ');
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    return execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+      {
+        input: inputBase64,
+        encoding: 'utf8',
+        timeout: 10_000,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      },
+    ).trim();
+  }
+
+  private readKeyFromWindowsDpapi():
+    | { status: 'found'; key: Buffer }
+    | { status: 'not_found' }
+    | { status: 'error'; error: string } {
+    if (process.platform !== 'win32' || process.env.HI0_VAULT_KEYFILE_ONLY === '1') {
+      return { status: 'not_found' };
+    }
+    if (!existsSync(this.dpapiKeyFilePath)) {
+      return { status: 'not_found' };
+    }
+    try {
+      const protectedB64 = readFileSync(this.dpapiKeyFilePath, 'utf8').trim();
+      if (!protectedB64) return { status: 'not_found' };
+      const plainB64 = this.runWindowsDpapi('unprotect', protectedB64);
+      const buf = Buffer.from(plainB64, 'base64');
+      if (buf.length === 32) {
+        return { status: 'found', key: buf };
+      }
+      return { status: 'error', error: 'DPAPI protected key has unexpected length' };
+    } catch (err) {
+      const e = err as { stderr?: string | Buffer; message?: string };
+      const stderrText =
+        typeof e.stderr === 'string'
+          ? e.stderr
+          : Buffer.isBuffer(e.stderr)
+            ? e.stderr.toString('utf8')
+            : '';
+      return {
+        status: 'error',
+        error: stderrText.trim() || e.message || 'Windows DPAPI unavailable',
+      };
+    }
+  }
+
+  private writeKeyToWindowsDpapi(key: Buffer): boolean {
+    if (process.platform !== 'win32' || process.env.HI0_VAULT_KEYFILE_ONLY === '1') {
+      return false;
+    }
+    try {
+      const protectedB64 = this.runWindowsDpapi('protect', key.toString('base64'));
+      if (!protectedB64) return false;
+      this.ensureDir();
+      writeFileAtomic(this.dpapiKeyFilePath, `${protectedB64}\n`, 0o600);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private readKeyFromKeychain():
     | { status: 'found'; key: Buffer }
     | { status: 'not_found' }
     | { status: 'error'; error: string } {
-    if (this.shouldUseKeyfileOnly()) return { status: 'not_found' };
+    if (this.shouldUseKeyfileOnly() || process.platform !== 'darwin') return { status: 'not_found' };
     try {
       const hex = execFileSync(
         'security',
@@ -183,7 +269,7 @@ export class CredentialVault {
   }
 
   private writeKeyToKeychain(key: Buffer): boolean {
-    if (this.shouldUseKeyfileOnly()) return false;
+    if (this.shouldUseKeyfileOnly() || process.platform !== 'darwin') return false;
     try {
       // Never pass -U so an existing Keychain master key can never be overwritten silently
       execFileSync(
@@ -241,6 +327,12 @@ export class CredentialVault {
       return keychainResult.key;
     }
 
+    const dpapiResult = this.readKeyFromWindowsDpapi();
+    if (dpapiResult.status === 'found') {
+      this.cachedKey = dpapiResult.key;
+      return dpapiResult.key;
+    }
+
     const fromFile = this.readKeyFromKeyfile();
     if (fromFile) {
       this.cachedKey = fromFile;
@@ -253,6 +345,12 @@ export class CredentialVault {
       );
     }
 
+    if (dpapiResult.status === 'error') {
+      throw new Error(
+        `无法通过 Windows DPAPI 解密密码库主密钥（${dpapiResult.error}），为防止数据丢失已中止操作`,
+      );
+    }
+
     if (this.hasExistingVaultData()) {
       throw new Error(
         '检测到已有加密密码库但未找到对应主密钥，为防止覆盖已有凭据已中止操作',
@@ -260,8 +358,11 @@ export class CredentialVault {
     }
 
     const generated = randomBytes(32);
-    const storedInKeychain = this.writeKeyToKeychain(generated);
-    if (!storedInKeychain) {
+    const storedInOsVault =
+      process.platform === 'win32'
+        ? this.writeKeyToWindowsDpapi(generated)
+        : this.writeKeyToKeychain(generated);
+    if (!storedInOsVault) {
       this.writeKeyToKeyfile(generated);
     }
     this.cachedKey = generated;

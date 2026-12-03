@@ -1,0 +1,311 @@
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+export type HostPlatform = 'darwin' | 'win32' | 'linux';
+export type GuestArch = 'arm64' | 'amd64';
+export type VmRuntimeKind = 'apple-container' | 'wsl2' | 'docker' | 'podman';
+
+export function getHostPlatform(platform: NodeJS.Platform = process.platform): HostPlatform {
+  if (platform === 'darwin') return 'darwin';
+  if (platform === 'win32') return 'win32';
+  return 'linux';
+}
+
+export function getDefaultGuestArch(
+  arch: string = process.arch,
+  platform: NodeJS.Platform = process.platform,
+): GuestArch {
+  const norm = arch.trim().toLowerCase();
+  if (norm === 'arm64' || norm === 'aarch64') return 'arm64';
+  if (norm === 'x64' || norm === 'amd64' || norm === 'x86_64') return 'amd64';
+  return platform === 'darwin' ? 'arm64' : 'amd64';
+}
+
+export function getDefaultBaseDataDir(options?: {
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  localAppData?: string;
+  xdgDataHome?: string;
+}): string {
+  const platform = options?.platform ?? process.platform;
+  const home = options?.homeDir ?? homedir();
+  if (platform === 'darwin') {
+    return join(home, 'Library', 'Application Support', 'Hi0');
+  }
+  if (platform === 'win32') {
+    const localAppData =
+      options?.localAppData ?? process.env.LOCALAPPDATA ?? join(home, 'AppData', 'Local');
+    return join(localAppData, 'Hi0');
+  }
+  const xdgData = options?.xdgDataHome ?? process.env.XDG_DATA_HOME ?? join(home, '.local', 'share');
+  return join(xdgData, 'hi0');
+}
+
+export function getHostAppConfigDir(options?: {
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  appData?: string;
+  xdgConfigHome?: string;
+}): string {
+  const platform = options?.platform ?? process.platform;
+  const home = options?.homeDir ?? homedir();
+  if (platform === 'darwin') {
+    return join(home, 'Library', 'Application Support');
+  }
+  if (platform === 'win32') {
+    return options?.appData ?? process.env.APPDATA ?? join(home, 'AppData', 'Roaming');
+  }
+  return options?.xdgConfigHome ?? process.env.XDG_CONFIG_HOME ?? join(home, '.config');
+}
+
+export function buildHostToolEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  if (platform !== 'darwin') {
+    return { ...baseEnv };
+  }
+  const currentPath = baseEnv.PATH ?? '';
+  const pathPrefix = '/opt/homebrew/bin:/usr/local/bin';
+  return {
+    ...baseEnv,
+    PATH: currentPath.includes('/opt/homebrew/bin')
+      ? currentPath
+      : currentPath
+        ? `${pathPrefix}${delimiter}${currentPath}`
+        : pathPrefix,
+  };
+}
+
+/**
+ * Normalize a host path for prefix/equality comparisons.
+ * On Windows, paths are case-insensitive and slashes may vary.
+ */
+export function normalizeComparablePath(
+  inputPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === 'win32') {
+    let norm = inputPath.replace(/\//g, '\\').replace(/\\+$/, '');
+    // Preserve drive root trailing backslash (e.g. "c:\")
+    if (/^[a-zA-Z]:$/.test(norm)) {
+      norm += '\\';
+    }
+    return norm.toLowerCase();
+  }
+  const norm = inputPath.replace(/\/+$/, '');
+  return norm || '/';
+}
+
+export function isPathEqualOrInside(
+  candidatePath: string,
+  rootPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const cand = normalizeComparablePath(candidatePath, platform);
+  const root = normalizeComparablePath(rootPath, platform);
+  if (cand === root) return true;
+  const sep = platform === 'win32' ? '\\' : '/';
+  const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
+  return cand.startsWith(prefix);
+}
+
+export function isWindowsDriveRoot(inputPath: string): boolean {
+  return /^[a-zA-Z]:[\\/]*$/.test(inputPath.trim());
+}
+
+/**
+ * Executable / script extensions that must NEVER be launched directly by host OS
+ * from Space ("reveal" in file manager instead).
+ */
+export const UNSAFE_DIRECT_OPEN_EXT_RE =
+  /\.(sh|bash|zsh|command|tool|app|dmg|pkg|mpkg|deb|appimage|run|bin|exe|msi|msix|bat|cmd|com|cpl|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|pif|scr|reg|scpt|applescript|workflow|action)$/i;
+
+export function isUnsafeDirectOpenFile(filePath: string): boolean {
+  return UNSAFE_DIRECT_OPEN_EXT_RE.test(filePath.toLowerCase());
+}
+
+/**
+ * Decode stdout/stderr from `wsl.exe`, which emits UTF-16LE on older Windows builds
+ * (or when WSL_UTF8=1 is not honored by a subcommand) and UTF-8 on newer builds.
+ */
+export function decodeWslOutput(buf: Buffer | string): string {
+  if (typeof buf === 'string') {
+    return buf.replace(/\u0000/g, '').replace(/\r\n/g, '\n');
+  }
+  if (buf.length === 0) return '';
+  // UTF-16LE BOM
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.subarray(2).toString('utf16le').replace(/\u0000/g, '').replace(/\r\n/g, '\n');
+  }
+  // Heuristic: many NUL bytes in odd positions indicate UTF-16LE ASCII/BMP text
+  let nulCount = 0;
+  const sampleLen = Math.min(buf.length, 128);
+  for (let i = 0; i < sampleLen; i += 1) {
+    if (buf[i] === 0) nulCount += 1;
+  }
+  if (nulCount > sampleLen / 4) {
+    return buf.toString('utf16le').replace(/\u0000/g, '').replace(/\r\n/g, '\n');
+  }
+  return buf.toString('utf8').replace(/^\uFEFF/, '').replace(/\u0000/g, '').replace(/\r\n/g, '\n');
+}
+
+export async function openPathInHostFileManager(
+  targetPath: string,
+  options: {
+    mode: 'reveal' | 'open';
+    isFile: boolean;
+    platform?: NodeJS.Platform;
+    execFn?: typeof execFileAsync;
+  },
+): Promise<'reveal' | 'open'> {
+  const platform = options.platform ?? process.platform;
+  const run = options.execFn ?? execFileAsync;
+  const effectiveMode: 'reveal' | 'open' =
+    options.isFile && (options.mode === 'reveal' || isUnsafeDirectOpenFile(targetPath))
+      ? 'reveal'
+      : options.mode;
+
+  if (platform === 'darwin') {
+    const args = options.isFile && effectiveMode === 'reveal' ? ['-R', targetPath] : [targetPath];
+    await run('open', args, { timeout: 5_000 });
+    return args[0] === '-R' ? 'reveal' : 'open';
+  }
+
+  if (platform === 'win32') {
+    const winPath = targetPath.replace(/\//g, '\\');
+    if (options.isFile && effectiveMode === 'reveal') {
+      // explorer.exe often exits with code 1 even when it successfully opens the folder & selects the file
+      try {
+        await run('explorer.exe', [`/select,${winPath}`], { timeout: 5_000 });
+      } catch (err) {
+        const code = (err as { code?: number | string })?.code;
+        if (code !== 1) throw err;
+      }
+      return 'reveal';
+    }
+    if (!options.isFile) {
+      try {
+        await run('explorer.exe', [winPath], { timeout: 5_000 });
+      } catch (err) {
+        const code = (err as { code?: number | string })?.code;
+        if (code !== 1) throw err;
+      }
+      return 'open';
+    }
+    // Safe non-executable file open without invoking cmd.exe shell parsing
+    await run('rundll32.exe', ['url.dll,FileProtocolHandler', winPath], { timeout: 5_000 });
+    return 'open';
+  }
+
+  // Linux fallback
+  const linuxTarget = options.isFile && effectiveMode === 'reveal' ? dirname(targetPath) : targetPath;
+  await run('xdg-open', [linuxTarget], { timeout: 5_000 });
+  return effectiveMode;
+}
+
+export async function openExternalUrlOnHost(
+  url: string,
+  options?: { platform?: NodeJS.Platform; execFn?: typeof execFileAsync },
+): Promise<void> {
+  const platform = options?.platform ?? process.platform;
+  const run = options?.execFn ?? execFileAsync;
+  if (platform === 'darwin') {
+    await run('open', [url], { timeout: 5_000 });
+    return;
+  }
+  if (platform === 'win32') {
+    await run('rundll32.exe', ['url.dll,FileProtocolHandler', url], { timeout: 5_000 });
+    return;
+  }
+  await run('xdg-open', [url], { timeout: 5_000 });
+}
+
+export function killProcessTree(
+  child: ChildProcess,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  const pid = child.pid;
+  if (platform === 'win32' && typeof pid === 'number' && pid > 0) {
+    try {
+      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      killer.unref();
+    } catch {
+      // Fallback below
+    }
+    try {
+      child.kill();
+    } catch {
+      // Ignore
+    }
+    return;
+  }
+  try {
+    child.kill('SIGTERM');
+    const forceTimer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Ignore
+      }
+    }, 1500);
+    forceTimer.unref();
+  } catch {
+    // Ignore
+  }
+}
+
+export function findExecutableOnPath(
+  names: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  checkExists: (p: string) => boolean = existsSync,
+): string | null {
+  const rawPath = env.PATH ?? env.Path ?? '';
+  if (!rawPath) return null;
+  const sep = platform === 'win32' ? ';' : ':';
+  const dirs = rawPath
+    .split(sep)
+    .map((d) => d.trim().replace(/^"|"$/g, ''))
+    .filter(Boolean);
+  const exts =
+    platform === 'win32'
+      ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+          .split(';')
+          .map((e) => e.trim().toLowerCase())
+          .filter(Boolean)
+      : [''];
+
+  for (const dir of dirs) {
+    for (const name of names) {
+      const hasExt = platform === 'win32' && /\.[a-z0-9]+$/i.test(name);
+      if (hasExt || platform !== 'win32') {
+        const candidate = join(dir, name);
+        if (checkExists(candidate)) return candidate;
+      } else {
+        for (const ext of exts) {
+          const candidate = join(dir, `${name}${ext}`);
+          if (checkExists(candidate)) return candidate;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Normalize a Windows host path into a clean absolute Windows path suitable for
+ * `mount -t drvfs <winPath> <linuxTarget>` inside WSL2.
+ */
+export function normalizeWindowsDrivePath(hostPath: string): string {
+  const resolved = resolve(hostPath);
+  return resolved.replace(/\//g, '\\');
+}

@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BuiltFxRuntimeConfig } from './fx-config.js';
 import type { AgentRuntimeCapabilities, AgentRuntimeEngine } from './types.js';
@@ -71,10 +71,12 @@ export type AcpUpdateEvent =
 
 export interface FxAcpBridgeLaunchOptions {
   mode: 'container' | 'local';
-  /** Apple Container VM name when mode === 'container' (default: 'hi0-space'). */
+  /** Container/VM name when mode === 'container' (default: 'hi0-space'). */
   vmName?: string;
-  /** Container binary path on macOS host (default: 'container'). */
+  /** Container binary path on host (default: 'container'). */
   containerBin?: string;
+  /** Optional custom spawn spec builder for cross-platform container runtimes (WSL2, Docker, Podman). */
+  containerExecSpec?: (cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   /** Local fx binary path when mode === 'local' (default: resolved from PATH / ~/.local/bin/fx). */
   localFxBin?: string;
   /** Local FX_HOME directory when mode === 'local'. */
@@ -137,13 +139,18 @@ export function resolveLocalFxBinary(): string | null {
 }
 
 function buildContainerEnv(): NodeJS.ProcessEnv {
+  if (process.platform !== 'darwin') {
+    return { ...process.env };
+  }
   const currentPath = process.env.PATH ?? '';
   const pathPrefix = '/opt/homebrew/bin:/usr/local/bin';
   return {
     ...process.env,
     PATH: currentPath.includes('/opt/homebrew/bin')
       ? currentPath
-      : `${pathPrefix}:${currentPath}`,
+      : currentPath
+        ? `${pathPrefix}${delimiter}${currentPath}`
+        : pathPrefix,
   };
 }
 
@@ -254,24 +261,28 @@ export class FxAcpClient {
       fxBin = '/usr/local/bin/fx';
       fxHome = '/opt/hi0-apps/system-agent/fx-home';
       kernelMcpCmd = '/usr/local/bin/hi0-kernel-mcp';
-      proc = spawn(
-        containerBin,
-        [
-          'exec',
-          '-i',
-          '-u',
-          'root',
-          '-w',
-          this.options.cwd || '/workspace',
-          vmName,
-          'python3',
-          '/usr/local/lib/hi0/hi0_agent_bridge.py',
-        ],
-        {
-          env: buildContainerEnv(),
-          stdio: ['pipe', 'pipe', 'pipe'],
-        },
-      );
+      const execSpec = this.options.containerExecSpec
+        ? this.options.containerExecSpec(this.options.cwd || '/workspace')
+        : {
+            command: containerBin,
+            args: [
+              'exec',
+              '-i',
+              '-u',
+              'root',
+              '-w',
+              this.options.cwd || '/workspace',
+              vmName,
+              'python3',
+              '/usr/local/lib/hi0/hi0_agent_bridge.py',
+            ],
+            env: buildContainerEnv(),
+          };
+      proc = spawn(execSpec.command, execSpec.args, {
+        env: execSpec.env ?? buildContainerEnv(),
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
     } else {
       const localFx = this.options.localFxBin ?? resolveLocalFxBinary();
       if (!localFx) {

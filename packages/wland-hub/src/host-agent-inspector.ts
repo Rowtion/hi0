@@ -61,10 +61,16 @@ function readFileHead(filePath: string, maxBytes = MAX_READ_BYTES): string {
 }
 
 function toDisplayPath(absPath: string, homeDir: string): string {
-  const normHome = homeDir.replace(/\/+$/, '');
-  if (absPath === normHome) return '~';
-  if (absPath.startsWith(`${normHome}/`)) {
-    return `~/${absPath.slice(normHome.length + 1)}`;
+  const normHome = homeDir.replace(/[\\/]+$/, '');
+  const normPath = absPath.replace(/\\/g, '/');
+  const normHomeSlash = normHome.replace(/\\/g, '/');
+  if (normPath === normHomeSlash) return '~';
+  if (
+    normPath.startsWith(`${normHomeSlash}/`) ||
+    (process.platform === 'win32' &&
+      normPath.toLowerCase().startsWith(`${normHomeSlash.toLowerCase()}/`))
+  ) {
+    return `~/${normPath.slice(normHomeSlash.length + 1)}`;
   }
   return absPath;
 }

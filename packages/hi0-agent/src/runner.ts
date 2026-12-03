@@ -73,6 +73,7 @@ export interface FxAcpRunnerConfig {
   mode: 'container' | 'local';
   vmName?: string;
   containerBin?: string;
+  containerExecSpec?: (cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   localFxBin?: string;
   localFxHome?: string;
   cwd?: string;
@@ -1903,6 +1904,7 @@ export class Hi0AgentRunner {
       mode: acpCfg.mode,
       vmName: acpCfg.vmName,
       containerBin: acpCfg.containerBin,
+      containerExecSpec: acpCfg.containerExecSpec,
       localFxBin: acpCfg.localFxBin,
       localFxHome: acpCfg.localFxHome ?? join(this.store.agentDir, 'fx-home'),
       cwd: acpCfg.cwd ?? (acpCfg.mode === 'container' ? '/workspace' : this.store.spaceDir),

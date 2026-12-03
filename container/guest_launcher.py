@@ -3528,8 +3528,35 @@ def install_app(
             return {"ok": True, "app": app, "alreadyInstalled": False}
         return {"ok": True, "app": app, "alreadyInstalled": True}
 
-    url_to_dl = (artifact_url or (str(meta.get("artifactUrl")) if meta and meta.get("artifactUrl") else "")).strip()
-    sha_expected = (artifact_sha256 or (str(meta.get("artifactSha256")) if meta and meta.get("artifactSha256") else "")).strip() or None
+    import platform as _platform
+
+    def _current_guest_arch() -> str:
+        m = _platform.machine().lower()
+        if m in ("aarch64", "arm64"):
+            return "arm64"
+        if m in ("x86_64", "amd64"):
+            return "amd64"
+        return "arm64"
+
+    guest_arch = _current_guest_arch()
+    meta_urls = meta.get("artifactUrls") if isinstance(meta, dict) else None
+    meta_shas = meta.get("artifactSha256ByArch") if isinstance(meta, dict) else None
+    meta_url = (
+        str(meta_urls.get(guest_arch))
+        if isinstance(meta_urls, dict) and meta_urls.get(guest_arch)
+        else (str(meta.get("artifactUrl")) if meta and meta.get("artifactUrl") else "")
+    )
+    meta_sha = (
+        str(meta_shas.get(guest_arch))
+        if isinstance(meta_shas, dict) and meta_shas.get(guest_arch)
+        else (
+            str(meta.get("artifactSha256"))
+            if guest_arch == "arm64" and meta and meta.get("artifactSha256")
+            else ""
+        )
+    )
+    url_to_dl = (artifact_url or meta_url).strip()
+    sha_expected = (artifact_sha256 or meta_sha).strip() or None
 
     if resolved_kind == "deb-url" or (url_to_dl and url_to_dl.lower().endswith(".deb")):
         if not url_to_dl:

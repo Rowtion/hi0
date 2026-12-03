@@ -1,6 +1,55 @@
 #!/bin/sh
 set -eu
 
+DISPLAY_PORT="${HI0_DISPLAY_PORT:-48080}"
+LAUNCHER_PORT="${HI0_LAUNCHER_PORT:-48081}"
+export HI0_DISPLAY_PORT="$DISPLAY_PORT"
+export HI0_LAUNCHER_PORT="$LAUNCHER_PORT"
+export HI0_GUEST_LAUNCHER_PORT="$LAUNCHER_PORT"
+export HI0_LAUNCHER_URL="http://127.0.0.1:${LAUNCHER_PORT}"
+
+# WSL2 mode: mount ONLY explicitly authorized Windows host directories via drvfs
+# (automount and interop are disabled in /etc/wsl.conf so unmounted drives stay invisible).
+if [ "${HI0_WSL_MODE:-0}" = "1" ]; then
+  if [ -n "${HI0_SHM_SIZE:-}" ] && [ -d /dev/shm ]; then
+    mount -o "remount,size=${HI0_SHM_SIZE}" /dev/shm >/dev/null 2>&1 || true
+  fi
+  if [ -n "${HI0_MOUNT_WORKSPACE_WIN:-}" ]; then
+    mkdir -p /workspace
+    if mountpoint -q /workspace 2>/dev/null; then
+      umount /workspace >/dev/null 2>&1 || true
+    fi
+    mount -t drvfs "$HI0_MOUNT_WORKSPACE_WIN" /workspace -o metadata,uid=1000,gid=2000,umask=002 || \
+      mount -t drvfs "$HI0_MOUNT_WORKSPACE_WIN" /workspace -o uid=1000,gid=2000,umask=002
+  fi
+  if [ -n "${HI0_MOUNT_PROJECTS_B64:-}" ]; then
+    mkdir -p /projects
+    python3 - "$HI0_MOUNT_PROJECTS_B64" <<'PY' || true
+import base64, json, os, re, subprocess, sys
+
+raw = base64.b64decode(sys.argv[1]).decode("utf-8")
+items = json.loads(raw)
+if isinstance(items, list):
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        win_path = str(item.get("winPath") or "").strip()
+        mount_name = str(item.get("mountName") or "").strip()
+        read_only = bool(item.get("readOnly"))
+        if not win_path or not mount_name or not re.match(r"^[A-Za-z0-9._-]+$", mount_name):
+            continue
+        target = os.path.join("/projects", mount_name)
+        os.makedirs(target, exist_ok=True)
+        subprocess.run(["umount", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        opts = "metadata,uid=1000,gid=2000,umask=002" + (",ro" if read_only else "")
+        res = subprocess.run(["mount", "-t", "drvfs", win_path, target, "-o", opts])
+        if res.returncode != 0:
+            fallback_opts = "uid=1000,gid=2000,umask=002" + (",ro" if read_only else "")
+            subprocess.run(["mount", "-t", "drvfs", win_path, target, "-o", fallback_opts])
+PY
+  fi
+fi
+
 mkdir -p /run/hi0-gui /run/hi0-agent /var/lib/hi0-browser-profile /opt/hi0-apps /opt/hi0-apps/system-agent/fx-home /workspace/input /workspace/downloads /workspace/out
 chmod 0700 /run/hi0-agent /opt/hi0-apps/system-agent /opt/hi0-apps/system-agent/fx-home || true
 mkdir -p \
@@ -275,7 +324,7 @@ exec su -s /bin/sh guiuser -c '
       fi
     fi
 
-    wlandr --profile session --lodpi --host 0.0.0.0 --port 48080 --display wayland-0 --xwayland off >/tmp/hi0-wlandr.log 2>&1 &
+    wlandr --profile session --lodpi --host 0.0.0.0 --port "${HI0_DISPLAY_PORT:-48080}" --display wayland-0 --xwayland off >/tmp/hi0-wlandr.log 2>&1 &
 
     i=0
     while [ ! -S /run/hi0-gui/wayland-0 ] && [ "$i" -lt 100 ]; do
@@ -285,6 +334,6 @@ exec su -s /bin/sh guiuser -c '
 
     rm -f /var/lib/hi0-browser-profile/SingletonLock /var/lib/hi0-browser-profile/SingletonSocket /var/lib/hi0-browser-profile/SingletonCookie
 
-    exec python3 /usr/local/lib/hi0/guest_launcher.py
+    exec env HI0_GUEST_LAUNCHER_PORT="${HI0_LAUNCHER_PORT:-48081}" HI0_LAUNCHER_URL="http://127.0.0.1:${HI0_LAUNCHER_PORT:-48081}" python3 /usr/local/lib/hi0/guest_launcher.py
   '\''
 '

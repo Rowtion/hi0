@@ -1,0 +1,140 @@
+name: Build & Test Windows Release
+
+on:
+  push:
+    branches: [main, feat/windows]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_runtime_image:
+        description: 'Build & export linux/amd64 runtime image (WSL2 rootfs + OCI tar)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-windows:
+    name: Typecheck & Unit Tests (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.29.3
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck & Build workspace
+        run: pnpm typecheck && pnpm build
+
+      - name: Run unit tests on Windows
+        env:
+          HI0_VAULT_KEYFILE_ONLY: '0'
+        run: pnpm test
+
+      - name: Verify design system
+        run: pnpm design:check
+
+  package-windows-x64:
+    name: Build Hi0 Windows x64 Installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.29.3
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+          cache: pnpm
+
+      - name: Install Rust MSVC toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test Rust win-shell unit tests
+        working-directory: apps/win-shell
+        run: cargo test --target x86_64-pc-windows-msvc
+
+      - name: Build self-contained Hi0 Windows x64 installer & portable ZIP
+        shell: pwsh
+        run: pwsh -File scripts/build-win.ps1 -Arch x64
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hi0-windows-x64
+          path: |
+            dist/Hi0-*-win-x64-setup.exe
+            dist/Hi0-*-win-x64-portable.zip
+          if-no-files-found: error
+
+  build-runtime-amd64:
+    name: Build Linux amd64 Runtime Image (WSL2 rootfs + OCI)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.inputs.build_runtime_image == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run container Python unit tests
+        run: python3 -m unittest discover -s container/tests -v
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build hi0-runtime:v1 (linux/amd64)
+        run: |
+          docker buildx build \
+            --platform linux/amd64 \
+            --load \
+            -f container/Containerfile \
+            -t hi0-runtime:v1 \
+            container
+
+      - name: Smoke-test amd64 binaries & WSL2 hardening inside image
+        run: |
+          docker run --rm --entrypoint /bin/sh hi0-runtime:v1 -c '
+            set -eu
+            uname -m
+            test -x /usr/local/bin/wlandr
+            test -x /usr/local/bin/fx
+            grep -q "enabled = false" /etc/wsl.conf
+            id guiuser && id shelluser
+            /usr/local/bin/wlandr --version || true
+            /usr/local/bin/fx --version || true
+          '
+
+      - name: Export WSL2 rootfs + OCI tarballs & manifest
+        env:
+          HI0_RUNTIME_ARCH: amd64
+          HI0_EXPORT_ENGINE: docker
+          HI0_EXPORT_FORMAT: both
+        run: bash scripts/export-runtime-image.sh
+
+      - name: Upload linux/amd64 runtime artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hi0-runtime-linux-amd64
+          path: dist/release/runtime/v1/
+          if-no-files-found: error

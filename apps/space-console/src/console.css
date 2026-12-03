@@ -4337,7 +4337,7 @@
    Unified Floating Top Capsules (Transparent Native Titlebar + Dynamic Island)
    ============================================================================ */
 
-/* Invisible native macOS window drag strip at very top (no visual chrome) */
+/* Invisible native desktop shell top drag strip (no visual chrome) */
 .hi0-shell-drag-strip {
   position: fixed;
   top: 0;
@@ -4348,8 +4348,56 @@
   pointer-events: none;
 }
 
-:root[data-hi0-shell='macos'] .hi0-shell-drag-strip {
+:root[data-hi0-shell='macos'] .hi0-shell-drag-strip,
+:root[data-hi0-shell='windows'] .hi0-shell-drag-strip {
   pointer-events: auto;
+}
+
+:root[data-hi0-shell='windows'] .hi0-shell-drag-strip {
+  right: 138px;
+}
+
+.hi0-win-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  height: 36px;
+  display: inline-flex;
+  align-items: stretch;
+  z-index: 4230;
+  pointer-events: auto;
+}
+
+.hi0-win-controls__btn {
+  width: 46px;
+  height: 36px;
+  border: 0;
+  background: transparent;
+  color: var(--hi0-ink, #eaf0f7);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.76;
+  transition: background-color 140ms ease, opacity 140ms ease, color 140ms ease;
+}
+
+.hi0-win-controls__btn:hover {
+  opacity: 1;
+  background: rgb(255 255 255 / 10%);
+}
+
+:root[data-theme='light'] .hi0-win-controls__btn {
+  color: #1a2b3c;
+}
+
+:root[data-theme='light'] .hi0-win-controls__btn:hover {
+  background: rgb(26 48 69 / 8%);
+}
+
+.hi0-win-controls__btn--close:hover {
+  background: #e81123;
+  color: #ffffff;
 }
 
 .hi0-menubar__capsule {

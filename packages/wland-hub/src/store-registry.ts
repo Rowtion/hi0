@@ -62,7 +62,9 @@ export interface StoreAppSpecV2 {
   pkg?: string;
   pipPackage?: string;
   artifactUrl?: string;
+  artifactUrls?: Partial<Record<'arm64' | 'amd64', string>>;
   artifactSha256?: string;
+  artifactSha256ByArch?: Partial<Record<'arm64' | 'amd64', string>>;
   url?: string;
   bundleAppIds?: string[];
   workspaceTemplate?: string;
@@ -397,7 +399,14 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
     appId: 'obsidian',
     wmAppIds: ['md.obsidian.Obsidian', 'obsidian'],
     artifactUrl: 'https://github.com/obsidianmd/obsidian-releases/releases/download/v1.15.1/obsidian-1.15.1-arm64.tar.gz',
+    artifactUrls: {
+      arm64: 'https://github.com/obsidianmd/obsidian-releases/releases/download/v1.15.1/obsidian-1.15.1-arm64.tar.gz',
+      amd64: 'https://github.com/obsidianmd/obsidian-releases/releases/download/v1.15.1/obsidian-1.15.1.tar.gz',
+    },
     artifactSha256: 'acc219e57e2630c4936e7655126572b62167ea02c2e66f8c25c948ad072b4e70',
+    artifactSha256ByArch: {
+      arm64: 'acc219e57e2630c4936e7655126572b62167ea02c2e66f8c25c948ad072b4e70',
+    },
     exec: '/opt/hi0-apps/opt/obsidian/obsidian',
     launchArgs: [
       '--ozone-platform=wayland',
@@ -432,7 +441,14 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
     wmAppIds: ['org.b3log.siyuan', 'siyuan'],
     pkg: 'siyuan',
     artifactUrl: 'https://github.com/siyuan-note/siyuan/releases/download/v3.8.12/siyuan-3.8.12-linux-arm64.deb',
+    artifactUrls: {
+      arm64: 'https://github.com/siyuan-note/siyuan/releases/download/v3.8.12/siyuan-3.8.12-linux-arm64.deb',
+      amd64: 'https://github.com/siyuan-note/siyuan/releases/download/v3.8.12/siyuan-3.8.12-linux-amd64.deb',
+    },
     artifactSha256: 'da0cf342352ba830f2254d71010a0267ed6fe0bd442e5a04faae42ffdb30773a',
+    artifactSha256ByArch: {
+      arm64: 'da0cf342352ba830f2254d71010a0267ed6fe0bd442e5a04faae42ffdb30773a',
+    },
     exec: '/opt/SiYuan/siyuan',
     launchArgs: [
       '--workspace=/workspace/siyuan',
@@ -468,7 +484,14 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
     appId: 'zotero',
     wmAppIds: ['zotero', 'org.zotero.Zotero'],
     artifactUrl: 'https://www.zotero.org/download/client/dl?channel=release&platform=linux-arm64&version=8.0.1',
+    artifactUrls: {
+      arm64: 'https://www.zotero.org/download/client/dl?channel=release&platform=linux-arm64&version=8.0.1',
+      amd64: 'https://www.zotero.org/download/client/dl?channel=release&platform=linux-x86_64&version=8.0.1',
+    },
     artifactSha256: 'a90e26b0724f0351f49b5a0449312277b932dd6c42138d74c7036d25a946dc43',
+    artifactSha256ByArch: {
+      arm64: 'a90e26b0724f0351f49b5a0449312277b932dd6c42138d74c7036d25a946dc43',
+    },
     exec: '/opt/hi0-apps/opt/zotero/zotero',
     waylandEnv: { MOZ_ENABLE_WAYLAND: '1', MOZ_GTK_TITLEBAR_DECORATION: 'none' },
     installedSizeMB: 230,
@@ -614,7 +637,14 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
     wmAppIds: ['com.microsoft.VSCode', 'code', 'code-url-handler'],
     pkg: 'code',
     artifactUrl: 'https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-arm64',
+    artifactUrls: {
+      arm64: 'https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-arm64',
+      amd64: 'https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-x64',
+    },
     artifactSha256: 'e5615144459c865cf5689ac1cd11ed5507532c64aace93ab8eb2c185a2565f18',
+    artifactSha256ByArch: {
+      arm64: 'e5615144459c865cf5689ac1cd11ed5507532c64aace93ab8eb2c185a2565f18',
+    },
     exec: '/usr/share/code/code',
     launchArgs: [
       '--ozone-platform=wayland',
@@ -753,7 +783,14 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
     wmAppIds: ['DBeaver', 'dbeaver'],
     pkg: 'dbeaver-ce',
     artifactUrl: 'https://dbeaver.io/files/dbeaver-ce_latest_arm64.deb',
+    artifactUrls: {
+      arm64: 'https://dbeaver.io/files/dbeaver-ce_latest_arm64.deb',
+      amd64: 'https://dbeaver.io/files/dbeaver-ce_latest_amd64.deb',
+    },
     artifactSha256: '4d0e72971c77138b8783dd8750b4764c3e8078677e863e37c2d060351f6e3932',
+    artifactSha256ByArch: {
+      arm64: '4d0e72971c77138b8783dd8750b4764c3e8078677e863e37c2d060351f6e3932',
+    },
     exec: '/usr/bin/dbeaver-ce',
     waylandEnv: { GDK_BACKEND: 'wayland', SWT_GTK3: '1' },
     installedSizeMB: 310,
@@ -891,7 +928,15 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
     wmAppIds: ['blender', 'org.blender.Blender'],
     artifactUrl:
       'https://github.com/lfdevs/blender-linux-arm64/releases/download/v5.1.0/blender-5.1.0-git20260325.ae6d847d66fa-aarch64.tar.gz',
+    artifactUrls: {
+      arm64:
+        'https://github.com/lfdevs/blender-linux-arm64/releases/download/v5.1.0/blender-5.1.0-git20260325.ae6d847d66fa-aarch64.tar.gz',
+      amd64: 'https://download.blender.org/release/Blender5.1/blender-5.1.0-linux-x64.tar.xz',
+    },
     artifactSha256: 'a4927219950566af13572e72f31b5bcb8baf87190ee86a26e2572ce7fd059793',
+    artifactSha256ByArch: {
+      arm64: 'a4927219950566af13572e72f31b5bcb8baf87190ee86a26e2572ce7fd059793',
+    },
     exec: '/opt/hi0-apps/opt/blender/blender',
     launchArgs: ['--no-window-frame'],
     waylandEnv: {
@@ -927,7 +972,14 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
     appId: 'losslesscut',
     wmAppIds: ['losslesscut', 'no.mifi.losslesscut'],
     artifactUrl: 'https://github.com/mifi/lossless-cut/releases/download/v3.70.2/LosslessCut-linux-arm64.tar.bz2',
+    artifactUrls: {
+      arm64: 'https://github.com/mifi/lossless-cut/releases/download/v3.70.2/LosslessCut-linux-arm64.tar.bz2',
+      amd64: 'https://github.com/mifi/lossless-cut/releases/download/v3.70.2/LosslessCut-linux-x64.tar.bz2',
+    },
     artifactSha256: '309d551110e04c81c7eaecd93af55165cfb6118b0d5caa705f9f09ff9d00e970',
+    artifactSha256ByArch: {
+      arm64: '309d551110e04c81c7eaecd93af55165cfb6118b0d5caa705f9f09ff9d00e970',
+    },
     exec: '/opt/hi0-apps/opt/losslesscut/losslesscut',
     launchArgs: [
       '--ozone-platform=wayland',
@@ -1261,4 +1313,17 @@ export function computeCapabilitiesInUse(apps: readonly GuestAppInfo[]): Record<
     }
   }
   return inUse;
+}
+
+export function resolveStoreItemArtifact(
+  item: Pick<StoreAppSpecV2, 'artifactUrl' | 'artifactUrls' | 'artifactSha256' | 'artifactSha256ByArch'>,
+  guestArch: 'arm64' | 'amd64' = 'arm64',
+): { artifactUrl?: string; artifactSha256?: string } {
+  const artifactUrl = item.artifactUrls?.[guestArch] ?? item.artifactUrl;
+  const artifactSha256 =
+    item.artifactSha256ByArch?.[guestArch] ?? (guestArch === 'arm64' ? item.artifactSha256 : undefined);
+  return {
+    ...(artifactUrl ? { artifactUrl } : {}),
+    ...(artifactSha256 ? { artifactSha256 } : {}),
+  };
 }

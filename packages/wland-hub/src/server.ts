@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -55,16 +55,27 @@ import { ShadowCompositor } from './shadow-compositor.js';
 import { DisplayMux } from './display-mux.js';
 import {
   getHostMcpOpenApps,
+  getHostMcpWinExecutables,
   HostMcpRegistry,
   isHostMcpClientId,
   type HostMcpClientId,
 } from './host-mcp.js';
+import {
+  getDefaultGuestArch,
+  getHostPlatform,
+  isUnsafeDirectOpenFile,
+  openExternalUrlOnHost,
+  openPathInHostFileManager,
+  type GuestArch,
+  type VmRuntimeKind,
+} from './platform.js';
 import { inspectHostAgentClient } from './host-agent-inspector.js';
 import {
   buildStoreCatalogView,
   collectRequiredCapabilities,
   computeCapabilitiesInUse,
   findStoreItem,
+  resolveStoreItemArtifact,
   STORE_CATALOG,
   STORE_CATEGORIES,
 } from './store-registry.js';
@@ -187,7 +198,11 @@ export type VmController = McpVmController & {
   cpus?: number;
   memory?: string;
   vmName?: string;
+  runtime?: VmRuntimeKind;
+  guestArch?: GuestArch;
   isVmRunning?: () => Promise<boolean>;
+  buildAgentBridgeSpawnSpec?: (cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
+  installWslEngine?: () => Promise<{ ok: boolean; needsReboot: boolean; output: string }>;
 };
 
 export interface HubServerOptions {
@@ -606,7 +621,18 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const openInFinder =
     options.openInFinder ??
     (async (args: string[]) => {
-      await execFileAsync('open', args, { timeout: 5_000 });
+      if (process.platform === 'darwin') {
+        await execFileAsync('open', args, { timeout: 5_000 });
+        return;
+      }
+      const isReveal = args[0] === '-R';
+      const target = isReveal ? args[1] : args[0];
+      if (!target) return;
+      const isFile = existsSync(target) && statSync(target).isFile();
+      await openPathInHostFileManager(target, {
+        mode: isReveal ? 'reveal' : 'open',
+        isFile,
+      });
     });
 
   const arbiter = new InputArbiter();
@@ -2017,6 +2043,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
               mode: 'container' as const,
               vmName: options.vm.vmName ?? 'hi0-space',
               cwd: '/workspace',
+              ...(options.vm.buildAgentBridgeSpawnSpec
+                ? {
+                    containerExecSpec: (cwd: string) => options.vm!.buildAgentBridgeSpawnSpec!(cwd),
+                  }
+                : {}),
               isContainerReady: async () => {
                 if (!options.vm) return false;
                 if (typeof options.vm.isVmRunning === 'function') {
@@ -2132,12 +2163,16 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/status') {
+      const hostPlatform = getHostPlatform();
+      const defaultRuntime: VmRuntimeKind =
+        hostPlatform === 'win32' ? 'wsl2' : hostPlatform === 'darwin' ? 'apple-container' : 'docker';
       const vm = options.vm
         ? await options.vm.status()
         : {
-            runtime: 'apple-container' as const,
+            runtime: defaultRuntime,
             vmName: 'hi0-space',
             image: 'hi0-runtime:v1',
+            guestArch: getDefaultGuestArch(),
             vmRunning: false,
             waylandReady: false,
             firewallActive: false,
@@ -2150,6 +2185,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
       sendJson(res, 200, {
         ok: true,
+        hostPlatform,
+        hostArch: process.arch,
         demoMode,
         ...(demoExpiresAt ? { demoExpiresAt } : {}),
         ...(demoMcpUrl ? { demoMcpUrl } : {}),
@@ -2167,10 +2204,21 @@ export async function createHubServer(options: HubServerOptions = {}) {
         return;
       }
       const vmStatus = options.vm ? await options.vm.status() : null;
+      const hostPlatform = getHostPlatform();
+      const runtimeEngine: VmRuntimeKind =
+        vmStatus?.runtime ??
+        options.vm?.runtime ??
+        (hostPlatform === 'win32' ? 'wsl2' : hostPlatform === 'darwin' ? 'apple-container' : 'docker');
       const fallback: RuntimeBootstrapSnapshot = {
         phase: vmStatus?.waylandReady ? 'ready' : vmStatus?.vmRunning ? 'starting_vm' : 'idle',
         image: vmStatus?.image ?? 'hi0-runtime:v1',
         ready: Boolean(vmStatus?.waylandReady),
+        hostPlatform,
+        hostArch: process.arch,
+        runtimeEngine,
+        runtimeImageFormat: runtimeEngine === 'wsl2' ? 'wsl-rootfs' : 'oci',
+        guestArch: vmStatus?.guestArch ?? getDefaultGuestArch(),
+        needsReboot: false,
         containerCliInstalled: vmStatus ? true : null,
         imagePresent: vmStatus?.vmRunning ? true : null,
         downloadedBytes: 0,
@@ -2186,6 +2234,20 @@ export async function createHubServer(options: HubServerOptions = {}) {
         updatedAt: Date.now(),
       };
       sendJson(res, 200, { ok: true, bootstrap: fallback });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/system/bootstrap/install-wsl') {
+      if (process.platform !== 'win32' || !options.vm?.installWslEngine) {
+        sendJson(res, 400, { ok: false, error: 'WSL2 installation is only supported on Windows' });
+        return;
+      }
+      try {
+        const result = await options.vm.installWslEngine();
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, needsReboot: false, output: (err as Error).message });
+      }
       return;
     }
 
@@ -2791,6 +2853,31 @@ export async function createHubServer(options: HubServerOptions = {}) {
         return;
       }
       const candidates = getHostMcpOpenApps(clientId);
+      if (process.platform === 'win32') {
+        const winExes = getHostMcpWinExecutables(clientId, options.hostHomeDir);
+        let openedApp: string | null = null;
+        for (const exePath of winExes) {
+          if (!existsSync(exePath)) continue;
+          try {
+            const child = spawn(exePath, [], {
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: false,
+            });
+            child.unref();
+            openedApp = exePath;
+            break;
+          } catch {
+            // Try next candidate
+          }
+        }
+        sendJson(res, 200, {
+          ok: true,
+          opened: openedApp,
+          ...(openedApp ? {} : { message: '请手动打开对应客户端以重载 MCP 配置' }),
+        });
+        return;
+      }
       if (process.platform !== 'darwin') {
         sendJson(res, 200, { ok: true, opened: null, message: '请手动打开对应客户端以重载 MCP 配置' });
         return;
@@ -3585,7 +3672,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           sendJson(res, 400, { ok: false, error: 'Unsupported external sign-in URL' });
           return;
         }
-        await execFileAsync('open', [parsed.toString()], { timeout: 5_000 });
+        await openExternalUrlOnHost(parsed.toString());
         sendJson(res, 200, { ok: true });
       } catch (err) {
         sendJson(res, 400, { ok: false, error: (err as Error).message });
@@ -3823,11 +3910,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
         const mode = body.mode === 'open' ? 'open' : 'reveal';
         const isFile = statSync(target).isFile();
-        const lowerTarget = target.toLowerCase();
-        const isUnsafeDirectOpen =
-          /\.(sh|bash|zsh|command|tool|app|dmg|pkg|mpkg|deb|appimage|run|bin|exe|msi|bat|cmd|scpt|applescript|workflow|action)$/i.test(
-            lowerTarget,
-          );
+        const isUnsafeDirectOpen = isUnsafeDirectOpenFile(target);
         const openArgs =
           isFile && (mode === 'reveal' || isUnsafeDirectOpen) ? ['-R', target] : [target];
         await openInFinder(openArgs);
@@ -3944,11 +4027,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
           sendJson(res, 501, { ok: false, error: 'App installer unavailable' });
           return;
         }
+        const artifact = resolveStoreItemArtifact(item, options.vm.guestArch ?? getDefaultGuestArch());
         const instRes = await options.vm.installApp(item.appId, item.pkg, {
           extraPackages: item.extraPackages,
           kind: item.kind,
-          artifactUrl: item.artifactUrl,
-          artifactSha256: item.artifactSha256,
+          artifactUrl: artifact.artifactUrl,
+          artifactSha256: artifact.artifactSha256,
         });
         if (!instRes.ok) {
           sendJson(res, 500, { ok: false, error: instRes.error ?? 'Failed to install Linux app' });
@@ -3977,11 +4061,15 @@ export async function createHubServer(options: HubServerOptions = {}) {
               subItem.appId &&
               options.vm
             ) {
+              const subArtifact = resolveStoreItemArtifact(
+                subItem,
+                options.vm.guestArch ?? getDefaultGuestArch(),
+              );
               const r = await options.vm.installApp(subItem.appId, subItem.pkg, {
                 extraPackages: subItem.extraPackages,
                 kind: subItem.kind,
-                artifactUrl: subItem.artifactUrl,
-                artifactSha256: subItem.artifactSha256,
+                artifactUrl: subArtifact.artifactUrl,
+                artifactSha256: subArtifact.artifactSha256,
               });
               if (!r.ok) errors.push(`${subItem.title}: ${r.error ?? 'failed'}`);
             }

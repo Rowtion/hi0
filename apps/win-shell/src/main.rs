@@ -1,0 +1,639 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod i18n;
+mod runtime;
+mod win32;
+
+use std::env;
+use std::process::Child;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::thread;
+use std::time::Duration;
+
+use serde::Deserialize;
+use tao::dpi::{LogicalSize, PhysicalPosition};
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::window::WindowBuilder;
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon as TrayIconImage, TrayIconBuilder, TrayIconEvent};
+use wry::WebViewBuilder;
+
+#[cfg(windows)]
+use tao::platform::windows::WindowExtWindows;
+
+use crate::i18n::ShellStrings;
+use crate::runtime::{
+    check_hub_status, is_local_port_available, log_shell, open_url_in_browser,
+    pick_free_local_port, resolve_runtime_paths, spawn_hub_process,
+};
+use crate::win32::{apply_window_chrome, detect_system_locale, JobObjectGuard, SingleInstanceGuard};
+
+const WINDOW_TITLE: &str = "Hi0 Space";
+const SINGLE_INSTANCE_MUTEX: &str = "Local\\Hi0SpaceSingleInstanceMutex";
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../resources/tray-icon.png");
+
+#[derive(Debug)]
+enum UserEvent {
+    LoadHubUrl(String),
+    ShowStartupError { title: String, detail: String },
+    ResolvePickFolder { id: String, path: Option<String> },
+    Ipc(IpcMessage),
+    TrayMenu(String),
+    TrayClick,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+enum IpcMessage {
+    #[serde(rename = "drag")]
+    Drag,
+    #[serde(rename = "zoom")]
+    Zoom,
+    #[serde(rename = "minimize")]
+    Minimize,
+    #[serde(rename = "close")]
+    Close,
+    #[serde(rename = "pickFolder")]
+    PickFolder { id: String },
+    #[serde(rename = "setLocale")]
+    SetLocale { locale: String },
+    #[serde(rename = "retry")]
+    Retry,
+    #[serde(rename = "log")]
+    Log { message: String },
+}
+
+const NATIVE_BRIDGE_INIT_SCRIPT: &str = r#"
+(function() {
+  var nextId = 1;
+  var pending = Object.create(null);
+  function post(payload) {
+    try {
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(JSON.stringify(payload));
+      }
+    } catch (_) {}
+  }
+  window.__hi0ResolvePickFolder = function(id, path) {
+    var entry = pending[id];
+    if (!entry) return;
+    delete pending[id];
+    entry.resolve(typeof path === 'string' ? path : null);
+  };
+  window.__hi0RejectPickFolder = function(id, reason) {
+    var entry = pending[id];
+    if (!entry) return;
+    delete pending[id];
+    entry.reject(new Error(reason || 'pickFolder failed'));
+  };
+  window.hi0Native = {
+    isDesktopShell: true,
+    platform: 'windows',
+    startWindowDrag: function() { post({ type: 'drag' }); },
+    toggleWindowZoom: function() { post({ type: 'zoom' }); },
+    minimizeWindow: function() { post({ type: 'minimize' }); },
+    closeWindow: function() { post({ type: 'close' }); },
+    pickFolder: function() {
+      return new Promise(function(resolve, reject) {
+        var id = String(nextId++);
+        pending[id] = { resolve: resolve, reject: reject };
+        try {
+          post({ type: 'pickFolder', id: id });
+        } catch (err) {
+          delete pending[id];
+          reject(err);
+        }
+      });
+    },
+    setLocale: function(locale) {
+      if (typeof locale === 'string' && locale) {
+        post({ type: 'setLocale', locale: locale });
+      }
+    }
+  };
+  var origErr = console.error;
+  console.error = function() {
+    post({ type: 'log', message: 'console.error: ' + Array.prototype.slice.call(arguments).map(String).join(' ') });
+    return origErr.apply(console, arguments);
+  };
+  window.addEventListener('error', function(e) {
+    post({ type: 'log', message: 'window.error: ' + ((e && e.message) || e) });
+  });
+  window.addEventListener('unhandledrejection', function(e) {
+    post({ type: 'log', message: 'unhandledrejection: ' + ((e && e.reason && (e.reason.stack || e.reason.message)) || e.reason) });
+  });
+  var markShell = function() {
+    if (document.documentElement) {
+      document.documentElement.dataset.hi0Shell = 'windows';
+    }
+  };
+  markShell();
+  document.addEventListener('DOMContentLoaded', markShell, { once: true });
+})();
+"#;
+
+fn boot_html(locale: &str) -> String {
+    format!(
+        r#"<!doctype html>
+<html lang="{locale}">
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body {{ height: 100%; margin: 0; background: #ffffff; }}
+  @media (prefers-color-scheme: dark) {{
+    html, body {{ background: #000000; }}
+  }}
+</style>
+</head>
+<body></body>
+</html>"#
+    )
+}
+
+fn escape_html(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn startup_error_html(locale: &str, title: &str, detail: &str) -> String {
+    let s = ShellStrings::for_locale(locale);
+    let safe_title = escape_html(title);
+    let safe_detail = escape_html(detail);
+    format!(
+        r#"<!doctype html>
+<html lang="{locale}">
+<head>
+<meta charset="utf-8" />
+<style>
+  :root {{ color-scheme: light dark; }}
+  html, body {{
+    height: 100%; margin: 0; display: grid; place-items: center;
+    font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    background: #F2F5F9; color: #0F1A26;
+  }}
+  .card {{
+    max-width: 440px; padding: 28px 32px; border-radius: 18px;
+    background: #FFFFFF; border: 1px solid rgba(26,48,69,0.08);
+    text-align: center; box-shadow: 0 12px 36px rgba(15,26,38,0.08);
+  }}
+  h1 {{ margin: 0 0 10px; font-size: 18px; font-weight: 600; }}
+  .detail {{ margin: 0 0 22px; font-size: 13px; line-height: 1.55; color: #4E5E70; word-break: break-word; }}
+  button {{
+    appearance: none; border: 0; border-radius: 999px;
+    background: #1868C4; color: #FFFFFF; font-size: 14px; font-weight: 600;
+    padding: 10px 28px; cursor: pointer;
+  }}
+  button:hover {{ background: #1458A8; }}
+  @media (prefers-color-scheme: dark) {{
+    html, body {{ background: #05070A; color: #EAF0F7; }}
+    .card {{ background: #0F141D; border-color: rgba(196,226,248,0.12); box-shadow: 0 16px 48px rgba(0,0,0,0.55); }}
+    .detail {{ color: #92A2B4; }}
+  }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>{safe_title}</h1>
+    <p class="detail">{safe_detail}</p>
+    <button type="button" onclick="window.ipc && window.ipc.postMessage(JSON.stringify({{type:'retry'}}))">{}</button>
+  </div>
+</body>
+</html>"#,
+        s.retry
+    )
+}
+
+fn load_tray_icon() -> TrayIconImage {
+    if let Ok(img) = image::load_from_memory(TRAY_ICON_PNG) {
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        if let Ok(icon) = TrayIconImage::from_rgba(rgba.into_raw(), w, h) {
+            return icon;
+        }
+    }
+    let fallback = vec![24u8, 104, 196, 255].repeat(16 * 16);
+    TrayIconImage::from_rgba(fallback, 16, 16).expect("fallback tray icon")
+}
+
+struct HubState {
+    port: u16,
+    child: Option<Child>,
+    loaded: bool,
+    job: Option<JobObjectGuard>,
+}
+
+fn kick_hub_bootstrap(
+    proxy: EventLoopProxy<UserEvent>,
+    hub_state: Arc<Mutex<HubState>>,
+    locale_ref: Arc<Mutex<&'static str>>,
+    terminating: Arc<AtomicBool>,
+) {
+    thread::spawn(move || {
+        if terminating.load(Ordering::SeqCst) {
+            return;
+        }
+
+        let mut port = {
+            let guard = hub_state.lock().unwrap();
+            guard.port
+        };
+
+        if !check_hub_status(port) {
+            if !is_local_port_available(port) {
+                if let Some(free) = pick_free_local_port() {
+                    log_shell(&format!(
+                        "port {port} occupied by non-Hi0 service; switching to {free}"
+                    ));
+                    port = free;
+                    let mut guard = hub_state.lock().unwrap();
+                    guard.port = port;
+                }
+            }
+
+            let mut needs_spawn = true;
+            {
+                let mut guard = hub_state.lock().unwrap();
+                if let Some(ref mut ch) = guard.child {
+                    if let Ok(None) = ch.try_wait() {
+                        needs_spawn = false;
+                    }
+                }
+            }
+
+            if needs_spawn {
+                let Some(rt) = resolve_runtime_paths() else {
+                    log_shell("runtime or node.exe missing");
+                    let loc = *locale_ref.lock().unwrap();
+                    let (title, detail) = if loc.starts_with("en") {
+                        (
+                            "Hi0 Runtime Missing".to_string(),
+                            "The bundled Hi0 runtime or Node.js (>=22.12) executable could not be found. Reinstall Hi0 and click Retry.".to_string(),
+                        )
+                    } else {
+                        (
+                            "未找到 Hi0 本地运行组件".to_string(),
+                            "未检测到内置运行组件或 Node.js（>=22.12）。请重新安装完整版 Hi0 后点击重试。".to_string(),
+                        )
+                    };
+                    let _ = proxy.send_event(UserEvent::ShowStartupError { title, detail });
+                    return;
+                };
+
+                let mut guard = hub_state.lock().unwrap();
+                match spawn_hub_process(&rt, port, &guard.job) {
+                    Ok(child) => {
+                        guard.child = Some(child);
+                    }
+                    Err(err) => {
+                        log_shell(&format!("failed to start hi0-hub: {err}"));
+                        let loc = *locale_ref.lock().unwrap();
+                        let title = if loc.starts_with("en") {
+                            "Failed to Launch Hi0".to_string()
+                        } else {
+                            "无法启动 Hi0 服务".to_string()
+                        };
+                        let _ = proxy.send_event(UserEvent::ShowStartupError {
+                            title,
+                            detail: err.to_string(),
+                        });
+                        return;
+                    }
+                }
+            }
+        }
+
+        for _ in 0..90 {
+            if terminating.load(Ordering::SeqCst) {
+                return;
+            }
+            if check_hub_status(port) {
+                {
+                    let mut guard = hub_state.lock().unwrap();
+                    guard.loaded = true;
+                }
+                let url = format!("http://127.0.0.1:{port}");
+                log_shell(&format!("loading hubURL={url}"));
+                let _ = proxy.send_event(UserEvent::LoadHubUrl(url));
+                return;
+            }
+            thread::sleep(Duration::from_millis(150));
+        }
+
+        log_shell("hub readiness timed out");
+        let loc = *locale_ref.lock().unwrap();
+        let (title, detail) = if loc.starts_with("en") {
+            (
+                "Hi0 Startup Timed Out".to_string(),
+                format!("Could not connect to local service at 127.0.0.1:{port}. Check %LOCALAPPDATA%\\Hi0\\logs\\hi0-hub.log and click Retry."),
+            )
+        } else {
+            (
+                "Hi0 服务启动超时".to_string(),
+                format!("无法连接到本地服务 127.0.0.1:{port}。请检查 %LOCALAPPDATA%\\Hi0\\logs\\hi0-hub.log 后点击重试。"),
+            )
+        };
+        let _ = proxy.send_event(UserEvent::ShowStartupError { title, detail });
+    });
+}
+
+fn shutdown_hub(hub_state: &Arc<Mutex<HubState>>) {
+    let mut guard = hub_state.lock().unwrap();
+    if let Some(mut child) = guard.child.take() {
+        // Close stdin first to trigger graceful shutdown via HI0_PARENT_STDIN_WATCH=1
+        drop(child.stdin.take());
+        for _ in 0..20 {
+            if let Ok(Some(_)) = child.try_wait() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    // Dropping JobObjectGuard guarantees no descendant node processes survive
+    guard.job = None;
+}
+
+fn main() {
+    let _single_instance = match SingleInstanceGuard::acquire(SINGLE_INSTANCE_MUTEX, WINDOW_TITLE) {
+        Some(guard) => guard,
+        None => return,
+    };
+
+    log_shell("hi0-win-shell starting");
+
+    let initial_locale = ShellStrings::normalize_locale(Some(&detect_system_locale()));
+    let locale_ref = Arc::new(Mutex::new(initial_locale));
+    let terminating = Arc::new(AtomicBool::new(false));
+
+    let preferred_port: u16 = env::var("HI0_HUB_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .unwrap_or(17700);
+
+    let hub_state = Arc::new(Mutex::new(HubState {
+        port: preferred_port,
+        child: None,
+        loaded: false,
+        job: JobObjectGuard::new(),
+    }));
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    // Forward tray menu & click events into tao's main event loop
+    let menu_proxy = proxy.clone();
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        let _ = menu_proxy.send_event(UserEvent::TrayMenu(event.id.0));
+    }));
+    let tray_proxy = proxy.clone();
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        if let TrayIconEvent::DoubleClick { .. } = event {
+            let _ = tray_proxy.send_event(UserEvent::TrayClick);
+        }
+    }));
+
+    let window = WindowBuilder::new()
+        .with_title(WINDOW_TITLE)
+        .with_inner_size(LogicalSize::new(1360.0, 880.0))
+        .with_min_inner_size(LogicalSize::new(960.0, 640.0))
+        .with_decorations(false)
+        .with_resizable(true)
+        .build(&event_loop)
+        .expect("failed to create Hi0 main window");
+
+    // Center window on primary monitor
+    if let Some(monitor) = window.primary_monitor() {
+        let m_size = monitor.size();
+        let w_size = window.outer_size();
+        let x = ((m_size.width as i32) - (w_size.width as i32)).max(0) / 2;
+        let y = ((m_size.height as i32) - (w_size.height as i32)).max(0) / 2;
+        window.set_outer_position(PhysicalPosition::new(x, y));
+    }
+
+    #[cfg(windows)]
+    {
+        apply_window_chrome(window.hwnd());
+    }
+
+    let ipc_proxy = proxy.clone();
+    let webview = WebViewBuilder::new()
+        .with_html(boot_html(initial_locale))
+        .with_initialization_script(NATIVE_BRIDGE_INIT_SCRIPT)
+        .with_devtools(true)
+        .with_ipc_handler(move |req| {
+            let body = req.body();
+            if let Ok(msg) = serde_json::from_str::<IpcMessage>(body) {
+                let _ = ipc_proxy.send_event(UserEvent::Ipc(msg));
+            }
+        })
+        .build(&window)
+        .expect("failed to initialize WebView2");
+
+    // Build native Windows system tray menu
+    let s = ShellStrings::for_locale(initial_locale);
+    let tray_menu = Menu::new();
+    let item_toggle = MenuItem::with_id("toggle", s.hide_window, true, None);
+    let item_runtime = MenuItem::with_id("runtime", s.runtime_starting, false, None);
+    let item_browser = MenuItem::with_id("browser", s.open_in_browser, true, None);
+    let item_reload = MenuItem::with_id("reload", s.reload, true, None);
+    let item_quit = MenuItem::with_id("quit", s.quit_hi0, true, None);
+    let _ = tray_menu.append_items(&[
+        &item_toggle,
+        &item_runtime,
+        &PredefinedMenuItem::separator(),
+        &item_browser,
+        &item_reload,
+        &PredefinedMenuItem::separator(),
+        &item_quit,
+    ]);
+
+    let _tray = TrayIconBuilder::new()
+        .with_tooltip(WINDOW_TITLE)
+        .with_icon(load_tray_icon())
+        .with_menu(Box::new(tray_menu))
+        .build()
+        .ok();
+
+    kick_hub_bootstrap(
+        proxy.clone(),
+        Arc::clone(&hub_state),
+        Arc::clone(&locale_ref),
+        Arc::clone(&terminating),
+    );
+
+    let mut is_window_visible = true;
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                // Hide to system tray on window close (mirrors macOS app behavior)
+                window.set_visible(false);
+                is_window_visible = false;
+                let loc = *locale_ref.lock().unwrap();
+                item_toggle.set_text(ShellStrings::for_locale(loc).open_space);
+            }
+            Event::UserEvent(user_event) => match user_event {
+                UserEvent::LoadHubUrl(url) => {
+                    let _ = webview.load_url(&url);
+                    let loc = *locale_ref.lock().unwrap();
+                    let s = ShellStrings::for_locale(loc);
+                    let port = hub_state.lock().unwrap().port;
+                    item_runtime.set_text(format!("{} · :{port}", s.runtime_running));
+                }
+                UserEvent::ShowStartupError { title, detail } => {
+                    let loc = *locale_ref.lock().unwrap();
+                    let _ = webview.load_html(&startup_error_html(loc, &title, &detail));
+                }
+                UserEvent::ResolvePickFolder { id, path } => {
+                    let id_json = serde_json::to_string(&id).unwrap_or_else(|_| "\"\"".to_string());
+                    let path_json = match path {
+                        Some(p) => serde_json::to_string(&p).unwrap_or_else(|_| "null".to_string()),
+                        None => "null".to_string(),
+                    };
+                    let script = format!(
+                        "window.__hi0ResolvePickFolder && window.__hi0ResolvePickFolder({id_json}, {path_json});"
+                    );
+                    let _ = webview.evaluate_script(&script);
+                }
+                UserEvent::Ipc(msg) => match msg {
+                    IpcMessage::Drag => {
+                        let _ = window.drag_window();
+                    }
+                    IpcMessage::Zoom => {
+                        window.set_maximized(!window.is_maximized());
+                    }
+                    IpcMessage::Minimize => {
+                        window.set_minimized(true);
+                    }
+                    IpcMessage::Close => {
+                        window.set_visible(false);
+                        is_window_visible = false;
+                        let loc = *locale_ref.lock().unwrap();
+                        item_toggle.set_text(ShellStrings::for_locale(loc).open_space);
+                    }
+                    IpcMessage::PickFolder { id } => {
+                        let pick_proxy = proxy.clone();
+                        thread::spawn(move || {
+                            let picked = rfd::FileDialog::new()
+                                .pick_folder()
+                                .map(|p| p.to_string_lossy().into_owned());
+                            let _ = pick_proxy.send_event(UserEvent::ResolvePickFolder {
+                                id,
+                                path: picked,
+                            });
+                        });
+                    }
+                    IpcMessage::SetLocale { locale } => {
+                        let next = ShellStrings::normalize_locale(Some(&locale));
+                        let mut loc_guard = locale_ref.lock().unwrap();
+                        if *loc_guard != next {
+                            *loc_guard = next;
+                            let s = ShellStrings::for_locale(next);
+                            let (loaded, port) = {
+                                let g = hub_state.lock().unwrap();
+                                (g.loaded, g.port)
+                            };
+                            item_toggle.set_text(if is_window_visible {
+                                s.hide_window
+                            } else {
+                                s.open_space
+                            });
+                            item_runtime.set_text(if loaded {
+                                format!("{} · :{port}", s.runtime_running)
+                            } else {
+                                s.runtime_starting.to_string()
+                            });
+                            item_browser.set_text(s.open_in_browser);
+                            item_reload.set_text(s.reload);
+                            item_quit.set_text(s.quit_hi0);
+                        }
+                    }
+                    IpcMessage::Retry => {
+                        let loc = *locale_ref.lock().unwrap();
+                        let _ = webview.load_html(&boot_html(loc));
+                        kick_hub_bootstrap(
+                            proxy.clone(),
+                            Arc::clone(&hub_state),
+                            Arc::clone(&locale_ref),
+                            Arc::clone(&terminating),
+                        );
+                    }
+                    IpcMessage::Log { message } => {
+                        log_shell(&format!("js {message}"));
+                    }
+                },
+                UserEvent::TrayClick => {
+                    window.set_minimized(false);
+                    window.set_visible(true);
+                    window.set_focus();
+                    is_window_visible = true;
+                    let loc = *locale_ref.lock().unwrap();
+                    item_toggle.set_text(ShellStrings::for_locale(loc).hide_window);
+                }
+                UserEvent::TrayMenu(id) => match id.as_str() {
+                    "toggle" => {
+                        if is_window_visible {
+                            window.set_visible(false);
+                            is_window_visible = false;
+                        } else {
+                            window.set_minimized(false);
+                            window.set_visible(true);
+                            window.set_focus();
+                            is_window_visible = true;
+                        }
+                        let loc = *locale_ref.lock().unwrap();
+                        let s = ShellStrings::for_locale(loc);
+                        item_toggle.set_text(if is_window_visible {
+                            s.hide_window
+                        } else {
+                            s.open_space
+                        });
+                    }
+                    "browser" => {
+                        let port = hub_state.lock().unwrap().port;
+                        open_url_in_browser(&format!("http://127.0.0.1:{port}"));
+                    }
+                    "reload" => {
+                        let (loaded, port) = {
+                            let g = hub_state.lock().unwrap();
+                            (g.loaded, g.port)
+                        };
+                        if loaded {
+                            let _ = webview.load_url(&format!("http://127.0.0.1:{port}"));
+                        } else {
+                            kick_hub_bootstrap(
+                                proxy.clone(),
+                                Arc::clone(&hub_state),
+                                Arc::clone(&locale_ref),
+                                Arc::clone(&terminating),
+                            );
+                        }
+                    }
+                    "quit" => {
+                        log_shell("quitting Hi0 via tray");
+                        terminating.store(true, Ordering::SeqCst);
+                        shutdown_hub(&hub_state);
+                        *control_flow = ControlFlow::Exit;
+                    }
+                    _ => {}
+                },
+            },
+            Event::LoopDestroyed => {
+                terminating.store(true, Ordering::SeqCst);
+                shutdown_hub(&hub_state);
+            }
+            _ => {}
+        }
+    });
+}

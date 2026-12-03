@@ -493,17 +493,20 @@ export async function extractSpaceArchive(
 
   // Inspect entries first to prevent zip-slip / tar-slip
   let rawList = '';
+  const useBsdtarForZip = process.platform === 'win32';
+  const tarCmd = process.platform === 'win32' ? 'tar.exe' : 'tar';
   try {
-    if (isZip) {
+    if (isZip && !useBsdtarForZip) {
       const res = await execFileAsync('unzip', ['-Z1', archiveAbs], {
         maxBuffer: 16 * 1024 * 1024,
         timeout: 30_000,
       });
       rawList = res.stdout;
     } else {
-      const res = await execFileAsync('tar', ['-tf', archiveAbs], {
+      const res = await execFileAsync(tarCmd, ['-tf', archiveAbs], {
         maxBuffer: 16 * 1024 * 1024,
         timeout: 30_000,
+        windowsHide: true,
       });
       rawList = res.stdout;
     }
@@ -531,15 +534,16 @@ export async function extractSpaceArchive(
   const dest = findUniqueExtractDir(spaceRoot, clean);
   mkdirSync(dest.abs, { recursive: true });
   try {
-    if (isZip) {
+    if (isZip && !useBsdtarForZip) {
       await execFileAsync('unzip', ['-q', archiveAbs, '-d', dest.abs], {
         maxBuffer: 8 * 1024 * 1024,
         timeout: 120_000,
       });
     } else {
-      await execFileAsync('tar', ['-xf', archiveAbs, '-C', dest.abs], {
+      await execFileAsync(tarCmd, ['-xf', archiveAbs, '-C', dest.abs], {
         maxBuffer: 8 * 1024 * 1024,
         timeout: 120_000,
+        windowsHide: true,
       });
     }
     stripEscapingSymlinks(dest.abs);

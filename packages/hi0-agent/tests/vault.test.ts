@@ -47,11 +47,13 @@ test(
     assert.equal(added.username, 'alice@example.com');
     assert.equal('secret' in added, false);
 
-    // Verify encrypted file & keyfile permissions and ciphertext opacity
+    // Verify encrypted file & keyfile permissions (POSIX) and ciphertext opacity
     const vaultFile = join(dir, 'vault.enc.json');
     const keyFile = join(dir, 'vault.key');
-    assert.equal(statSync(vaultFile).mode & 0o777, 0o600);
-    assert.equal(statSync(keyFile).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(vaultFile).mode & 0o777, 0o600);
+      assert.equal(statSync(keyFile).mode & 0o777, 0o600);
+    }
 
     const rawEncrypted = readFileSync(vaultFile, 'utf8');
     assert.equal(rawEncrypted.includes('ghp_super_secret_token_9876'), false);
@@ -263,3 +265,33 @@ test(
     assert.equal(keyExists, false);
   }),
 );
+
+test('CredentialVault protects master key with Windows DPAPI on win32 without writing plaintext vault.key', { skip: process.platform !== 'win32' }, () => {
+  const prev = process.env.HI0_VAULT_KEYFILE_ONLY;
+  delete process.env.HI0_VAULT_KEYFILE_ONLY;
+  const dir = mkdtempSync(join(tmpdir(), 'hi0-vault-dpapi-'));
+  try {
+    const vault = new CredentialVault(dir);
+    const added = vault.add({
+      label: 'DPAPI Test',
+      domain: 'github.com',
+      username: 'winuser',
+      secret: 'dpapi_secret_value_1234',
+      kind: 'token',
+    });
+    assert.ok(statSync(join(dir, 'vault.key.dpapi')).size > 32);
+    let plainKeyExists = true;
+    try {
+      statSync(join(dir, 'vault.key'));
+    } catch {
+      plainKeyExists = false;
+    }
+    assert.equal(plainKeyExists, false);
+
+    const reloaded = new CredentialVault(dir);
+    assert.equal(reloaded.resolveSecretForDomain(added.id, 'github.com')?.secret, 'dpapi_secret_value_1234');
+  } finally {
+    if (prev !== undefined) process.env.HI0_VAULT_KEYFILE_ONLY = prev;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

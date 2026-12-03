@@ -58,6 +58,11 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function getLocalAppDataDir(home: string): string {
+  const isDefaultHome = home === homedir();
+  return (isDefaultHome && process.env.LOCALAPPDATA) || join(home, 'AppData', 'Local');
+}
+
 function getAppSupportDir(home: string): string {
   const isDefaultHome = home === homedir();
   if (process.platform === 'darwin') {
@@ -72,6 +77,35 @@ function getAppSupportDir(home: string): string {
 function getXdgConfigDir(home: string): string {
   const isDefaultHome = home === homedir();
   return (isDefaultHome && process.env.XDG_CONFIG_HOME) || join(home, '.config');
+}
+
+function winCliPaths(home: string, bin: string): string[] {
+  const isDefaultHome = home === homedir();
+  const appData = (isDefaultHome && process.env.APPDATA) || join(home, 'AppData', 'Roaming');
+  const localAppData = getLocalAppDataDir(home);
+  return [
+    join(appData, 'npm', `${bin}.cmd`),
+    join(localAppData, 'pnpm', `${bin}.cmd`),
+    join(home, '.local', 'bin', `${bin}.exe`),
+    join(home, '.cargo', 'bin', `${bin}.exe`),
+    join(home, 'scoop', 'shims', `${bin}.exe`),
+    join(home, 'scoop', 'shims', `${bin}.cmd`),
+  ];
+}
+
+function winProgramPaths(home: string, relPaths: readonly string[]): string[] {
+  const localAppData = getLocalAppDataDir(home);
+  const programFiles = process.platform === 'win32' ? (process.env.ProgramFiles || 'C:\\Program Files') : '';
+  const out: string[] = [];
+  for (const rel of relPaths) {
+    const parts = rel.split(/[\\/]+/);
+    out.push(join(localAppData, 'Programs', ...parts));
+    out.push(join(localAppData, ...parts));
+    if (programFiles) {
+      out.push(join(programFiles, ...parts));
+    }
+  }
+  return out;
 }
 
 /**
@@ -362,6 +396,7 @@ interface HostMcpClientDef {
   /** Additional JSON key paths to check/remove on detect/uninstall. */
   altJsonKeyPaths?: readonly (readonly string[])[];
   openApps: readonly string[];
+  winExecutables?: (home: string) => readonly string[];
   resolveConfigPath: (home: string, checkExists: (p: string) => boolean) => string;
   detectPaths: (home: string) => readonly string[];
   buildJsonEntry?: (ctx: BuildEntryContext) => Record<string, unknown>;
@@ -415,6 +450,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       '/opt/homebrew/bin/claude',
       '/usr/local/bin/claude',
       join(home, '.local', 'bin', 'claude'),
+      ...winCliPaths(home, 'claude'),
     ],
     buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
     buildManualCommand: ({ endpoint }) =>
@@ -432,6 +468,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       '/Applications/Codex.app',
       '/opt/homebrew/bin/codex',
       '/usr/local/bin/codex',
+      ...winCliPaths(home, 'codex'),
     ],
     buildManualCommand: ({ endpoint }) => `[mcp_servers.${SERVER_KEY}]\nurl = "${endpoint}"`,
   },
@@ -442,11 +479,13 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
     format: 'json',
     jsonKeyPath: ['mcpServers'],
     openApps: ['Grok Build', 'Cursor'],
+    winExecutables: (home) => winProgramPaths(home, ['cursor\\Cursor.exe', 'Grok Build\\Grok Build.exe']),
     resolveConfigPath: (home) => join(home, '.cursor', 'mcp.json'),
     detectPaths: (home) => [
       join(home, '.cursor'),
       '/Applications/Grok Build.app',
       '/Applications/Cursor.app',
+      ...winProgramPaths(home, ['cursor\\Cursor.exe', 'Grok Build\\Grok Build.exe']),
     ],
     buildJsonEntry: ({ endpoint }) => ({ url: endpoint }),
     buildManualCommand: ({ endpoint }) =>
@@ -459,6 +498,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
     format: 'json',
     jsonKeyPath: ['mcpServers'],
     openApps: ['Antigravity', 'Antigravity IDE'],
+    winExecutables: (home) => winProgramPaths(home, ['Antigravity\\Antigravity.exe', 'Antigravity IDE\\Antigravity.exe']),
     resolveConfigPath: (home, checkExists) => {
       const legacy = join(home, '.gemini', 'antigravity', 'mcp_config.json');
       const v2 = join(home, '.gemini', 'config', 'mcp_config.json');
@@ -471,6 +511,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       join(home, '.gemini', 'config', 'mcp_config.json'),
       '/Applications/Antigravity.app',
       '/Applications/Antigravity IDE.app',
+      ...winProgramPaths(home, ['Antigravity\\Antigravity.exe', 'Antigravity IDE\\Antigravity.exe']),
     ],
     buildJsonEntry: (ctx) => stdioEntry(ctx),
     buildManualCommand: (ctx) =>
@@ -483,10 +524,12 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
     format: 'json',
     jsonKeyPath: ['mcpServers'],
     openApps: ['Windsurf'],
+    winExecutables: (home) => winProgramPaths(home, ['Windsurf\\Windsurf.exe']),
     resolveConfigPath: (home) => join(home, '.codeium', 'windsurf', 'mcp_config.json'),
     detectPaths: (home) => [
       join(home, '.codeium', 'windsurf'),
       '/Applications/Windsurf.app',
+      ...winProgramPaths(home, ['Windsurf\\Windsurf.exe']),
     ],
     buildJsonEntry: ({ endpoint }) => ({ serverUrl: endpoint }),
     buildManualCommand: ({ endpoint }) =>
@@ -499,10 +542,12 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
     format: 'json',
     jsonKeyPath: ['mcpServers'],
     openApps: ['Claude'],
+    winExecutables: (home) => winProgramPaths(home, ['AnthropicClaude\\claude.exe', 'Claude\\Claude.exe']),
     resolveConfigPath: (home) => join(getAppSupportDir(home), 'Claude', 'claude_desktop_config.json'),
     detectPaths: (home) => [
       join(getAppSupportDir(home), 'Claude'),
       '/Applications/Claude.app',
+      ...winProgramPaths(home, ['AnthropicClaude\\claude.exe', 'Claude\\Claude.exe']),
     ],
     buildJsonEntry: (ctx) => stdioEntry(ctx),
     buildManualCommand: (ctx) =>
@@ -529,6 +574,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       '/opt/homebrew/bin/opencode',
       '/usr/local/bin/opencode',
       join(home, '.local', 'bin', 'opencode'),
+      ...winCliPaths(home, 'opencode'),
     ],
     buildJsonEntry: ({ endpoint }) => ({ type: 'remote', url: endpoint, enabled: true }),
     buildManualCommand: ({ endpoint }) =>
@@ -550,6 +596,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       '/Applications/OpenClaw.app',
       '/opt/homebrew/bin/openclaw',
       '/usr/local/bin/openclaw',
+      ...winCliPaths(home, 'openclaw'),
     ],
     buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
     buildManualCommand: ({ endpoint }) =>
@@ -568,6 +615,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       '/opt/homebrew/bin/gemini',
       '/usr/local/bin/gemini',
       join(home, '.local', 'bin', 'gemini'),
+      ...winCliPaths(home, 'gemini'),
     ],
     buildJsonEntry: ({ endpoint }) => ({ httpUrl: endpoint }),
     buildManualCommand: ({ endpoint }) =>
@@ -580,11 +628,14 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
     format: 'json',
     jsonKeyPath: ['mcpServers'],
     openApps: ['Kiro', 'Terminal'],
+    winExecutables: (home) => winProgramPaths(home, ['Kiro\\Kiro.exe']),
     resolveConfigPath: (home) => join(home, '.kiro', 'settings', 'mcp.json'),
     detectPaths: (home) => [
       join(home, '.kiro'),
       '/Applications/Kiro.app',
       '/opt/homebrew/bin/kiro-cli',
+      ...winProgramPaths(home, ['Kiro\\Kiro.exe']),
+      ...winCliPaths(home, 'kiro-cli'),
     ],
     buildJsonEntry: ({ endpoint }) => ({ url: endpoint }),
     buildManualCommand: ({ endpoint }) =>
@@ -597,10 +648,12 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
     format: 'json',
     jsonKeyPath: ['servers'],
     openApps: ['Visual Studio Code'],
+    winExecutables: (home) => winProgramPaths(home, ['Microsoft VS Code\\Code.exe']),
     resolveConfigPath: (home) => join(getAppSupportDir(home), 'Code', 'User', 'mcp.json'),
     detectPaths: (home) => [
       join(getAppSupportDir(home), 'Code', 'User', 'settings.json'),
       '/Applications/Visual Studio Code.app',
+      ...winProgramPaths(home, ['Microsoft VS Code\\Code.exe']),
     ],
     buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
     buildManualCommand: ({ endpoint }) =>
@@ -653,6 +706,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       '/opt/homebrew/bin/kimi',
       '/usr/local/bin/kimi',
       join(home, '.local', 'bin', 'kimi'),
+      ...winCliPaths(home, 'kimi'),
     ],
     buildJsonEntry: ({ endpoint }) => ({ transport: 'http', url: endpoint }),
     buildManualCommand: ({ endpoint }) =>
@@ -665,6 +719,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
     format: 'json',
     jsonKeyPath: ['mcpServers'],
     openApps: ['Trae', 'Trae CN'],
+    winExecutables: (home) => winProgramPaths(home, ['Trae\\Trae.exe', 'Trae CN\\Trae CN.exe']),
     resolveConfigPath: (home, checkExists) => {
       const appSupport = getAppSupportDir(home);
       const intlUser = join(appSupport, 'Trae', 'User', 'mcp.json');
@@ -673,7 +728,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       if (checkExists(intlUser) || checkExists(join(appSupport, 'Trae'))) return intlUser;
       if (checkExists(cnUser) || checkExists(join(appSupport, 'Trae CN'))) return cnUser;
       if (checkExists(dotTrae)) return dotTrae;
-      return process.platform === 'darwin' ? intlUser : dotTrae;
+      return process.platform === 'darwin' || process.platform === 'win32' ? intlUser : dotTrae;
     },
     detectPaths: (home) => {
       const appSupport = getAppSupportDir(home);
@@ -684,6 +739,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
         join(appSupport, 'Trae CN'),
         '/Applications/Trae.app',
         '/Applications/Trae CN.app',
+        ...winProgramPaths(home, ['Trae\\Trae.exe', 'Trae CN\\Trae CN.exe']),
       ];
     },
     buildJsonEntry: ({ endpoint }) => ({ url: endpoint }),
@@ -697,11 +753,13 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
     format: 'json',
     jsonKeyPath: ['mcpServers'],
     openApps: ['WorkBuddy', 'WorkBuddy AI'],
+    winExecutables: (home) => winProgramPaths(home, ['WorkBuddy\\WorkBuddy.exe']),
     resolveConfigPath: (home) => join(home, '.workbuddy', 'mcp.json'),
     detectPaths: (home) => [
       join(home, '.workbuddy'),
       '/Applications/WorkBuddy.app',
       '/Applications/WorkBuddy AI.app',
+      ...winProgramPaths(home, ['WorkBuddy\\WorkBuddy.exe']),
     ],
     buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
     buildManualCommand: ({ endpoint }) =>
@@ -714,6 +772,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
     format: 'json',
     jsonKeyPath: ['mcpServers'],
     openApps: ['CodeBuddy', 'CodeBuddy IDE', 'iTerm', 'Terminal'],
+    winExecutables: (home) => winProgramPaths(home, ['CodeBuddy\\CodeBuddy.exe', 'CodeBuddy IDE\\CodeBuddy.exe']),
     resolveConfigPath: (home, checkExists) => {
       const dotMcp = join(home, '.codebuddy', '.mcp.json');
       const plainMcp = join(home, '.codebuddy', 'mcp.json');
@@ -727,6 +786,8 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       '/Applications/CodeBuddy IDE.app',
       '/opt/homebrew/bin/codebuddy',
       '/usr/local/bin/codebuddy',
+      ...winProgramPaths(home, ['CodeBuddy\\CodeBuddy.exe', 'CodeBuddy IDE\\CodeBuddy.exe']),
+      ...winCliPaths(home, 'codebuddy'),
     ],
     buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
     buildManualCommand: ({ endpoint }) =>
@@ -739,6 +800,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
     format: 'json',
     jsonKeyPath: ['mcpServers'],
     openApps: ['Qoder', 'Qoder CN', 'iTerm', 'Terminal'],
+    winExecutables: (home) => winProgramPaths(home, ['Qoder\\Qoder.exe', 'Qoder CN\\Qoder CN.exe']),
     resolveConfigPath: (home, checkExists) => {
       const intl = join(home, '.qoder', 'settings.json');
       const cn = join(home, '.qoder-cn', 'settings.json');
@@ -754,6 +816,8 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       '/Applications/Qoder.app',
       '/Applications/Qoder CN.app',
       '/opt/homebrew/bin/qodercli',
+      ...winProgramPaths(home, ['Qoder\\Qoder.exe', 'Qoder CN\\Qoder CN.exe']),
+      ...winCliPaths(home, 'qodercli'),
     ],
     buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
     buildManualCommand: ({ endpoint }) =>
@@ -772,6 +836,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       '/opt/homebrew/bin/qwen',
       '/usr/local/bin/qwen',
       join(home, '.local', 'bin', 'qwen'),
+      ...winCliPaths(home, 'qwen'),
     ],
     buildJsonEntry: ({ endpoint }) => ({ httpUrl: endpoint }),
     buildManualCommand: ({ endpoint }) =>
@@ -790,6 +855,7 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       '/opt/homebrew/bin/dsh',
       '/usr/local/bin/dsh',
       join(home, '.local', 'bin', 'dsh'),
+      ...winCliPaths(home, 'dsh'),
     ],
     buildManualCommand: ({ stdioCommand, stdioScriptPath, hubUrl, userId }) =>
       upsertDshCordisMcpServer('', {
@@ -807,6 +873,12 @@ const CLIENT_DEF_MAP = new Map<HostMcpClientId, HostMcpClientDef>(
 
 export function getHostMcpOpenApps(id: HostMcpClientId): readonly string[] {
   return CLIENT_DEF_MAP.get(id)?.openApps ?? ['Terminal'];
+}
+
+export function getHostMcpWinExecutables(id: HostMcpClientId, homeDir?: string): readonly string[] {
+  const def = CLIENT_DEF_MAP.get(id);
+  if (!def?.winExecutables) return [];
+  return def.winExecutables(homeDir ?? homedir());
 }
 
 export class HostMcpRegistry {

@@ -60,10 +60,17 @@ allowed = set()
 try:
     with open(catalog_path, "r", encoding="utf-8") as f:
         data = json.load(f)
-    for app in data.get("apps", []):
+    entries = list(data.get("catalog") or []) + list(data.get("apps") or [])
+    for app in entries:
         sha = str(app.get("artifactSha256") or "").strip().lower()
         if sha:
             allowed.add(sha)
+        by_arch = app.get("artifactSha256ByArch")
+        if isinstance(by_arch, dict):
+            for arch_sha in by_arch.values():
+                s = str(arch_sha or "").strip().lower()
+                if s:
+                    allowed.add(s)
 except Exception as err:
     sys.stderr.write(f"Failed to read root app catalog for .deb verification: {err}\n")
     sys.exit(1)

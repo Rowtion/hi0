@@ -64,8 +64,11 @@ __pycache__/
 /deploy/
 /legacy/
 /opensource/
+/apps/win-shell/target/
 /scripts/*
 !/scripts/build-dmg.sh
+!/scripts/build-win.ps1
+!/scripts/hi0-installer.nsi
 !/scripts/export-runtime-image.sh
 /docs/review/
 /docs/design/prototypes/
