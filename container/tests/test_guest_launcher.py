@@ -384,6 +384,7 @@ Exec={py_bin}
             fake_proc.pid = 4242
             fake_proc.poll.return_value = None
             with mock.patch.object(guest_launcher, "is_running", return_value=(True, 1001)), \
+                 mock.patch.object(guest_launcher, "_is_pid_alive_non_zombie", return_value=True), \
                  mock.patch.object(guest_launcher, "_is_binary_available", return_value=True), \
                  mock.patch("subprocess.Popen", return_value=fake_proc) as popen_mock:
                 launch_req = urllib.request.Request(
@@ -418,6 +419,7 @@ Exec={py_bin}
         fake_proc.poll.return_value = None
 
         with mock.patch.object(guest_launcher, "CDP_CLIENT", fake_cdp), \
+             mock.patch.object(guest_launcher, "_is_pid_alive_non_zombie", return_value=True), \
              mock.patch.object(guest_launcher, "_is_binary_available", return_value=True), \
              mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=1, stdout="")), \
              mock.patch("subprocess.Popen") as popen_mock:
@@ -456,7 +458,8 @@ Exec={py_bin}
         run_mock.assert_not_called()
 
         fake_pgrep = mock.MagicMock(returncode=0, stdout="1234\n")
-        with mock.patch("subprocess.run", return_value=fake_pgrep) as run_mock:
+        with mock.patch.object(guest_launcher, "_is_pid_alive_non_zombie", return_value=True), \
+             mock.patch("subprocess.run", return_value=fake_pgrep) as run_mock:
             running, pid = guest_launcher.is_running(
                 "custom-editor",
                 meta={"id": "custom-editor", "kind": "desktop", "bin": "/usr/bin/super-long-binary-name"},
