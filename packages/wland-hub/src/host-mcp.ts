@@ -59,17 +59,19 @@ function escapeRegex(value: string): string {
 }
 
 function getAppSupportDir(home: string): string {
+  const isDefaultHome = home === homedir();
   if (process.platform === 'darwin') {
     return join(home, 'Library', 'Application Support');
   }
   if (process.platform === 'win32') {
-    return process.env.APPDATA || join(home, 'AppData', 'Roaming');
+    return (isDefaultHome && process.env.APPDATA) || join(home, 'AppData', 'Roaming');
   }
-  return process.env.XDG_CONFIG_HOME || join(home, '.config');
+  return (isDefaultHome && process.env.XDG_CONFIG_HOME) || join(home, '.config');
 }
 
 function getXdgConfigDir(home: string): string {
-  return process.env.XDG_CONFIG_HOME || join(home, '.config');
+  const isDefaultHome = home === homedir();
+  return (isDefaultHome && process.env.XDG_CONFIG_HOME) || join(home, '.config');
 }
 
 /**
