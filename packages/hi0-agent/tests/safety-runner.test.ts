@@ -273,7 +273,20 @@ test(
       });
 
       await runner.sendMessage('Run safety flow', { dialogOpen: true });
-      await new Promise((r) => setTimeout(r, 120));
+      const waitUntil = Date.now() + 5_000;
+      while (
+        Date.now() < waitUntil &&
+        (webFetchBlockedResult === null ||
+          vaultListResult === null ||
+          credFillOkResult === null ||
+          credFillMismatchResult === null ||
+          deniedShellResult === null ||
+          approvedShellResult === null ||
+          deniedMcpResult === null ||
+          runner.getActiveHandoff()?.active !== true)
+      ) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
 
       // Verify web_fetch SSRF blocked & no secret leakage
       assert.equal((webFetchBlockedResult as { ok: boolean }).ok, false);
