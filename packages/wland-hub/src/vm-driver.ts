@@ -1,9 +1,16 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import {
+  buildHostToolEnv,
+  getDefaultBaseDataDir,
+  getDefaultGuestArch,
+  killProcessTree,
+  type GuestArch,
+  type VmRuntimeKind,
+} from './platform.js';
 import {
   ensureSpaceSubdirs,
   isSafeNewOrExistingSpaceDir,
@@ -165,10 +172,24 @@ export interface LaunchAppResult {
   incompatible?: boolean;
 }
 
+export interface EngineDiagnostics {
+  available: boolean;
+  needsReboot?: boolean;
+  needsKernelUpdate?: boolean;
+  message?: string;
+}
+
+export interface GuestExecSpec {
+  command: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+}
+
 export interface VmStatus {
-  runtime: 'apple-container';
+  runtime: VmRuntimeKind;
   vmName: string;
   image: string;
+  guestArch?: GuestArch;
   vmRunning: boolean;
   waylandReady: boolean;
   firewallActive?: boolean;
@@ -184,6 +205,7 @@ export interface VmStatus {
 export interface VmDriverOptions {
   vmName?: string;
   image?: string;
+  guestArch?: GuestArch;
   displayPort?: number;
   launcherPort?: number;
   memory?: string;
@@ -194,12 +216,12 @@ export interface VmDriverOptions {
   linkedFolders?: LinkedHostFolder[];
   /**
    * When true, Hub runs directly inside the Linux guest container alongside
-   * `wlandr` (:48080) and `guest_launcher.py` (:48081), skipping Apple Container CLI.
+   * `wlandr` (:48080) and `guest_launcher.py` (:48081), skipping container CLI.
    */
   localMode?: boolean;
 }
 
-const DEFAULT_APPS: GuestAppInfo[] = [
+export const DEFAULT_APPS: GuestAppInfo[] = [
   {
     id: 'chromium',
     title: 'Chromium',
@@ -262,7 +284,107 @@ const DEFAULT_APPS: GuestAppInfo[] = [
   },
 ];
 
-export class AppleContainerVmDriver {
+const APP_ICON_PY_SCRIPT = `
+import base64, glob, json, os, sys
+
+app_id = sys.argv[1].strip()
+aliases = {
+    "nautilus": ["org.gnome.Nautilus", "nautilus", "system-file-manager", "folder"],
+    "eog": ["org.gnome.eog", "eog", "image-x-generic"],
+    "loupe": ["org.gnome.Loupe", "loupe", "image-x-generic"],
+    "gnome-text-editor": ["org.gnome.TextEditor", "gnome-text-editor", "accessories-text-editor"],
+    "papers": ["org.gnome.Papers", "papers", "org.gnome.Evince", "accessories-document-viewer"],
+    "celluloid": ["io.github.celluloid_player.Celluloid", "celluloid", "multimedia-video-player"],
+    "pcmanfm": ["pcmanfm", "system-file-manager", "folder"],
+    "l3afpad": ["l3afpad", "accessories-text-editor"],
+    "mousepad": ["org.xfce.mousepad", "mousepad", "accessories-text-editor"],
+    "galculator": ["galculator", "accessories-calculator"],
+    "ristretto": ["org.xfce.ristretto", "ristretto", "image-x-generic"],
+    "footclient": ["foot"],
+}
+
+names = []
+desktop_dirs = [
+    "/opt/hi0-apps/user/applications",
+    "/home/guiuser/.local/share/applications",
+    "/usr/share/applications",
+    "/usr/local/share/applications",
+]
+desktop_candidates = [
+    f"{d}/{app_id}.desktop" for d in desktop_dirs
+]
+for d in desktop_dirs:
+    for dp in glob.glob(f"{d}/*.desktop"):
+        base = os.path.basename(dp)[:-8].lower()
+        if base == app_id.lower() or base.endswith("." + app_id.lower()):
+            if dp not in desktop_candidates:
+                desktop_candidates.append(dp)
+
+for dp in desktop_candidates:
+    if not os.path.isfile(dp):
+        continue
+    try:
+        with open(dp, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                s = line.strip()
+                if s.startswith("Icon="):
+                    val = s.split("=", 1)[1].strip()
+                    if val and val not in names:
+                        names.append(val)
+                    break
+    except Exception:
+        pass
+
+for extra in [app_id, *aliases.get(app_id, [])]:
+    if extra and extra not in names:
+        names.append(extra)
+
+def pick_icon():
+    search_dirs = [
+        "/opt/hi0-apps/user/icons",
+        "/home/guiuser/.local/share/icons",
+        "/usr/share/icons/hicolor/scalable/apps",
+        "/usr/share/icons/hicolor/256x256/apps",
+        "/usr/share/icons/hicolor/128x128/apps",
+        "/usr/share/icons/hicolor/96x96/apps",
+        "/usr/share/icons/hicolor/64x64/apps",
+        "/usr/share/icons/hicolor/48x48/apps",
+        "/usr/share/icons/Adwaita/scalable/apps",
+        "/usr/share/icons/Adwaita/scalable/places",
+        "/usr/share/pixmaps",
+    ]
+    for name in names:
+        if name.startswith("/") and os.path.isfile(name):
+            ext = os.path.splitext(name)[1].lower().lstrip(".")
+            if ext in ("svg", "png", "webp", "jpg", "jpeg"):
+                return name, ("jpg" if ext == "jpeg" else ext)
+        for d in search_dirs:
+            if not os.path.isdir(d):
+                continue
+            for ext in ("svg", "png", "webp", "jpg"):
+                cand = os.path.join(d, f"{name}.{ext}")
+                if os.path.isfile(cand):
+                    return cand, ext
+    return None, None
+
+path, ext = pick_icon()
+if not path:
+    sys.exit(0)
+data = open(path, "rb").read()
+if not data or len(data) > 512 * 1024:
+    sys.exit(0)
+mime_map = {"svg": "image/svg+xml", "png": "image/png", "webp": "image/webp", "jpg": "image/jpeg"}
+print(json.dumps({"ext": ext, "mime": mime_map.get(ext, "application/octet-stream"), "b64": base64.b64encode(data).decode("ascii")}))
+`;
+
+/**
+ * Shared HTTP guest-launcher + lifecycle base class for all Hi0 VM drivers
+ * (Apple Container on macOS, WSL2 on Windows, Docker/Podman on Windows/Linux).
+ */
+export abstract class BaseHttpGuestVmDriver {
+  abstract readonly runtime: VmRuntimeKind;
+  readonly imageFormat: 'oci' | 'wsl-rootfs' = 'oci';
+  readonly guestArch: GuestArch;
   readonly vmName: string;
   readonly image: string;
   readonly displayPort: number;
@@ -276,10 +398,30 @@ export class AppleContainerVmDriver {
   readonly profileDir: string;
   readonly appsDir: string;
   readonly localMode: boolean;
+
   private pendingStatus: Promise<VmStatus> | null = null;
   private lifecycleTail: Promise<unknown> = Promise.resolve();
 
-  private runSerializedLifecycle<T>(task: () => Promise<T>): Promise<T> {
+  constructor(options: VmDriverOptions = {}) {
+    this.vmName = options.vmName ?? 'hi0-space';
+    this.image = options.image ?? 'hi0-runtime:v1';
+    this.guestArch = options.guestArch ?? getDefaultGuestArch();
+    this.displayPort = options.displayPort ?? 18080;
+    this.launcherPort = options.launcherPort ?? 18081;
+    this.memory = options.memory ?? '4G';
+    this.shmSize = options.shmSize ?? '512M';
+    this.cpus = options.cpus ?? 4;
+    this.baseDataDir = options.baseDataDir ?? getDefaultBaseDataDir();
+    this.workspaceDir = options.workspaceDir
+      ? resolve(options.workspaceDir)
+      : join(this.baseDataDir, 'workspace');
+    this.linkedFolders = Array.isArray(options.linkedFolders) ? [...options.linkedFolders] : [];
+    this.profileDir = join(this.baseDataDir, 'browser-profile');
+    this.appsDir = join(this.baseDataDir, 'apps');
+    this.localMode = Boolean(options.localMode);
+  }
+
+  protected runSerializedLifecycle<T>(task: () => Promise<T>): Promise<T> {
     const next = this.lifecycleTail.then(task, task);
     this.lifecycleTail = next.then(
       () => undefined,
@@ -288,23 +430,8 @@ export class AppleContainerVmDriver {
     return next;
   }
 
-  constructor(options: VmDriverOptions = {}) {
-    this.vmName = options.vmName ?? 'hi0-space';
-    this.image = options.image ?? 'hi0-runtime:v1';
-    this.displayPort = options.displayPort ?? 18080;
-    this.launcherPort = options.launcherPort ?? 18081;
-    this.memory = options.memory ?? '4G';
-    this.shmSize = options.shmSize ?? '512M';
-    this.cpus = options.cpus ?? 4;
-    this.baseDataDir =
-      options.baseDataDir ?? join(homedir(), 'Library', 'Application Support', 'Hi0');
-    this.workspaceDir = options.workspaceDir
-      ? resolve(options.workspaceDir)
-      : join(this.baseDataDir, 'workspace');
-    this.linkedFolders = Array.isArray(options.linkedFolders) ? [...options.linkedFolders] : [];
-    this.profileDir = join(this.baseDataDir, 'browser-profile');
-    this.appsDir = join(this.baseDataDir, 'apps');
-    this.localMode = Boolean(options.localMode);
+  protected env(): NodeJS.ProcessEnv {
+    return buildHostToolEnv();
   }
 
   ensureHostDirs(): void {
@@ -318,8 +445,14 @@ export class AppleContainerVmDriver {
       if (!existsSync(internalDir)) {
         mkdirSync(internalDir, { recursive: true });
       }
-      // Keep 0o777 strictly limited to internal Application Support directories, never user Space folders.
-      chmodSync(internalDir, 0o777);
+      if (process.platform !== 'win32') {
+        // Keep 0o777 strictly limited to internal Application Support directories, never user Space folders.
+        try {
+          chmodSync(internalDir, 0o777);
+        } catch {
+          // Non-fatal
+        }
+      }
     }
     const mountIdPath = join(this.appsDir, '.hi0-mount-id');
     if (!existsSync(mountIdPath)) {
@@ -331,46 +464,22 @@ export class AppleContainerVmDriver {
     }
   }
 
-  buildContainerRunArgs(): string[] {
-    const hostUid = typeof process.getuid === 'function' ? process.getuid() : 501;
-    const hostGid = typeof process.getgid === 'function' ? process.getgid() : 20;
-    const args = [
-      'run',
-      '-d',
-      '--name',
-      this.vmName,
-      '--cap-add',
-      'CAP_NET_ADMIN',
-      '-c',
-      String(this.cpus),
-      '-m',
-      this.memory,
-      '--shm-size',
-      this.shmSize,
-      '-p',
-      `127.0.0.1:${this.displayPort}:48080`,
-      '-p',
-      `127.0.0.1:${this.launcherPort}:48081`,
-      '-e',
-      `HI0_HOST_UID=${hostUid}`,
-      '-e',
-      `HI0_HOST_GID=${hostGid}`,
-      '--mount',
-      `type=virtiofs,source=${this.workspaceDir},target=/workspace`,
-      '--mount',
-      `type=virtiofs,source=${this.profileDir},target=/var/lib/hi0-browser-profile`,
-      '--mount',
-      `type=virtiofs,source=${this.appsDir},target=/opt/hi0-apps`,
-    ];
-    for (const folder of this.linkedFolders) {
-      if (!folder.hostPath || !folder.mountName || !existsSync(folder.hostPath)) continue;
-      args.push(
-        '--mount',
-        `type=virtiofs,source=${folder.hostPath},target=/projects/${folder.mountName}${folder.readOnly ? ',readonly' : ''}`,
-      );
-    }
-    args.push(this.image);
-    return args;
+  abstract checkContainerCli(): Promise<boolean>;
+  abstract ensureSystemStarted(): Promise<void>;
+  abstract hasImage(imageRef?: string): Promise<boolean>;
+  abstract loadImageArchive(tarPath: string): Promise<void>;
+  abstract isVmRunning(): Promise<boolean>;
+  abstract inspectRunningMappedPorts(): Promise<{ displayPort: number; launcherPort: number } | null>;
+  protected abstract ensureGuestStartedUnlocked(): Promise<void>;
+  protected abstract stopAndRemoveGuestUnlocked(): Promise<void>;
+  protected abstract removeStoppedGuestUnlocked(): Promise<void>;
+  protected abstract buildShellExecSpec(command: string, resolvedCwd: string): GuestExecSpec;
+  protected abstract buildGuestPythonExecSpec(pyScript: string, arg: string): GuestExecSpec;
+  abstract buildAgentBridgeSpawnSpec(cwd: string): GuestExecSpec;
+
+  async getEngineDiagnostics(): Promise<EngineDiagnostics> {
+    const available = await this.checkContainerCli();
+    return { available };
   }
 
   async setLinkedFolders(
@@ -389,11 +498,7 @@ export class AppleContainerVmDriver {
         await this.resetUnlocked();
         return { changed: true, recreated: true };
       }
-      try {
-        await this.runContainer(['delete', this.vmName], 15_000);
-      } catch {
-        // Ignore if container does not exist yet
-      }
+      await this.removeStoppedGuestUnlocked();
       return { changed: true, recreated: false };
     });
   }
@@ -412,132 +517,12 @@ export class AppleContainerVmDriver {
         await this.resetUnlocked();
         return { changed: true, recreated: true };
       }
-      try {
-        await this.runContainer(['delete', this.vmName], 15_000);
-      } catch {
-        // Ignore if container does not exist yet
-      }
+      await this.removeStoppedGuestUnlocked();
       return { changed: true, recreated: false };
     });
   }
 
-  private env(): NodeJS.ProcessEnv {
-    const currentPath = process.env.PATH ?? '';
-    const pathPrefix = '/opt/homebrew/bin:/usr/local/bin';
-    return {
-      ...process.env,
-      PATH: currentPath.includes('/opt/homebrew/bin')
-        ? currentPath
-        : `${pathPrefix}:${currentPath}`,
-    };
-  }
-
-  private async runContainer(args: string[], timeoutMs = 60_000): Promise<string> {
-    const { stdout } = await execFileAsync('container', args, {
-      env: this.env(),
-      timeout: timeoutMs,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    return stdout;
-  }
-
-  async checkContainerCli(): Promise<boolean> {
-    if (this.localMode) return true;
-    try {
-      await this.runContainer(['--version'], 8_000);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  async ensureSystemStarted(): Promise<void> {
-    if (this.localMode) return;
-    try {
-      await this.runContainer(['system', 'status'], 10_000);
-    } catch {
-      // Allow Apple container to automatically download its default Linux kernel on brand-new Macs
-      await this.runContainer(['system', 'start', '--enable-kernel-install'], 180_000);
-    }
-  }
-
-  async hasImage(imageRef = this.image): Promise<boolean> {
-    if (this.localMode) return true;
-    try {
-      const out = await this.runContainer(['image', 'inspect', imageRef], 10_000);
-      const parsed = JSON.parse(out) as unknown[];
-      return Array.isArray(parsed) && parsed.length > 0;
-    } catch {
-      return false;
-    }
-  }
-
-  async loadImageArchive(tarPath: string): Promise<void> {
-    if (this.localMode) return;
-    await this.runContainer(['image', 'load', '-i', tarPath], 300_000);
-  }
-
-  async isVmRunning(): Promise<boolean> {
-    if (this.localMode) {
-      return (await this.fetchGuestHealth()) !== null;
-    }
-    try {
-      const out = await this.runContainer(['list', '--format', 'json'], 10_000);
-      const parsed = JSON.parse(out) as Array<{
-        id?: string;
-        status?: string | { state?: string };
-        configuration?: { id?: string };
-      }>;
-      return parsed.some((item) => {
-        const id = item.id ?? item.configuration?.id;
-        const state = typeof item.status === 'string' ? item.status : item.status?.state;
-        return id === this.vmName && state === 'running';
-      });
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Inspect a running `hi0-space` container's host-side port mappings for the internal
-   * display (:48080) and launcher (:48081) services. Returns `null` if the container is
-   * not running or still maps legacy (:8080/:8081) container ports.
-   */
-  async inspectRunningMappedPorts(): Promise<{ displayPort: number; launcherPort: number } | null> {
-    if (this.localMode) {
-      return { displayPort: this.displayPort, launcherPort: this.launcherPort };
-    }
-    try {
-      const out = await this.runContainer(['list', '--format', 'json'], 10_000);
-      const parsed = JSON.parse(out) as Array<{
-        id?: string;
-        status?: string | { state?: string };
-        configuration?: {
-          id?: string;
-          publishedPorts?: Array<{ hostPort?: number; containerPort?: number }>;
-        };
-      }>;
-      const entry = parsed.find((item) => {
-        const id = item.id ?? item.configuration?.id;
-        const state = typeof item.status === 'string' ? item.status : item.status?.state;
-        return id === this.vmName && state === 'running';
-      });
-      if (!entry) return null;
-      const ports = entry.configuration?.publishedPorts;
-      if (!Array.isArray(ports)) return null;
-      const displayEntry = ports.find((p) => p.containerPort === 48080 && typeof p.hostPort === 'number' && p.hostPort > 0);
-      const launcherEntry = ports.find((p) => p.containerPort === 48081 && typeof p.hostPort === 'number' && p.hostPort > 0);
-      if (!displayEntry?.hostPort || !launcherEntry?.hostPort) return null;
-      return {
-        displayPort: displayEntry.hostPort,
-        launcherPort: launcherEntry.hostPort,
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  private async fetchGuestHealth(): Promise<{
+  protected async fetchGuestHealth(): Promise<{
     waylandReady: boolean;
     firewallActive: boolean;
     blockedCidrs: string[];
@@ -590,60 +575,11 @@ export class AppleContainerVmDriver {
     return this.runSerializedLifecycle(() => this.ensureRunningUnlocked());
   }
 
-  private async ensureRunningUnlocked(): Promise<VmStatus> {
+  protected async ensureRunningUnlocked(): Promise<VmStatus> {
     if (!this.localMode) {
       this.ensureHostDirs();
       await this.ensureSystemStarted();
-
-      const wasRunning = await this.isVmRunning();
-      let already = wasRunning;
-      if (already) {
-        // Verify the running container maps the current internal ports (:48080/:48081)
-        // to our expected host ports (auto-upgrades legacy :8080/:8081 containers seamlessly).
-        const mapped = await this.inspectRunningMappedPorts();
-        if (
-          !mapped ||
-          mapped.displayPort !== this.displayPort ||
-          mapped.launcherPort !== this.launcherPort
-        ) {
-          already = false;
-        }
-      }
-      if (already) {
-        // Verify the running container's virtiofs mount for /opt/hi0-apps is not a stale unlinked host inode
-        // (which happens if ~/Library/Application Support/Hi0 was reset while the container kept running).
-        const hostMountIdPath = join(this.appsDir, '.hi0-mount-id');
-        if (existsSync(hostMountIdPath)) {
-          try {
-            const expectedId = readFileSync(hostMountIdPath, 'utf8').trim();
-            const guestId = (
-              await this.runContainer(['exec', this.vmName, 'cat', '/opt/hi0-apps/.hi0-mount-id'], 8_000)
-            ).trim();
-            if (expectedId && guestId !== expectedId) {
-              already = false;
-            }
-          } catch {
-            already = false;
-          }
-        }
-      }
-      if (wasRunning && !already) {
-        try {
-          await this.runContainer(['stop', this.vmName], 15_000);
-        } catch {
-          // Ignore stop errors before forced delete
-        }
-      }
-      if (!already) {
-        // Remove stopped/stale container with same name if present
-        try {
-          await this.runContainer(['delete', this.vmName], 15_000);
-        } catch {
-          // Ignore if not found
-        }
-
-        await this.runContainer(this.buildContainerRunArgs(), 60_000);
-      }
+      await this.ensureGuestStartedUnlocked();
     }
 
     const deadline = Date.now() + 30_000;
@@ -651,9 +587,10 @@ export class AppleContainerVmDriver {
       const health = await this.fetchGuestHealth();
       if (health?.waylandReady) {
         return {
-          runtime: 'apple-container',
+          runtime: this.runtime,
           vmName: this.vmName,
           image: this.image,
+          guestArch: this.guestArch,
           vmRunning: true,
           waylandReady: true,
           firewallActive: health.firewallActive,
@@ -679,9 +616,10 @@ export class AppleContainerVmDriver {
       const health = await this.fetchGuestHealth();
       if (health !== null) {
         return {
-          runtime: 'apple-container',
+          runtime: this.runtime,
           vmName: this.vmName,
           image: this.image,
+          guestArch: this.guestArch,
           vmRunning: true,
           waylandReady: Boolean(health.waylandReady),
           firewallActive: health.firewallActive,
@@ -696,9 +634,10 @@ export class AppleContainerVmDriver {
 
       const running = await this.isVmRunning();
       return {
-        runtime: 'apple-container',
+        runtime: this.runtime,
         vmName: this.vmName,
         image: this.image,
+        guestArch: this.guestArch,
         vmRunning: running,
         waylandReady: false,
         firewallActive: false,
@@ -719,10 +658,7 @@ export class AppleContainerVmDriver {
     }
   }
 
-  async launchApp(
-    app: string,
-    args?: string[],
-  ): Promise<LaunchAppResult> {
+  async launchApp(app: string, args?: string[]): Promise<LaunchAppResult> {
     const effectiveArgs =
       app === 'foot' && (!args || args.length === 0)
         ? ['--', '/usr/bin/env', 'PROMPT_COMMAND=PS1="$ "; unset PROMPT_COMMAND', '/bin/bash', '-i']
@@ -950,14 +886,14 @@ export class AppleContainerVmDriver {
             },
             stdio: ['ignore', 'pipe', 'pipe'],
           })
-        : spawn(
-            'container',
-            ['exec', '-u', 'shelluser', '-w', resolvedCwd, this.vmName, '/bin/bash', '-lc', command],
-            {
-              env: this.env(),
+        : (() => {
+            const spec = this.buildShellExecSpec(command, resolvedCwd);
+            return spawn(spec.command, spec.args, {
+              env: spec.env ?? this.env(),
               stdio: ['ignore', 'pipe', 'pipe'],
-            },
-          );
+              windowsHide: true,
+            });
+          })();
 
       let stdout = '';
       let stderr = '';
@@ -966,18 +902,7 @@ export class AppleContainerVmDriver {
       let settled = false;
 
       const killChild = () => {
-        try {
-          child.kill('SIGTERM');
-          setTimeout(() => {
-            try {
-              child.kill('SIGKILL');
-            } catch {
-              // Ignore
-            }
-          }, 1500);
-        } catch {
-          // Ignore
-        }
+        killProcessTree(child);
       };
 
       const onAbort = () => {
@@ -1132,111 +1057,22 @@ export class AppleContainerVmDriver {
     const cleanId = appId.trim();
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(cleanId)) return null;
 
-    const pyScript = `
-import base64, glob, json, os, sys
-
-app_id = sys.argv[1].strip()
-aliases = {
-    "nautilus": ["org.gnome.Nautilus", "nautilus", "system-file-manager", "folder"],
-    "eog": ["org.gnome.eog", "eog", "image-x-generic"],
-    "loupe": ["org.gnome.Loupe", "loupe", "image-x-generic"],
-    "gnome-text-editor": ["org.gnome.TextEditor", "gnome-text-editor", "accessories-text-editor"],
-    "papers": ["org.gnome.Papers", "papers", "org.gnome.Evince", "accessories-document-viewer"],
-    "celluloid": ["io.github.celluloid_player.Celluloid", "celluloid", "multimedia-video-player"],
-    "pcmanfm": ["pcmanfm", "system-file-manager", "folder"],
-    "l3afpad": ["l3afpad", "accessories-text-editor"],
-    "mousepad": ["org.xfce.mousepad", "mousepad", "accessories-text-editor"],
-    "galculator": ["galculator", "accessories-calculator"],
-    "ristretto": ["org.xfce.ristretto", "ristretto", "image-x-generic"],
-    "footclient": ["foot"],
-}
-
-names = []
-desktop_dirs = [
-    "/opt/hi0-apps/user/applications",
-    "/home/guiuser/.local/share/applications",
-    "/usr/share/applications",
-    "/usr/local/share/applications",
-]
-desktop_candidates = [
-    f"{d}/{app_id}.desktop" for d in desktop_dirs
-]
-for d in desktop_dirs:
-    for dp in glob.glob(f"{d}/*.desktop"):
-        base = os.path.basename(dp)[:-8].lower()
-        if base == app_id.lower() or base.endswith("." + app_id.lower()):
-            if dp not in desktop_candidates:
-                desktop_candidates.append(dp)
-
-for dp in desktop_candidates:
-    if not os.path.isfile(dp):
-        continue
-    try:
-        with open(dp, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                s = line.strip()
-                if s.startswith("Icon="):
-                    val = s.split("=", 1)[1].strip()
-                    if val and val not in names:
-                        names.append(val)
-                    break
-    except Exception:
-        pass
-
-for extra in [app_id, *aliases.get(app_id, [])]:
-    if extra and extra not in names:
-        names.append(extra)
-
-def pick_icon():
-    search_dirs = [
-        "/opt/hi0-apps/user/icons",
-        "/home/guiuser/.local/share/icons",
-        "/usr/share/icons/hicolor/scalable/apps",
-        "/usr/share/icons/hicolor/256x256/apps",
-        "/usr/share/icons/hicolor/128x128/apps",
-        "/usr/share/icons/hicolor/96x96/apps",
-        "/usr/share/icons/hicolor/64x64/apps",
-        "/usr/share/icons/hicolor/48x48/apps",
-        "/usr/share/icons/Adwaita/scalable/apps",
-        "/usr/share/icons/Adwaita/scalable/places",
-        "/usr/share/pixmaps",
-    ]
-    for name in names:
-        if name.startswith("/") and os.path.isfile(name):
-            ext = os.path.splitext(name)[1].lower().lstrip(".")
-            if ext in ("svg", "png", "webp", "jpg", "jpeg"):
-                return name, ("jpg" if ext == "jpeg" else ext)
-        for d in search_dirs:
-            if not os.path.isdir(d):
-                continue
-            for ext in ("svg", "png", "webp", "jpg"):
-                cand = os.path.join(d, f"{name}.{ext}")
-                if os.path.isfile(cand):
-                    return cand, ext
-    return None, None
-
-path, ext = pick_icon()
-if not path:
-    sys.exit(0)
-data = open(path, "rb").read()
-if not data or len(data) > 512 * 1024:
-    sys.exit(0)
-mime_map = {"svg": "image/svg+xml", "png": "image/png", "webp": "image/webp", "jpg": "image/jpeg"}
-print(json.dumps({"ext": ext, "mime": mime_map.get(ext, "application/octet-stream"), "b64": base64.b64encode(data).decode("ascii")}))
-`;
-
     try {
       const { stdout } = this.localMode
-        ? await execFileAsync('python3', ['-c', pyScript, cleanId], {
+        ? await execFileAsync('python3', ['-c', APP_ICON_PY_SCRIPT, cleanId], {
             env: this.env(),
             timeout: 8_000,
             maxBuffer: 2 * 1024 * 1024,
           })
-        : await execFileAsync(
-            'container',
-            ['exec', this.vmName, 'python3', '-c', pyScript, cleanId],
-            { env: this.env(), timeout: 8_000, maxBuffer: 2 * 1024 * 1024 },
-          );
+        : await (async () => {
+            const spec = this.buildGuestPythonExecSpec(APP_ICON_PY_SCRIPT, cleanId);
+            return execFileAsync(spec.command, spec.args, {
+              env: spec.env ?? this.env(),
+              timeout: 8_000,
+              maxBuffer: 2 * 1024 * 1024,
+              windowsHide: true,
+            });
+          })();
       const trimmed = stdout.trim();
       if (!trimmed) return null;
       const parsed = JSON.parse(trimmed) as { ext?: string; mime?: string; b64?: string };
@@ -1437,10 +1273,214 @@ print(json.dumps({"ext": ext, "mime": mime_map.get(ext, "application/octet-strea
     return this.runSerializedLifecycle(() => this.resetUnlocked());
   }
 
-  private async resetUnlocked(): Promise<VmStatus> {
+  protected async resetUnlocked(): Promise<VmStatus> {
     if (this.localMode) {
       throw new Error('Container reset is disabled in cloud local mode');
     }
+    await this.stopAndRemoveGuestUnlocked();
+    return this.ensureRunningUnlocked();
+  }
+}
+
+export class AppleContainerVmDriver extends BaseHttpGuestVmDriver {
+  readonly runtime = 'apple-container' as const;
+
+  constructor(options: VmDriverOptions = {}) {
+    super({
+      ...options,
+      guestArch: options.guestArch ?? 'arm64',
+    });
+  }
+
+  buildContainerRunArgs(): string[] {
+    const hostUid = typeof process.getuid === 'function' ? process.getuid() : 501;
+    const hostGid = typeof process.getgid === 'function' ? process.getgid() : 20;
+    const args = [
+      'run',
+      '-d',
+      '--name',
+      this.vmName,
+      '--cap-add',
+      'CAP_NET_ADMIN',
+      '-c',
+      String(this.cpus),
+      '-m',
+      this.memory,
+      '--shm-size',
+      this.shmSize,
+      '-p',
+      `127.0.0.1:${this.displayPort}:48080`,
+      '-p',
+      `127.0.0.1:${this.launcherPort}:48081`,
+      '-e',
+      `HI0_HOST_UID=${hostUid}`,
+      '-e',
+      `HI0_HOST_GID=${hostGid}`,
+      '--mount',
+      `type=virtiofs,source=${this.workspaceDir},target=/workspace`,
+      '--mount',
+      `type=virtiofs,source=${this.profileDir},target=/var/lib/hi0-browser-profile`,
+      '--mount',
+      `type=virtiofs,source=${this.appsDir},target=/opt/hi0-apps`,
+    ];
+    for (const folder of this.linkedFolders) {
+      if (!folder.hostPath || !folder.mountName || !existsSync(folder.hostPath)) continue;
+      args.push(
+        '--mount',
+        `type=virtiofs,source=${folder.hostPath},target=/projects/${folder.mountName}${folder.readOnly ? ',readonly' : ''}`,
+      );
+    }
+    args.push(this.image);
+    return args;
+  }
+
+  private async runContainer(args: string[], timeoutMs = 60_000): Promise<string> {
+    const { stdout } = await execFileAsync('container', args, {
+      env: this.env(),
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    return stdout;
+  }
+
+  async checkContainerCli(): Promise<boolean> {
+    if (this.localMode) return true;
+    try {
+      await this.runContainer(['--version'], 8_000);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async ensureSystemStarted(): Promise<void> {
+    if (this.localMode) return;
+    try {
+      await this.runContainer(['system', 'status'], 10_000);
+    } catch {
+      // Allow Apple container to automatically download its default Linux kernel on brand-new Macs
+      await this.runContainer(['system', 'start', '--enable-kernel-install'], 180_000);
+    }
+  }
+
+  async hasImage(imageRef = this.image): Promise<boolean> {
+    if (this.localMode) return true;
+    try {
+      const out = await this.runContainer(['image', 'inspect', imageRef], 10_000);
+      const parsed = JSON.parse(out) as unknown[];
+      return Array.isArray(parsed) && parsed.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  async loadImageArchive(tarPath: string): Promise<void> {
+    if (this.localMode) return;
+    await this.runContainer(['image', 'load', '-i', tarPath], 300_000);
+  }
+
+  async isVmRunning(): Promise<boolean> {
+    if (this.localMode) {
+      return (await this.fetchGuestHealth()) !== null;
+    }
+    try {
+      const out = await this.runContainer(['list', '--format', 'json'], 10_000);
+      const parsed = JSON.parse(out) as Array<{
+        id?: string;
+        status?: string | { state?: string };
+        configuration?: { id?: string };
+      }>;
+      return parsed.some((item) => {
+        const id = item.id ?? item.configuration?.id;
+        const state = typeof item.status === 'string' ? item.status : item.status?.state;
+        return id === this.vmName && state === 'running';
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  async inspectRunningMappedPorts(): Promise<{ displayPort: number; launcherPort: number } | null> {
+    if (this.localMode) {
+      return { displayPort: this.displayPort, launcherPort: this.launcherPort };
+    }
+    try {
+      const out = await this.runContainer(['list', '--format', 'json'], 10_000);
+      const parsed = JSON.parse(out) as Array<{
+        id?: string;
+        status?: string | { state?: string };
+        configuration?: {
+          id?: string;
+          publishedPorts?: Array<{ hostPort?: number; containerPort?: number }>;
+        };
+      }>;
+      const entry = parsed.find((item) => {
+        const id = item.id ?? item.configuration?.id;
+        const state = typeof item.status === 'string' ? item.status : item.status?.state;
+        return id === this.vmName && state === 'running';
+      });
+      if (!entry) return null;
+      const ports = entry.configuration?.publishedPorts;
+      if (!Array.isArray(ports)) return null;
+      const displayEntry = ports.find((p) => p.containerPort === 48080 && typeof p.hostPort === 'number' && p.hostPort > 0);
+      const launcherEntry = ports.find((p) => p.containerPort === 48081 && typeof p.hostPort === 'number' && p.hostPort > 0);
+      if (!displayEntry?.hostPort || !launcherEntry?.hostPort) return null;
+      return {
+        displayPort: displayEntry.hostPort,
+        launcherPort: launcherEntry.hostPort,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  protected async ensureGuestStartedUnlocked(): Promise<void> {
+    const wasRunning = await this.isVmRunning();
+    let already = wasRunning;
+    if (already) {
+      const mapped = await this.inspectRunningMappedPorts();
+      if (
+        !mapped ||
+        mapped.displayPort !== this.displayPort ||
+        mapped.launcherPort !== this.launcherPort
+      ) {
+        already = false;
+      }
+    }
+    if (already) {
+      const hostMountIdPath = join(this.appsDir, '.hi0-mount-id');
+      if (existsSync(hostMountIdPath)) {
+        try {
+          const expectedId = readFileSync(hostMountIdPath, 'utf8').trim();
+          const guestId = (
+            await this.runContainer(['exec', this.vmName, 'cat', '/opt/hi0-apps/.hi0-mount-id'], 8_000)
+          ).trim();
+          if (expectedId && guestId !== expectedId) {
+            already = false;
+          }
+        } catch {
+          already = false;
+        }
+      }
+    }
+    if (wasRunning && !already) {
+      try {
+        await this.runContainer(['stop', this.vmName], 15_000);
+      } catch {
+        // Ignore stop errors before forced delete
+      }
+    }
+    if (!already) {
+      try {
+        await this.runContainer(['delete', this.vmName], 15_000);
+      } catch {
+        // Ignore if not found
+      }
+      await this.runContainer(this.buildContainerRunArgs(), 60_000);
+    }
+  }
+
+  protected async stopAndRemoveGuestUnlocked(): Promise<void> {
     try {
       await this.runContainer(['stop', this.vmName], 20_000);
     } catch {
@@ -1451,6 +1491,47 @@ print(json.dumps({"ext": ext, "mime": mime_map.get(ext, "application/octet-strea
     } catch {
       // Ignore if already deleted
     }
-    return this.ensureRunningUnlocked();
+  }
+
+  protected async removeStoppedGuestUnlocked(): Promise<void> {
+    try {
+      await this.runContainer(['delete', this.vmName], 15_000);
+    } catch {
+      // Ignore if container does not exist yet
+    }
+  }
+
+  protected buildShellExecSpec(command: string, resolvedCwd: string): GuestExecSpec {
+    return {
+      command: 'container',
+      args: ['exec', '-u', 'shelluser', '-w', resolvedCwd, this.vmName, '/bin/bash', '-lc', command],
+      env: this.env(),
+    };
+  }
+
+  protected buildGuestPythonExecSpec(pyScript: string, arg: string): GuestExecSpec {
+    return {
+      command: 'container',
+      args: ['exec', this.vmName, 'python3', '-c', pyScript, arg],
+      env: this.env(),
+    };
+  }
+
+  buildAgentBridgeSpawnSpec(cwd: string): GuestExecSpec {
+    return {
+      command: 'container',
+      args: [
+        'exec',
+        '-i',
+        '-u',
+        'root',
+        '-w',
+        cwd || '/workspace',
+        this.vmName,
+        'python3',
+        '/usr/local/lib/hi0/hi0_agent_bridge.py',
+      ],
+      env: this.env(),
+    };
   }
 }

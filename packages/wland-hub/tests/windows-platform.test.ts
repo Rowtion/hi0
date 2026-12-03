@@ -1,0 +1,402 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { DockerVmDriver } from '../src/docker-vm-driver.js';
+import { HostMcpRegistry } from '../src/host-mcp.js';
+import {
+  decodeWslOutput,
+  getDefaultBaseDataDir,
+  isPathEqualOrInside,
+  isUnsafeDirectOpenFile,
+  isWindowsDriveRoot,
+  openExternalUrlOnHost,
+  openPathInHostFileManager,
+} from '../src/platform.js';
+import { RuntimeBootstrapManager } from '../src/runtime-bootstrap.js';
+import { isDirectoryEmpty, isSensitiveHostRoot } from '../src/space-config.js';
+import { selectReleaseDownloadAsset } from '../src/update-checker.js';
+import { createVmDriver, resolveVmRuntimeKind } from '../src/vm-driver-factory.js';
+import { toWslDistroName, WslVmDriver } from '../src/wsl-vm-driver.js';
+
+test('platform helpers handle Windows base paths, drive roots, and case-insensitive containment', () => {
+  const winBase = getDefaultBaseDataDir({
+    platform: 'win32',
+    homeDir: 'C:\\Users\\Alice',
+    localAppData: 'C:\\Users\\Alice\\AppData\\Local',
+  });
+  assert.match(winBase.replace(/\\/g, '/'), /AppData\/Local\/Hi0$/);
+
+  assert.equal(isWindowsDriveRoot('C:\\'), true);
+  assert.equal(isWindowsDriveRoot('d:'), true);
+  assert.equal(isWindowsDriveRoot('C:\\Users\\Alice'), false);
+
+  assert.equal(isPathEqualOrInside('c:\\users\\alice\\hi0\\out\\a.txt', 'C:\\Users\\Alice\\Hi0', 'win32'), true);
+  assert.equal(isPathEqualOrInside('C:\\Users\\Alice\\Hi0-Other\\a.txt', 'C:\\Users\\Alice\\Hi0', 'win32'), false);
+});
+
+test('isSensitiveHostRoot blocks Windows system, drive root, and credential directories case-insensitively', () => {
+  const env = {
+    WINDIR: 'C:\\Windows',
+    ProgramFiles: 'C:\\Program Files',
+    'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+    ProgramData: 'C:\\ProgramData',
+    SystemDrive: 'C:',
+    APPDATA: 'C:\\Users\\Alice\\AppData\\Roaming',
+    LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local',
+  };
+  const opts = { platform: 'win32' as const, homeDir: 'C:\\Users\\Alice', env };
+
+  assert.equal(isSensitiveHostRoot('C:\\', opts), true);
+  assert.equal(isSensitiveHostRoot('c:\\windows\\system32', opts), true);
+  assert.equal(isSensitiveHostRoot('C:\\Program Files\\Hi0', opts), true);
+  assert.equal(isSensitiveHostRoot('c:\\users\\alice', opts), true);
+  assert.equal(isSensitiveHostRoot('c:\\users\\alice\\appdata\\roaming\\microsoft\\protect', opts), true);
+  assert.equal(isSensitiveHostRoot('C:\\Users\\Alice\\AppData\\Local\\Google\\Chrome\\User Data', opts), true);
+  assert.equal(isSensitiveHostRoot('C:\\Users\\Alice\\Hi0', opts), false);
+  assert.equal(isSensitiveHostRoot('D:\\Projects\\Demo', opts), false);
+});
+
+test('isDirectoryEmpty ignores Windows Explorer metadata files (desktop.ini, Thumbs.db)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hi0-win-empty-'));
+  try {
+    writeFileSync(join(dir, 'desktop.ini'), '[.ShellClassInfo]\n', 'utf8');
+    writeFileSync(join(dir, 'Thumbs.db'), '', 'utf8');
+    assert.equal(isDirectoryEmpty(dir), true);
+    writeFileSync(join(dir, 'notes.txt'), 'hello', 'utf8');
+    assert.equal(isDirectoryEmpty(dir), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('decodeWslOutput decodes UTF-16LE with BOM, UTF-16LE without BOM, and UTF-8 cleanly', () => {
+  const withBom = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Hi0Space\r\nUbuntu\r\n', 'utf16le')]);
+  assert.equal(decodeWslOutput(withBom), 'Hi0Space\nUbuntu\n');
+
+  const noBom = Buffer.from('Default Version: 2\r\n', 'utf16le');
+  assert.equal(decodeWslOutput(noBom), 'Default Version: 2\n');
+
+  const utf8 = Buffer.from('\uFEFFHi0Space\r\n', 'utf8');
+  assert.equal(decodeWslOutput(utf8), 'Hi0Space\n');
+});
+
+test('Windows file manager & external URL helpers block unsafe scripts and use explorer / rundll32', async () => {
+  assert.equal(isUnsafeDirectOpenFile('C:\\Users\\Alice\\Hi0\\run.ps1'), true);
+  assert.equal(isUnsafeDirectOpenFile('C:\\Users\\Alice\\Hi0\\drop.lnk'), true);
+  assert.equal(isUnsafeDirectOpenFile('C:\\Users\\Alice\\Hi0\\report.pdf'), false);
+
+  const calls: Array<{ cmd: string; args: string[] }> = [];
+  const fakeExec = (async (cmd: string, args: readonly string[]) => {
+    calls.push({ cmd, args: [...args] });
+    // Simulate explorer.exe exit code 1 success quirk
+    if (cmd === 'explorer.exe') {
+      throw Object.assign(new Error('explorer exit 1'), { code: 1 });
+    }
+    return { stdout: '', stderr: '' };
+  }) as unknown as Parameters<typeof openPathInHostFileManager>[1]['execFn'];
+
+  const mode1 = await openPathInHostFileManager('C:/Users/Alice/Hi0/script.ps1', {
+    mode: 'open',
+    isFile: true,
+    platform: 'win32',
+    execFn: fakeExec,
+  });
+  assert.equal(mode1, 'reveal');
+  assert.deepEqual(calls[0], {
+    cmd: 'explorer.exe',
+    args: ['/select,C:\\Users\\Alice\\Hi0\\script.ps1'],
+  });
+
+  const mode2 = await openPathInHostFileManager('C:/Users/Alice/Hi0/report.pdf', {
+    mode: 'open',
+    isFile: true,
+    platform: 'win32',
+    execFn: fakeExec,
+  });
+  assert.equal(mode2, 'open');
+  assert.deepEqual(calls[1], {
+    cmd: 'rundll32.exe',
+    args: ['url.dll,FileProtocolHandler', 'C:\\Users\\Alice\\Hi0\\report.pdf'],
+  });
+
+  await openExternalUrlOnHost('https://auth.openai.com/login', {
+    platform: 'win32',
+    execFn: fakeExec,
+  });
+  assert.deepEqual(calls[2], {
+    cmd: 'rundll32.exe',
+    args: ['url.dll,FileProtocolHandler', 'https://auth.openai.com/login'],
+  });
+});
+
+test('WslVmDriver inspects distros, handles reboot diagnostics, imports rootfs, and builds mount/exec specs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hi0-wsl-driver-'));
+  const linkedDir = join(dir, 'project-a');
+  mkdirSync(linkedDir, { recursive: true });
+  const wslCalls: string[][] = [];
+
+  try {
+    const driver = new WslVmDriver({
+      baseDataDir: dir,
+      workspaceDir: join(dir, 'space'),
+      displayPort: 18088,
+      launcherPort: 18089,
+      linkedFolders: [
+        {
+          id: 'project-a',
+          name: 'project-a',
+          hostPath: linkedDir,
+          mountName: 'project-a',
+          readOnly: true,
+          addedAt: new Date().toISOString(),
+        },
+      ],
+      execWsl: async (args) => {
+        wslCalls.push(args);
+        if (args[0] === '--status') {
+          return { stdout: 'Default Version: 2\n', stderr: '' };
+        }
+        if (args[0] === '--list' && args[1] === '--quiet') {
+          return { stdout: 'Ubuntu\nHi0Space\n', stderr: '' };
+        }
+        if (args[0] === '--list' && args[1] === '--running') {
+          return { stdout: 'Hi0Space\n', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      },
+    });
+
+    assert.equal(driver.runtime, 'wsl2');
+    assert.equal(driver.imageFormat, 'wsl-rootfs');
+    assert.equal(driver.distroName, 'Hi0Space');
+    assert.equal(toWslDistroName('hi0-space'), 'Hi0Space');
+    assert.equal(await driver.checkContainerCli(), true);
+    assert.equal(await driver.hasImage(), true);
+    assert.equal(await driver.isVmRunning(), true);
+
+    const entryArgs = driver.buildEntrypointCommandArgs();
+    assert.equal(entryArgs[0], '-d');
+    assert.equal(entryArgs[1], 'Hi0Space');
+    assert.ok(entryArgs.includes('HI0_WSL_MODE=1'));
+    assert.ok(entryArgs.includes('HI0_DISPLAY_PORT=18088'));
+    assert.ok(entryArgs.includes('HI0_LAUNCHER_PORT=18089'));
+    const projectsArg = entryArgs.find((a) => a.startsWith('HI0_MOUNT_PROJECTS_B64='));
+    assert.ok(projectsArg);
+    const decodedProjects = JSON.parse(
+      Buffer.from(projectsArg!.slice('HI0_MOUNT_PROJECTS_B64='.length), 'base64').toString('utf8'),
+    ) as Array<{ mountName: string; readOnly: boolean }>;
+    assert.equal(decodedProjects.length, 1);
+    assert.equal(decodedProjects[0].mountName, 'project-a');
+    assert.equal(decodedProjects[0].readOnly, true);
+
+    const bridgeSpec = driver.buildAgentBridgeSpawnSpec('/workspace');
+    assert.equal(bridgeSpec.command, 'wsl.exe');
+    assert.deepEqual(bridgeSpec.args, [
+      '-d',
+      'Hi0Space',
+      '-u',
+      'root',
+      '--cd',
+      '/workspace',
+      '--',
+      'python3',
+      '/usr/local/lib/hi0/hi0_agent_bridge.py',
+    ]);
+
+    await driver.loadImageArchive(join(dir, 'rootfs.tar'));
+    assert.ok(
+      wslCalls.some(
+        (call) =>
+          call[0] === '--import' &&
+          call[1] === 'Hi0Space' &&
+          call[call.length - 2] === '--version' &&
+          call[call.length - 1] === '2',
+      ),
+    );
+
+    const rebootDriver = new WslVmDriver({
+      baseDataDir: dir,
+      execWsl: async () => ({
+        stdout: 'Please restart your machine to finish enabling WSL2.',
+        stderr: '',
+      }),
+    });
+    const diag = await rebootDriver.getEngineDiagnostics();
+    assert.equal(diag.available, false);
+    assert.equal(diag.needsReboot, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('DockerVmDriver builds standard OCI args and inspects running ports', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hi0-docker-driver-'));
+  try {
+    const driver = new DockerVmDriver({
+      baseDataDir: dir,
+      workspaceDir: join(dir, 'space'),
+      displayPort: 19080,
+      launcherPort: 19081,
+      execCli: async (args) => {
+        if (args[0] === '--version') return 'Docker version 27.0.0\n';
+        if (args[0] === 'image' && args[1] === 'inspect') return '[{"Id":"sha256:abc"}]';
+        if (args[0] === 'inspect' && args[1] === '--format') return 'true\n';
+        if (args[0] === 'inspect') {
+          return JSON.stringify([
+            {
+              State: { Running: true },
+              NetworkSettings: {
+                Ports: {
+                  '48080/tcp': [{ HostPort: '19080' }],
+                  '48081/tcp': [{ HostPort: '19081' }],
+                },
+              },
+            },
+          ]);
+        }
+        return '';
+      },
+    });
+
+    assert.equal(driver.runtime, 'docker');
+    assert.equal(await driver.checkContainerCli(), true);
+    assert.equal(await driver.hasImage(), true);
+    assert.equal(await driver.isVmRunning(), true);
+    assert.deepEqual(await driver.inspectRunningMappedPorts(), {
+      displayPort: 19080,
+      launcherPort: 19081,
+    });
+    const runArgs = driver.buildContainerRunArgs();
+    assert.ok(runArgs.includes('127.0.0.1:19080:48080'));
+    assert.ok(runArgs.includes('127.0.0.1:19081:48081'));
+    assert.ok(runArgs.includes('NET_ADMIN'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveVmRuntimeKind and createVmDriver select platform-appropriate defaults', () => {
+  assert.equal(resolveVmRuntimeKind({ platform: 'darwin', runtime: '' }), 'apple-container');
+  assert.equal(resolveVmRuntimeKind({ platform: 'win32', runtime: '' }), 'wsl2');
+  assert.equal(resolveVmRuntimeKind({ platform: 'linux', runtime: '' }), 'docker');
+  assert.equal(resolveVmRuntimeKind({ platform: 'win32', runtime: 'docker' }), 'docker');
+  assert.equal(resolveVmRuntimeKind({ platform: 'win32', runtime: 'podman' }), 'podman');
+
+  const wsl = createVmDriver({ platform: 'win32', runtime: 'wsl2' });
+  assert.equal(wsl.runtime, 'wsl2');
+  const podman = createVmDriver({ platform: 'win32', runtime: 'podman' });
+  assert.equal(podman.runtime, 'podman');
+});
+
+test('RuntimeBootstrapManager resolves multi-platform manifest entries for Windows WSL2', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hi0-bootstrap-win-'));
+  let importedPath = '';
+  try {
+    const fakeDriver = {
+      image: 'hi0-runtime:v1',
+      runtime: 'wsl2' as const,
+      guestArch: 'amd64' as const,
+      imageFormat: 'wsl-rootfs' as const,
+      checkContainerCli: async () => true,
+      ensureSystemStarted: async () => {},
+      hasImage: async () => false,
+      loadImageArchive: async (p: string) => {
+        importedPath = p;
+      },
+      ensureRunning: async () => ({ vmRunning: true, waylandReady: true }),
+    };
+
+    const payloadBytes = Buffer.from('fake-wsl-rootfs-tar-bytes');
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('manifest.json')) {
+        return new Response(
+          JSON.stringify({
+            image: 'hi0-runtime:v1',
+            version: '1.0.0',
+            url: 'https://dl.hi0.app/runtime/v1/hi0-runtime-v1-arm64.tar',
+            platforms: {
+              'linux/amd64:wsl-rootfs': {
+                arch: 'amd64',
+                format: 'wsl-rootfs',
+                url: 'https://dl.hi0.app/runtime/v1/hi0-runtime-v1-amd64-rootfs.tar',
+                sizeBytes: payloadBytes.length,
+                compression: 'none',
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(payloadBytes, {
+        status: 200,
+        headers: { 'Content-Length': String(payloadBytes.length) },
+      });
+    };
+
+    const mgr = new RuntimeBootstrapManager({
+      driver: fakeDriver,
+      cacheDir: dir,
+      manifestUrl: 'https://dl.hi0.app/runtime/v1/manifest.json',
+      fetchFn: fakeFetch,
+    });
+
+    const snap = await mgr.start();
+    assert.equal(snap.phase, 'ready');
+    assert.equal(snap.runtimeEngine, 'wsl2');
+    assert.equal(snap.runtimeImageFormat, 'wsl-rootfs');
+    assert.equal(snap.guestArch, 'amd64');
+    assert.equal(snap.sourceUrl, 'https://dl.hi0.app/runtime/v1/hi0-runtime-v1-amd64-rootfs.tar');
+    assert.ok(importedPath.includes('amd64'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('selectReleaseDownloadAsset picks platform-specific installers cleanly', () => {
+  const assets = [
+    { name: 'Hi0-0.2.0-arm64.dmg', browser_download_url: 'https://example.com/Hi0-0.2.0-arm64.dmg' },
+    { name: 'Hi0-0.2.0-win-x64-setup.exe', browser_download_url: 'https://example.com/Hi0-0.2.0-win-x64-setup.exe' },
+    { name: 'Hi0-0.2.0-win-arm64-setup.exe', browser_download_url: 'https://example.com/Hi0-0.2.0-win-arm64-setup.exe' },
+  ];
+  assert.equal(
+    selectReleaseDownloadAsset(assets, 'win32', 'x64')?.name,
+    'Hi0-0.2.0-win-x64-setup.exe',
+  );
+  assert.equal(
+    selectReleaseDownloadAsset(assets, 'win32', 'arm64')?.name,
+    'Hi0-0.2.0-win-arm64-setup.exe',
+  );
+  assert.equal(
+    selectReleaseDownloadAsset(assets, 'darwin', 'arm64')?.name,
+    'Hi0-0.2.0-arm64.dmg',
+  );
+});
+
+test('HostMcpRegistry detects Windows npm shims and LocalAppData IDE binaries', () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'hi0-win-mcp-home-'));
+  try {
+    const existing = new Set<string>([
+      join(fakeHome, 'AppData', 'Roaming', 'npm', 'claude.cmd'),
+      join(fakeHome, 'AppData', 'Local', 'Programs', 'cursor', 'Cursor.exe'),
+    ]);
+    const reg = new HostMcpRegistry({
+      homeDir: fakeHome,
+      hubUrl: 'http://127.0.0.1:17700',
+      stdioCommand: 'node.exe',
+      stdioScriptPath: 'C:\\Program Files\\Hi0\\runtime\\stdio.js',
+      pathExists: (p) => existing.has(p),
+    });
+    assert.equal(reg.getClient('claude-code')?.detected, true);
+    assert.equal(reg.getClient('cursor')?.detected, true);
+    assert.equal(reg.getClient('windsurf')?.detected, false);
+  } finally {
+    rmSync(dirOr(fakeHome), { recursive: true, force: true });
+  }
+});
+
+function dirOr(p: string): string {
+  return p;
+}

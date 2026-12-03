@@ -65,6 +65,10 @@ export const CAPABILITY_PACKS: readonly CapabilityPackDefinition[] = [
       '/usr/lib/aarch64-linux-gnu/dri/swrast_dri.so',
       '/usr/lib/aarch64-linux-gnu/dri/kms_swrast_dri.so',
       '/usr/lib/aarch64-linux-gnu/libz3.so.4',
+      '/usr/lib/x86_64-linux-gnu/dri/libdril_dri.so',
+      '/usr/lib/x86_64-linux-gnu/dri/swrast_dri.so',
+      '/usr/lib/x86_64-linux-gnu/dri/kms_swrast_dri.so',
+      '/usr/lib/x86_64-linux-gnu/libz3.so.4',
     ],
     removeDpkgExcludes: [
       '/usr/lib/*/libLLVM*.so*',

@@ -250,8 +250,12 @@ export class InputArbiter {
 }
 
 export * from './capability-packs.js';
+export * from './docker-vm-driver.js';
 export { HI0_PURE_WAYLAND_POLICY_NOTE } from './mcp-extensions.js';
 export * from './mcp-runtime.js';
+export * from './platform.js';
 export * from './runtime-bootstrap.js';
 export * from './shadow-compositor.js';
 export * from './vm-driver.js';
+export * from './vm-driver-factory.js';
+export * from './wsl-vm-driver.js';

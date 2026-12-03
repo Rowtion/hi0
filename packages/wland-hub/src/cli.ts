@@ -6,7 +6,7 @@ import { createHubServer } from './server.js';
 import { findAvailableLocalPort } from './port-utils.js';
 import { RuntimeBootstrapManager } from './runtime-bootstrap.js';
 import { SpaceConfigManager } from './space-config.js';
-import { AppleContainerVmDriver } from './vm-driver.js';
+import { createVmDriver } from './vm-driver-factory.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const defaultStaticDir = resolve(here, '../../../apps/space-console/dist');
@@ -47,7 +47,7 @@ async function main() {
     displayPort = preferredDisplayPort;
     launcherPort = preferredLauncherPort;
   } else {
-    const probeVm = new AppleContainerVmDriver({
+    const probeVm = createVmDriver({
       vmName,
       image: process.env.HI0_VM_IMAGE ?? 'hi0-runtime:v1',
       baseDataDir,
@@ -71,7 +71,7 @@ async function main() {
     }
   }
 
-  const vm = new AppleContainerVmDriver({
+  const vm = createVmDriver({
     vmName,
     image: process.env.HI0_VM_IMAGE ?? 'hi0-runtime:v1',
     displayPort,

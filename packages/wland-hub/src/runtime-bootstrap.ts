@@ -15,6 +15,14 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { createGunzip } from 'node:zlib';
+import {
+  getDefaultGuestArch,
+  getHostPlatform,
+  type GuestArch,
+  type HostPlatform,
+  type VmRuntimeKind,
+} from './platform.js';
+import type { EngineDiagnostics } from './vm-driver.js';
 
 export type RuntimeBootstrapPhase =
   | 'idle'
@@ -40,6 +48,7 @@ export type RuntimeBootstrapErrorCode =
 export interface RuntimeImageManifest {
   image: string;
   arch?: string;
+  format?: 'oci' | 'wsl-rootfs';
   version?: string;
   url: string;
   mirrors?: string[];
@@ -47,12 +56,19 @@ export interface RuntimeImageManifest {
   sha256?: string;
   compression?: 'none' | 'gzip';
   createdAt?: string;
+  platforms?: Record<string, Partial<RuntimeImageManifest>>;
 }
 
 export interface RuntimeBootstrapSnapshot {
   phase: RuntimeBootstrapPhase;
   image: string;
   ready: boolean;
+  hostPlatform: HostPlatform;
+  hostArch: string;
+  runtimeEngine: VmRuntimeKind;
+  runtimeImageFormat: 'oci' | 'wsl-rootfs';
+  guestArch: GuestArch;
+  needsReboot: boolean;
   containerCliInstalled: boolean | null;
   imagePresent: boolean | null;
   downloadedBytes: number;
@@ -76,7 +92,11 @@ export interface RuntimeBootstrapStartOptions {
 
 export interface RuntimeBootstrapDriver {
   readonly image: string;
+  readonly runtime?: VmRuntimeKind;
+  readonly guestArch?: GuestArch;
+  readonly imageFormat?: 'oci' | 'wsl-rootfs';
   checkContainerCli(): Promise<boolean>;
+  getEngineDiagnostics?(): Promise<EngineDiagnostics>;
   ensureSystemStarted(): Promise<void>;
   hasImage(imageRef?: string): Promise<boolean>;
   loadImageArchive(tarPath: string): Promise<void>;
@@ -102,6 +122,35 @@ export interface RuntimeBootstrapManagerOptions {
 
 export const DEFAULT_RUNTIME_MANIFEST_URL = 'https://dl.hi0.app/runtime/v1/manifest.json';
 export const APPLE_CONTAINER_RELEASES_URL = 'https://github.com/apple/container/releases';
+export const WSL2_INSTALL_DOCS_URL = 'https://learn.microsoft.com/windows/wsl/install';
+export const DOCKER_DOWNLOAD_URL = 'https://www.docker.com/products/docker-desktop/';
+export const PODMAN_DOWNLOAD_URL = 'https://podman-desktop.io/';
+
+function defaultEngineDownloadUrl(runtime: VmRuntimeKind): string {
+  switch (runtime) {
+    case 'wsl2':
+      return WSL2_INSTALL_DOCS_URL;
+    case 'docker':
+      return DOCKER_DOWNLOAD_URL;
+    case 'podman':
+      return PODMAN_DOWNLOAD_URL;
+    default:
+      return APPLE_CONTAINER_RELEASES_URL;
+  }
+}
+
+function engineDisplayName(runtime: VmRuntimeKind): string {
+  switch (runtime) {
+    case 'wsl2':
+      return 'WSL2';
+    case 'docker':
+      return 'Docker';
+    case 'podman':
+      return 'Podman';
+    default:
+      return 'Apple container';
+  }
+}
 
 function sanitizeFileStem(value: string): string {
   return value.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'hi0-runtime';
@@ -162,10 +211,23 @@ export class RuntimeBootstrapManager {
         : 30_000;
     this.onChange = options.onChange;
 
+    const hostPlatform = getHostPlatform();
+    const runtimeEngine: VmRuntimeKind =
+      this.driver.runtime ?? (hostPlatform === 'win32' ? 'wsl2' : 'apple-container');
+    const runtimeImageFormat: 'oci' | 'wsl-rootfs' =
+      this.driver.imageFormat ?? (runtimeEngine === 'wsl2' ? 'wsl-rootfs' : 'oci');
+    const guestArch: GuestArch = this.driver.guestArch ?? getDefaultGuestArch();
+
     this.state = {
       phase: 'idle',
       image: this.driver.image,
       ready: false,
+      hostPlatform,
+      hostArch: process.arch,
+      runtimeEngine,
+      runtimeImageFormat,
+      guestArch,
+      needsReboot: false,
       containerCliInstalled: null,
       imagePresent: null,
       downloadedBytes: 0,
@@ -174,7 +236,7 @@ export class RuntimeBootstrapManager {
       speedBps: 0,
       etaSec: null,
       sourceUrl: null,
-      containerDownloadUrl: APPLE_CONTAINER_RELEASES_URL,
+      containerDownloadUrl: defaultEngineDownloadUrl(runtimeEngine),
       error: null,
       errorCode: null,
       canRetry: false,
@@ -290,28 +352,32 @@ export class RuntimeBootstrapManager {
       etaSec: null,
     });
 
-    // 1. Check Apple container CLI availability
-    const hasCli = await this.driver.checkContainerCli();
+    // 1. Check container/VM engine availability
+    const diag: EngineDiagnostics = this.driver.getEngineDiagnostics
+      ? await this.driver.getEngineDiagnostics()
+      : { available: await this.driver.checkContainerCli() };
+    const hasCli = diag.available;
     if (isStale()) return this.getSnapshot();
-    this.patch({ containerCliInstalled: hasCli });
+    const engineLabel = engineDisplayName(this.state.runtimeEngine);
+    this.patch({ containerCliInstalled: hasCli, needsReboot: Boolean(diag.needsReboot) });
     if (!hasCli) {
       this.patch({
         phase: 'need_container_cli',
-        error: '未检测到 Apple container 隔离引擎，请先安装后再继续。',
+        error: diag.message || `未检测到 ${engineLabel} 隔离引擎，请先安装后再继续。`,
         errorCode: 'CONTAINER_CLI_MISSING',
         canRetry: true,
       });
       return this.getSnapshot();
     }
 
-    // 2. Ensure Apple container system & Linux kernel are initialized
+    // 2. Ensure container/VM engine is started & initialized
     this.patch({ phase: 'starting_engine' });
     try {
       await this.driver.ensureSystemStarted();
     } catch (err) {
       this.patch({
         phase: 'error',
-        error: `启动 Apple container 引擎失败：${(err as Error).message}`,
+        error: `启动 ${engineLabel} 引擎失败：${(err as Error).message}`,
         errorCode: 'ENGINE_START_FAILED',
         canRetry: true,
       });
@@ -565,10 +631,13 @@ export class RuntimeBootstrapManager {
     opts: RuntimeBootstrapStartOptions,
     signal: AbortSignal,
   ): Promise<RuntimeImageManifest> {
+    const targetArch = this.state.guestArch;
+    const targetFormat = this.state.runtimeImageFormat;
     if (this.directTarballUrl) {
       return {
         image: this.driver.image,
-        arch: 'arm64',
+        arch: targetArch,
+        format: targetFormat,
         url: this.directTarballUrl,
         ...(this.directTarballSha256 ? { sha256: this.directTarballSha256 } : {}),
       };
@@ -586,19 +655,36 @@ export class RuntimeBootstrapManager {
       throw new Error(`HTTP ${res.status} (${manifestUrl})`);
     }
     const parsed = (await res.json()) as Partial<RuntimeImageManifest>;
-    if (!parsed || typeof parsed.url !== 'string' || parsed.url.trim().length === 0) {
-      throw new Error('清单格式无效，缺少 url 字段');
+    let chosen: Partial<RuntimeImageManifest> = parsed;
+    if (parsed?.platforms && typeof parsed.platforms === 'object') {
+      const candidates = [
+        `linux/${targetArch}:${targetFormat}`,
+        `${targetArch}:${targetFormat}`,
+        `linux/${targetArch}`,
+        targetArch,
+      ];
+      for (const key of candidates) {
+        const entry = parsed.platforms[key];
+        if (entry && typeof entry.url === 'string' && entry.url.trim().length > 0) {
+          chosen = { ...parsed, ...entry };
+          break;
+        }
+      }
+    }
+    if (!chosen || typeof chosen.url !== 'string' || chosen.url.trim().length === 0) {
+      throw new Error(`清单格式无效，缺少 ${targetArch} (${targetFormat}) 对应 url 字段`);
     }
     return {
-      image: parsed.image || this.driver.image,
-      arch: parsed.arch || 'arm64',
-      version: parsed.version,
-      url: parsed.url.trim(),
-      mirrors: Array.isArray(parsed.mirrors) ? parsed.mirrors : [],
-      sizeBytes: typeof parsed.sizeBytes === 'number' && parsed.sizeBytes > 0 ? parsed.sizeBytes : undefined,
-      sha256: typeof parsed.sha256 === 'string' ? parsed.sha256.trim() : undefined,
-      compression: parsed.compression === 'gzip' ? 'gzip' : 'none',
-      createdAt: parsed.createdAt,
+      image: chosen.image || this.driver.image,
+      arch: chosen.arch || targetArch,
+      format: chosen.format ?? targetFormat,
+      version: chosen.version,
+      url: chosen.url.trim(),
+      mirrors: Array.isArray(chosen.mirrors) ? chosen.mirrors : [],
+      sizeBytes: typeof chosen.sizeBytes === 'number' && chosen.sizeBytes > 0 ? chosen.sizeBytes : undefined,
+      sha256: typeof chosen.sha256 === 'string' ? chosen.sha256.trim() : undefined,
+      compression: chosen.compression === 'gzip' ? 'gzip' : 'none',
+      createdAt: chosen.createdAt,
     };
   }
 

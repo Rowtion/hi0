@@ -70,6 +70,12 @@ interface RuntimeBootstrapSnapshot {
   phase: RuntimeBootstrapPhase;
   image: string;
   ready: boolean;
+  hostPlatform?: 'darwin' | 'win32' | 'linux';
+  hostArch?: string;
+  runtimeEngine?: 'apple-container' | 'wsl2' | 'docker' | 'podman';
+  runtimeImageFormat?: 'oci' | 'wsl-rootfs';
+  guestArch?: 'arm64' | 'amd64';
+  needsReboot?: boolean;
   containerCliInstalled: boolean | null;
   imagePresent: boolean | null;
   downloadedBytes: number;
@@ -225,6 +231,8 @@ export function Hi0Onboarding({
   const [bootstrap, setBootstrap] = useState<RuntimeBootstrapSnapshot | null>(null);
   const [retryingBootstrap, setRetryingBootstrap] = useState(false);
   const [brewCopied, setBrewCopied] = useState(false);
+  const [installingWsl, setInstallingWsl] = useState(false);
+  const [wslInstallNotice, setWslInstallNotice] = useState<string | null>(null);
   const prevLiveSeenRef = useRef<Record<string, boolean>>({});
   const lastClientsJsonRef = useRef<string>('');
   const lastUsersJsonRef = useRef<string>('');
@@ -2001,10 +2009,26 @@ export function Hi0Onboarding({
               {(() => {
                 const isReady = Boolean(bootstrap?.ready);
                 const phase = bootstrap?.phase ?? 'checking';
+                const isWslEngine = bootstrap?.runtimeEngine === 'wsl2';
+                const isDockerEngine =
+                  bootstrap?.runtimeEngine === 'docker' || bootstrap?.runtimeEngine === 'podman';
+                const needEngineLabel = isWslEngine
+                  ? bootstrap?.needsReboot
+                    ? language.startsWith('zh')
+                      ? '请重启 Windows 完成 WSL2 启用'
+                      : 'Restart Windows to finish enabling WSL2'
+                    : language.startsWith('zh')
+                      ? '需要启用 WSL2 运行底座'
+                      : 'WSL2 runtime required'
+                  : isDockerEngine
+                    ? language.startsWith('zh')
+                      ? `需要启动 ${bootstrap?.runtimeEngine === 'podman' ? 'Podman' : 'Docker'} 引擎`
+                      : `${bootstrap?.runtimeEngine === 'podman' ? 'Podman' : 'Docker'} engine required`
+                    : copy.bootstrap.needContainerCli;
                 const phaseLabel = isReady
                   ? copy.download.runtimeReady
                   : phase === 'need_container_cli'
-                    ? copy.bootstrap.needContainerCli
+                    ? needEngineLabel
                     : phase === 'downloading'
                       ? copy.bootstrap.downloading
                       : phase === 'verifying'
@@ -2108,29 +2132,97 @@ export function Hi0Onboarding({
 
                     {bootstrap && phase === 'need_container_cli' ? (
                       <div className="hi0-ob-bootstrap-cli">
-                        <button
-                          type="button"
-                          className="hi0-ob-brew-cmd"
-                          onClick={() => {
-                            const cmd = 'brew install --cask container';
-                            void navigator.clipboard?.writeText(cmd).catch(() => null);
-                            setBrewCopied(true);
-                            window.setTimeout(() => setBrewCopied(false), 1800);
-                          }}
-                        >
-                          <code>brew install --cask container</code>
-                          <span className="hi0-ob-brew-cmd__icon" aria-hidden="true">
-                            {brewCopied ? <Check size={12} /> : <Copy size={12} />}
-                          </span>
-                        </button>
-                        <div className="hi0-ob-bootstrap-actions">
+                        {!isWslEngine && !isDockerEngine ? (
                           <button
                             type="button"
-                            className="hi0-ob-pill-btn"
-                            onClick={() => void openExternalLink(bootstrap.containerDownloadUrl)}
+                            className="hi0-ob-brew-cmd"
+                            onClick={() => {
+                              const cmd = 'brew install --cask container';
+                              void navigator.clipboard?.writeText(cmd).catch(() => null);
+                              setBrewCopied(true);
+                              window.setTimeout(() => setBrewCopied(false), 1800);
+                            }}
                           >
-                            {copy.bootstrap.downloadContainerBtn}
+                            <code>brew install --cask container</code>
+                            <span className="hi0-ob-brew-cmd__icon" aria-hidden="true">
+                              {brewCopied ? <Check size={12} /> : <Copy size={12} />}
+                            </span>
                           </button>
+                        ) : isWslEngine ? (
+                          <button
+                            type="button"
+                            className="hi0-ob-brew-cmd"
+                            onClick={() => {
+                              const cmd = 'wsl --install --no-distribution';
+                              void navigator.clipboard?.writeText(cmd).catch(() => null);
+                              setBrewCopied(true);
+                              window.setTimeout(() => setBrewCopied(false), 1800);
+                            }}
+                          >
+                            <code>wsl --install --no-distribution</code>
+                            <span className="hi0-ob-brew-cmd__icon" aria-hidden="true">
+                              {brewCopied ? <Check size={12} /> : <Copy size={12} />}
+                            </span>
+                          </button>
+                        ) : null}
+                        {wslInstallNotice ? (
+                          <p className="hi0-ob-bootstrap-err">{wslInstallNotice}</p>
+                        ) : null}
+                        <div className="hi0-ob-bootstrap-actions">
+                          {isWslEngine && !bootstrap.needsReboot ? (
+                            <button
+                              type="button"
+                              className="hi0-ob-pill-btn"
+                              disabled={installingWsl}
+                              onClick={() => {
+                                setInstallingWsl(true);
+                                setWslInstallNotice(null);
+                                void fetch('/api/system/bootstrap/install-wsl', { method: 'POST' })
+                                  .then((r) => r.json() as Promise<{ ok?: boolean; needsReboot?: boolean; output?: string }>)
+                                  .then((res) => {
+                                    if (res.needsReboot) {
+                                      setWslInstallNotice(
+                                        language.startsWith('zh')
+                                          ? 'WSL2 已安装，请重启电脑后重新打开 Hi0。'
+                                          : 'WSL2 installed. Restart Windows and reopen Hi0.',
+                                      );
+                                    } else if (res.ok) {
+                                      void triggerBootstrapStart();
+                                    } else {
+                                      setWslInstallNotice(res.output || 'WSL2 install failed');
+                                    }
+                                  })
+                                  .catch((err) => {
+                                    setWslInstallNotice(err instanceof Error ? err.message : String(err));
+                                  })
+                                  .finally(() => setInstallingWsl(false));
+                              }}
+                            >
+                              {installingWsl
+                                ? language.startsWith('zh')
+                                  ? '正在启用 WSL2…'
+                                  : 'Enabling WSL2…'
+                                : language.startsWith('zh')
+                                  ? '一键启用 WSL2'
+                                  : 'Enable WSL2'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="hi0-ob-pill-btn"
+                              onClick={() => void openExternalLink(bootstrap.containerDownloadUrl)}
+                            >
+                              {isWslEngine
+                                ? language.startsWith('zh')
+                                  ? '查看 WSL2 指南'
+                                  : 'WSL2 Guide'
+                                : isDockerEngine
+                                  ? language.startsWith('zh')
+                                    ? `下载 ${bootstrap.runtimeEngine === 'podman' ? 'Podman' : 'Docker'}`
+                                    : `Download ${bootstrap.runtimeEngine === 'podman' ? 'Podman' : 'Docker'}`
+                                  : copy.bootstrap.downloadContainerBtn}
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="hi0-ob-pill-btn"
@@ -2252,7 +2344,11 @@ export function Hi0Onboarding({
               {bootstrap.phase === 'downloading'
                 ? copy.bootstrap.bgDownloading(bootstrap.percent)
                 : bootstrap.phase === 'need_container_cli'
-                  ? copy.bootstrap.bgNeedContainer
+                  ? bootstrap.runtimeEngine === 'wsl2'
+                    ? language.startsWith('zh')
+                      ? '需要启用 WSL2'
+                      : 'WSL2 required'
+                    : copy.bootstrap.bgNeedContainer
                   : bootstrap.phase === 'error'
                     ? copy.bootstrap.bgPaused
                     : copy.bootstrap.bgPreparing}

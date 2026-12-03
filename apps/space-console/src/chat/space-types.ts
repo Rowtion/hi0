@@ -4,8 +4,11 @@ declare global {
   interface Window {
     hi0Native?: {
       isDesktopShell?: boolean;
+      platform?: 'macos' | 'windows' | 'linux';
       startWindowDrag?: () => void;
       toggleWindowZoom?: () => void;
+      minimizeWindow?: () => void;
+      closeWindow?: () => void;
       pickFolder?: () => Promise<string | null>;
       setLocale?: (locale: string) => void;
     };

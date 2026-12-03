@@ -1,5 +1,7 @@
-# Hi0 App Runtime V1 — ARM64 Debian Trixie + wlandr + Chromium + Foot
+# Hi0 App Runtime V1 — Multi-Arch (arm64 / amd64) Debian Trixie + wlandr + Chromium + Foot
 FROM docker.io/library/debian:trixie-slim
+
+ARG TARGETARCH
 
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
@@ -44,27 +46,43 @@ RUN apt-get update \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 
-# Pinned wlandr ARM64 relay binary (from pithings/wland v0.1.0-261125-0023837)
+# Pinned wlandr multi-arch relay binary (from pithings/wland v0.1.0-261125-0023837)
 RUN set -eu; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
+      arm64|aarch64) wlandr_arch="arm64" ;; \
+      amd64|x86_64)  wlandr_arch="amd64" ;; \
+      *) echo "Unsupported architecture for wlandr: $arch" >&2; exit 1 ;; \
+    esac; \
     mkdir -p /tmp/wlandr-dl; \
-    curl -fsSL "https://github.com/pithings/wland/releases/download/v0.1.0-261125-0023837/wlandr-linux-arm64.tar.gz" -o /tmp/wlandr-dl/wlandr.tar.gz; \
+    curl -fsSL "https://github.com/pithings/wland/releases/download/v0.1.0-261125-0023837/wlandr-linux-${wlandr_arch}.tar.gz" -o /tmp/wlandr-dl/wlandr.tar.gz; \
     tar -xzf /tmp/wlandr-dl/wlandr.tar.gz -C /tmp/wlandr-dl; \
     bin="$(find /tmp/wlandr-dl -name wlandr -type f | head -n 1)"; \
     test -n "$bin"; \
     install -m 0755 "$bin" /usr/local/bin/wlandr; \
     rm -rf /tmp/wlandr-dl
 
-# Pinned Vercel Labs fx ARM64 native Zig agent binary (Tier-0 Hi0 System Agent harness)
+# Pinned Vercel Labs fx multi-arch native Zig agent binary (Tier-0 Hi0 System Agent harness)
 ARG FX_VERSION=0.0.17
 RUN set -eu; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
+      arm64|aarch64) fx_arch="aarch64" ;; \
+      amd64|x86_64)  fx_arch="x86_64" ;; \
+      *) echo "Unsupported architecture for fx: $arch" >&2; exit 1 ;; \
+    esac; \
     mkdir -p /tmp/fx-dl /run/hi0-agent; \
     chmod 0700 /run/hi0-agent; \
-    curl -fsSL "https://github.com/vercel-labs/fx/releases/download/v${FX_VERSION}/fx-linux-aarch64.tar.gz" -o /tmp/fx-dl/fx.tar.gz; \
+    curl -fsSL "https://github.com/vercel-labs/fx/releases/download/v${FX_VERSION}/fx-linux-${fx_arch}.tar.gz" -o /tmp/fx-dl/fx.tar.gz; \
     tar -xzf /tmp/fx-dl/fx.tar.gz -C /tmp/fx-dl; \
     fx_bin="$(find /tmp/fx-dl -name fx -type f | head -n 1)"; \
     test -n "$fx_bin"; \
     install -m 0755 "$fx_bin" /usr/local/bin/fx; \
     rm -rf /tmp/fx-dl
+
+# Harden WSL2 runtime isolation (ignored outside WSL2): disable automatic Windows drive mounts & Windows binary interop
+COPY configs/wsl.conf /etc/wsl.conf
+RUN chmod 0644 /etc/wsl.conf
 
 # Dual non-root UIDs: guiuser (1000) for GUI/wlandr/browser, shelluser (1001) for isolated shell_exec
 RUN groupadd --gid 2000 hi0ws \

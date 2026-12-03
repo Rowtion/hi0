@@ -54,9 +54,11 @@ apply_chain_rules() {
     "$tool" -A "$CHAIN_NAME" -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
   fi
 
-  # Explicit return traffic for Wayland relay (48080) & guest launcher (48081)
-  "$tool" -A "$CHAIN_NAME" -p tcp --sport 48080 -j ACCEPT
-  "$tool" -A "$CHAIN_NAME" -p tcp --sport 48081 -j ACCEPT
+  # Explicit return traffic for Wayland relay & guest launcher
+  display_port="${HI0_DISPLAY_PORT:-48080}"
+  launcher_port="${HI0_LAUNCHER_PORT:-48081}"
+  "$tool" -A "$CHAIN_NAME" -p tcp --sport "$display_port" -j ACCEPT
+  "$tool" -A "$CHAIN_NAME" -p tcp --sport "$launcher_port" -j ACCEPT
 
   # Allow DNS (UDP/TCP 53) to configured nameservers only (e.g., 192.168.64.1:53)
   if [ -r /etc/resolv.conf ]; then
@@ -84,8 +86,21 @@ apply_chain_rules() {
     block_rule "$tool" "$CHAIN_NAME" "$cidr"
   done
 
-  if ! "$tool" -C OUTPUT -j "$CHAIN_NAME" 2>/dev/null; then
-    "$tool" -I OUTPUT 1 -j "$CHAIN_NAME"
+  # In WSL2 mode, all distros share a single Linux kernel network namespace.
+  # Scope egress filtering to Hi0's dedicated non-root UIDs (guiuser=1000, shelluser=1001)
+  # so user developer distros (e.g. Ubuntu) remain unaffected.
+  if [ "${HI0_WSL_MODE:-0}" = "1" ]; then
+    gui_uid="$(id -u guiuser 2>/dev/null || echo 1000)"
+    shell_uid="$(id -u shelluser 2>/dev/null || echo 1001)"
+    for target_uid in "$gui_uid" "$shell_uid"; do
+      if ! "$tool" -C OUTPUT -m owner --uid-owner "$target_uid" -j "$CHAIN_NAME" 2>/dev/null; then
+        "$tool" -I OUTPUT 1 -m owner --uid-owner "$target_uid" -j "$CHAIN_NAME"
+      fi
+    done
+  else
+    if ! "$tool" -C OUTPUT -j "$CHAIN_NAME" 2>/dev/null; then
+      "$tool" -I OUTPUT 1 -j "$CHAIN_NAME"
+    fi
   fi
   if "$tool" -L DOCKER-USER -n >/dev/null 2>&1; then
     if ! "$tool" -C DOCKER-USER -j "$CHAIN_NAME" 2>/dev/null; then

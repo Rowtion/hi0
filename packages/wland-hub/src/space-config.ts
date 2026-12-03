@@ -15,6 +15,12 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import {
+  getDefaultBaseDataDir,
+  isPathEqualOrInside,
+  isWindowsDriveRoot,
+  normalizeComparablePath,
+} from './platform.js';
 
 export interface LinkedHostFolder {
   id: string;
@@ -49,15 +55,19 @@ export interface ResolvedHostPathMatch {
 }
 
 export function defaultBaseDataDir(): string {
-  return join(homedir(), 'Library', 'Application Support', 'Hi0');
+  return getDefaultBaseDataDir();
 }
 
 export const SPACE_MARKER_REL = join('.hi0', 'space-marker.json');
 
+const IGNORED_EMPTY_DIR_FILES = new Set(['.ds_store', 'desktop.ini', 'thumbs.db']);
+
 export function isDirectoryEmpty(dirPath: string): boolean {
   if (!existsSync(dirPath)) return true;
   try {
-    const entries = readdirSync(dirPath).filter((name) => name !== '.DS_Store');
+    const entries = readdirSync(dirPath).filter(
+      (name) => !IGNORED_EMPTY_DIR_FILES.has(name.toLowerCase()),
+    );
     return entries.length === 0;
   } catch {
     return false;
@@ -124,7 +134,9 @@ export function defaultVisibleSpaceDir(): string {
 export function expandUserPath(rawPath: string): string {
   const trimmed = rawPath.trim();
   if (trimmed === '~') return homedir();
-  if (trimmed.startsWith('~/')) return join(homedir(), trimmed.slice(2));
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return join(homedir(), trimmed.slice(2));
+  }
   return trimmed;
 }
 
@@ -168,9 +180,57 @@ export function sanitizeMountName(rawName: string): string {
   return cleaned;
 }
 
-function isSensitiveHostRoot(resolvedPath: string): boolean {
-  const home = resolve(homedir());
-  const normalized = resolve(resolvedPath);
+export function isSensitiveHostRoot(
+  resolvedPath: string,
+  options?: { platform?: NodeJS.Platform; homeDir?: string; env?: NodeJS.ProcessEnv },
+): boolean {
+  const platform = options?.platform ?? process.platform;
+  const home = options?.homeDir ? options.homeDir : resolve(homedir());
+  const env = options?.env ?? process.env;
+  const normalized = normalizeComparablePath(resolvedPath, platform);
+  const normHome = normalizeComparablePath(home, platform);
+
+  if (platform === 'win32') {
+    if (isWindowsDriveRoot(resolvedPath)) return true;
+    const winDir = env.WINDIR || env.SystemRoot || 'C:\\Windows';
+    const programFiles = env.ProgramFiles || 'C:\\Program Files';
+    const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    const programData = env.ProgramData || 'C:\\ProgramData';
+    const systemDrive = env.SystemDrive || 'C:';
+    const appData = env.APPDATA || `${home}\\AppData\\Roaming`;
+    const localAppData = env.LOCALAPPDATA || `${home}\\AppData\\Local`;
+
+    const forbiddenExact = new Set(
+      [
+        normHome,
+        `${systemDrive}\\Users`,
+        `${home}\\AppData`,
+        appData,
+        localAppData,
+      ].map((p) => normalizeComparablePath(p, 'win32')),
+    );
+    if (forbiddenExact.has(normalized)) return true;
+
+    const forbiddenPrefixes = [
+      winDir,
+      programFiles,
+      programFilesX86,
+      programData,
+      `${home}\\.ssh`,
+      `${home}\\.gnupg`,
+      `${home}\\.aws`,
+      `${home}\\.kube`,
+      `${home}\\.config`,
+      `${appData}\\Microsoft\\Protect`,
+      `${appData}\\Microsoft\\Credentials`,
+      `${localAppData}\\Microsoft\\Credentials`,
+      `${localAppData}\\Microsoft\\Vault`,
+      `${localAppData}\\Google\\Chrome\\User Data`,
+      `${localAppData}\\Microsoft\\Edge\\User Data`,
+    ];
+    return forbiddenPrefixes.some((prefix) => isPathEqualOrInside(resolvedPath, prefix, 'win32'));
+  }
+
   const forbiddenExact = new Set([
     '/',
     '/System',
@@ -184,13 +244,13 @@ function isSensitiveHostRoot(resolvedPath: string): boolean {
     '/var',
     '/private',
     '/Volumes',
-    home,
-    join(home, 'Library'),
+    normHome,
+    normalizeComparablePath(join(home, 'Library'), platform),
   ]);
   if (forbiddenExact.has(normalized)) return true;
 
   const forbiddenPrefixes = [
-    '/System/',
+    '/System',
     '/private/etc',
     '/private/var/db',
     '/private/var/root',
@@ -205,9 +265,7 @@ function isSensitiveHostRoot(resolvedPath: string): boolean {
     join(home, 'Library', 'Mail'),
     join(home, 'Library', 'Messages'),
   ];
-  return forbiddenPrefixes.some(
-    (prefix) => normalized === prefix || normalized.startsWith(prefix + sep),
-  );
+  return forbiddenPrefixes.some((prefix) => isPathEqualOrInside(resolvedPath, prefix, platform));
 }
 
 export function validateLinkedHostFolder(
@@ -234,7 +292,7 @@ export function validateLinkedHostFolder(
   }
 
   const realSpaceRoot = existsSync(spaceDir) ? realpathSync(spaceDir) : resolve(spaceDir);
-  if (realPath === realSpaceRoot) {
+  if (normalizeComparablePath(realPath) === normalizeComparablePath(realSpaceRoot)) {
     return {
       hostPath: realPath,
       name: basename(realPath) || 'Hi0',
@@ -242,7 +300,7 @@ export function validateLinkedHostFolder(
       spaceRelPath: '',
     };
   }
-  if (realPath.startsWith(realSpaceRoot + sep)) {
+  if (isPathEqualOrInside(realPath, realSpaceRoot)) {
     const rel = relative(realSpaceRoot, realPath).split(sep).join('/');
     return {
       hostPath: realPath,
@@ -262,14 +320,14 @@ export function validateLinkedHostFolder(
 function resolveInsideRoot(root: string, rel: string, originalRef: string): string {
   const resolvedRoot = resolve(root);
   const full = resolve(resolvedRoot, rel);
-  if (full !== resolvedRoot && !full.startsWith(resolvedRoot + sep)) {
+  if (!isPathEqualOrInside(full, resolvedRoot)) {
     throw new Error(`Path escapes Space directory: ${originalRef}`);
   }
   if (existsSync(resolvedRoot)) {
     const realRoot = realpathSync(resolvedRoot);
     if (existsSync(full)) {
       const realFull = realpathSync(full);
-      if (realFull !== realRoot && !realFull.startsWith(realRoot + sep)) {
+      if (!isPathEqualOrInside(realFull, realRoot)) {
         throw new Error(`Path symlink escapes Space directory: ${originalRef}`);
       }
       return realFull;
@@ -294,11 +352,11 @@ function resolveInsideRoot(root: string, rel: string, originalRef: string): stri
     }
     if (existsSync(ancestor)) {
       const realAncestor = realpathSync(ancestor);
-      if (realAncestor !== realRoot && !realAncestor.startsWith(realRoot + sep)) {
+      if (!isPathEqualOrInside(realAncestor, realRoot)) {
         throw new Error(`Path symlink escapes Space directory: ${originalRef}`);
       }
       const reconstructed = resolve(realAncestor, ...tailSegments);
-      if (reconstructed !== realRoot && !reconstructed.startsWith(realRoot + sep)) {
+      if (!isPathEqualOrInside(reconstructed, realRoot)) {
         throw new Error(`Path escapes Space directory: ${originalRef}`);
       }
       return reconstructed;
@@ -340,7 +398,7 @@ export function resolveHostPathMapping(
   const candidate = existsSync(resolved) ? realpathSync(resolved) : resolved;
   const realSpace = existsSync(spaceDir) ? realpathSync(spaceDir) : resolve(spaceDir);
 
-  if (candidate === realSpace) {
+  if (normalizeComparablePath(candidate) === normalizeComparablePath(realSpace)) {
     return {
       linked: true,
       alreadyInSpace: true,
@@ -349,7 +407,7 @@ export function resolveHostPathMapping(
       hostPath: candidate,
     };
   }
-  if (candidate.startsWith(realSpace + sep)) {
+  if (isPathEqualOrInside(candidate, realSpace)) {
     const rel = relative(realSpace, candidate).split(sep).join('/');
     return {
       linked: true,
@@ -366,7 +424,7 @@ export function resolveHostPathMapping(
     const realLinked = existsSync(folder.hostPath)
       ? realpathSync(folder.hostPath)
       : resolve(folder.hostPath);
-    if (candidate === realLinked) {
+    if (normalizeComparablePath(candidate) === normalizeComparablePath(realLinked)) {
       return {
         linked: true,
         alreadyInSpace: false,
@@ -376,7 +434,7 @@ export function resolveHostPathMapping(
         hostPath: candidate,
       };
     }
-    if (candidate.startsWith(realLinked + sep)) {
+    if (isPathEqualOrInside(candidate, realLinked)) {
       const rel = relative(realLinked, candidate).split(sep).join('/');
       return {
         linked: true,

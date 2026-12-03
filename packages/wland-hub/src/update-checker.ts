@@ -99,11 +99,44 @@ export function clearUpdateCheckCache() {
   cachedResult = null;
 }
 
+export function selectReleaseDownloadAsset(
+  assets: readonly GithubReleaseAsset[] | undefined,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): GithubReleaseAsset | undefined {
+  if (!Array.isArray(assets) || assets.length === 0) return undefined;
+  const valid = assets.filter(
+    (a): a is { name: string; browser_download_url: string } =>
+      typeof a?.name === 'string' &&
+      typeof a?.browser_download_url === 'string' &&
+      a.browser_download_url.startsWith('https://'),
+  );
+  if (platform === 'win32') {
+    const isArm64 = arch === 'arm64';
+    const archRe = isArm64 ? /arm64/i : /(x64|amd64|x86_64)/i;
+    return (
+      valid.find((a) => archRe.test(a.name) && /\.(exe|msi)$/i.test(a.name)) ??
+      valid.find((a) => /\.(exe|msi)$/i.test(a.name) && !/arm64/i.test(a.name)) ??
+      valid.find((a) => archRe.test(a.name) && /\.zip$/i.test(a.name))
+    );
+  }
+  if (platform === 'darwin') {
+    const isArm64 = arch === 'arm64';
+    return (
+      valid.find((a) => /\.dmg$/i.test(a.name) && (isArm64 ? /arm64/i.test(a.name) : !/arm64/i.test(a.name))) ??
+      valid.find((a) => /\.dmg$/i.test(a.name))
+    );
+  }
+  return valid.find((a) => /\.(appimage|deb|tar\.gz)$/i.test(a.name));
+}
+
 export async function checkForHi0Update(options: {
   currentVersion?: string;
   force?: boolean;
   apiUrl?: string;
   fetchImpl?: typeof fetch;
+  platform?: NodeJS.Platform;
+  arch?: string;
 } = {}): Promise<UpdateCheckResult> {
   const currentVersion = (options.currentVersion ?? CURRENT_HI0_VERSION).trim().replace(/^v/i, '');
   const now = Date.now();
@@ -180,16 +213,8 @@ export async function checkForHi0Update(options: {
       typeof latest.html_url === 'string' && latest.html_url.trim()
         ? latest.html_url.trim()
         : DEFAULT_RELEASES_PAGE_URL;
-    const dmgAsset = Array.isArray(latest.assets)
-      ? latest.assets.find(
-          (a) =>
-            typeof a?.name === 'string' &&
-            /\.dmg$/i.test(a.name) &&
-            typeof a.browser_download_url === 'string' &&
-            a.browser_download_url.startsWith('https://'),
-        )
-      : undefined;
-    const downloadUrl = dmgAsset?.browser_download_url ?? releaseUrl;
+    const matchedAsset = selectReleaseDownloadAsset(latest.assets, options.platform, options.arch);
+    const downloadUrl = matchedAsset?.browser_download_url ?? releaseUrl;
     const notesRaw = typeof latest.body === 'string' ? latest.body.trim() : '';
     const notes = notesRaw ? (notesRaw.length > 600 ? `${notesRaw.slice(0, 597)}...` : notesRaw) : null;
 

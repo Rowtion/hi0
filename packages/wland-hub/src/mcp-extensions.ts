@@ -5,11 +5,12 @@ import {
   STORE_CATALOG,
   STORE_CATEGORIES,
 } from './store-registry.js';
+import { getDefaultGuestArch, type GuestArch } from './platform.js';
 import type { GuestAppInfo, RuntimeResources } from './vm-driver.js';
 import type { LinkedHostFolder } from './space-config.js';
 
 export const HI0_PURE_WAYLAND_POLICY_NOTE =
-  'Display policy: Hi0 runs 100% pure Wayland on Linux ARM64 with XWayland intentionally disabled. Before installing or launching GUI apps, prefer verified Hi0 Store apps (hi0://store/catalog), WebApps (app_launch with https:// URL), local web services (marimo/JupyterLab), Wayland-native apps (GTK3/GTK4, Qt5/Qt6 Wayland, Electron Ozone Wayland, Gecko Wayland), or headless CLI tools. Do NOT install X11-only GUI apps (e.g. Debian ARM64 Blender GUI, ONLYOFFICE Desktop, WeChat/DingTalk Linux native, Krita, VLC 3, JetBrains Swing, WPS, Bruno, RStudio, Xmind) — they will fail with WAYLAND_INCOMPATIBLE.';
+  'Display policy: Hi0 runs 100% pure Wayland on Linux with XWayland intentionally disabled. Before installing or launching GUI apps, prefer verified Hi0 Store apps (hi0://store/catalog), WebApps (app_launch with https:// URL), local web services (marimo/JupyterLab), Wayland-native apps (GTK3/GTK4, Qt5/Qt6 Wayland, Electron Ozone Wayland, Gecko Wayland), or headless CLI tools. Do NOT install X11-only GUI apps (e.g. Debian ARM64 Blender GUI, ONLYOFFICE Desktop, WeChat/DingTalk Linux native, Krita, VLC 3, JetBrains Swing, WPS, Bruno, RStudio, Xmind) — they will fail with WAYLAND_INCOMPATIBLE.';
 
 export interface McpResourceDescriptor {
   uri: string;
@@ -62,6 +63,7 @@ export interface McpSpaceContext {
   epoch: number;
   vmRunning: boolean;
   waylandReady: boolean;
+  guestArch?: GuestArch;
   resources?: RuntimeResources | null;
   apps: GuestAppInfo[];
   installedPythonPackages?: string[];
@@ -253,7 +255,7 @@ export function readMcpResource(
       resources: ctx.resources ?? null,
       environment: {
         shell: '/bin/bash',
-        arch: 'linux/arm64',
+        arch: `linux/${ctx.guestArch ?? getDefaultGuestArch()}`,
         display: {
           protocol: 'wayland',
           xwayland: false,

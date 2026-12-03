@@ -2731,6 +2731,41 @@ export function App() {
             }}
           />
 
+          {typeof document !== 'undefined' && document.documentElement?.dataset?.hi0Shell === 'windows' ? (
+            <div className="hi0-win-controls" role="group" aria-label="Window controls">
+              <button
+                type="button"
+                className="hi0-win-controls__btn"
+                aria-label="Minimize"
+                onClick={() => window.hi0Native?.minimizeWindow?.()}
+              >
+                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                  <path d="M1 5h8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="hi0-win-controls__btn"
+                aria-label="Maximize"
+                onClick={() => window.hi0Native?.toggleWindowZoom?.()}
+              >
+                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                  <rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" strokeWidth="1.1" rx="0.8" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="hi0-win-controls__btn hi0-win-controls__btn--close"
+                aria-label="Close"
+                onClick={() => window.hi0Native?.closeWindow?.()}
+              >
+                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                  <path d="M1.8 1.8l6.4 6.4M8.2 1.8L1.8 8.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+                </svg>
+              </button>
+            </div>
+          ) : null}
+
           <AgentActivityDrawer
             open={activityDrawerOpen}
             onOpenChange={setActivityDrawerOpen}
