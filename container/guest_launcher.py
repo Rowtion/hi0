@@ -29,6 +29,9 @@ RUNTIME_DIR = "/run/hi0-gui"
 WAYLAND_SOCKET = os.path.join(RUNTIME_DIR, "wayland-0")
 WAYLAND_LODPI_DISPLAY = "wayland-0-lodpi"
 WAYLAND_LODPI_SOCKET = os.path.join(RUNTIME_DIR, WAYLAND_LODPI_DISPLAY)
+GPU_STATUS_PATH = os.path.join(RUNTIME_DIR, "gpu.json")
+CHROMIUM_GPU_FALLBACK = False
+CHROMIUM_GPU_FALLBACK_REASON: str | None = None
 PROFILE_DIR = "/var/lib/hi0-browser-profile"
 CHROMIUM_CACHE_DIR = "/dev/shm/hi0-chromium-cache"
 CHROMIUM_DIRECT_BIN = "/usr/lib/chromium/chromium"
@@ -108,6 +111,80 @@ def ensure_workspace_subdirs() -> None:
             pass
 
 
+def read_gpu_status() -> dict:
+    """Read WSL2 /dev/dxg DirectX 12 vGPU probe status with runtime env & fallback awareness."""
+    mode = (os.environ.get("HI0_GPU", "") or "").strip().lower()
+    raw: dict = {}
+    gpu_path = GPU_STATUS_PATH
+    if os.path.isfile(gpu_path):
+        try:
+            with open(gpu_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                raw = loaded
+        except Exception:
+            raw = {}
+
+    effective_mode = mode or str(raw.get("mode") or "auto").strip().lower()
+    available = bool(raw.get("available", False))
+    backend = str(raw.get("backend") or "software")
+    active = bool(raw.get("active", False))
+    reason = raw.get("reason")
+
+    if effective_mode in ("software", "off", "0", "false"):
+        active = False
+        backend = "software"
+        reason = f"disabled by HI0_GPU={effective_mode}"
+    elif not available:
+        active = False
+        backend = "software"
+
+    chromium_env = (os.environ.get("HI0_CHROMIUM_GPU", "1") or "1").strip().lower()
+    chromium_gpu = bool(
+        active
+        and backend == "d3d12"
+        and not CHROMIUM_GPU_FALLBACK
+        and chromium_env not in ("0", "false", "off")
+    )
+
+    out: dict = {
+        "mode": effective_mode,
+        "available": available,
+        "active": active,
+        "backend": backend,
+        "device": raw.get("device"),
+        "wslLibDir": raw.get("wslLibDir"),
+        "cudaAvailable": bool(raw.get("cudaAvailable", False)),
+        "adapter": raw.get("adapter"),
+        "chromiumGpu": chromium_gpu,
+        "fallbackActive": bool(CHROMIUM_GPU_FALLBACK),
+    }
+    if CHROMIUM_GPU_FALLBACK_REASON:
+        out["fallbackReason"] = CHROMIUM_GPU_FALLBACK_REASON
+    if reason:
+        out["reason"] = str(reason)
+    return out
+
+
+def _apply_gpu_env(env: dict[str, str], gpu: dict | None = None) -> dict[str, str]:
+    """Upgrade OpenGL/EGL apps to Mesa D3D12 when WSL2 /dev/dxg is active; preserve software fallback otherwise."""
+    info = gpu if gpu is not None else read_gpu_status()
+    if info.get("active") and info.get("backend") == "d3d12":
+        env.pop("LIBGL_ALWAYS_SOFTWARE", None)
+        env["GALLIUM_DRIVER"] = "d3d12"
+        wsl_lib = str(info.get("wslLibDir") or "/usr/lib/wsl/lib").strip()
+        if wsl_lib:
+            cur_ld = env.get("LD_LIBRARY_PATH", "")
+            ld_parts = [p for p in cur_ld.split(":") if p]
+            if wsl_lib not in ld_parts:
+                env["LD_LIBRARY_PATH"] = f"{wsl_lib}:{cur_ld}" if cur_ld else wsl_lib
+            cur_path = env.get("PATH", "")
+            path_parts = [p for p in cur_path.split(":") if p]
+            if wsl_lib not in path_parts:
+                env["PATH"] = f"{cur_path}:{wsl_lib}" if cur_path else wsl_lib
+    return env
+
+
 def _gui_env(wayland_display: str = "wayland-0") -> dict[str, str]:
     """Build consistent Wayland, XDG theme, locale, and AT-SPI2 environment for GUI apps."""
     env = os.environ.copy()
@@ -150,7 +227,7 @@ def _gui_env(wayland_display: str = "wayland-0") -> dict[str, str]:
     cap_env = _active_capability_gui_env()
     if cap_env:
         env.update(cap_env)
-    return env
+    return _apply_gpu_env(env)
 
 
 DEFAULT_CAPABILITY_REGISTRY_PATH = "/usr/local/lib/hi0/capability-packs.json"
@@ -1993,12 +2070,26 @@ def _chromium_base_cmd(
     cmd = [chromium_bin]
     if with_cdp_pipe:
         cmd.append("--remote-debugging-pipe")
+    gpu = read_gpu_status()
+    gpu_flags = (
+        [
+            "--use-gl=angle",
+            "--use-angle=gl",
+            "--enable-webgl",
+            "--ignore-gpu-blocklist",
+            "--disable-gpu-sandbox",
+        ]
+        if gpu.get("chromiumGpu")
+        else [
+            "--disable-gpu",
+            "--disable-gpu-compositing",
+        ]
+    )
     cmd.extend(
         [
             "--ozone-platform=wayland",
             "--enable-features=VerticalTabs,VerticalTabsLaunch",
-            "--disable-gpu",
-            "--disable-gpu-compositing",
+            *gpu_flags,
             "--num-raster-threads=4",
             "--disable-smooth-scrolling",
             f"--disk-cache-dir={CHROMIUM_CACHE_DIR}",
@@ -2581,6 +2672,45 @@ def launch_chromium(args: list[str] | None = None) -> dict:
         return _launch_chromium_locked(args)
 
 
+def _watch_chromium_gpu_health(
+    proc: subprocess.Popen,
+    log_path: str,
+    log_offset: int,
+    relaunch_args: list[str] | None,
+) -> None:
+    """If Chromium exits early under WSL2 D3D12 GPU mode, auto-fallback once to software rendering."""
+    global CHROMIUM_GPU_FALLBACK, CHROMIUM_GPU_FALLBACK_REASON
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        rc = proc.poll()
+        if rc is not None:
+            if rc == 0:
+                return
+            snippet = ""
+            try:
+                with open(log_path, "rb") as f:
+                    f.seek(max(0, log_offset))
+                    snippet = f.read(16384).decode("utf-8", errors="replace")
+            except OSError:
+                pass
+            lower = snippet.lower()
+            if any(
+                marker in lower
+                for marker in ("egl", "angle", "d3d12", "gpu process", "glcontext", "libgl", "dri", "mesa")
+            ):
+                CHROMIUM_GPU_FALLBACK = True
+                CHROMIUM_GPU_FALLBACK_REASON = f"Chromium GPU exited early (code {rc}); switched to software fallback"
+                with PROC_LOCK:
+                    is_current = PROCESSES.get("chromium") is proc
+                if is_current:
+                    try:
+                        launch_chromium(relaunch_args)
+                    except Exception:
+                        pass
+            return
+        time.sleep(0.25)
+
+
 def _launch_chromium_locked(args: list[str] | None = None) -> dict:
     global CDP_CLIENT, BROWSER_ACTIVE_TAB_ID
     reap_retired_procs()
@@ -2635,9 +2765,12 @@ def _launch_chromium_locked(args: list[str] | None = None) -> dict:
     bash_cmd = (
         f"exec 3<&{child_r_hi} 4>&{child_w_hi} {child_r_hi}<&- {child_w_hi}>&- && exec {quoted_cmd}"
     )
+    used_chromium_gpu = bool(read_gpu_status().get("chromiumGpu"))
     env = _gui_env(_chromium_wayland_display())
     env["CHROME_DESKTOP"] = "chromium.desktop"
-    log_file = open(os.path.join(LOG_DIR, "hi0-chromium.log"), "ab")
+    log_path = os.path.join(LOG_DIR, "hi0-chromium.log")
+    log_offset = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+    log_file = open(log_path, "ab")
     try:
         proc = subprocess.Popen(
             ["/bin/bash", "-c", bash_cmd],
@@ -2680,7 +2813,21 @@ def _launch_chromium_locked(args: list[str] | None = None) -> dict:
             pass
         raise
     _sync_chromium_color_scheme_async()
-    return {"ok": True, "app": "chromium", "pid": proc.pid, "alreadyRunning": False, "cdp": True, "tabId": tab_id}
+    if used_chromium_gpu and isinstance(subprocess.Popen, type) and isinstance(proc, subprocess.Popen):
+        threading.Thread(
+            target=_watch_chromium_gpu_health,
+            args=(proc, log_path, log_offset, clean_args or None),
+            daemon=True,
+        ).start()
+    return {
+        "ok": True,
+        "app": "chromium",
+        "pid": proc.pid,
+        "alreadyRunning": False,
+        "cdp": True,
+        "gpu": used_chromium_gpu,
+        "tabId": tab_id,
+    }
 
 
 def launch_webapp(entry: dict) -> dict:
@@ -3159,6 +3306,7 @@ def launch_local_service_app(entry: dict, extra_args: list[str] | None = None) -
             for k, v in extra_env.items():
                 if isinstance(k, str) and isinstance(v, str):
                     env[k] = v
+        _apply_gpu_env(env)
         os.makedirs(cwd, exist_ok=True)
         log_path = os.path.join(LOG_DIR, f"hi0-svc-{app_id}.log")
         log_file = open(log_path, "ab")
@@ -3275,6 +3423,7 @@ def launch_app(app: str, args: list[str] | None = None) -> dict:
                 for k, v in hints.items():
                     if isinstance(k, str) and isinstance(v, str) and k != "GTK_THEME":
                         env[k] = v
+        _apply_gpu_env(env)
         log_file = open(os.path.join(LOG_DIR, f"hi0-{app}.log"), "ab")
         try:
             helper_proc = subprocess.Popen(
@@ -3315,6 +3464,7 @@ def launch_app(app: str, args: list[str] | None = None) -> dict:
             for k, v in hints.items():
                 if isinstance(k, str) and isinstance(v, str) and k != "GTK_THEME":
                     env[k] = v
+    _apply_gpu_env(env)
     launch_cwd = entry.get("cwd") if isinstance(entry.get("cwd"), str) and os.path.isdir(entry["cwd"]) else None
     log_path = os.path.join(LOG_DIR, f"hi0-{app}.log")
     log_offset = os.path.getsize(log_path) if os.path.exists(log_path) else 0
@@ -5115,6 +5265,7 @@ def status_payload() -> dict:
         "blockedCidrs": fw["blockedCidrs"],
         "theme": CURRENT_THEME,
         "resources": read_resource_profile(),
+        "gpu": read_gpu_status(),
         "apps": apps,
     }
     if recent_issues:

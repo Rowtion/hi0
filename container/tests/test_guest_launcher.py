@@ -735,6 +735,67 @@ Exec={py_bin}
         self.assertEqual(ev1[0]["domain"], "github.com")
         self.assertEqual(guest_launcher.pop_vault_events(), [])
 
+    def test_wsl2_dxg_gpu_acceleration_and_software_fallback(self) -> None:
+        gpu_path = os.path.join(self.runtime_dir, "gpu.json")
+        with mock.patch.object(guest_launcher, "GPU_STATUS_PATH", gpu_path), \
+             mock.patch.object(guest_launcher, "CHROMIUM_GPU_FALLBACK", False), \
+             mock.patch.object(guest_launcher, "CHROMIUM_GPU_FALLBACK_REASON", None):
+            # 1. No gpu.json (macOS / non-WSL2) -> software rendering
+            sw = guest_launcher.read_gpu_status()
+            self.assertFalse(sw["active"])
+            self.assertEqual(sw["backend"], "software")
+            self.assertFalse(sw["chromiumGpu"])
+            sw_cmd = guest_launcher._chromium_base_cmd(with_cdp_pipe=True)
+            self.assertIn("--disable-gpu", sw_cmd)
+            self.assertIn("--disable-gpu-compositing", sw_cmd)
+
+            # 2. WSL2 /dev/dxg available -> upgrades Mesa & Blender env to d3d12 + enables Chromium ANGLE GL
+            with open(gpu_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "mode": "auto",
+                        "available": True,
+                        "active": True,
+                        "backend": "d3d12",
+                        "device": "/dev/dxg",
+                        "wslLibDir": "/usr/lib/wsl/lib",
+                        "cudaAvailable": True,
+                        "adapter": "NVIDIA GeForce RTX 4090",
+                    },
+                    f,
+                )
+            with mock.patch.dict(os.environ, {"HI0_GPU": "auto", "HI0_CHROMIUM_GPU": "1"}, clear=False):
+                hw = guest_launcher.read_gpu_status()
+                self.assertTrue(hw["active"])
+                self.assertEqual(hw["backend"], "d3d12")
+                self.assertTrue(hw["cudaAvailable"])
+                self.assertTrue(hw["chromiumGpu"])
+                self.assertEqual(hw["adapter"], "NVIDIA GeForce RTX 4090")
+
+                blender_env = {"LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe", "PATH": "/usr/bin"}
+                upgraded = guest_launcher._apply_gpu_env(blender_env, hw)
+                self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", upgraded)
+                self.assertEqual(upgraded["GALLIUM_DRIVER"], "d3d12")
+                self.assertIn("/usr/lib/wsl/lib", upgraded["LD_LIBRARY_PATH"])
+                self.assertIn("/usr/lib/wsl/lib", upgraded["PATH"])
+
+                hw_cmd = guest_launcher._chromium_base_cmd(with_cdp_pipe=True)
+                self.assertNotIn("--disable-gpu", hw_cmd)
+                self.assertIn("--use-gl=angle", hw_cmd)
+                self.assertIn("--use-angle=gl", hw_cmd)
+                self.assertIn("--ignore-gpu-blocklist", hw_cmd)
+
+                st = guest_launcher.status_payload()
+                self.assertEqual(st["gpu"]["backend"], "d3d12")
+                self.assertTrue(st["gpu"]["active"])
+
+            # 3. Runtime override HI0_GPU=software disables GPU cleanly
+            with mock.patch.dict(os.environ, {"HI0_GPU": "software"}, clear=False):
+                forced_sw = guest_launcher.read_gpu_status()
+                self.assertFalse(forced_sw["active"])
+                self.assertEqual(forced_sw["backend"], "software")
+                self.assertFalse(forced_sw["chromiumGpu"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -288,6 +288,9 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
     const workspaceWin = normalizeWindowsDrivePath(this.workspaceDir);
     const projectsB64 = Buffer.from(JSON.stringify(projects), 'utf8').toString('base64');
 
+    const gpuMode = (process.env.HI0_GPU || 'auto').trim() || 'auto';
+    const chromiumGpu = (process.env.HI0_CHROMIUM_GPU || '1').trim() || '1';
+
     // Pass all host-to-guest runtime parameters directly via `env` argv (no shell interpolation,
     // safe with spaces and non-ASCII Windows user directory names).
     return [
@@ -298,6 +301,8 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
       '--',
       'env',
       'HI0_WSL_MODE=1',
+      `HI0_GPU=${gpuMode}`,
+      `HI0_CHROMIUM_GPU=${chromiumGpu}`,
       `HI0_DISPLAY_PORT=${this.displayPort}`,
       `HI0_LAUNCHER_PORT=${this.launcherPort}`,
       `HI0_SHM_SIZE=${this.shmSize}`,

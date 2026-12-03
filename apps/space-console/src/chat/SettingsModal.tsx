@@ -364,6 +364,18 @@ function categoryOfRoute(route: SettingsRouteId): SettingsCategoryId {
   return route.split('/')[0] as SettingsCategoryId;
 }
 
+export interface RuntimeGpuInfo {
+  mode: string;
+  available: boolean;
+  active: boolean;
+  backend: string;
+  cudaAvailable?: boolean;
+  adapter?: string | null;
+  chromiumGpu?: boolean;
+  fallbackActive?: boolean;
+  reason?: string;
+}
+
 export interface SettingsModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -402,6 +414,7 @@ export interface SettingsModalProps {
   vmRunning?: boolean;
   waylandReady?: boolean;
   resources?: RuntimeResourcesInfo | null;
+  gpu?: RuntimeGpuInfo | null;
   apps?: GuestAppInfo[];
   onAppsUpdated?: (nextApps?: GuestAppInfo[]) => void;
 }
@@ -443,6 +456,7 @@ export function SettingsModal({
   vmRunning = true,
   waylandReady = true,
   resources = null,
+  gpu = null,
   apps = [],
   onAppsUpdated,
 }: SettingsModalProps) {
@@ -2641,6 +2655,14 @@ export function SettingsModal({
                             />
                           </div>
                         </div>
+                        {gpu?.active ? (
+                          <div className="hi0-macset__row">
+                            <span className="hi0-macset__row-title">GPU</span>
+                            <span className="hi0-macset__row-right hi0-macset__mono">
+                              {`${gpu.adapter || 'DirectX 12 (WSL2)'}${gpu.cudaAvailable ? ' · CUDA' : ''}`}
+                            </span>
+                          </div>
+                        ) : null}
                       </div>
                     </div>
 

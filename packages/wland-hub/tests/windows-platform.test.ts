@@ -180,6 +180,8 @@ test('WslVmDriver inspects distros, handles reboot diagnostics, imports rootfs, 
     assert.equal(entryArgs[0], '-d');
     assert.equal(entryArgs[1], 'Hi0Space');
     assert.ok(entryArgs.includes('HI0_WSL_MODE=1'));
+    assert.ok(entryArgs.some((a) => a.startsWith('HI0_GPU=')));
+    assert.ok(entryArgs.some((a) => a.startsWith('HI0_CHROMIUM_GPU=')));
     assert.ok(entryArgs.includes('HI0_DISPLAY_PORT=18088'));
     assert.ok(entryArgs.includes('HI0_LAUNCHER_PORT=18089'));
     const projectsArg = entryArgs.find((a) => a.startsWith('HI0_MOUNT_PROJECTS_B64='));

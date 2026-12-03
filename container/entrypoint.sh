@@ -205,6 +205,105 @@ if [ -d /dev/shm ]; then
   chmod 1777 /dev/shm || true
 fi
 
+# WSL2 DirectX 12 vGPU (/dev/dxg) & CUDA (/usr/lib/wsl/lib) auto-detection and configuration
+HI0_GPU_MODE="${HI0_GPU:-auto}"
+export HI0_GPU="$HI0_GPU_MODE"
+if [ -d /usr/lib/wsl/lib ]; then
+  if [ ! -f /etc/ld.so.conf.d/hi0-wsl-gpu.conf ] || ! grep -qx '/usr/lib/wsl/lib' /etc/ld.so.conf.d/hi0-wsl-gpu.conf 2>/dev/null; then
+    printf '/usr/lib/wsl/lib\n' > /etc/ld.so.conf.d/hi0-wsl-gpu.conf
+  fi
+  ldconfig >/dev/null 2>&1 || true
+fi
+if [ -c /dev/dxg ]; then
+  dxg_gid="$(stat -c '%g' /dev/dxg 2>/dev/null || true)"
+  ensure_host_group "$dxg_gid"
+fi
+python3 - "$HI0_GPU_MODE" <<'PY' || true
+import glob, json, os, subprocess, sys
+
+mode = (sys.argv[1] or "auto").strip().lower()
+has_dxg = os.path.exists("/dev/dxg")
+wsl_lib = "/usr/lib/wsl/lib" if os.path.isdir("/usr/lib/wsl/lib") else None
+has_d3d12_lib = bool(wsl_lib and os.path.isfile(os.path.join(wsl_lib, "libd3d12.so")))
+has_cuda_lib = bool(
+    wsl_lib
+    and (
+        os.path.isfile(os.path.join(wsl_lib, "libcuda.so"))
+        or os.path.isfile(os.path.join(wsl_lib, "libcuda.so.1"))
+    )
+)
+has_mesa_dri = bool(
+    glob.glob("/usr/lib/*/dri/libdril_dri.so")
+    or glob.glob("/usr/lib/*/dri/d3d12_dri.so")
+    or glob.glob("/usr/lib/*/libgallium-*.so")
+)
+gui_can_access = False
+if has_dxg:
+    res = subprocess.run(
+        ["su", "-s", "/bin/sh", "guiuser", "-c", "test -r /dev/dxg && test -w /dev/dxg"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    gui_can_access = res.returncode == 0
+
+adapter = None
+nvidia_smi = os.path.join(wsl_lib, "nvidia-smi") if wsl_lib else None
+if has_dxg and nvidia_smi and os.path.isfile(nvidia_smi) and os.access(nvidia_smi, os.X_OK):
+    try:
+        smi = subprocess.run(
+            [nvidia_smi, "--query-gpu=name", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        if smi.returncode == 0:
+            first_line = next((ln.strip() for ln in smi.stdout.splitlines() if ln.strip()), "")
+            if first_line:
+                adapter = first_line[:120]
+    except Exception:
+        pass
+
+available = has_dxg and has_d3d12_lib and has_mesa_dri and gui_can_access
+reason = None
+if mode in ("software", "off", "0", "false"):
+    active = False
+    backend = "software"
+    reason = f"disabled by HI0_GPU={mode}"
+elif available:
+    active = True
+    backend = "d3d12"
+else:
+    active = False
+    backend = "software"
+    if not has_dxg:
+        reason = "no /dev/dxg device"
+    elif not has_d3d12_lib:
+        reason = "missing /usr/lib/wsl/lib/libd3d12.so"
+    elif not has_mesa_dri:
+        reason = "missing Mesa Gallium DRI driver"
+    elif not gui_can_access:
+        reason = "guiuser lacks read/write access to /dev/dxg"
+
+payload = {
+    "mode": mode,
+    "available": available,
+    "active": active,
+    "backend": backend,
+    "device": "/dev/dxg" if has_dxg else None,
+    "wslLibDir": wsl_lib,
+    "cudaAvailable": bool(has_dxg and has_cuda_lib and gui_can_access),
+    "adapter": adapter,
+    "reason": reason,
+}
+with open("/run/hi0-gui/gpu.json", "w", encoding="utf-8") as f:
+    json.dump(payload, f, indent=2)
+    f.write("\n")
+PY
+if [ -f /run/hi0-gui/gpu.json ]; then
+  chown guiuser:hi0ws /run/hi0-gui/gpu.json || true
+  chmod 0644 /run/hi0-gui/gpu.json || true
+fi
+
 # Apply egress LAN/metadata firewall as root before launching guest processes
 if [ -x /usr/local/bin/hi0-firewall.sh ]; then
   /usr/local/bin/hi0-firewall.sh || true
@@ -334,6 +433,6 @@ exec su -s /bin/sh guiuser -c '
 
     rm -f /var/lib/hi0-browser-profile/SingletonLock /var/lib/hi0-browser-profile/SingletonSocket /var/lib/hi0-browser-profile/SingletonCookie
 
-    exec env HI0_GUEST_LAUNCHER_PORT="${HI0_LAUNCHER_PORT:-48081}" HI0_LAUNCHER_URL="http://127.0.0.1:${HI0_LAUNCHER_PORT:-48081}" python3 /usr/local/lib/hi0/guest_launcher.py
+    exec env HI0_GUEST_LAUNCHER_PORT="${HI0_LAUNCHER_PORT:-48081}" HI0_LAUNCHER_URL="http://127.0.0.1:${HI0_LAUNCHER_PORT:-48081}" HI0_GPU="${HI0_GPU:-auto}" HI0_CHROMIUM_GPU="${HI0_CHROMIUM_GPU:-1}" python3 /usr/local/lib/hi0/guest_launcher.py
   '\''
 '

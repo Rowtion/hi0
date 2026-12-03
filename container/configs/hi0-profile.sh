@@ -25,3 +25,18 @@ case ":$PATH:" in
   *":$HI0_USER_APPS_DIR/bin:"*) ;;
   *) export PATH="$HI0_USER_APPS_DIR/bin:$PYTHONUSERBASE/bin:$NPM_CONFIG_PREFIX/bin:$BUN_INSTALL/bin:$HOME/.local/bin:$PATH" ;;
 esac
+
+# WSL2 DirectX 12 vGPU & CUDA passthrough (/dev/dxg + /usr/lib/wsl/lib)
+if [ -c /dev/dxg ] && [ -d /usr/lib/wsl/lib ]; then
+  case ":$PATH:" in
+    *":/usr/lib/wsl/lib:"*) ;;
+    *) export PATH="$PATH:/usr/lib/wsl/lib" ;;
+  esac
+  if [ "${HI0_GPU:-auto}" != "software" ] && [ "${HI0_GPU:-auto}" != "off" ] && [ -f /usr/lib/wsl/lib/libd3d12.so ]; then
+    export GALLIUM_DRIVER="${GALLIUM_DRIVER:-d3d12}"
+    case ":${LD_LIBRARY_PATH:-}:" in
+      *":/usr/lib/wsl/lib:"*) ;;
+      *) export LD_LIBRARY_PATH="/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+    esac
+  fi
+fi

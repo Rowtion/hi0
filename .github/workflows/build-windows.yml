@@ -112,7 +112,7 @@ jobs:
             -t hi0-runtime:v1 \
             container
 
-      - name: Smoke-test amd64 binaries & WSL2 hardening inside image
+      - name: Smoke-test amd64 binaries, Mesa D3D12 GPU driver & WSL2 hardening inside image
         run: |
           docker run --rm --entrypoint /bin/sh hi0-runtime:v1 -c '
             set -eu
@@ -121,6 +121,9 @@ jobs:
             test -x /usr/local/bin/fx
             grep -q "enabled = false" /etc/wsl.conf
             id guiuser && id shelluser
+            ls /usr/lib/x86_64-linux-gnu/libgallium-*.so
+            ls /usr/lib/x86_64-linux-gnu/dri/libdril_dri.so
+            grep -a -q "d3d12" /usr/lib/x86_64-linux-gnu/libgallium-*.so
             /usr/local/bin/wlandr --version || true
             /usr/local/bin/fx --version || true
           '

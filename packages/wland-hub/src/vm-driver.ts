@@ -120,6 +120,21 @@ export interface RuntimeResources {
   diskFreeGb: number;
 }
 
+export interface GpuAccelerationStatus {
+  mode: string;
+  available: boolean;
+  active: boolean;
+  backend: 'd3d12' | 'software' | string;
+  device?: string | null;
+  wslLibDir?: string | null;
+  cudaAvailable?: boolean;
+  adapter?: string | null;
+  chromiumGpu?: boolean;
+  fallbackActive?: boolean;
+  fallbackReason?: string;
+  reason?: string;
+}
+
 export interface LaunchCompatibilityIssue {
   code: 'WAYLAND_INCOMPATIBLE' | string;
   app: string;
@@ -195,6 +210,7 @@ export interface VmStatus {
   firewallActive?: boolean;
   blockedCidrs?: string[];
   resources?: RuntimeResources;
+  gpu?: GpuAccelerationStatus;
   workspaceDir: string;
   linkedFolders?: LinkedHostFolder[];
   apps: GuestAppInfo[];
@@ -527,6 +543,7 @@ export abstract class BaseHttpGuestVmDriver {
     firewallActive: boolean;
     blockedCidrs: string[];
     resources?: RuntimeResources;
+    gpu?: GpuAccelerationStatus;
     apps: GuestAppInfo[];
     recentLaunchIssues?: LaunchCompatibilityIssue[];
   } | null> {
@@ -541,6 +558,7 @@ export abstract class BaseHttpGuestVmDriver {
         firewallActive?: boolean;
         blockedCidrs?: unknown;
         resources?: RuntimeResources;
+        gpu?: GpuAccelerationStatus;
         apps?: GuestAppInfo[];
         recentLaunchIssues?: LaunchCompatibilityIssue[];
       };
@@ -561,6 +579,7 @@ export abstract class BaseHttpGuestVmDriver {
                     : this.cpus,
               }
             : undefined,
+        ...(body.gpu && typeof body.gpu === 'object' ? { gpu: body.gpu } : {}),
         apps: Array.isArray(body.apps) ? body.apps : DEFAULT_APPS,
         ...(Array.isArray(body.recentLaunchIssues) && body.recentLaunchIssues.length > 0
           ? { recentLaunchIssues: body.recentLaunchIssues }
@@ -596,6 +615,7 @@ export abstract class BaseHttpGuestVmDriver {
           firewallActive: health.firewallActive,
           blockedCidrs: health.blockedCidrs,
           ...(health.resources ? { resources: health.resources } : {}),
+          ...(health.gpu ? { gpu: health.gpu } : {}),
           workspaceDir: this.workspaceDir,
           linkedFolders: this.linkedFolders,
           apps: health.apps,
@@ -625,6 +645,7 @@ export abstract class BaseHttpGuestVmDriver {
           firewallActive: health.firewallActive,
           blockedCidrs: health.blockedCidrs,
           ...(health.resources ? { resources: health.resources } : {}),
+          ...(health.gpu ? { gpu: health.gpu } : {}),
           workspaceDir: this.workspaceDir,
           linkedFolders: this.linkedFolders,
           apps: health.apps,
