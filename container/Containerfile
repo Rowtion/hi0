@@ -6,10 +6,27 @@ ARG TARGETARCH
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
 
-# Exclude unused Mesa/LLVM/Gallium/Vulkan/cursor bloat (~190MB)
+# Exclude unused bloat:
+# - arm64 (macOS): also strip Mesa/LLVM/Gallium (~190MB), installed on demand via graphics-3d pack.
+# - amd64 (Windows WSL2 / Linux x64): retain Mesa Gallium/DRI so WSL2 /dev/dxg DirectX 12 GPU acceleration works out of the box.
 COPY configs/dpkg-hi0-wland /etc/dpkg/dpkg.cfg.d/hi0-wland
+RUN set -eu; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    if [ "$arch" = "amd64" ] || [ "$arch" = "x86_64" ]; then \
+      printf '%s\n' \
+        'path-exclude /usr/lib/chromium/libVkLayer_khronos_validation.so*' \
+        'path-exclude /usr/lib/chromium/libVkICD_mock_icd.so*' \
+        'path-exclude /usr/share/icons/Adwaita/cursors/*' \
+        > /etc/dpkg/dpkg.cfg.d/hi0-wland; \
+    fi
 
-RUN apt-get update \
+RUN set -eu; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    gpu_pkgs=""; \
+    if [ "$arch" = "amd64" ] || [ "$arch" = "x86_64" ]; then \
+      gpu_pkgs="libgl1-mesa-dri libegl-mesa0 libglx-mesa0"; \
+    fi; \
+    apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
@@ -40,6 +57,7 @@ RUN apt-get update \
     iptables \
     sudo \
     python3 \
+    $gpu_pkgs \
  && if apt-cache show xwayland-satellite >/dev/null 2>&1; then \
       DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xwayland-satellite; \
     fi \
@@ -88,6 +106,12 @@ RUN chmod 0644 /etc/wsl.conf
 RUN groupadd --gid 2000 hi0ws \
  && useradd --uid 1000 --gid 2000 --create-home --shell /bin/bash guiuser \
  && useradd --uid 1001 --gid 2000 --create-home --shell /bin/bash shelluser \
+ && for g in video render; do \
+      if getent group "$g" >/dev/null 2>&1; then \
+        usermod -aG "$g" guiuser || true; \
+        usermod -aG "$g" shelluser || true; \
+      fi; \
+    done \
  && mkdir -p /run/hi0-gui /var/lib/hi0-browser-profile /opt/hi0-apps /opt/hi0-apps/apt-cache/partial /workspace/input /workspace/downloads /workspace/out /usr/local/lib/hi0 \
  && chown -R guiuser:hi0ws /run/hi0-gui /var/lib/hi0-browser-profile /opt/hi0-apps \
  && chmod 0700 /run/hi0-gui /var/lib/hi0-browser-profile \

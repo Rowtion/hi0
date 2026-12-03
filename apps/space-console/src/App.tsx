@@ -67,7 +67,7 @@ import type { AppStoreMode } from './chat/AppStoreModal';
 import { ApprovalBanner } from './chat/ApprovalBanner';
 import { HostFolderApprovalBanner } from './chat/HostFolderApprovalBanner';
 import { HandoffBanner } from './chat/HandoffBanner';
-import type { RuntimeResourcesInfo, SettingsRouteId } from './chat/SettingsModal';
+import type { RuntimeGpuInfo, RuntimeResourcesInfo, SettingsRouteId } from './chat/SettingsModal';
 import {
   mapRuntimeIdToNativeApp,
   NativeAppManager,
@@ -188,6 +188,7 @@ interface StatusResponse {
     firewallActive?: boolean;
     blockedCidrs?: string[];
     resources?: RuntimeResourcesInfo;
+    gpu?: RuntimeGpuInfo;
     workspaceDir: string;
     apps: GuestAppInfo[];
     recentLaunchIssues?: LaunchCompatibilityIssue[];
@@ -314,6 +315,7 @@ export function App() {
   const [bootstrapIssue, setBootstrapIssue] = useState<StageBootstrapIssue | null>(null);
   const [retryingBootstrap, setRetryingBootstrap] = useState(false);
   const [vmResources, setVmResources] = useState<RuntimeResourcesInfo | null>(null);
+  const [vmGpu, setVmGpu] = useState<RuntimeGpuInfo | null>(null);
   const [firewallActive, setFirewallActive] = useState(false);
   const [blockedCidrs, setBlockedCidrs] = useState<string[]>([]);
   const [workspaceDir, setWorkspaceDir] = useState('');
@@ -763,6 +765,7 @@ export function App() {
         setBootstrapIssue(null);
       }
       if (data.vm.resources) setVmResources(data.vm.resources);
+      if (data.vm.gpu) setVmGpu(data.vm.gpu);
       setFirewallActive(Boolean(data.vm.firewallActive));
       setBlockedCidrs(Array.isArray(data.vm.blockedCidrs) ? data.vm.blockedCidrs : []);
       if (data.vm.workspaceDir) setWorkspaceDir(data.vm.workspaceDir);
@@ -3303,6 +3306,7 @@ export function App() {
             vmRunning={vmRunning}
             waylandReady={waylandReady}
             resources={vmResources}
+            gpu={vmGpu}
             apps={apps}
             onAppsUpdated={(nextApps) => {
               if (Array.isArray(nextApps)) {
