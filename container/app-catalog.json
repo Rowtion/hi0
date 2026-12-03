@@ -118,11 +118,12 @@
       "artifactUrl": "https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-arm64",
       "artifactUrls": {
         "arm64": "https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-arm64",
-        "amd64": "https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-x64"
+        "amd64": "https://vscode.download.prss.microsoft.com/dbazure/download/stable/fd90a6deb021003d28f232fd2199a70348aa3d28/code_1.149.0-1796167719_amd64.deb"
       },
       "artifactSha256": "e5615144459c865cf5689ac1cd11ed5507532c64aace93ab8eb2c185a2565f18",
       "artifactSha256ByArch": {
-        "arm64": "e5615144459c865cf5689ac1cd11ed5507532c64aace93ab8eb2c185a2565f18"
+        "arm64": "e5615144459c865cf5689ac1cd11ed5507532c64aace93ab8eb2c185a2565f18",
+        "amd64": "8a0c1d93050d34d35efee5814ac69b55f14ff175f5f05ebfde448850b0f3ad72"
       },
       "launchArgs": [
         "--ozone-platform=wayland",
@@ -211,11 +212,12 @@
       "artifactUrl": "https://dbeaver.io/files/dbeaver-ce_latest_arm64.deb",
       "artifactUrls": {
         "arm64": "https://dbeaver.io/files/dbeaver-ce_latest_arm64.deb",
-        "amd64": "https://dbeaver.io/files/dbeaver-ce_latest_amd64.deb"
+        "amd64": "https://github.com/dbeaver/dbeaver/releases/download/26.3.0/dbeaver-ce-26.3.0-linux-x86_64.deb"
       },
       "artifactSha256": "4d0e72971c77138b8783dd8750b4764c3e8078677e863e37c2d060351f6e3932",
       "artifactSha256ByArch": {
-        "arm64": "4d0e72971c77138b8783dd8750b4764c3e8078677e863e37c2d060351f6e3932"
+        "arm64": "4d0e72971c77138b8783dd8750b4764c3e8078677e863e37c2d060351f6e3932",
+        "amd64": "cfc1a3b7d62ecf98c1d5e270c7d0d7c68bded7576eeb3ad11a8aad23bf242189"
       },
       "wmAppIds": ["DBeaver", "dbeaver"],
       "waylandEnv": {
@@ -240,7 +242,8 @@
       },
       "artifactSha256": "acc219e57e2630c4936e7655126572b62167ea02c2e66f8c25c948ad072b4e70",
       "artifactSha256ByArch": {
-        "arm64": "acc219e57e2630c4936e7655126572b62167ea02c2e66f8c25c948ad072b4e70"
+        "arm64": "acc219e57e2630c4936e7655126572b62167ea02c2e66f8c25c948ad072b4e70",
+        "amd64": "09074f0635ecf366307d808d0fec06c01a87a0bcc66da6d34126ceece0eb8519"
       },
       "launchArgs": [
         "--ozone-platform=wayland",
@@ -268,11 +271,12 @@
       "artifactUrl": "https://github.com/siyuan-note/siyuan/releases/download/v3.8.12/siyuan-3.8.12-linux-arm64.deb",
       "artifactUrls": {
         "arm64": "https://github.com/siyuan-note/siyuan/releases/download/v3.8.12/siyuan-3.8.12-linux-arm64.deb",
-        "amd64": "https://github.com/siyuan-note/siyuan/releases/download/v3.8.12/siyuan-3.8.12-linux-amd64.deb"
+        "amd64": "https://github.com/siyuan-note/siyuan/releases/download/v3.8.12/siyuan-3.8.12-linux.deb"
       },
       "artifactSha256": "da0cf342352ba830f2254d71010a0267ed6fe0bd442e5a04faae42ffdb30773a",
       "artifactSha256ByArch": {
-        "arm64": "da0cf342352ba830f2254d71010a0267ed6fe0bd442e5a04faae42ffdb30773a"
+        "arm64": "da0cf342352ba830f2254d71010a0267ed6fe0bd442e5a04faae42ffdb30773a",
+        "amd64": "280f7e46e6bed0bd8f87905e659836a85e8b2f4562c6599c67152d631d571223"
       },
       "launchArgs": [
         "--workspace=/workspace/siyuan",
@@ -304,7 +308,8 @@
       },
       "artifactSha256": "a90e26b0724f0351f49b5a0449312277b932dd6c42138d74c7036d25a946dc43",
       "artifactSha256ByArch": {
-        "arm64": "a90e26b0724f0351f49b5a0449312277b932dd6c42138d74c7036d25a946dc43"
+        "arm64": "a90e26b0724f0351f49b5a0449312277b932dd6c42138d74c7036d25a946dc43",
+        "amd64": "9749708c5b66386069b3ca96ae8199de9283248503535fbcf30851a8776aac80"
       },
       "wmAppIds": ["zotero", "org.zotero.Zotero"],
       "waylandEnv": {
@@ -386,7 +391,8 @@
       },
       "artifactSha256": "a4927219950566af13572e72f31b5bcb8baf87190ee86a26e2572ce7fd059793",
       "artifactSha256ByArch": {
-        "arm64": "a4927219950566af13572e72f31b5bcb8baf87190ee86a26e2572ce7fd059793"
+        "arm64": "a4927219950566af13572e72f31b5bcb8baf87190ee86a26e2572ce7fd059793",
+        "amd64": "7f2475990613c8d4c7ac5697803fcf40d09541c1fd8c23936f4b07a169a920c7"
       },
       "launchArgs": ["--no-window-frame"],
       "wmAppIds": ["blender", "org.blender.Blender"],
@@ -413,7 +419,8 @@
       },
       "artifactSha256": "309d551110e04c81c7eaecd93af55165cfb6118b0d5caa705f9f09ff9d00e970",
       "artifactSha256ByArch": {
-        "arm64": "309d551110e04c81c7eaecd93af55165cfb6118b0d5caa705f9f09ff9d00e970"
+        "arm64": "309d551110e04c81c7eaecd93af55165cfb6118b0d5caa705f9f09ff9d00e970",
+        "amd64": "6a5d36f92197a9c2af5cb9ff02d6bb5256ebec935950733f31a8ad02b47a2286"
       },
       "launchArgs": [
         "--ozone-platform=wayland",
