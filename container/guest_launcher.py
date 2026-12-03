@@ -2,7 +2,10 @@
 """Minimal guest app launcher, private CDP pipe bridge & on-demand installer for Hi0 App Runtime."""
 
 import base64
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows host running cross-platform unit tests
+    fcntl = None  # type: ignore[assignment]
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -4060,7 +4063,7 @@ def _sync_chromium_color_scheme_async(mode: str | None = None) -> None:
         return
     with PROC_LOCK:
         proc = PROCESSES.get("chromium")
-    if not isinstance(proc, subprocess.Popen) or proc.poll() is not None:
+    if not isinstance(subprocess.Popen, type) or not isinstance(proc, subprocess.Popen) or proc.poll() is not None:
         return
     resolved = mode if mode in ("light", "dark") else CURRENT_THEME
 
