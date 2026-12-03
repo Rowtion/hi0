@@ -305,7 +305,7 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
 
 const isEntrypoint =
   typeof process.argv[1] === 'string' &&
-  (process.argv[1].endsWith('/stdio.js') || process.argv[1].endsWith('/stdio.ts'));
+  /(?:^|[\\/])stdio\.(?:js|ts)$/i.test(process.argv[1]);
 
 if (isEntrypoint) {
   startMcpStdioServer();
