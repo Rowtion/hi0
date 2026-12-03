@@ -143,7 +143,9 @@ test(
         enabled: true,
       });
 
-      assert.equal(statSync(join(dir, 'mcp-servers.json')).mode & 0o777, 0o600);
+      if (process.platform !== 'win32') {
+        assert.equal(statSync(join(dir, 'mcp-servers.json')).mode & 0o777, 0o600);
+      }
 
       // Test HTTP in SSE mode
       useSse = true;

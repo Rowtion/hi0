@@ -159,14 +159,14 @@ export class CredentialVault {
       mode === 'protect'
         ? [
             'Add-Type -AssemblyName System.Security',
-            '$raw = [Console]::In.ReadToEnd().Trim()',
+            '$raw = $env:HI0_DPAPI_PAYLOAD.Trim()',
             '$bytes = [Convert]::FromBase64String($raw)',
             '$protected = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
             '[Console]::Out.Write([Convert]::ToBase64String($protected))',
           ].join('; ')
         : [
             'Add-Type -AssemblyName System.Security',
-            '$raw = [Console]::In.ReadToEnd().Trim()',
+            '$raw = $env:HI0_DPAPI_PAYLOAD.Trim()',
             '$bytes = [Convert]::FromBase64String($raw)',
             '$plain = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
             '[Console]::Out.Write([Convert]::ToBase64String($plain))',
@@ -176,10 +176,10 @@ export class CredentialVault {
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
       {
-        input: inputBase64,
+        env: { ...process.env, HI0_DPAPI_PAYLOAD: inputBase64 },
         encoding: 'utf8',
-        timeout: 10_000,
-        stdio: ['pipe', 'pipe', 'pipe'],
+        timeout: 15_000,
+        stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       },
     ).trim();

@@ -20,7 +20,11 @@ function withTempDir(fn: (dir: string) => Promise<void> | void) {
     try {
       await fn(dir);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch {
+        // Windows SQLite file handles may finish releasing on process exit
+      }
     }
   };
 }
@@ -68,8 +72,10 @@ test(
     assert.equal(pub.hasApiKey, true);
     assert.equal(pub.apiKeyPreview, 'sk-se••••5678');
 
-    const mode = statSync(join(dir, 'config.json')).mode & 0o777;
-    assert.equal(mode, 0o600);
+    if (process.platform !== 'win32') {
+      const mode = statSync(join(dir, 'config.json')).mode & 0o777;
+      assert.equal(mode, 0o600);
+    }
 
     store.appendMessage({
       id: 'm1',

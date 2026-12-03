@@ -85,39 +85,70 @@ if (-not (Test-Path $CachedNodeExe)) {
 }
 Copy-Item -Force $CachedNodeExe (Join-Path $RuntimeDir 'node.exe')
 
-# 5. Deploy production node_modules & built dist into runtime/
-$DeployTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("hi0-win-deploy-" + [System.Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $DeployTmp | Out-Null
+# 5. Deploy production node_modules & built dist directly into runtime/ (same drive avoids Windows cross-volume junction move errors)
+$HubDest = Join-Path $RuntimeDir 'packages\wland-hub'
+$McpDest = Join-Path $RuntimeDir 'packages\mcp-server'
+Push-Location $RootDir
 try {
-  Push-Location $RootDir
-  try {
-    pnpm --filter @hi0/wland-hub --prod --legacy deploy (Join-Path $DeployTmp 'wland-hub') | Out-Null
-    Copy-Item -Recurse -Force (Join-Path $RootDir 'packages\wland-hub\dist') (Join-Path $DeployTmp 'wland-hub\dist')
+  pnpm --filter @hi0/wland-hub --prod --legacy deploy $HubDest | Out-Null
+  Copy-Item -Recurse -Force (Join-Path $RootDir 'packages\wland-hub\dist') (Join-Path $HubDest 'dist')
 
-    pnpm --filter @hi0/mcp-server --prod --legacy deploy (Join-Path $DeployTmp 'mcp-server') | Out-Null
-    Copy-Item -Recurse -Force (Join-Path $RootDir 'packages\mcp-server\dist') (Join-Path $DeployTmp 'mcp-server\dist')
-  } finally {
-    Pop-Location
-  }
-
-  Move-Item -Force (Join-Path $DeployTmp 'wland-hub') (Join-Path $RuntimeDir 'packages\wland-hub')
-  Move-Item -Force (Join-Path $DeployTmp 'mcp-server') (Join-Path $RuntimeDir 'packages\mcp-server')
+  pnpm --filter @hi0/mcp-server --prod --legacy deploy $McpDest | Out-Null
+  Copy-Item -Recurse -Force (Join-Path $RootDir 'packages\mcp-server\dist') (Join-Path $McpDest 'dist')
 } finally {
-  Remove-Item -Recurse -Force $DeployTmp -ErrorAction SilentlyContinue
+  Pop-Location
 }
 
 Copy-Item -Recurse -Force (Join-Path $RootDir 'apps\space-console\dist') (Join-Path $RuntimeDir 'apps\space-console\dist')
 
-# Verify embedded node.exe runs cleanly
+# Prune any pnpm symlinks/junctions escaping runtime/ so Compress-Archive & NSIS stay self-contained
+$PruneScript = @'
+const fs = require("fs");
+const path = require("path");
+const root = fs.realpathSync(process.argv[1]);
+const rootLower = root.toLowerCase();
+let removed = 0;
+function walk(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    let lst;
+    try { lst = fs.lstatSync(full); } catch { continue; }
+    if (lst.isSymbolicLink()) {
+      let target = "";
+      try { target = fs.realpathSync(full).toLowerCase(); } catch { target = ""; }
+      if (!target || (target !== rootLower && !target.startsWith(rootLower + path.sep))) {
+        fs.rmSync(full, { recursive: true, force: true });
+        removed += 1;
+      }
+      continue;
+    }
+    if (lst.isDirectory()) walk(full);
+  }
+}
+walk(root);
+if (removed) console.log(`Pruned ${removed} external pnpm link(s)`);
+'@
+& (Join-Path $RuntimeDir 'node.exe') -e $PruneScript $RuntimeDir
+
+# Verify embedded node.exe & staged cli.js syntax cleanly
 $NodeVerOut = & (Join-Path $RuntimeDir 'node.exe') --version
+& (Join-Path $RuntimeDir 'node.exe') --check (Join-Path $HubDest 'dist\cli.js')
 Write-Host "Bundled self-contained runtime ($NodeVerOut) into $StageDir"
 
-# 6. Build Portable ZIP archive
+# 6. Build Portable ZIP archive (prefer Windows built-in bsdtar for fast, junction-safe zipping)
 $PortableZip = Join-Path $RootDir "dist\Hi0-$Version-win-$Arch-portable.zip"
 if (Test-Path $PortableZip) {
   Remove-Item -Force $PortableZip
 }
-Compress-Archive -Path (Join-Path $StageDir '*') -DestinationPath $PortableZip -CompressionLevel Optimal
+$TarExe = Get-Command tar.exe -ErrorAction SilentlyContinue
+if ($TarExe) {
+  & $TarExe.FullName -a -c -f $PortableZip -C $StageDir .
+  if ($LASTEXITCODE -ne 0) {
+    throw "tar.exe portable ZIP creation failed with exit code $LASTEXITCODE"
+  }
+} else {
+  Compress-Archive -Path (Join-Path $StageDir '*') -DestinationPath $PortableZip -CompressionLevel Optimal
+}
 Write-Host "Built portable archive: $PortableZip"
 
 # 7. Build NSIS per-user single-file Setup installer

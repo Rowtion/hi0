@@ -119,7 +119,9 @@ test(
 
     assert.equal(gate.getPolicyMode(), 'strict');
     gate.setPolicyMode('permissive');
-    assert.equal(statSync(join(dir, 'approvals.json')).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(join(dir, 'approvals.json')).mode & 0o777, 0o600);
+    }
 
     const reloaded = new ApprovalGateManager({ agentDir: dir });
     assert.equal(reloaded.getPolicyMode(), 'permissive');
