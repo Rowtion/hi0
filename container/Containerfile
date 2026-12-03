@@ -51,7 +51,7 @@ RUN set -eu; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "$arch" in \
       arm64|aarch64) wlandr_arch="arm64" ;; \
-      amd64|x86_64)  wlandr_arch="amd64" ;; \
+      amd64|x86_64)  wlandr_arch="x64" ;; \
       *) echo "Unsupported architecture for wlandr: $arch" >&2; exit 1 ;; \
     esac; \
     mkdir -p /tmp/wlandr-dl; \

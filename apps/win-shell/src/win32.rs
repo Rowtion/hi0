@@ -75,6 +75,10 @@ mod imp {
         handle: HANDLE,
     }
 
+    // Win32 kernel Job Object handles are process-wide and safe to send across threads
+    // when access is synchronized (held inside Mutex<HubState>).
+    unsafe impl Send for JobObjectGuard {}
+
     impl JobObjectGuard {
         pub fn new() -> Option<Self> {
             unsafe {
