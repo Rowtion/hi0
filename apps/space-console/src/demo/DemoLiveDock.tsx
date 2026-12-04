@@ -75,7 +75,7 @@ export function DemoLiveDock({
 
   return (
     <>
-      {/* Compact top-right pills (never collide with center Dynamic Island) */}
+      {/* Compact top-right pills (max 2 pills so they never collide with center Dynamic Island) */}
       <div className="hi0-demo-live-dock" role="region" aria-label={isZh ? '在线体验控制' : 'Live demo controls'}>
         <div className="hi0-demo-live-pills">
           {!starterOpen && !isRunning ? (
@@ -97,17 +97,6 @@ export function DemoLiveDock({
               <Plug size={12} aria-hidden="true" />
               <span>{isZh ? '连我的 AI' : 'Connect AI'}</span>
             </button>
-          ) : null}
-          {completedCount > 0 && !isRunning ? (
-            <a
-              href={HI0_MACOS_DOWNLOAD_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hi0-demo-live-btn hi0-demo-live-btn--primary"
-            >
-              <Download size={12} aria-hidden="true" />
-              <span>{isZh ? '下载桌面版' : 'Download'}</span>
-            </a>
           ) : null}
         </div>
       </div>
@@ -207,6 +196,15 @@ export function DemoLiveDock({
               <Play size={11.5} aria-hidden="true" />
               <span>{isZh ? '换下一个' : 'Next Demo'}</span>
             </button>
+            <a
+              href={HI0_MACOS_DOWNLOAD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hi0-demo-live-btn hi0-demo-live-btn--secondary"
+            >
+              <Download size={12} aria-hidden="true" />
+              <span>{isZh ? '下载桌面版' : 'Download'}</span>
+            </a>
             <button
               type="button"
               className="hi0-demo-live-btn hi0-demo-live-btn--icon"

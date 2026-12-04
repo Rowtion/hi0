@@ -2360,6 +2360,28 @@ export function App() {
     }
   }, [demoMode]);
 
+  // Auto-open the 2x2 live demo showcase once per fresh demoMode session so visitors
+  // immediately see all 4 interactive Linux app demos without an extra click.
+  const demoStarterAutoOpenedRef = useRef(false);
+  useEffect(() => {
+    if (!demoMode || !desktopTourReady || !waylandReady || agentActive) return;
+    if (demoStarterAutoOpenedRef.current) return;
+    const sid = demoSessionId || 'active';
+    const key = `hi0.demo.starter.auto.${sid}`;
+    try {
+      if (sessionStorage.getItem(key) === '1') {
+        demoStarterAutoOpenedRef.current = true;
+        return;
+      }
+      sessionStorage.setItem(key, '1');
+    } catch {
+      // Ignore storage errors
+    }
+    demoStarterAutoOpenedRef.current = true;
+    setStarterRevealReady(true);
+    updateFirstRunTour((prev) => ({ ...prev, starterStatus: 'open' }));
+  }, [demoMode, desktopTourReady, waylandReady, agentActive, demoSessionId, updateFirstRunTour]);
+
   // Gently unfurl the L1 starter card beneath Dynamic Island shortly after entering or replaying
   useEffect(() => {
     if (!desktopTourReady || firstRunTour.starterStatus !== 'open') {

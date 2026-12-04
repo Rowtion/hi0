@@ -748,7 +748,7 @@ export class DemoDirector {
       {
         command:
           'mkdir -p /workspace/input /workspace/out && ' +
-          'if [ -f /usr/local/lib/hi0/demo-assets/rainbow-cat.png ]; then cp -f /usr/local/lib/hi0/demo-assets/rainbow-cat.png /workspace/input/rainbow-cat.png; fi',
+          'if [ -f /usr/local/lib/hi0/demo-assets/rainbow-cat.png ]; then cp -f /usr/local/lib/hi0/demo-assets/rainbow-cat.png /workspace/input/rainbow-cat.png && chmod 0664 /workspace/input/rainbow-cat.png 2>/dev/null || true; fi',
       },
       signal,
     );
@@ -922,7 +922,7 @@ export class DemoDirector {
       {
         command:
           'mkdir -p /workspace/input /workspace/out && ' +
-          'if [ -f /usr/local/lib/hi0/demo-assets/WeeklySales.xlsx ]; then cp -f /usr/local/lib/hi0/demo-assets/WeeklySales.xlsx /workspace/input/WeeklySales.xlsx; fi',
+          'if [ -f /usr/local/lib/hi0/demo-assets/WeeklySales.xlsx ]; then cp -f /usr/local/lib/hi0/demo-assets/WeeklySales.xlsx /workspace/input/WeeklySales.xlsx && chmod 0664 /workspace/input/WeeklySales.xlsx 2>/dev/null || true; fi',
       },
       signal,
     );
@@ -998,20 +998,20 @@ export class DemoDirector {
         await this.callTool('ui_act', { action: 'press', key: 'Return', app: 'libreoffice-calc' }, signal);
       }
       await this.delay(1200, signal);
-      // Exit chart edit focus and save workbook with embedded chart
+      // Exit chart edit focus completely (1st Escape exits inner chart edit -> Chart Area; 2nd Escape returns to sheet grid)
       await this.callTool(
         'ui_act',
         { action: 'press', key: 'Escape', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
         signal,
       );
-      await this.delay(300, signal);
+      await this.delay(250, signal);
+      await this.callTool(
+        'ui_act',
+        { action: 'press', key: 'Escape', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+        signal,
+      );
+      await this.delay(350, signal);
     }
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+s', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
-      signal,
-    );
-    await this.delay(500, signal);
 
     // Prepare Writer first (pure ASCII heading) then copy table from Calc -> paste into Writer
     this.setStep(4, total, 'open_writer_report', 'Opening LibreOffice Writer for executive summary…', 'atspi');
@@ -1054,24 +1054,37 @@ export class DemoDirector {
       await this.callTool('app_window', { action: 'focus', windowId: calcWinId }, signal);
       await this.delay(350, signal);
     }
+    // Ensure Calc focus is in cell grid (not Chart Area) before selecting A1:D9
     await this.callTool(
       'ui_act',
-      { action: 'press', key: 'Control+Home', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
-      signal,
-    );
-    await this.delay(150, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+a', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      { action: 'press', key: 'Escape', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
       signal,
     );
     await this.delay(200, signal);
     await this.callTool(
       'ui_act',
+      { action: 'press', key: 'Escape', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      signal,
+    );
+    await this.delay(200, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+Home', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      signal,
+    );
+    await this.delay(200, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+Shift+End', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      signal,
+    );
+    await this.delay(250, signal);
+    await this.callTool(
+      'ui_act',
       { action: 'press', key: 'Control+c', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
       signal,
     );
-    await this.delay(450, signal);
+    await this.delay(550, signal);
 
     if (writerWinId) {
       await this.callTool('app_window', { action: 'focus', windowId: writerWinId }, signal);
@@ -1108,7 +1121,7 @@ export class DemoDirector {
       {
         command:
           'mkdir -p /workspace/input /workspace/out && ' +
-          'if [ -d /usr/local/lib/hi0/demo-assets/hi0-demo-app ]; then rm -rf /workspace/input/hi0-demo-app && cp -r /usr/local/lib/hi0/demo-assets/hi0-demo-app /workspace/input/hi0-demo-app; fi',
+          'if [ -d /usr/local/lib/hi0/demo-assets/hi0-demo-app ]; then rm -rf /workspace/input/hi0-demo-app && cp -r /usr/local/lib/hi0/demo-assets/hi0-demo-app /workspace/input/hi0-demo-app && chmod -R g+rwX /workspace/input/hi0-demo-app 2>/dev/null || true; fi',
       },
       signal,
     );
