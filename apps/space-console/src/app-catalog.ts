@@ -621,6 +621,17 @@ export function resolveWindowAppBadge(
     }
   }
 
+  // 0b. Built-in Hi0 browser tab windows (chrome-127.0.0.1__browser_t_t1-Default) must resolve to Chromium,
+  //     never collide with localhost webapps such as webapp-draw-guess (http://127.0.0.1:48081/apps/draw-guess).
+  if (lower.startsWith('chrome-127.0.0.1__browser_t_')) {
+    const chromiumApp = guiApps.find((a) => a.id === 'chromium');
+    return {
+      id: 'chromium',
+      label: chromiumApp ? formatAppTitle(chromiumApp, localeOverride) : 'Chromium',
+      iconUrl: '/api/apps/chromium/icon',
+    };
+  }
+
   // 1. Chromeless Web App windows (e.g. chrome-www.feishu.cn__-Default, chrome-excalidraw.com__-Default)
   if (lower.startsWith('chrome-')) {
     const knownChrome = KNOWN_WINDOW_APP_LABELS[lower];

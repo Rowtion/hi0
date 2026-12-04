@@ -442,6 +442,17 @@ test('WebApp chrome-www.* and local-service windows resolve to real WebApp badge
       running: false,
       pid: null,
     },
+    {
+      id: 'webapp-draw-guess',
+      title: '你画我猜',
+      kind: 'webapp',
+      url: 'http://127.0.0.1:48081/apps/draw-guess',
+      wmAppIds: ['chrome-127.0.0.1__apps_draw-guess-Default'],
+      installed: true,
+      preinstalled: true,
+      running: false,
+      pid: null,
+    },
   ];
 
   // Even without wmAppIds, chrome-www.* must resolve to the WebApp, NEVER Chromium
