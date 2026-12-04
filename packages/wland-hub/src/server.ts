@@ -40,7 +40,7 @@ import {
   type ToolResponse,
 } from '@hi0/protocol';
 import { WebSocket, WebSocketServer } from 'ws';
-import { InputArbiter } from './index.js';
+import { describeControlContext, InputArbiter } from './index.js';
 import {
   checkForHi0Update,
   CURRENT_HI0_VERSION,
@@ -637,12 +637,16 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
   const arbiter = new InputArbiter();
   let lastHumanClientId = options.initialControllerClientId ?? 'local-console';
+  const autoYieldOnAgentTask = options.autoYieldOnAgentTask ?? false;
   if (options.initialControlState === 'HUMAN_TAKEOVER') {
-    arbiter.takeover(lastHumanClientId, { locked: options.initialControlLocked ?? true });
+    const initLocked = options.initialControlLocked ?? true;
+    arbiter.takeover(lastHumanClientId, {
+      locked: initLocked,
+      idleYield: Boolean(autoYieldOnAgentTask && !initLocked),
+    });
   } else if (options.initialControlState === 'PAUSED') {
     arbiter.pause();
   }
-  const autoYieldOnAgentTask = options.autoYieldOnAgentTask ?? false;
   let activeExternalAgentTools = 0;
   let builtinAgentHoldingControl = false;
   let externalAgentIdleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -666,7 +670,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         arbiter.getSnapshot().state === 'AGENT_CONTROL'
       ) {
         shadow?.disconnect();
-        arbiter.takeover(lastHumanClientId, { locked: false });
+        arbiter.takeover(lastHumanClientId, { locked: false, idleYield: true });
         broadcastControlEvent(makeStateEvent());
       }
     }, safeDelay);
@@ -721,7 +725,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const recentMcpClients = new Map<string, number>();
   const httpMcpSessions = new Map<string, { clientName: string; userId: string }>();
   const MAX_HTTP_MCP_SESSIONS = 500;
-  const MAX_ACTIVITY_ENTRIES = 60;
+  const MAX_ACTIVITY_ENTRIES = 500;
 
   const usersStorePath =
     options.usersStorePath ??
@@ -1643,6 +1647,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
         arbiter.handback(curSnap.controllerClientId ?? lastHumanClientId, {
           clearClipboard: false,
+          preserveEpochIfIdle: true,
         });
         broadcastControlEvent(makeStateEvent());
         if (shadow) {
@@ -2096,7 +2101,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
         builtinAgentHoldingControl = false;
         shadow?.disconnect();
         if (arbiter.getSnapshot().state === 'AGENT_CONTROL') {
-          arbiter.takeover(lastHumanClientId, { locked: !autoYieldOnAgentTask });
+          arbiter.takeover(lastHumanClientId, {
+            locked: !autoYieldOnAgentTask,
+            idleYield: autoYieldOnAgentTask,
+          });
           broadcastControlEvent(makeStateEvent());
         }
       },
@@ -3550,10 +3558,19 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     if (req.method === 'GET' && url.pathname === '/api/activity') {
       const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
+      const snap = arbiter.getSnapshot();
+      const rawLimit = Number(url.searchParams.get('limit'));
+      const entries =
+        Number.isFinite(rawLimit) && rawLimit > 0
+          ? activityLog.slice(0, Math.min(Math.floor(rawLimit), MAX_ACTIVITY_ENTRIES))
+          : activityLog;
       sendJson(res, 200, {
         ok: true,
-        controlState: arbiter.getSnapshot().state,
-        entries: activityLog,
+        controlState: snap.state,
+        locked: snap.locked,
+        idle: snap.state === 'HUMAN_TAKEOVER' && !snap.locked,
+        control: describeControlContext(snap),
+        entries,
         recentOutputs: listOutputsWithOwners(wsRoot),
         recentClients: listRecentClients(),
       });

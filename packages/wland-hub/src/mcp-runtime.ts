@@ -420,10 +420,12 @@ interface ObservedNodeRecord {
   actions?: string[];
   atspiPath?: number[];
   windowKey?: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
+  x?: number;
+  y?: number;
+  left?: number;
+  top?: number;
+  width?: number;
+  height?: number;
 }
 
 interface SnapshotRecord {
@@ -439,7 +441,7 @@ interface SnapshotRecord {
 
 const OBSERVE_EXPRESSION = `(snapId, maxNodes) => {
   const limit = Math.max(1, Math.min(Number(maxNodes) || 60, 120));
-  const selector = 'a[href],button,input,textarea,select,option,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="option"],[role="tab"],[role="menuitem"],h1,h2,h3';
+  const selector = 'a[href],button,input,textarea,select,option,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="option"],[role="tab"],[role="menuitem"],h1,h2,h3,canvas,svg';
   const els = Array.from(document.querySelectorAll(selector));
   const reg = (window.__hi0Refs = window.__hi0Refs || {});
   // Keep only the latest snapshot map so stale refs cannot resolve to old DOM handles
@@ -489,21 +491,74 @@ const OBSERVE_EXPRESSION = `(snapId, maxNodes) => {
     if (attrName) return attrName.slice(0, 120);
     const id = cleanText(el.id);
     if (id) return id.slice(0, 120);
+    if (tag === 'canvas' || tag === 'svg') {
+      const container = el.closest && el.closest('.chart, .section, section, figure, [class*="chart"], [id*="chart"], div');
+      if (container) {
+        const heading =
+          container.querySelector('h1,h2,h3,h4,figcaption,legend,.chart-title') ||
+          (container.previousElementSibling && /^(H[1-6]|P|DIV|SPAN|LABEL)$/.test(container.previousElementSibling.tagName)
+            ? container.previousElementSibling
+            : null);
+        const hText = heading ? cleanText(heading.innerText || heading.textContent) : '';
+        if (hText) return (hText.slice(0, 90) + ' ' + tag).trim();
+        const cid = cleanText(container.id || container.getAttribute('class'));
+        if (cid) return (cid.slice(0, 90) + ' ' + tag).trim();
+      }
+      const cls = cleanText(el.getAttribute('class'));
+      if (cls) return (cls.slice(0, 90) + ' ' + tag).trim();
+    }
     return '';
   };
 
   const nodes = [];
+  const chartRectIndexByKey = new Map();
   for (const el of els) {
     if (nodes.length >= limit) break;
     const tag = el.tagName.toLowerCase();
     if (tag === 'option') continue;
-    const rect = el.getBoundingClientRect();
+    let rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
+    // Skip small decorative/icon SVGs, tiny canvases, and offscreen measurement canvases/SVGs (e.g. Plotly js-plotly-tester at -10000)
+    if (
+      (tag === 'canvas' || tag === 'svg') &&
+      (rect.width < 80 || rect.height < 50 || rect.right <= -500 || rect.bottom <= -500 || rect.left < -2000 || rect.top < -2000)
+    ) {
+      continue;
+    }
     const style = window.getComputedStyle(el);
     if (style.visibility === 'hidden' || style.display === 'none') continue;
-    const nodeId = 'n' + (nodes.length + 1);
-    snapMap[nodeId] = el;
     const inputType = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : undefined;
+    // For styled/visually-hidden/clipped radio & checkbox inputs (Streamlit/BaseWeb/Radix/MUI/Tailwind),
+    // prefer the enclosing or associated <label> bounds whenever the raw <input> is hidden or occluded.
+    if (tag === 'input' && (inputType === 'radio' || inputType === 'checkbox')) {
+      const lbl =
+        (typeof el.closest === 'function' && el.closest('label')) ||
+        (el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null);
+      if (lbl) {
+        const lr = lbl.getBoundingClientRect();
+        const rawCx = Math.round(rect.left + rect.width / 2);
+        const rawCy = Math.round(rect.top + rect.height / 2);
+        const hit =
+          rawCx >= 0 && rawCy >= 0 && rawCx <= vw && rawCy <= vh
+            ? document.elementFromPoint(rawCx, rawCy)
+            : null;
+        const occluded = Boolean(hit && hit !== el && !el.contains(hit) && !lbl.contains(hit));
+        const hiddenOrCustom =
+          parseFloat(style.opacity || '1') === 0 || rect.width <= 2 || rect.height <= 2 || occluded;
+        if (hiddenOrCustom && lr.width > 4 && lr.height > 4) {
+          rect = lr;
+        }
+      }
+    }
+    // Deduplicate stacked chart layers (e.g., Flot .flot-base + .flot-overlay) at identical bounds,
+    // keeping the later (top-most interactive) layer.
+    const chartKey =
+      tag === 'canvas' || tag === 'svg'
+        ? tag + ':' + Math.round(rect.left / 4) + ':' + Math.round(rect.top / 4) + ':' + Math.round(rect.width / 4) + ':' + Math.round(rect.height / 4)
+        : null;
+    const existingChartIdx = chartKey ? chartRectIndexByKey.get(chartKey) : undefined;
+    const nodeId = existingChartIdx !== undefined ? 'n' + (existingChartIdx + 1) : 'n' + (nodes.length + 1);
+    snapMap[nodeId] = el;
     const role =
       el.getAttribute('role') ||
       (tag === 'a'
@@ -514,9 +569,11 @@ const OBSERVE_EXPRESSION = `(snapId, maxNodes) => {
             ? inputType
             : tag === 'input' && (inputType === 'submit' || inputType === 'button' || inputType === 'reset')
               ? 'button'
-              : tag.startsWith('h')
-                ? 'heading'
-                : tag);
+              : tag === 'canvas' || tag === 'svg'
+                ? 'chart'
+                : tag.startsWith('h')
+                  ? 'heading'
+                  : tag);
     const cx = Math.round(rect.left + rect.width / 2);
     const cy = Math.round(rect.top + rect.height / 2);
     const inViewport = cx >= 0 && cy >= 0 && cx <= vw && cy <= vh;
@@ -539,7 +596,7 @@ const OBSERVE_EXPRESSION = `(snapId, maxNodes) => {
       tag,
       role,
       name: resolveAccessibleName(el, tag),
-      text: cleanText(el.innerText || el.textContent).slice(0, 120),
+      text: tag === 'canvas' || tag === 'svg' ? '' : cleanText(el.innerText || el.textContent).slice(0, 120),
       href: el instanceof HTMLAnchorElement ? el.href : undefined,
       value: 'value' in el && typeof el.value === 'string' ? el.value.slice(0, 120) : undefined,
       ...(inputType ? { inputType } : {}),
@@ -550,10 +607,16 @@ const OBSERVE_EXPRESSION = `(snapId, maxNodes) => {
       inViewport,
       x: cx,
       y: cy,
+      ...(tag === 'canvas' || tag === 'svg' ? { left: Math.round(rect.left), top: Math.round(rect.top) } : {}),
       width: Math.round(rect.width),
       height: Math.round(rect.height),
     };
-    nodes.push(node);
+    if (existingChartIdx !== undefined) {
+      nodes[existingChartIdx] = node;
+    } else {
+      if (chartKey) chartRectIndexByKey.set(chartKey, nodes.length);
+      nodes.push(node);
+    }
   }
 
   const rawBodyText = (document.body && (document.body.innerText || document.body.textContent)) ||
@@ -590,12 +653,38 @@ const OBSERVE_EXPRESSION = `(snapId, maxNodes) => {
 const SCROLL_REF_INTO_VIEW_EXPRESSION = `async (snapId, nodeId) => {
   const el = window.__hi0Refs && window.__hi0Refs[snapId] && window.__hi0Refs[snapId][nodeId];
   if (!el || !el.isConnected) return null;
+  let target = el;
+  const tag = (el.tagName || '').toLowerCase();
+  if (tag === 'input' && (el.type === 'radio' || el.type === 'checkbox')) {
+    const st = window.getComputedStyle(el);
+    const er = el.getBoundingClientRect();
+    const lbl =
+      (typeof el.closest === 'function' && el.closest('label')) ||
+      (el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null);
+    if (lbl) {
+      const lr = lbl.getBoundingClientRect();
+      const rawCx = Math.round(er.left + er.width / 2);
+      const rawCy = Math.round(er.top + er.height / 2);
+      const rawHit =
+        rawCx >= 0 && rawCy >= 0 && rawCx <= (window.innerWidth || 0) && rawCy <= (window.innerHeight || 0)
+          ? document.elementFromPoint(rawCx, rawCy)
+          : null;
+      const occluded = Boolean(rawHit && rawHit !== el && !el.contains(rawHit) && !lbl.contains(rawHit));
+      if (
+        (parseFloat(st.opacity || '1') === 0 || er.width <= 2 || er.height <= 2 || st.pointerEvents === 'none' || occluded) &&
+        lr.width > 4 &&
+        lr.height > 4
+      ) {
+        target = lbl;
+      }
+    }
+  }
   const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-  if (typeof el.scrollIntoView === 'function') {
-    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  if (typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   }
   await waitFrame();
-  let r = el.getBoundingClientRect();
+  let r = target.getBoundingClientRect();
   let vw = window.innerWidth || 0;
   let vh = window.innerHeight || 0;
   let cx = Math.round(r.left + r.width / 2);
@@ -603,13 +692,13 @@ const SCROLL_REF_INTO_VIEW_EXPRESSION = `async (snapId, nodeId) => {
   if (cy < 0 || cy > vh || cx < 0 || cx > vw) {
     window.scrollBy({ left: cx - vw / 2, top: cy - vh / 2, behavior: 'instant' });
     await waitFrame();
-    r = el.getBoundingClientRect();
+    r = target.getBoundingClientRect();
     cx = Math.round(r.left + r.width / 2);
     cy = Math.round(r.top + r.height / 2);
   }
   const inViewport = r.width > 0 && r.height > 0 && cx >= 0 && cy >= 0 && cx <= vw && cy <= vh;
   const hit = inViewport ? document.elementFromPoint(cx, cy) : null;
-  const hitMatches = !hit || hit === el || el.contains(hit) || hit.contains(el);
+  const hitMatches = !hit || hit === target || target.contains(hit) || hit.contains(target) || hit === el;
   return { x: cx, y: cy, inViewport, hitMatches, viewport: { width: vw, height: vh } };
 }`;
 
@@ -1235,10 +1324,12 @@ export function createMcpRuntime(options: {
     const actions = filterAtspiActions(node.actions);
     if (actions) out.actions = actions;
     if (node.inViewport !== undefined) out.inViewport = node.inViewport;
-    out.x = node.x;
-    out.y = node.y;
-    out.width = node.width;
-    out.height = node.height;
+    if (node.x !== undefined) out.x = node.x;
+    if (node.y !== undefined) out.y = node.y;
+    if (node.left !== undefined) out.left = node.left;
+    if (node.top !== undefined) out.top = node.top;
+    if (node.width !== undefined) out.width = node.width;
+    if (node.height !== undefined) out.height = node.height;
     return out;
   }
 
@@ -1405,8 +1496,16 @@ export function createMcpRuntime(options: {
         }
       };
       pushNeedle(query.app);
-      if (query.app.toLowerCase().startsWith('webapp-')) {
-        pushNeedle(query.app.slice(7));
+      const lowerApp = query.app.trim().toLowerCase();
+      if (lowerApp.startsWith('webapp-')) {
+        pushNeedle(lowerApp.slice(7));
+      }
+      // Hi0 launches Chromium tabs via --app=http://127.0.0.1:48081/browser/t/<id>,
+      // whose Wayland app_id is chrome-127.0.0.1__browser_t_<id>-Default.
+      if (lowerApp === 'chromium' || lowerApp === 'chromium-browser' || lowerApp === 'chrome' || lowerApp === 'browser') {
+        pushNeedle('chrome-127.0.0.1__browser_');
+        pushNeedle('chromium');
+        pushNeedle('chrome-');
       }
       if (storeApp) {
         pushNeedle(storeApp.appId);
@@ -1421,10 +1520,12 @@ export function createMcpRuntime(options: {
           }
         }
       }
+      // Prefer focused matching windows so newly opened dialogs/floating panels (e.g., XML Editor, Find) win over background windows.
+      const orderedList = [...list].sort((a, b) => Number(Boolean(b.focused)) - Number(Boolean(a.focused)));
       const matched =
-        list.find((w) => needles.some((n) => (w.appId || '').toLowerCase() === n)) ??
-        list.find((w) => needles.some((n) => (w.appId || '').toLowerCase().includes(n))) ??
-        list.find((w) => needles.some((n) => (w.title || '').toLowerCase().includes(n)));
+        orderedList.find((w) => needles.some((n) => (w.appId || '').toLowerCase() === n)) ??
+        orderedList.find((w) => needles.some((n) => (w.appId || '').toLowerCase().includes(n))) ??
+        orderedList.find((w) => needles.some((n) => (w.title || '').toLowerCase().includes(n)));
       if (matched) return matched;
       // Avoid returning an unrelated focused window when a specific app was requested and is not mapped.
       return undefined;
@@ -1676,12 +1777,16 @@ export function createMcpRuntime(options: {
           return a;
         });
         const controlSnap = arbiter.getSnapshot();
+        const controlCtx = describeControlContext(controlSnap);
         return makeOk({
           vmRunning: st.vmRunning,
           waylandReady: st.waylandReady,
           control: {
             state: controlSnap.state,
             locked: controlSnap.locked,
+            idle: controlSnap.state === 'HUMAN_TAKEOVER' && !controlSnap.locked,
+            canDriveGui: controlCtx.canDriveGui,
+            ...(controlCtx.note ? { note: controlCtx.note } : {}),
             epoch: controlSnap.epoch,
             reason: controlSnap.takeover?.reason ?? null,
             windowId: controlSnap.takeover?.windowId ?? null,
@@ -1994,10 +2099,21 @@ export function createMcpRuntime(options: {
           const nodes: ObservedNodeRecord[] = res.nodes.map((raw, idx) => {
             const nodeId = `n${idx + 1}`;
             const nodeRef = formatNodeRef(currentEpoch, snapId, nodeId);
-            const rel = raw.bounds ?? { x: 0, y: 0, width: 0, height: 0 };
-            // Fuse AT-SPI window-relative rect with post-focus Shadow Compositor window origin
-            const gx = Math.round(winOriginX + rel.x + rel.width / 2);
-            const gy = Math.round(winOriginY + rel.y + rel.height / 2);
+            const rel = raw.bounds;
+            // GTK4/Wayland AT-SPI2 reports INT32_MIN (-2147483648) for widgets without mapped screen/window extents.
+            const hasValidBounds = Boolean(
+              rel &&
+                Number.isFinite(rel.x) &&
+                Number.isFinite(rel.y) &&
+                rel.x > -1_000_000 &&
+                rel.y > -1_000_000 &&
+                rel.width > 0 &&
+                rel.height > 0,
+            );
+            // Fuse AT-SPI window-relative rect with post-focus Shadow Compositor window origin when valid
+            const gx = hasValidBounds ? Math.round(winOriginX + rel!.x + rel!.width / 2) : undefined;
+            const gy = hasValidBounds ? Math.round(winOriginY + rel!.y + rel!.height / 2) : undefined;
+            const hasNativeAction = Array.isArray(raw.actions) && raw.actions.length > 0;
             const item: ObservedNodeRecord = {
               ref: nodeRef,
               channel: 'atspi',
@@ -2007,11 +2123,17 @@ export function createMcpRuntime(options: {
               actions: raw.actions,
               atspiPath: raw.path,
               windowKey: matchedWin?.key,
-              inViewport: gx >= 0 && gy >= 0 && gx <= 1280 && gy <= 800,
-              x: gx,
-              y: gy,
-              width: rel.width,
-              height: rel.height,
+              inViewport: hasValidBounds
+                ? gx! >= 0 && gy! >= 0 && gx! <= 1280 && gy! <= 800
+                : hasNativeAction,
+              ...(hasValidBounds
+                ? {
+                    x: gx,
+                    y: gy,
+                    width: rel!.width,
+                    height: rel!.height,
+                  }
+                : {}),
             };
             nodeMap.set(nodeId, item);
             return item;
@@ -2272,11 +2394,43 @@ export function createMcpRuntime(options: {
             const atspiPath = resolvedNode.atspiPath;
             let atspiErr: string | undefined;
             if ((action === 'click' || action === 'hover') && atspiPath && vm?.atspiAct) {
+              const atspiWindowsBefore = shadow ? shadow.windows() : [];
+              const atspiBeforeKeys = new Set(atspiWindowsBefore.map((w) => w.key));
+              const atspiBeforeFocused = atspiWindowsBefore.find((w) => w.focused)?.key ?? null;
               const res = await vm.atspiAct({
                 path: atspiPath,
                 action: action === 'hover' ? 'focus' : 'click',
               });
               if (res.ok) {
+                let atspiWindowDelta:
+                  | {
+                      opened?: Array<{ windowId: string; appId: string; title: string; bounds: { x: number; y: number; width: number; height: number } }>;
+                      closed?: string[];
+                      focusedWindowId?: string | null;
+                    }
+                  | undefined;
+                if (shadow && action === 'click') {
+                  await new Promise((r) => setTimeout(r, 120));
+                  const atspiWindowsAfter = shadow.windows();
+                  const afterKeys = new Set(atspiWindowsAfter.map((w) => w.key));
+                  const opened = atspiWindowsAfter
+                    .filter((w) => !atspiBeforeKeys.has(w.key))
+                    .map((w) => ({
+                      windowId: w.key,
+                      appId: w.appId,
+                      title: w.title,
+                      bounds: { x: w.x, y: w.y, width: w.width, height: w.height },
+                    }));
+                  const closed = atspiWindowsBefore.filter((w) => !afterKeys.has(w.key)).map((w) => w.key);
+                  const afterFocused = atspiWindowsAfter.find((w) => w.focused)?.key ?? null;
+                  if (opened.length > 0 || closed.length > 0 || afterFocused !== atspiBeforeFocused) {
+                    atspiWindowDelta = {
+                      ...(opened.length > 0 ? { opened } : {}),
+                      ...(closed.length > 0 ? { closed } : {}),
+                      ...(afterFocused !== atspiBeforeFocused ? { focusedWindowId: afterFocused } : {}),
+                    };
+                  }
+                }
                 return makeOk(
                   {
                     action,
@@ -2285,6 +2439,7 @@ export function createMcpRuntime(options: {
                     method: res.method ?? 'atspi_do_action',
                     ...(res.actionName ? { actionUsed: res.actionName } : {}),
                     targetLabel: resolvedNode.name,
+                    ...(atspiWindowDelta ? { windowDelta: atspiWindowDelta } : {}),
                   },
                   { settled: true },
                 );
@@ -2401,6 +2556,10 @@ export function createMcpRuntime(options: {
           if (targetWin) {
             await shadow.windowAction({ windowId: targetWin.key }, 'focus');
           }
+          const windowsBefore = shadow.windows();
+          const beforeKeys = new Set(windowsBefore.map((w) => w.key));
+          const beforeFocused = windowsBefore.find((w) => w.focused)?.key ?? null;
+
           if (action === 'click') {
             if (cx === undefined || cy === undefined) {
               return makeFail('ACTION_BLOCKED', 'click requires ref or x/y coordinates');
@@ -2409,6 +2568,11 @@ export function createMcpRuntime(options: {
           } else if (action === 'hover') {
             if (cx === undefined || cy === undefined) {
               return makeFail('ACTION_BLOCKED', 'hover requires ref or x/y coordinates');
+            }
+            // Two-step smooth approach so desktop tooltips & chart hover handlers trigger reliably
+            if (cx >= 4) {
+              await shadow.pointerAction({ action: 'move', x: cx - 4, y: cy });
+              await new Promise((r) => setTimeout(r, 20));
             }
             await shadow.pointerAction({ action: 'move', x: cx, y: cy });
           } else if (action === 'scroll') {
@@ -2442,6 +2606,46 @@ export function createMcpRuntime(options: {
           } else {
             return makeFail('ACTION_BLOCKED', `Unsupported compositor ui_act action: ${action}`);
           }
+
+          let windowDelta:
+            | {
+                opened?: Array<{ windowId: string; appId: string; title: string; bounds: { x: number; y: number; width: number; height: number } }>;
+                closed?: string[];
+                focusedWindowId?: string | null;
+              }
+            | undefined;
+          if (action === 'press' || action === 'click') {
+            // Poll briefly (up to 220ms) so newly mapped Wayland dialogs/panels (e.g. Inkscape XML Editor, LibreOffice Find) are captured
+            let windowsAfter = shadow.windows();
+            for (let attempt = 0; attempt < 4; attempt += 1) {
+              await new Promise((r) => setTimeout(r, 55));
+              windowsAfter = shadow.windows();
+              const changed =
+                windowsAfter.some((w) => !beforeKeys.has(w.key)) ||
+                windowsBefore.some((w) => !windowsAfter.some((a) => a.key === w.key)) ||
+                (windowsAfter.find((w) => w.focused)?.key ?? null) !== beforeFocused;
+              if (changed) break;
+            }
+            const afterKeys = new Set(windowsAfter.map((w) => w.key));
+            const opened = windowsAfter
+              .filter((w) => !beforeKeys.has(w.key))
+              .map((w) => ({
+                windowId: w.key,
+                appId: w.appId,
+                title: w.title,
+                bounds: { x: w.x, y: w.y, width: w.width, height: w.height },
+              }));
+            const closed = windowsBefore.filter((w) => !afterKeys.has(w.key)).map((w) => w.key);
+            const afterFocused = windowsAfter.find((w) => w.focused)?.key ?? null;
+            if (opened.length > 0 || closed.length > 0 || afterFocused !== beforeFocused) {
+              windowDelta = {
+                ...(opened.length > 0 ? { opened } : {}),
+                ...(closed.length > 0 ? { closed } : {}),
+                ...(afterFocused !== beforeFocused ? { focusedWindowId: afterFocused } : {}),
+              };
+            }
+          }
+
           return makeOk(
             {
               action,
@@ -2450,6 +2654,7 @@ export function createMcpRuntime(options: {
               ...(ref ? { ref } : {}),
               ...(cx !== undefined && cy !== undefined ? { x: cx, y: cy } : {}),
               ...(resolvedNode ? { targetLabel: resolvedNode.name } : {}),
+              ...(windowDelta ? { windowDelta } : {}),
             },
             { settled: true },
           );
@@ -2500,12 +2705,25 @@ export function createMcpRuntime(options: {
             return makeFail('ACTION_BLOCKED', 'hover requires either a valid @e ref or numeric x/y coordinates');
           }
           const cdp = await requireCdp();
-          await cdp(
-            'Input.dispatchMouseEvent',
-            { type: 'mouseMoved', x: cx, y: cy, button: 'none' },
-            targetId,
-            cdpPort,
-          );
+          // Smooth multi-step pointer approach so Flot / ECharts / Chart.js / D3 hover listeners
+          // receive mouseenter + mousemove deltas and render tooltips reliably.
+          const steps = [
+            { x: Math.max(0, cx - 8), y: cy },
+            { x: Math.max(0, cx - 3), y: cy },
+            { x: cx, y: cy },
+          ];
+          for (let i = 0; i < steps.length; i += 1) {
+            await cdp(
+              'Input.dispatchMouseEvent',
+              { type: 'mouseMoved', x: steps[i].x, y: steps[i].y, button: 'none' },
+              targetId,
+              cdpPort,
+            );
+            if (i < steps.length - 1) {
+              await new Promise((r) => setTimeout(r, 25));
+            }
+          }
+          await new Promise((r) => setTimeout(r, 40));
         } else if (action === 'fill') {
           const text = typeof input.text === 'string' ? input.text : '';
           if (cx !== undefined && cy !== undefined) {
@@ -2890,43 +3108,56 @@ export function createMcpRuntime(options: {
         const parsedPort = parseOptionalCdpPortInput(input.cdpPort);
         if (parsedPort.error) return makeFail('ACTION_BLOCKED', parsedPort.error);
         const reqCdpPort = parsedPort.port;
+        const explicitScope = typeof input.scope === 'string' ? input.scope : undefined;
         const scope =
-          typeof input.scope === 'string'
-            ? input.scope
-            : targetId || reqCdpPort !== undefined || input.fullPage
-              ? 'cdp'
-              : windowId || app
-                ? 'window'
-                : shadow
-                  ? 'desktop'
-                  : 'cdp';
+          explicitScope ??
+          (targetId || reqCdpPort !== undefined || input.fullPage
+            ? 'cdp'
+            : windowId || app
+              ? 'window'
+              : shadow
+                ? 'desktop'
+                : 'cdp');
 
         if (shadow && (scope === 'desktop' || scope === 'window')) {
-          await shadow.ensureConnected();
+          await shadow.ensureConnected().catch(() => null);
           let winRef: string | undefined;
+          let winBounds: { x: number; y: number; width: number; height: number } | undefined;
+          let fallbackToCdp = false;
           if (scope === 'window') {
             const win = findMatchingWindow({ windowId, app });
             if (!win) {
-              return makeFail('WINDOW_NOT_FOUND', `Window not found (${windowId ?? app ?? 'active'})`);
+              const implicitCdp = !explicitScope && !windowId && resolveCdpRoute(app, undefined, reqCdpPort).useCdp;
+              if (implicitCdp) {
+                fallbackToCdp = true;
+              } else {
+                return makeFail('WINDOW_NOT_FOUND', `Window not found (${windowId ?? app ?? 'active'})`);
+              }
+            } else {
+              winRef = win.key;
+              winBounds = { x: win.x, y: win.y, width: win.width, height: win.height };
             }
-            winRef = win.key;
           }
-          const { png, width, height } = await shadow.screenshotPng(winRef);
-          const dataBase64 = png.toString('base64');
-          const savedPath =
-            typeof input.saveAs === 'string' && input.saveAs.trim()
-              ? await saveOutPng(png, input.saveAs)
-              : undefined;
-          return makeOk({
-            mimeType: 'image/png',
-            scope,
-            windowId: winRef ?? null,
-            width,
-            height,
-            dataBase64,
-            bytes: png.length,
-            ...(savedPath ? { savedPath } : {}),
-          });
+          if (!fallbackToCdp) {
+            const { png, width, height } = await shadow.screenshotPng(winRef);
+            const dataBase64 = png.toString('base64');
+            const savedPath =
+              typeof input.saveAs === 'string' && input.saveAs.trim()
+                ? await saveOutPng(png, input.saveAs)
+                : undefined;
+            return makeOk({
+              mimeType: 'image/png',
+              scope,
+              coordinateSpace: scope === 'window' ? 'window_pixels' : 'desktop_pixels',
+              windowId: winRef ?? null,
+              ...(winBounds ? { bounds: winBounds } : {}),
+              width,
+              height,
+              dataBase64,
+              bytes: png.length,
+              ...(savedPath ? { savedPath } : {}),
+            });
+          }
         }
 
         if (shadow && (windowId || app)) {
@@ -2938,12 +3169,19 @@ export function createMcpRuntime(options: {
         const shotCdpPort = reqCdpPort ?? shotCdpRoute.cdpPort;
         targetId = await resolveCdpTargetId(targetId, shotCdpRoute, { app, win: matchedShotWin });
         const cdp = await requireCdp();
-        const shot = await cdp<{ data?: string }>(
-          'Page.captureScreenshot',
-          { format: 'png', ...(input.fullPage ? { captureBeyondViewport: true } : {}) },
-          targetId,
-          shotCdpPort,
-        );
+        const [shot, vpEval] = await Promise.all([
+          cdp<{ data?: string }>(
+            'Page.captureScreenshot',
+            { format: 'png', ...(input.fullPage ? { captureBeyondViewport: true } : {}) },
+            targetId,
+            shotCdpPort,
+          ),
+          evalPage<{ width: number; height: number; dpr: number }>(
+            `(() => ({ width: window.innerWidth || 0, height: window.innerHeight || 0, dpr: window.devicePixelRatio || 1 }))()`,
+            targetId,
+            shotCdpPort,
+          ).catch(() => null),
+        ]);
         if (!shot.ok || !shot.result?.data) {
           return makeFail('SEMANTIC_UNAVAILABLE', shot.error ?? 'Failed to capture screenshot');
         }
@@ -2952,11 +3190,17 @@ export function createMcpRuntime(options: {
           typeof input.saveAs === 'string' && input.saveAs.trim()
             ? await saveOutPng(pngBuf, input.saveAs)
             : undefined;
+        const vp = vpEval?.value && vpEval.value.width > 0 ? vpEval.value : undefined;
         return makeOk({
           mimeType: 'image/png',
           scope: 'cdp',
+          coordinateSpace: input.fullPage ? 'cdp_full_page' : 'cdp_viewport',
           targetId: shot.targetId ?? targetId ?? null,
           ...(shotCdpPort !== undefined ? { cdpPort: shotCdpPort } : {}),
+          ...(vp ? { viewport: { width: vp.width, height: vp.height }, devicePixelRatio: vp.dpr } : {}),
+          ...(matchedShotWin
+            ? { bounds: { x: matchedShotWin.x, y: matchedShotWin.y, width: matchedShotWin.width, height: matchedShotWin.height } }
+            : {}),
           dataBase64: shot.result.data,
           bytes: pngBuf.length,
           ...(savedPath ? { savedPath } : {}),

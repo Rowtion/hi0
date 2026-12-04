@@ -19,6 +19,7 @@ export interface ArbiterSnapshot {
   epoch: number;
   controllerClientId: string | null;
   locked: boolean;
+  idleYielded?: boolean;
   takeover: TakeoverRequest | null;
 }
 
@@ -47,6 +48,15 @@ export function describeControlContext(snap: ArbiterSnapshot): ToolControlContex
     };
   }
   if (snap.state === 'HUMAN_TAKEOVER' && !snap.locked) {
+    if (snap.idleYielded) {
+      return {
+        locked: false,
+        canRunShell: true,
+        canWriteFiles: true,
+        canDriveGui: true,
+        note: 'Desktop is idle and unlocked (not locked by human); any MCP tool call will automatically resume AGENT_CONTROL.',
+      };
+    }
     return {
       locked: false,
       canRunShell: true,
@@ -96,6 +106,7 @@ export class InputArbiter {
   private epoch = 0;
   private controllerClientId: string | null = null;
   private locked = false;
+  private idleYielded = false;
   private pendingTakeover: TakeoverRequest | null = null;
 
   getSnapshot(): ArbiterSnapshot {
@@ -104,15 +115,20 @@ export class InputArbiter {
       epoch: this.epoch,
       controllerClientId: this.controllerClientId,
       locked: this.locked,
+      ...(this.idleYielded ? { idleYielded: true } : {}),
       takeover: this.pendingTakeover ? { ...this.pendingTakeover } : null,
     };
   }
 
-  takeover(clientId: string, options?: { locked?: boolean }): TransitionEffects {
+  takeover(clientId: string, options?: { locked?: boolean; idleYield?: boolean }): TransitionEffects {
     const changed = this.state !== 'HUMAN_TAKEOVER';
+    const nextLocked = options?.locked ?? true;
     this.state = 'HUMAN_TAKEOVER';
     this.controllerClientId = clientId;
-    this.locked = options?.locked ?? true;
+    this.locked = nextLocked;
+    // Only mark idleYielded when an automated idle timer yields control with locked=false.
+    // Any explicit human takeover or casual human touch clears idleYielded so handback MUST bump epoch.
+    this.idleYielded = Boolean(options?.idleYield && !nextLocked);
     this.pendingTakeover = null;
     return {
       snapshot: this.getSnapshot(),
@@ -128,6 +144,7 @@ export class InputArbiter {
     this.state = 'AWAITING_HUMAN';
     this.controllerClientId = null;
     this.locked = true;
+    this.idleYielded = false;
     this.pendingTakeover = { ...request };
     return {
       snapshot: this.getSnapshot(),
@@ -144,18 +161,25 @@ export class InputArbiter {
     return this.getSnapshot();
   }
 
-  handback(clientId: string, options?: { clearClipboard?: boolean }): TransitionEffects {
+  handback(
+    clientId: string,
+    options?: { clearClipboard?: boolean; preserveEpochIfIdle?: boolean },
+  ): TransitionEffects {
     if (this.state !== 'HUMAN_TAKEOVER' && this.state !== 'AWAITING_HUMAN') {
       throw new Error(`Cannot hand back control from state ${this.state}`);
     }
     if (this.controllerClientId !== null && this.controllerClientId !== clientId) {
       throw new Error(`Client ${clientId} does not hold active control`);
     }
+    const preserveEpoch = Boolean(options?.preserveEpochIfIdle && this.idleYielded && !this.locked);
     this.state = 'AGENT_CONTROL';
     this.controllerClientId = null;
     this.locked = false;
+    this.idleYielded = false;
     this.pendingTakeover = null;
-    this.epoch += 1;
+    if (!preserveEpoch) {
+      this.epoch += 1;
+    }
     return {
       snapshot: this.getSnapshot(),
       releaseAllPressedInputs: true,
@@ -168,6 +192,7 @@ export class InputArbiter {
     this.state = 'PAUSED';
     this.controllerClientId = null;
     this.locked = true;
+    this.idleYielded = false;
     return {
       snapshot: this.getSnapshot(),
       releaseAllPressedInputs: changed,
@@ -181,6 +206,7 @@ export class InputArbiter {
     }
     this.state = 'AGENT_CONTROL';
     this.locked = false;
+    this.idleYielded = false;
     this.epoch += 1;
     return {
       snapshot: this.getSnapshot(),

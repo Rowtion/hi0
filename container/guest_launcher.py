@@ -1070,6 +1070,69 @@ def _resolve_all_apps() -> tuple[list[dict], dict[str, dict]]:
     return items, by_id
 
 
+_ORPHAN_ZOMBIE_CANDIDATES: set[int] = set()
+
+
+def _enable_child_subreaper() -> bool:
+    """Ask the Linux kernel to reparent orphaned grandchildren (e.g. chrome_crashpad) to guest_launcher so we can reap them."""
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL("libc.so.6")
+        PR_SET_CHILD_SUBREAPER = 36
+        return libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+    except Exception:
+        return False
+
+
+def _reap_confirmed_orphan_zombies() -> int:
+    """Reap orphaned grandchild zombies (State=Z, PPid=self) seen across two sweeps so subprocess.run() is never raced."""
+    my_pid = os.getpid()
+    tracked_pids: set[int] = set()
+    with PROC_LOCK:
+        for p in PROCESSES.values():
+            tracked_pids.add(p.pid)
+        for p in RETIRED_PROCS:
+            tracked_pids.add(p.pid)
+
+    current_zombies: set[int] = set()
+    try:
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            if pid == my_pid or pid in tracked_pids:
+                continue
+            try:
+                with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as f:
+                    stat_text = f.read()
+                rparen = stat_text.rfind(")")
+                if rparen == -1:
+                    continue
+                fields = stat_text[rparen + 2 :].split()
+                if len(fields) >= 2 and fields[0] == "Z" and int(fields[1]) == my_pid:
+                    current_zombies.add(pid)
+            except (OSError, ValueError):
+                continue
+    except OSError:
+        return 0
+
+    reaped = 0
+    to_reap = current_zombies & _ORPHAN_ZOMBIE_CANDIDATES
+    for pid in to_reap:
+        try:
+            got_pid, _ = os.waitpid(pid, os.WNOHANG)
+            if got_pid == pid:
+                reaped += 1
+        except ChildProcessError:
+            pass
+        except OSError:
+            pass
+    _ORPHAN_ZOMBIE_CANDIDATES.clear()
+    _ORPHAN_ZOMBIE_CANDIDATES.update(current_zombies - to_reap)
+    return reaped
+
+
 def reap_retired_procs() -> None:
     """Poll retired child processes so exited Popen objects are reaped without affecting subprocess.run."""
     with PROC_LOCK:
@@ -1085,6 +1148,7 @@ def reap_retired_procs() -> None:
             except Exception:
                 pass
         RETIRED_PROCS[:] = still_running
+    _reap_confirmed_orphan_zombies()
 
 
 VAULT_EVENT_BINDING = "__hi0_vault_event"
@@ -5462,7 +5526,11 @@ class AtspiBridge:
             if comp is None:
                 return None
             ext = Atspi.Component.get_extents(comp, coord_type)
-            return {"x": int(ext.x), "y": int(ext.y), "width": int(ext.width), "height": int(ext.height)}
+            x, y, w, h = int(ext.x), int(ext.y), int(ext.width), int(ext.height)
+            # GTK4/Wayland AT-SPI2 emits INT32_MIN (-2147483648) when a widget has no mapped extents
+            if x <= -1_000_000_000 or y <= -1_000_000_000 or w < 0 or h < 0:
+                return None
+            return {"x": x, "y": y, "width": w, "height": h}
         except Exception:
             return None
 
@@ -6467,7 +6535,22 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(500, {"ok": False, "error": str(exc)})
 
 
+def _start_orphan_reaper_thread() -> None:
+    def _loop() -> None:
+        while True:
+            time.sleep(10.0)
+            try:
+                reap_retired_procs()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_loop, name="hi0-orphan-reaper", daemon=True)
+    t.start()
+
+
 def main() -> None:
+    _enable_child_subreaper()
+    _start_orphan_reaper_thread()
     ensure_workspace_subdirs()
     server = ThreadingHTTPServer(("0.0.0.0", LAUNCHER_PORT), Handler)
     server.daemon_threads = True

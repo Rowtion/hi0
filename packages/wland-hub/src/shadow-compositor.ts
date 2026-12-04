@@ -136,6 +136,7 @@ export class ShadowCompositor {
   private windowPreviewCache = new Map<string, { seq: number; at: number; png: Buffer }>();
   private stripOrder: string[] = [];
   private activeFocusKey: string | null = null;
+  private manualGeometry = new Set<string>();
   private arranging = false;
   private arrangeTimer: ReturnType<typeof setTimeout> | null = null;
   private typeQueue: Promise<unknown> = Promise.resolve();
@@ -292,8 +293,11 @@ export class ShadowCompositor {
     const visible = hl.windows().filter((w) => !w.minimized && !w.hidden);
     const liveKeys = new Set(visible.map((w) => w.key));
 
-    // Prune closed windows from stripOrder
+    // Prune closed windows from stripOrder and manualGeometry
     this.stripOrder = this.stripOrder.filter((k) => liveKeys.has(k));
+    for (const k of Array.from(this.manualGeometry)) {
+      if (!liveKeys.has(k)) this.manualGeometry.delete(k);
+    }
 
     // Insert newly opened windows right after currently focused slot (niri paradigm)
     const newlyOpened: string[] = [];
@@ -336,6 +340,8 @@ export class ShadowCompositor {
       for (const slot of slots) {
         const win = byKey.get(slot.key);
         if (!win) continue;
+        // Respect explicit user/agent move or resize calls instead of snapping windows back to default strip slots.
+        if (this.manualGeometry.has(slot.key)) continue;
         if (win.maximized) {
           try {
             hl.setMaximized(slot.key, false);
@@ -370,14 +376,15 @@ export class ShadowCompositor {
     for (const slot of slots) {
       const w = byKey.get(slot.key);
       if (!w) continue;
+      const manual = this.manualGeometry.has(slot.key);
       windows.push({
         key: w.key,
         appId: w.appId,
         title: w.title || w.appId || 'Window',
-        x: slot.x,
-        y: slot.y,
-        width: slot.width,
-        height: slot.height,
+        x: manual ? w.x : slot.x,
+        y: manual ? w.y : slot.y,
+        width: manual ? w.width : slot.width,
+        height: manual ? w.height : slot.height,
         focused: slot.focused,
         minimized: w.minimized,
         maximized: w.maximized,
@@ -486,23 +493,28 @@ export class ShadowCompositor {
       hl.raise(ref);
       this.arrangeStrip(ref);
     } else if (action === 'move') {
+      this.manualGeometry.add(ref);
       hl.raise(ref);
       hl.move(ref, Math.round(params.x ?? win.x), Math.round(params.y ?? win.y));
     } else if (action === 'resize') {
+      this.manualGeometry.add(ref);
       hl.raise(ref);
       hl.resize(ref, Math.round(params.width ?? win.width), Math.round(params.height ?? win.height));
       await new Promise((r) => setTimeout(r, 180));
     } else if (action === 'maximize') {
+      this.manualGeometry.add(ref);
       hl.setMaximized(ref, params.maximized ?? !win.maximized);
       await new Promise((r) => setTimeout(r, 150));
     } else if (action === 'minimize') {
       hl.minimize(ref);
     } else if (action === 'restore') {
+      this.manualGeometry.delete(ref);
       hl.restore(ref);
       if (win.maximized) hl.setMaximized(ref, false);
       hl.raise(ref);
       this.arrangeStrip(ref);
     } else if (action === 'close') {
+      this.manualGeometry.delete(ref);
       hl.close(ref);
     }
     hl.tick();

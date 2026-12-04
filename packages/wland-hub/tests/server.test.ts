@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 import { createHubServer, filterViewerStreamMessage } from '../src/server.ts';
-import { computeCenteredStripLayout } from '../src/shadow-compositor.ts';
+import { computeCenteredStripLayout, ShadowCompositor } from '../src/shadow-compositor.ts';
 
 function encodeCall(op: number, payload: Buffer = Buffer.alloc(0)): Buffer {
   const frame = Buffer.alloc(7 + payload.length);
@@ -360,4 +360,55 @@ test('computeCenteredStripLayout centers active window and flanks neighbors symm
   assert.ok(left.x < 0 && left.x + left.width > 120 && left.x + left.width < center.x);
   assert.ok(right.x > center.x + center.width && right.x < 1280 && right.x + right.width > 1280);
   assert.equal(center.x - (left.x + left.width), right.x - (center.x + center.width));
+});
+
+test('ShadowCompositor preserves manual move/resize geometry across arrangeStrip until restore', async () => {
+  const shadow = new ShadowCompositor({ upstreamWsUrl: 'ws://127.0.0.1:1/ws' });
+  const winA = { key: 'c1s1', appId: 'chromium', title: 'Dash', x: 128, y: 36, width: 1024, height: 680, focused: true, minimized: false, maximized: false, hidden: false, conn: 1, surface: 1, z: 1 };
+  const winB = { key: 'c2s1', appId: 'foot', title: 'Code', x: 218, y: 36, width: 844, height: 680, focused: false, minimized: false, maximized: false, hidden: false, conn: 2, surface: 1, z: 2 };
+  const byKey = new Map([[winA.key, winA], [winB.key, winB]]);
+  const fakeHl = {
+    windows: () => [winA, winB],
+    window: (k: string) => byKey.get(k),
+    focused: () => winA,
+    raise: () => {},
+    move: (k: string, x: number, y: number) => {
+      const w = byKey.get(k);
+      if (w) { w.x = x; w.y = y; }
+    },
+    resize: (k: string, width: number, height: number) => {
+      const w = byKey.get(k);
+      if (w) { w.width = width; w.height = height; }
+    },
+    setMaximized: () => {},
+    minimize: () => {},
+    restore: () => {},
+    close: () => {},
+    tick: () => {},
+  };
+  const internals = shadow as unknown as { headless: unknown; synced: boolean };
+  internals.headless = fakeHl;
+  internals.synced = true;
+
+  // Manually tile winA left and winB right
+  await shadow.windowAction({ windowId: 'c1s1' }, 'resize', { width: 630, height: 700 });
+  await shadow.windowAction({ windowId: 'c1s1' }, 'move', { x: 8, y: 36 });
+  await shadow.windowAction({ windowId: 'c2s1' }, 'resize', { width: 620, height: 700 });
+  await shadow.windowAction({ windowId: 'c2s1' }, 'move', { x: 648, y: 36 });
+
+  // Running arrangeStrip must NOT revert manually positioned windows!
+  shadow.arrangeStrip();
+  assert.equal(winA.x, 8);
+  assert.equal(winA.width, 630);
+  assert.equal(winB.x, 648);
+  assert.equal(winB.width, 620);
+
+  // Stage snapshot reports actual manual geometry
+  const snap = shadow.getStageSnapshot();
+  assert.equal(snap?.windows.find((w) => w.key === 'c1s1')?.x, 8);
+  assert.equal(snap?.windows.find((w) => w.key === 'c2s1')?.x, 648);
+
+  // Explicit restore re-enables strip auto-arrangement for that window
+  await shadow.windowAction({ windowId: 'c2s1' }, 'restore');
+  assert.notEqual(winB.width, 620);
 });

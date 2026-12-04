@@ -761,6 +761,10 @@ desktop._children.append(deep_app)
 obs_q = bridge.observe(app_filter="inkscape", max_nodes=3, query="strokestyle")
 assert len(obs_q["nodes"]) == 1 and obs_q["nodes"][0]["name"] == "StrokeStyle"
 
+# GTK4/Wayland INT32_MIN sentinel rect (-2147483648) must be sanitized to None instead of leaking bogus coordinates
+unmapped_node = FakeNode("Trace Bitmap", "push button", states=["showing", "visible"], ext=FakeExt(-2147483648, -2147483648, 1, 1))
+assert bridge._safe_rect(unmapped_node, FakeAtspi.CoordType.WINDOW) is None
+
 print("PYTHON_4TIER_OK")
 `;
   const out = execFileSync('python3', ['-c', pyScript], { encoding: 'utf8', timeout: 15_000 });
@@ -888,7 +892,358 @@ test('server autoYieldOnAgentTask automatically yields back to unlocked Idle aft
     const snap = hub.arbiter.getSnapshot();
     assert.equal(snap.state, 'HUMAN_TAKEOVER');
     assert.equal(snap.locked, false);
+    assert.equal(snap.idleYielded, true);
   } finally {
     await hub.close();
   }
+});
+
+test('idle yield between ui_observe and ui_act preserves epoch, while real human takeover still invalidates stale refs', async () => {
+  const mouseEvents: Array<{ type: string; x: number; y: number }> = [];
+  const vm = makeBaseVm({
+    async cdpTargets() {
+      return [{ targetId: 'T1', type: 'page', title: 'RabbitMQ', url: 'http://127.0.0.1:15672/' }];
+    },
+    async cdpCommand<T>(method: string, params?: Record<string, unknown>) {
+      if (method === 'Input.dispatchMouseEvent') {
+        mouseEvents.push({
+          type: String(params?.type ?? ''),
+          x: Number(params?.x ?? 0),
+          y: Number(params?.y ?? 0),
+        });
+        return { ok: true, targetId: 'T1', result: {} as T };
+      }
+      if (method === 'Page.captureScreenshot') {
+        return {
+          ok: true,
+          targetId: 'T1',
+          result: { data: Buffer.from('png').toString('base64') } as T,
+        };
+      }
+      if (method === 'Runtime.evaluate') {
+        const expr = String(params?.expression ?? '');
+        if (expr.includes('devicePixelRatio')) {
+          return {
+            ok: true,
+            targetId: 'T1',
+            result: { result: { value: { width: 1280, height: 800, dpr: 1 } } } as T,
+          };
+        }
+        if (expr.includes('scrollIntoView')) {
+          return {
+            ok: true,
+            targetId: 'T1',
+            result: {
+              result: {
+                value: { x: 240, y: 480, inViewport: true, hitMatches: true, viewport: { width: 1280, height: 800 } },
+              },
+            } as T,
+          };
+        }
+        if (expr.includes('window.__hi0Refs')) {
+          return {
+            ok: true,
+            targetId: 'T1',
+            result: {
+              result: {
+                value: {
+                  url: 'http://127.0.0.1:15672/',
+                  title: 'RabbitMQ Management',
+                  viewport: { width: 1280, height: 800 },
+                  nodes: [
+                    {
+                      tag: 'canvas',
+                      role: 'chart',
+                      name: 'Message rates canvas',
+                      text: '',
+                      inViewport: true,
+                      x: 240,
+                      y: 480,
+                      left: 60,
+                      top: 440,
+                      width: 360,
+                      height: 80,
+                    },
+                  ],
+                },
+              },
+            } as T,
+          };
+        }
+        return {
+          ok: true,
+          targetId: 'T1',
+          result: { result: { value: { url: 'http://127.0.0.1:15672/', title: 'RabbitMQ Management', width: 1280, height: 800 } } } as T,
+        };
+      }
+      return { ok: true, targetId: 'T1', result: {} as T };
+    },
+  });
+
+  const hub = await createHubServer({
+    port: 0,
+    host: '127.0.0.1',
+    initialControlState: 'HUMAN_TAKEOVER',
+    initialControlLocked: false,
+    initialControllerClientId: 'local-console',
+    autoYieldOnAgentTask: true,
+    externalAgentIdleYieldMs: 40,
+    vm,
+  });
+
+  try {
+    const callTool = async (tool: string, input: Record<string, unknown>) => {
+      const res = await fetch(`${hub.url}/api/mcp/call`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool, input }),
+      });
+      return (await res.json()) as { ok: boolean; epoch: number; controlState: string; data?: Record<string, unknown>; error?: { code: string } };
+    };
+
+    // 1. Observe page -> get @e ref
+    const obs = await callTool('ui_observe', { targetId: 'T1' });
+    assert.equal(obs.ok, true);
+    const ref = ((obs.data?.nodes as Array<{ ref: string }>) ?? [])[0]?.ref;
+    assert.ok(ref);
+
+    // 2. Simulate LLM thinking longer than externalAgentIdleYieldMs -> hub enters unlocked idle
+    await new Promise((r) => setTimeout(r, 90));
+    const actRes = await fetch(`${hub.url}/api/activity?limit=5`);
+    const actBody = (await actRes.json()) as {
+      ok: boolean;
+      controlState: string;
+      locked: boolean;
+      idle: boolean;
+      control: { canDriveGui: boolean };
+    };
+    assert.equal(actBody.ok, true);
+    assert.equal(actBody.locked, false);
+    assert.equal(actBody.idle, true);
+    assert.equal(actBody.control.canDriveGui, true);
+
+    // 3. Agent resumes with ui_act(hover, ref) -> must NOT hit STALE_EPOCH, and dispatches multi-step hover!
+    const hover = await callTool('ui_act', { action: 'hover', ref, returnDelta: false });
+    assert.equal(hover.ok, true, `Expected hover ok after idle yield, got: ${JSON.stringify(hover.error)}`);
+    assert.equal(hover.epoch, obs.epoch);
+    assert.ok(mouseEvents.filter((m) => m.type === 'mouseMoved').length >= 3, 'Expected multi-step smooth hover');
+
+    // 4. Screenshot returns coordinateSpace + viewport metadata
+    const shot = await callTool('ui_screenshot', { scope: 'cdp', targetId: 'T1' });
+    assert.equal(shot.ok, true);
+    assert.equal(shot.data?.coordinateSpace, 'cdp_viewport');
+    assert.deepEqual(shot.data?.viewport, { width: 1280, height: 800 });
+
+    // 5. Real human takeover + handback MUST still bump epoch and reject old refs!
+    hub.arbiter.takeover('local-console', { locked: true });
+    hub.arbiter.handback('local-console');
+    const stale = await callTool('ui_act', { action: 'hover', ref, returnDelta: false });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error?.code, 'STALE_EPOCH');
+  } finally {
+    await hub.close();
+  }
+});
+
+test('runtime matches chromium chrome-* tabs, prefers focused window, falls back to CDP screenshot, sanitizes INT32_MIN AT-SPI bounds, and reports windowDelta', async () => {
+  const arbiter = new InputArbiter({ initialState: 'AGENT_CONTROL' });
+  let mockWindows: Array<{
+    key: string;
+    conn: number;
+    surface: number;
+    appId: string;
+    title: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    z: number;
+    focused: boolean;
+    maximized: boolean;
+    minimized: boolean;
+    hidden: boolean;
+  }> = [
+    {
+      key: 'c10s1',
+      conn: 10,
+      surface: 1,
+      appId: 'chrome-127.0.0.1__browser_t_t7-Default',
+      title: 'Sales Dashboard',
+      x: 128,
+      y: 36,
+      width: 1024,
+      height: 680,
+      z: 1,
+      focused: false,
+      maximized: false,
+      minimized: false,
+      hidden: false,
+    },
+    {
+      key: 'c20s1',
+      conn: 20,
+      surface: 1,
+      appId: 'org.inkscape.Inkscape',
+      title: 'logo.svg - Inkscape',
+      x: 128,
+      y: 36,
+      width: 1024,
+      height: 680,
+      z: 2,
+      focused: false,
+      maximized: false,
+      minimized: false,
+      hidden: false,
+    },
+    {
+      key: 'c20s2',
+      conn: 20,
+      surface: 2,
+      appId: 'org.inkscape.Inkscape',
+      title: 'XML Editor - logo.svg',
+      x: 218,
+      y: 36,
+      width: 844,
+      height: 680,
+      z: 3,
+      focused: true,
+      maximized: false,
+      minimized: false,
+      hidden: false,
+    },
+  ];
+
+  const fakeShadow = {
+    async ensureConnected() {
+      return {};
+    },
+    windows() {
+      return mockWindows;
+    },
+    findWindow(q: { windowId?: string; app?: string }) {
+      if (q.windowId) return mockWindows.find((w) => w.key === q.windowId);
+      if (q.app) return mockWindows.find((w) => w.appId.toLowerCase().includes(q.app!.toLowerCase()));
+      return mockWindows.find((w) => w.focused) ?? mockWindows[0];
+    },
+    async windowAction(q: { windowId?: string }, _action: string) {
+      return mockWindows.find((w) => w.key === q.windowId) ?? mockWindows[0];
+    },
+    async pointerAction(params: { action: string; key?: string }) {
+      if (params.action === 'key' && params.key === 'ControlLeft+KeyF') {
+        mockWindows = [
+          ...mockWindows.map((w) => ({ ...w, focused: false })),
+          {
+            key: 'c20s3',
+            conn: 20,
+            surface: 3,
+            appId: 'org.inkscape.Inkscape',
+            title: 'Find/Replace',
+            x: 300,
+            y: 120,
+            width: 420,
+            height: 240,
+            z: 4,
+            focused: true,
+            maximized: false,
+            minimized: false,
+            hidden: false,
+          },
+        ];
+      }
+    },
+    async screenshotPng(winRef?: string) {
+      return {
+        png: Buffer.from(`PNG:${winRef ?? 'desktop'}`),
+        width: 1024,
+        height: 680,
+      };
+    },
+  } as unknown as ShadowCompositor;
+
+  const vm = makeBaseVm({
+    async cdpTargets() {
+      return [{ targetId: 'T1', type: 'page', title: 'Sales Dashboard', url: 'http://127.0.0.1:8501' }];
+    },
+    async cdpCommand<T>(method: string) {
+      if (method === 'Page.captureScreenshot') {
+        return { ok: true, targetId: 'T1', result: { data: Buffer.from('CDP_PNG').toString('base64') } as T };
+      }
+      if (method === 'Runtime.evaluate') {
+        return { ok: true, targetId: 'T1', result: { result: { value: { width: 1100, height: 720, dpr: 2 } } } as T };
+      }
+      return { ok: true, targetId: 'T1', result: {} as T };
+    },
+    async atspiObserve() {
+      return {
+        ok: true,
+        appName: 'org.inkscape.Inkscape',
+        windowTitle: 'XML Editor - logo.svg',
+        windowBounds: { x: 0, y: 0, width: 844, height: 680 },
+        nodes: [
+          {
+            role: 'button',
+            name: 'Trace Bitmap',
+            text: '',
+            actions: ['click'],
+            path: [1, 0, 54, 0, 23],
+            bounds: { x: -2147483648, y: -2147483648, width: 1, height: 1 },
+          },
+          {
+            role: 'label',
+            name: 'Unmapped Label',
+            text: 'Unmapped',
+            actions: [],
+            path: [1, 0, 55],
+            bounds: { x: -2147483648, y: -2147483648, width: 1, height: 1 },
+          },
+        ],
+      };
+    },
+    async atspiAct() {
+      return { ok: true, method: 'atspi_do_action', actionName: 'click' };
+    },
+  });
+
+  const runtime = createMcpRuntime({ arbiter, vm, shadow: fakeShadow });
+
+  // 1. ui_screenshot({ app: "chromium" }) matches chrome-127.0.0.1__browser_t_t7-Default
+  const chromShot = await runtime.executeTool('ui_screenshot', { app: 'chromium' });
+  assert.equal(chromShot.ok, true);
+  assert.equal((chromShot.data as { windowId?: string })?.windowId, 'c10s1');
+
+  // 2. ui_screenshot({ app: "inkscape" }) prefers the FOCUSED XML Editor window (c20s2) over background c20s1
+  const inkShot = await runtime.executeTool('ui_screenshot', { app: 'inkscape' });
+  assert.equal(inkShot.ok, true);
+  assert.equal((inkShot.data as { windowId?: string })?.windowId, 'c20s2');
+
+  // 3. AT-SPI2 INT32_MIN sentinel bounds are sanitized: no -2147483519 coordinates, actionable node stays inViewport: true
+  const obs = await runtime.executeTool('ui_observe', { app: 'inkscape' });
+  assert.equal(obs.ok, true);
+  const obsNodes = (obs.data as { nodes: Array<{ name: string; x?: number; y?: number; inViewport: boolean }> }).nodes;
+  const traceBtn = obsNodes.find((n) => n.name === 'Trace Bitmap');
+  const unmappedLbl = obsNodes.find((n) => n.name === 'Unmapped Label');
+  assert.ok(traceBtn);
+  assert.equal(traceBtn.x, undefined);
+  assert.equal(traceBtn.y, undefined);
+  assert.equal(traceBtn.inViewport, true);
+  assert.equal(unmappedLbl?.inViewport, false);
+
+  // 4. Compositor ui_act(press) reports windowDelta.opened when Find/Replace maps
+  const pressRes = await runtime.executeTool('ui_act', {
+    action: 'press',
+    key: 'ControlLeft+KeyF',
+    app: 'inkscape',
+    channel: 'compositor',
+  });
+  assert.equal(pressRes.ok, true);
+  const delta = (pressRes.data as { windowDelta?: { opened?: Array<{ windowId: string; title: string }> } })?.windowDelta;
+  assert.equal(delta?.opened?.[0]?.windowId, 'c20s3');
+  assert.equal(delta?.opened?.[0]?.title, 'Find/Replace');
+
+  // 5. When no Chromium compositor window exists, implicit ui_screenshot({ app: "chromium" }) falls back cleanly to CDP!
+  mockWindows = mockWindows.filter((w) => !w.appId.startsWith('chrome-'));
+  const fallbackShot = await runtime.executeTool('ui_screenshot', { app: 'chromium' });
+  assert.equal(fallbackShot.ok, true);
+  assert.equal((fallbackShot.data as { scope?: string; coordinateSpace?: string })?.scope, 'cdp');
+  assert.equal((fallbackShot.data as { coordinateSpace?: string })?.coordinateSpace, 'cdp_viewport');
 });
