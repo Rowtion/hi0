@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test-windows:
     name: Typecheck & Unit Tests (Windows x64)
@@ -92,6 +96,7 @@ jobs:
           path: |
             dist/Hi0-*-win-x64-setup.exe
             dist/Hi0-*-win-x64-portable.zip
+          retention-days: 3
           if-no-files-found: error
 
   build-runtime-amd64:
@@ -159,11 +164,5 @@ jobs:
         with:
           name: hi0-runtime-linux-amd64-manifest
           path: dist/release/runtime/v1/manifest.json
-          if-no-files-found: error
-
-      - name: Upload linux/amd64 runtime artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: hi0-runtime-linux-amd64
-          path: dist/release/runtime/v1/
+          retention-days: 3
           if-no-files-found: error
