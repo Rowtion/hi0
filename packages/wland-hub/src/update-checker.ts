@@ -4,7 +4,7 @@ const require = createRequire(import.meta.url);
 const pkg = require('../package.json') as { version?: string };
 
 export const CURRENT_HI0_VERSION =
-  (process.env.HI0_APP_VERSION ?? pkg.version ?? '0.1.0-alpha.1').trim();
+  (process.env.HI0_APP_VERSION ?? pkg.version ?? '0.1.0-alpha.2').trim();
 export const DEFAULT_RELEASES_API_URL =
   'https://api.github.com/repos/Rowtion/hi0/releases?per_page=8';
 export const DEFAULT_RELEASES_PAGE_URL =

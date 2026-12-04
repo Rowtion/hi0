@@ -21,7 +21,7 @@ body:
     id: hi0-version
     attributes:
       label: Hi0 Version
-      placeholder: e.g. v0.1.0-alpha.1
+      placeholder: e.g. v0.1.0-alpha.2
     validations:
       required: true
 

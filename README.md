@@ -73,7 +73,7 @@ Requires an Apple Silicon Mac (macOS 15+) and [Apple `container`](https://github
 brew install --cask container
 ```
 
-1. Download [`Hi0-0.1.0-alpha.1-arm64.dmg`](https://github.com/Rowtion/hi0/releases/download/v0.1.0-alpha.1/Hi0-0.1.0-alpha.1-arm64.dmg) from [Releases](https://github.com/Rowtion/hi0/releases) and drag `Hi0.app` to `/Applications`.
+1. Download [`Hi0-0.1.0-alpha.2-arm64.dmg`](https://github.com/Rowtion/hi0/releases/download/v0.1.0-alpha.2/Hi0-0.1.0-alpha.2-arm64.dmg) from [Releases](https://github.com/Rowtion/hi0/releases) and drag `Hi0.app` to `/Applications`.
 2. Since early alpha builds are not yet Apple-notarized, clear the quarantine attribute before first launch (or allow it in **System Settings → Privacy & Security**):
    ```bash
    xattr -cr /Applications/Hi0.app
@@ -96,7 +96,7 @@ Open **Settings → AI Users & Connections** in Hi0 to detect installed clients 
 
 ## Current status and limitations
 
-Hi0 is an early alpha (`v0.1.0-alpha.1`). Expect breaking changes and do not keep sensitive production data in it yet.
+Hi0 is an early alpha (`v0.1.0-alpha.2`). Expect breaking changes and do not keep sensitive production data in it yet.
 
 - **No hardware GPU on macOS yet.** Apple `container` does not currently expose VirtIO-GPU, so Chromium WebGL and heavy 3D canvases run on software rasterization on macOS.
 - **Pure Wayland, no XWayland.** X11-only Linux GUI apps will not launch; stick to Wayland-native apps (Chromium, VS Code, Obsidian, LibreOffice, Foot, Nautilus, marimo, JupyterLab) or WebApps.
@@ -117,7 +117,7 @@ Build the self-contained macOS app bundle or DMG:
 
 ```bash
 HI0_BUNDLE_RUNTIME=1 pnpm mac:build   # dist/Hi0.app
-pnpm mac:dmg                          # dist/Hi0-0.1.0-alpha.1-arm64.dmg
+pnpm mac:dmg                          # dist/Hi0-0.1.0-alpha.2-arm64.dmg
 ```
 
 Verify typecheck, unit tests, and design tokens:

@@ -77,7 +77,7 @@ Hi0 在本机微虚拟机中为外部 AI Agent（Claude Code、Codex、Grok Buil
 brew install --cask container
 ```
 
-1. 前往 [Releases](https://github.com/Rowtion/hi0/releases) 下载 [`Hi0-0.1.0-alpha.1-arm64.dmg`](https://github.com/Rowtion/hi0/releases/download/v0.1.0-alpha.1/Hi0-0.1.0-alpha.1-arm64.dmg)，将 `Hi0.app` 拖入 `/Applications`。
+1. 前往 [Releases](https://github.com/Rowtion/hi0/releases) 下载 [`Hi0-0.1.0-alpha.2-arm64.dmg`](https://github.com/Rowtion/hi0/releases/download/v0.1.0-alpha.2/Hi0-0.1.0-alpha.2-arm64.dmg)，将 `Hi0.app` 拖入 `/Applications`。
 2. 早期 Alpha 版本暂未接入 Apple 公证，首次打开前请清除隔离属性（或在**系统设置 → 隐私与安全性**中允许打开）：
    ```bash
    xattr -cr /Applications/Hi0.app
@@ -100,7 +100,7 @@ brew install --cask container
 
 ## 当前状态与已知局限
 
-Hi0 仍处于早期 Alpha 阶段（`v0.1.0-alpha.1`），接口和行为可能快速变动，请勿存放重要生产数据。
+Hi0 仍处于早期 Alpha 阶段（`v0.1.0-alpha.2`），接口和行为可能快速变动，请勿存放重要生产数据。
 
 - **macOS 暂不支持硬件 GPU 直通。** Apple `container` 目前尚未开放 VirtIO-GPU，macOS 下 Chromium 的 WebGL 与重度 3D 渲染走软件光栅化。
 - **纯 Wayland，不含 XWayland。** 仅支持 X11 的旧 Linux GUI 应用无法运行，请优先使用 Wayland 原生应用（Chromium、VS Code、Obsidian、LibreOffice、Foot、Nautilus、marimo、JupyterLab）或 WebApp。
@@ -121,7 +121,7 @@ pnpm hub:start                        # http://127.0.0.1:17700
 
 ```bash
 HI0_BUNDLE_RUNTIME=1 pnpm mac:build   # dist/Hi0.app
-pnpm mac:dmg                          # dist/Hi0-0.1.0-alpha.1-arm64.dmg
+pnpm mac:dmg                          # dist/Hi0-0.1.0-alpha.2-arm64.dmg
 ```
 
 运行类型检查、单元测试与设计系统校验：
