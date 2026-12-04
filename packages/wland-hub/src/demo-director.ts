@@ -1,0 +1,1126 @@
+import type { McpToolName, ToolResponse } from '@hi0/protocol';
+
+export interface DemoControlSnapshot {
+  state: string;
+  locked?: boolean;
+  epoch?: number;
+}
+
+export type DemoScenarioId =
+  | 'draw-relay'
+  | 'gimp-to-writer'
+  | 'calc-to-writer'
+  | 'vscode-takeover';
+
+export type DemoDirectorStatus =
+  | 'idle'
+  | 'running'
+  | 'takeover_prompt'
+  | 'human_takeover'
+  | 'completed'
+  | 'error';
+
+export type DemoChannelTag = 'cdp' | 'atspi' | 'wayland' | 'dual';
+
+export interface DemoScenarioMeta {
+  id: DemoScenarioId;
+  category: 'fun' | 'creative' | 'office' | 'dev';
+  channel: DemoChannelTag;
+  estimatedSec: number;
+  apps: string[];
+  hasTakeoverCheckpoint: boolean;
+}
+
+export interface DemoDirectorSnapshot {
+  status: DemoDirectorStatus;
+  activeScenarioId: DemoScenarioId | null;
+  stepIndex: number;
+  totalSteps: number;
+  stepKey: string | null;
+  stepText: string;
+  channel: DemoChannelTag | null;
+  takeoverRemainingMs: number | null;
+  completedIds: DemoScenarioId[];
+  error: string | null;
+  updatedAt: number;
+  scenarios: readonly DemoScenarioMeta[];
+}
+
+export const DEMO_SCENARIOS: readonly DemoScenarioMeta[] = [
+  {
+    id: 'draw-relay',
+    category: 'fun',
+    channel: 'cdp',
+    estimatedSec: 16,
+    apps: ['chromium'],
+    hasTakeoverCheckpoint: true,
+  },
+  {
+    id: 'gimp-to-writer',
+    category: 'creative',
+    channel: 'atspi',
+    estimatedSec: 18,
+    apps: ['gimp', 'libreoffice-writer'],
+    hasTakeoverCheckpoint: true,
+  },
+  {
+    id: 'calc-to-writer',
+    category: 'office',
+    channel: 'atspi',
+    estimatedSec: 18,
+    apps: ['libreoffice-calc', 'libreoffice-writer'],
+    hasTakeoverCheckpoint: false,
+  },
+  {
+    id: 'vscode-takeover',
+    category: 'dev',
+    channel: 'dual',
+    estimatedSec: 16,
+    apps: ['vscode'],
+    hasTakeoverCheckpoint: true,
+  },
+] as const;
+
+export function isDemoScenarioId(raw: string): raw is DemoScenarioId {
+  return DEMO_SCENARIOS.some((s) => s.id === raw);
+}
+
+export interface DemoDirectorDeps {
+  runTool: (
+    tool: McpToolName,
+    input: Record<string, unknown>,
+    meta?: { client?: string; userId?: string },
+  ) => Promise<ToolResponse<unknown>>;
+  getControlSnapshot: () => DemoControlSnapshot;
+  handbackToAgent: () => void;
+  yieldToHumanIdle: () => void;
+  onStateChange?: (snapshot: DemoDirectorSnapshot) => void;
+  /** Override wait durations in unit tests */
+  fastMode?: boolean;
+}
+
+interface ObserveNodeLike {
+  ref?: string;
+  role?: string;
+  name?: string;
+  text?: string;
+  value?: string;
+  bounds?: { x: number; y: number; width: number; height: number };
+}
+
+interface AppListWindowLike {
+  windowId?: string;
+  id?: string;
+  appId?: string;
+  title?: string;
+  focused?: boolean;
+  bounds?: { x: number; y: number; width: number; height: number };
+}
+
+const DEMO_ACTOR_META = {
+  client: 'Hi0 Demo Agent',
+  userId: 'hi0-demo',
+};
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error('ABORTED'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('ABORTED'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function extractObserveNodes(res: ToolResponse<unknown>): ObserveNodeLike[] {
+  if (!res.ok || !res.data || typeof res.data !== 'object') return [];
+  const data = res.data as Record<string, unknown>;
+  const candidates = data.nodes ?? data.elements;
+  if (!Array.isArray(candidates)) return [];
+  return candidates.filter((n): n is ObserveNodeLike => Boolean(n && typeof n === 'object'));
+}
+
+function extractWindows(res: ToolResponse<unknown>): AppListWindowLike[] {
+  if (!res.ok || !res.data || typeof res.data !== 'object') return [];
+  const data = res.data as Record<string, unknown>;
+  const list = data.windows;
+  if (!Array.isArray(list)) return [];
+  return list.filter((w): w is AppListWindowLike => Boolean(w && typeof w === 'object'));
+}
+
+function findNode(
+  nodes: readonly ObserveNodeLike[],
+  matcher: (n: ObserveNodeLike) => boolean,
+): ObserveNodeLike | undefined {
+  return nodes.find(matcher);
+}
+
+function normStr(v: unknown): string {
+  return typeof v === 'string' ? v.trim().toLowerCase() : '';
+}
+
+function buildRocketStrokes(
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+): {
+  blueBody: Array<Array<{ x: number; y: number }>>;
+  orangeFlames: Array<Array<{ x: number; y: number }>>;
+  goldStars: Array<Array<{ x: number; y: number }>>;
+  purplePlanet: Array<Array<{ x: number; y: number }>>;
+} {
+  const cx = bx + bw * 0.42;
+  const cy = by + bh * 0.52;
+  const s = Math.min(bw, bh) * 0.24;
+  const pt = (dx: number, dy: number) => ({
+    x: Math.round(cx + dx * s),
+    y: Math.round(cy + dy * s),
+  });
+
+  // Rocket hull + nose + porthole window
+  const leftHull: Array<{ x: number; y: number }> = [];
+  const rightHull: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i <= 10; i++) {
+    const t = i / 10;
+    const xOff = Math.sin(t * Math.PI * 0.72) * 0.44;
+    const yOff = -1.1 + t * 1.95;
+    leftHull.push(pt(-xOff, yOff));
+    rightHull.push(pt(xOff, yOff));
+  }
+  const baseLine = [pt(-0.34, 0.85), pt(0.34, 0.85)];
+  const windowCircle: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i <= 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    windowCircle.push(pt(Math.cos(a) * 0.2, -0.22 + Math.sin(a) * 0.2));
+  }
+
+  // Fins + flame plume
+  const leftFin = [pt(-0.38, 0.32), pt(-0.76, 0.88), pt(-0.34, 0.82)];
+  const rightFin = [pt(0.38, 0.32), pt(0.76, 0.88), pt(0.34, 0.82)];
+  const flame = [
+    pt(-0.22, 0.9),
+    pt(-0.14, 1.32),
+    pt(0, 1.15),
+    pt(0.02, 1.48),
+    pt(0.16, 1.18),
+    pt(0.24, 0.9),
+  ];
+
+  // Twinkling stars
+  const makeStar = (sx: number, sy: number, r: number) => [
+    pt(sx, sy - r),
+    pt(sx + r * 0.28, sy - r * 0.28),
+    pt(sx + r, sy),
+    pt(sx + r * 0.28, sy + r * 0.28),
+    pt(sx, sy + r),
+    pt(sx - r * 0.28, sy + r * 0.28),
+    pt(sx - r, sy),
+    pt(sx - r * 0.28, sy - r * 0.28),
+    pt(sx, sy - r),
+  ];
+
+  // Saturn planet to the right of the rocket
+  const px = 1.48;
+  const py = -0.35;
+  const planetBody: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i <= 18; i++) {
+    const a = (i / 18) * Math.PI * 2;
+    planetBody.push(pt(px + Math.cos(a) * 0.34, py + Math.sin(a) * 0.34));
+  }
+  const planetRing: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i <= 18; i++) {
+    const a = (i / 18) * Math.PI * 2;
+    const rx = Math.cos(a) * 0.66;
+    const ry = Math.sin(a) * 0.16;
+    const rot = -0.35;
+    planetRing.push(
+      pt(
+        px + rx * Math.cos(rot) - ry * Math.sin(rot),
+        py + rx * Math.sin(rot) + ry * Math.cos(rot),
+      ),
+    );
+  }
+
+  return {
+    blueBody: [leftHull, rightHull, baseLine, windowCircle],
+    orangeFlames: [leftFin, rightFin, flame],
+    goldStars: [
+      makeStar(-1.25, -0.68, 0.22),
+      makeStar(-1.05, 0.45, 0.16),
+      makeStar(0.85, -0.95, 0.18),
+    ],
+    purplePlanet: [planetBody, planetRing],
+  };
+}
+
+export class DemoDirector {
+  private readonly deps: DemoDirectorDeps;
+  private status: DemoDirectorStatus = 'idle';
+  private activeScenarioId: DemoScenarioId | null = null;
+  private stepIndex = 0;
+  private totalSteps = 0;
+  private stepKey: string | null = null;
+  private stepText = '';
+  private channel: DemoChannelTag | null = null;
+  private takeoverRemainingMs: number | null = null;
+  private completedIds = new Set<DemoScenarioId>();
+  private error: string | null = null;
+  private updatedAt = Date.now();
+
+  private currentAbort: AbortController | null = null;
+  private continueResolver: (() => void) | null = null;
+  private runSeq = 0;
+
+  constructor(deps: DemoDirectorDeps) {
+    this.deps = deps;
+  }
+
+  private get scaleMs(): number {
+    return this.deps.fastMode ? 0.02 : 1;
+  }
+
+  private delay(ms: number, signal: AbortSignal): Promise<void> {
+    return sleepAbortable(Math.round(ms * this.scaleMs), signal);
+  }
+
+  getSnapshot(): DemoDirectorSnapshot {
+    return {
+      status: this.status,
+      activeScenarioId: this.activeScenarioId,
+      stepIndex: this.stepIndex,
+      totalSteps: this.totalSteps,
+      stepKey: this.stepKey,
+      stepText: this.stepText,
+      channel: this.channel,
+      takeoverRemainingMs: this.takeoverRemainingMs,
+      completedIds: Array.from(this.completedIds),
+      error: this.error,
+      updatedAt: this.updatedAt,
+      scenarios: DEMO_SCENARIOS,
+    };
+  }
+
+  private emit(): void {
+    this.updatedAt = Date.now();
+    this.deps.onStateChange?.(this.getSnapshot());
+  }
+
+  private setStep(
+    index: number,
+    total: number,
+    key: string,
+    text: string,
+    channel?: DemoChannelTag,
+  ): void {
+    this.stepIndex = index;
+    this.totalSteps = total;
+    this.stepKey = key;
+    this.stepText = text;
+    if (channel) this.channel = channel;
+    this.status = 'running';
+    this.takeoverRemainingMs = null;
+    this.emit();
+  }
+
+  stop(): DemoDirectorSnapshot {
+    if (this.currentAbort) {
+      this.currentAbort.abort();
+      this.currentAbort = null;
+    }
+    this.continueResolver?.();
+    this.continueResolver = null;
+    if (this.status === 'running' || this.status === 'takeover_prompt' || this.status === 'human_takeover') {
+      this.status = 'idle';
+      this.activeScenarioId = null;
+      this.stepIndex = 0;
+      this.totalSteps = 0;
+      this.stepKey = null;
+      this.stepText = '';
+      this.takeoverRemainingMs = null;
+      this.error = null;
+      this.deps.yieldToHumanIdle();
+      this.emit();
+    }
+    return this.getSnapshot();
+  }
+
+  continueFromCheckpoint(): DemoDirectorSnapshot {
+    const snap = this.deps.getControlSnapshot();
+    if (snap.state === 'HUMAN_TAKEOVER' && snap.locked) {
+      this.deps.handbackToAgent();
+    }
+    if (this.continueResolver) {
+      const fn = this.continueResolver;
+      this.continueResolver = null;
+      fn();
+    }
+    return this.getSnapshot();
+  }
+
+  async start(id: DemoScenarioId): Promise<DemoDirectorSnapshot> {
+    if (this.currentAbort) {
+      this.currentAbort.abort();
+      this.currentAbort = null;
+    }
+    this.continueResolver?.();
+    this.continueResolver = null;
+
+    const mySeq = ++this.runSeq;
+    const abort = new AbortController();
+    this.currentAbort = abort;
+
+    const meta = DEMO_SCENARIOS.find((s) => s.id === id)!;
+    this.activeScenarioId = id;
+    this.status = 'running';
+    this.stepIndex = 0;
+    this.totalSteps = 6;
+    this.stepKey = 'starting';
+    this.stepText = 'Starting live container scenario…';
+    this.channel = meta.channel;
+    this.takeoverRemainingMs = null;
+    this.error = null;
+    this.deps.handbackToAgent();
+    this.emit();
+
+    void this.executeScenario(id, abort.signal)
+      .then(() => {
+        if (this.runSeq !== mySeq || abort.signal.aborted) return;
+        this.completedIds.add(id);
+        this.status = 'completed';
+        this.takeoverRemainingMs = null;
+        this.stepKey = 'done';
+        this.stepText = 'Completed — click inside the window to keep exploring!';
+        this.deps.yieldToHumanIdle();
+        this.emit();
+      })
+      .catch((err) => {
+        if (this.runSeq !== mySeq) return;
+        if (abort.signal.aborted || (err as Error)?.message === 'ABORTED') return;
+        this.status = 'error';
+        this.takeoverRemainingMs = null;
+        this.error = (err as Error)?.message || 'Demo scenario failed';
+        this.deps.yieldToHumanIdle();
+        this.emit();
+      })
+      .finally(() => {
+        if (this.runSeq === mySeq) {
+          this.currentAbort = null;
+          this.continueResolver = null;
+        }
+      });
+
+    return this.getSnapshot();
+  }
+
+  /**
+   * Respects Hi0's InputArbiter: if a visitor clicks Take Over at any point
+   * while a demo scenario is running, pause cleanly and resume on Hand Back.
+   */
+  private async waitWhileHumanControls(signal: AbortSignal): Promise<void> {
+    let enteredTakeover = false;
+    const deadline = Date.now() + (this.deps.fastMode ? 1200 : 120_000);
+    while (!signal.aborted) {
+      const snap = this.deps.getControlSnapshot();
+      const lockedByHuman = snap.state === 'HUMAN_TAKEOVER' && Boolean(snap.locked);
+      if (!lockedByHuman) {
+        if (enteredTakeover) {
+          this.status = 'running';
+          this.takeoverRemainingMs = null;
+          this.emit();
+        }
+        return;
+      }
+      if (!enteredTakeover) {
+        enteredTakeover = true;
+        this.status = 'human_takeover';
+        this.takeoverRemainingMs = null;
+        this.emit();
+      }
+      if (Date.now() > deadline) {
+        this.deps.handbackToAgent();
+        this.status = 'running';
+        this.emit();
+        return;
+      }
+      await sleepAbortable(this.deps.fastMode ? 20 : 250, signal);
+    }
+    throw new Error('ABORTED');
+  }
+
+  /**
+   * Intentional interactive checkpoint inviting the visitor to click Take Over
+   * and interact directly with the live Linux app before AI finishes.
+   */
+  private async awaitTakeoverCheckpoint(
+    promptText: string,
+    waitMs: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const scaledWait = Math.max(this.deps.fastMode ? 40 : 1000, Math.round(waitMs * this.scaleMs));
+    const endAt = Date.now() + scaledWait;
+    this.status = 'takeover_prompt';
+    this.stepKey = 'takeover_prompt';
+    this.stepText = promptText;
+    this.takeoverRemainingMs = scaledWait;
+    this.emit();
+
+    let manuallyContinued = false;
+    const continuePromise = new Promise<void>((resolve) => {
+      this.continueResolver = () => {
+        manuallyContinued = true;
+        resolve();
+      };
+    });
+
+    while (!signal.aborted && !manuallyContinued) {
+      const snap = this.deps.getControlSnapshot();
+      if (snap.state === 'HUMAN_TAKEOVER' && snap.locked) {
+        this.continueResolver = null;
+        await this.waitWhileHumanControls(signal);
+        return;
+      }
+      const remaining = endAt - Date.now();
+      if (remaining <= 0) break;
+      this.takeoverRemainingMs = remaining;
+      this.emit();
+      await Promise.race([
+        sleepAbortable(Math.min(remaining, this.deps.fastMode ? 20 : 400), signal),
+        continuePromise,
+      ]);
+    }
+    this.continueResolver = null;
+    if (signal.aborted) throw new Error('ABORTED');
+    await this.waitWhileHumanControls(signal);
+    this.status = 'running';
+    this.takeoverRemainingMs = null;
+    this.emit();
+  }
+
+  private async callTool(
+    tool: McpToolName,
+    input: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<ToolResponse<unknown>> {
+    if (signal.aborted) throw new Error('ABORTED');
+    await this.waitWhileHumanControls(signal);
+    const snap = this.deps.getControlSnapshot();
+    if (snap.state !== 'AGENT_CONTROL') {
+      this.deps.handbackToAgent();
+    }
+    const res = await this.deps.runTool(tool, input, DEMO_ACTOR_META);
+    if (!res.ok && res.error?.code === 'HUMAN_IN_CONTROL') {
+      await this.waitWhileHumanControls(signal);
+      return this.deps.runTool(tool, input, DEMO_ACTOR_META);
+    }
+    return res;
+  }
+
+  private async waitForWindow(
+    matchFn: (w: AppListWindowLike) => boolean,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<AppListWindowLike | null> {
+    const deadline = Date.now() + Math.max(this.deps.fastMode ? 80 : 1500, Math.round(timeoutMs * this.scaleMs));
+    while (!signal.aborted && Date.now() < deadline) {
+      const res = await this.callTool('app_list', {}, signal);
+      const wins = extractWindows(res);
+      const found = wins.find(matchFn);
+      if (found) return found;
+      await sleepAbortable(this.deps.fastMode ? 15 : 350, signal);
+    }
+    return null;
+  }
+
+  private async closeExistingDemoWindows(signal: AbortSignal): Promise<void> {
+    const res = await this.callTool('app_list', {}, signal);
+    const wins = extractWindows(res);
+    for (const w of wins) {
+      const wid = w.windowId || w.id;
+      if (wid) {
+        await this.callTool('app_window', { action: 'close', windowId: wid }, signal).catch(() => null);
+      }
+    }
+    if (wins.length > 0) {
+      await this.delay(350, signal);
+    }
+  }
+
+  private async executeScenario(id: DemoScenarioId, signal: AbortSignal): Promise<void> {
+    switch (id) {
+      case 'draw-relay':
+        await this.runDrawRelay(signal);
+        return;
+      case 'gimp-to-writer':
+        await this.runGimpToWriter(signal);
+        return;
+      case 'calc-to-writer':
+        await this.runCalcToWriter(signal);
+        return;
+      case 'vscode-takeover':
+        await this.runVscodeTakeover(signal);
+        return;
+    }
+  }
+
+  // ==================== Scenario 1: Draw & Guess Human-AI Relay ====================
+  private async runDrawRelay(signal: AbortSignal): Promise<void> {
+    const total = 6;
+    await this.closeExistingDemoWindows(signal);
+
+    this.setStep(1, total, 'launch_canvas', 'Launching live Draw & Guess canvas in Chromium…', 'cdp');
+    await this.callTool(
+      'app_launch',
+      { app: 'http://127.0.0.1:48081/apps/draw-guess?agent=1' },
+      signal,
+    );
+    const win = await this.waitForWindow(
+      (w) => /chrom/i.test(normStr(w.appId)) || /draw|画/i.test(normStr(w.title)),
+      12_000,
+      signal,
+    );
+    const windowId = win?.windowId || win?.id;
+    await this.delay(1100, signal);
+
+    this.setStep(2, total, 'observe_canvas', 'Inspecting canvas geometry & palette via CDP…', 'cdp');
+    const obs = await this.callTool(
+      'ui_observe',
+      { app: 'chromium', ...(windowId ? { windowId } : {}), channel: 'cdp', maxNodes: 80 },
+      signal,
+    );
+    const nodes = extractObserveNodes(obs);
+    const canvasNode = findNode(
+      nodes,
+      (n) => normStr(n.role) === 'canvas' || /canvas|画布|board/i.test(normStr(n.name)),
+    );
+
+    const wb = win?.bounds ?? { x: 100, y: 60, width: 1020, height: 660 };
+    const board = canvasNode?.bounds && canvasNode.bounds.width > 120
+      ? canvasNode.bounds
+      : {
+          x: Math.round(wb.x + wb.width * 0.08),
+          y: Math.round(wb.y + wb.height * 0.16),
+          width: Math.round(wb.width * 0.84),
+          height: Math.round(wb.height * 0.64),
+        };
+    const art = buildRocketStrokes(board.x, board.y, board.width, board.height);
+
+    const clickSwatch = async (pattern: RegExp) => {
+      const swatch = findNode(nodes, (n) => pattern.test(normStr(n.name)));
+      if (swatch?.ref) {
+        await this.callTool('ui_act', { action: 'click', ref: swatch.ref, channel: 'cdp' }, signal);
+        await this.delay(150, signal);
+      }
+    };
+
+    this.setStep(3, total, 'draw_rocket', 'Sketching a rocket live on the Wayland canvas…', 'cdp');
+    await clickSwatch(/蓝|blue/i);
+    await this.callTool(
+      'ui_pointer',
+      { action: 'stroke', channel: 'compositor', strokes: art.blueBody },
+      signal,
+    );
+    await this.delay(250, signal);
+
+    await clickSwatch(/橙|红|orange|red/i);
+    await this.callTool(
+      'ui_pointer',
+      { action: 'stroke', channel: 'compositor', strokes: art.orangeFlames },
+      signal,
+    );
+    await this.delay(250, signal);
+
+    await clickSwatch(/黄|yellow|gold/i);
+    await this.callTool(
+      'ui_pointer',
+      { action: 'stroke', channel: 'compositor', strokes: art.goldStars },
+      signal,
+    );
+
+    this.setStep(4, total, 'takeover_prompt', 'Your turn! Click Take Over to draw alongside AI…', 'wayland');
+    await this.awaitTakeoverCheckpoint(
+      'Your turn! Click Take Over to add your own strokes — or wait to watch AI finish.',
+      6500,
+      signal,
+    );
+
+    this.setStep(5, total, 'draw_planet', 'Finishing with a ringed planet & updating score…', 'cdp');
+    const obsAfter = await this.callTool(
+      'ui_observe',
+      { app: 'chromium', ...(windowId ? { windowId } : {}), channel: 'cdp', maxNodes: 80 },
+      signal,
+    );
+    const nodesAfter = extractObserveNodes(obsAfter);
+    const purpleSwatch = findNode(nodesAfter, (n) => /紫|purple|violet/i.test(normStr(n.name)));
+    if (purpleSwatch?.ref) {
+      await this.callTool('ui_act', { action: 'click', ref: purpleSwatch.ref, channel: 'cdp' }, signal);
+      await this.delay(150, signal);
+    }
+    await this.callTool(
+      'ui_pointer',
+      { action: 'stroke', channel: 'compositor', strokes: art.purplePlanet },
+      signal,
+    );
+
+    this.setStep(6, total, 'score_point', 'Recording round score on the board…', 'cdp');
+    const plusAi = findNode(nodesAfter, (n) => /ai.*加|\+1|aiPlus/i.test(normStr(n.name)));
+    if (plusAi?.ref) {
+      await this.callTool('ui_act', { action: 'click', ref: plusAi.ref, channel: 'cdp' }, signal);
+    }
+    await this.delay(300, signal);
+  }
+
+  // ==================== Scenario 2: GIMP 3.0 Photo Edit -> LibreOffice Writer ====================
+  private async runGimpToWriter(signal: AbortSignal): Promise<void> {
+    const total = 7;
+    await this.closeExistingDemoWindows(signal);
+
+    this.setStep(1, total, 'prep_asset', 'Loading rainbow-cat artwork into GIMP 3.0…', 'atspi');
+    await this.callTool(
+      'shell_exec',
+      {
+        command:
+          'mkdir -p /workspace/input /workspace/out && ' +
+          'if [ -f /usr/local/lib/hi0/demo-assets/rainbow-cat.png ]; then cp -f /usr/local/lib/hi0/demo-assets/rainbow-cat.png /workspace/input/rainbow-cat.png; fi',
+      },
+      signal,
+    );
+    await this.callTool(
+      'app_launch',
+      { app: 'gimp', args: ['/workspace/input/rainbow-cat.png'] },
+      signal,
+    );
+    const gimpWin = await this.waitForWindow(
+      (w) => /gimp/i.test(normStr(w.appId)) || /gimp|rainbow-cat/i.test(normStr(w.title)),
+      18_000,
+      signal,
+    );
+    const gimpWinId = gimpWin?.windowId || gimpWin?.id;
+    await this.delay(1800, signal);
+
+    this.setStep(2, total, 'open_brightness', 'Opening Colors → Brightness-Contrast via AT-SPI2…', 'atspi');
+    const gimpObs = await this.callTool(
+      'ui_observe',
+      { app: 'gimp', ...(gimpWinId ? { windowId: gimpWinId } : {}), channel: 'atspi', query: 'Colors' },
+      signal,
+    );
+    const colorsMenu = findNode(
+      extractObserveNodes(gimpObs),
+      (n) => /^colors$|^颜色$/i.test(normStr(n.name)) && /menu/i.test(normStr(n.role)),
+    ) ?? findNode(extractObserveNodes(gimpObs), (n) => /colors|颜色/i.test(normStr(n.name)));
+
+    if (colorsMenu?.ref) {
+      await this.callTool('ui_act', { action: 'click', ref: colorsMenu.ref, channel: 'atspi' }, signal);
+      await this.delay(450, signal);
+      const bcMenuObs = await this.callTool(
+        'ui_observe',
+        { app: 'gimp', channel: 'atspi', query: 'Brightness' },
+        signal,
+      );
+      const bcItem = findNode(
+        extractObserveNodes(bcMenuObs),
+        (n) => /brightness|亮度/i.test(normStr(n.name)),
+      );
+      if (bcItem?.ref) {
+        await this.callTool('ui_act', { action: 'click', ref: bcItem.ref, channel: 'atspi' }, signal);
+        await this.delay(700, signal);
+      }
+    }
+
+    this.setStep(3, total, 'adjust_brightness', 'Boosting brightness & contrast live in GIMP 3.0…', 'atspi');
+    const dialogObs = await this.callTool(
+      'ui_observe',
+      { app: 'gimp', channel: 'atspi', maxNodes: 120 },
+      signal,
+    );
+    const dialogNodes = extractObserveNodes(dialogObs);
+    const brightSpin = findNode(
+      dialogNodes,
+      (n) => /brightness|亮度/i.test(normStr(n.name)) && /spin|slider|scale|text/i.test(normStr(n.role)),
+    );
+    const contrastSpin = findNode(
+      dialogNodes,
+      (n) => /contrast|对比度/i.test(normStr(n.name)) && /spin|slider|scale|text/i.test(normStr(n.role)),
+    );
+    if (brightSpin?.ref) {
+      await this.callTool('ui_act', { action: 'fill', ref: brightSpin.ref, text: '0.28', channel: 'atspi' }, signal);
+      await this.delay(400, signal);
+    }
+    if (contrastSpin?.ref) {
+      await this.callTool('ui_act', { action: 'fill', ref: contrastSpin.ref, text: '0.18', channel: 'atspi' }, signal);
+      await this.delay(650, signal);
+    }
+    const okBtn = findNode(
+      dialogNodes,
+      (n) => /^ok$|^确定$/i.test(normStr(n.name)) && /button/i.test(normStr(n.role)),
+    );
+    if (okBtn?.ref) {
+      await this.callTool('ui_act', { action: 'click', ref: okBtn.ref, channel: 'atspi' }, signal);
+      await this.delay(500, signal);
+    }
+
+    this.setStep(4, total, 'takeover_prompt', 'Try clicking Take Over to inspect GIMP live…', 'wayland');
+    await this.awaitTakeoverCheckpoint(
+      'Want to try GIMP 3.0? Click Take Over to interact — or wait for Wayland clipboard paste.',
+      5000,
+      signal,
+    );
+
+    this.setStep(5, total, 'copy_wayland_image', 'Copying full-color image via Pure Wayland binary clipboard…', 'wayland');
+    if (gimpWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: gimpWinId }, signal);
+      await this.delay(250, signal);
+    }
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+Shift+c', app: 'gimp', ...(gimpWinId ? { windowId: gimpWinId } : {}) },
+      signal,
+    );
+    await this.delay(500, signal);
+
+    this.setStep(6, total, 'paste_writer', 'Opening LibreOffice Writer & pasting image across apps…', 'atspi');
+    await this.callTool('app_launch', { app: 'libreoffice-writer' }, signal);
+    const writerWin = await this.waitForWindow(
+      (w) => /writer|soffice/i.test(normStr(w.appId)) || /writer|untitled/i.test(normStr(w.title)),
+      16_000,
+      signal,
+    );
+    const writerWinId = writerWin?.windowId || writerWin?.id;
+    await this.delay(1400, signal);
+
+    if (writerWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: writerWinId }, signal);
+      await this.delay(250, signal);
+    }
+    await this.callTool(
+      'ui_act',
+      {
+        action: 'type',
+        text: 'Hi0 OS — Live GIMP 3.0 to LibreOffice Writer (Pure Wayland Clipboard)',
+        app: 'libreoffice-writer',
+        ...(writerWinId ? { windowId: writerWinId } : {}),
+      },
+      signal,
+    );
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Return', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
+      signal,
+    );
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Return', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
+      signal,
+    );
+    await this.delay(250, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+v', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
+      signal,
+    );
+    await this.delay(900, signal);
+
+    this.setStep(7, total, 'save_output', 'Exporting finished report to Outputs…', 'atspi');
+    await this.callTool(
+      'shell_exec',
+      {
+        command:
+          'mkdir -p /workspace/out && ' +
+          'if [ -f /workspace/input/rainbow-cat.png ]; then cp -f /workspace/input/rainbow-cat.png /workspace/out/rainbow-cat-edited.png; fi',
+      },
+      signal,
+    );
+    await this.delay(300, signal);
+  }
+
+  // ==================== Scenario 3: LibreOffice Calc Chart & Table -> Writer ====================
+  private async runCalcToWriter(signal: AbortSignal): Promise<void> {
+    const total = 6;
+    await this.closeExistingDemoWindows(signal);
+
+    this.setStep(1, total, 'open_calc', 'Opening WeeklySales.xlsx in LibreOffice Calc…', 'atspi');
+    await this.callTool(
+      'shell_exec',
+      {
+        command:
+          'mkdir -p /workspace/input /workspace/out && ' +
+          'if [ -f /usr/local/lib/hi0/demo-assets/WeeklySales.xlsx ]; then cp -f /usr/local/lib/hi0/demo-assets/WeeklySales.xlsx /workspace/input/WeeklySales.xlsx; fi',
+      },
+      signal,
+    );
+    await this.callTool(
+      'app_launch',
+      { app: 'libreoffice-calc', args: ['/workspace/input/WeeklySales.xlsx'] },
+      signal,
+    );
+    const calcWin = await this.waitForWindow(
+      (w) => /calc|soffice/i.test(normStr(w.appId)) || /weeklysales|calc/i.test(normStr(w.title)),
+      18_000,
+      signal,
+    );
+    const calcWinId = calcWin?.windowId || calcWin?.id;
+    await this.delay(1600, signal);
+
+    this.setStep(2, total, 'select_copy_table', 'Selecting sales table & copying rich HTML format…', 'atspi');
+    if (calcWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: calcWinId }, signal);
+      await this.delay(250, signal);
+    }
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+a', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      signal,
+    );
+    await this.delay(250, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+c', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      signal,
+    );
+    await this.delay(300, signal);
+
+    this.setStep(3, total, 'open_chart_wizard', 'Opening Insert → Chart Wizard via AT-SPI2…', 'atspi');
+    const insertObs = await this.callTool(
+      'ui_observe',
+      { app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}), channel: 'atspi', query: 'Insert' },
+      signal,
+    );
+    const insertMenu = findNode(
+      extractObserveNodes(insertObs),
+      (n) => /^insert$|^插入$/i.test(normStr(n.name)) && /menu/i.test(normStr(n.role)),
+    ) ?? findNode(extractObserveNodes(insertObs), (n) => /^insert$|^插入$/i.test(normStr(n.name)));
+
+    if (insertMenu?.ref) {
+      await this.callTool('ui_act', { action: 'click', ref: insertMenu.ref, channel: 'atspi' }, signal);
+      await this.delay(450, signal);
+      const chartMenuObs = await this.callTool(
+        'ui_observe',
+        { app: 'libreoffice-calc', channel: 'atspi', query: 'Chart' },
+        signal,
+      );
+      const chartItem = findNode(
+        extractObserveNodes(chartMenuObs),
+        (n) => /chart|图表/i.test(normStr(n.name)) && /menu/i.test(normStr(n.role)),
+      ) ?? findNode(extractObserveNodes(chartMenuObs), (n) => /^chart\.{0,3}$|^图表/i.test(normStr(n.name)));
+      if (chartItem?.ref) {
+        await this.callTool('ui_act', { action: 'click', ref: chartItem.ref, channel: 'atspi' }, signal);
+        await this.delay(950, signal);
+      }
+    }
+
+    this.setStep(4, total, 'finish_chart', 'Generating Sales & COGS column chart in Chart Wizard…', 'atspi');
+    const wizObs = await this.callTool(
+      'ui_observe',
+      { app: 'libreoffice-calc', channel: 'atspi', query: 'Finish' },
+      signal,
+    );
+    const finishBtn = findNode(
+      extractObserveNodes(wizObs),
+      (n) => /^finish$|^完成$/i.test(normStr(n.name)) && /button/i.test(normStr(n.role)),
+    ) ?? findNode(extractObserveNodes(wizObs), (n) => /finish|完成/i.test(normStr(n.name)));
+    if (finishBtn?.ref) {
+      await this.callTool('ui_act', { action: 'click', ref: finishBtn.ref, channel: 'atspi' }, signal);
+      await this.delay(1100, signal);
+    }
+
+    // Save updated workbook with chart into /workspace/out
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+s', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      signal,
+    );
+    await this.delay(500, signal);
+
+    this.setStep(5, total, 'sync_to_writer', 'Pasting styled table into LibreOffice Writer…', 'wayland');
+    await this.callTool('app_launch', { app: 'libreoffice-writer' }, signal);
+    const writerWin = await this.waitForWindow(
+      (w) => /writer/i.test(normStr(w.title)) || /untitled/i.test(normStr(w.title)),
+      16_000,
+      signal,
+    );
+    const writerWinId = writerWin?.windowId || writerWin?.id;
+    await this.delay(1400, signal);
+    if (writerWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: writerWinId }, signal);
+      await this.delay(250, signal);
+    }
+    await this.callTool(
+      'ui_act',
+      {
+        action: 'type',
+        text: 'Weekly Sales & COGS Executive Summary',
+        app: 'libreoffice-writer',
+        ...(writerWinId ? { windowId: writerWinId } : {}),
+      },
+      signal,
+    );
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Return', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
+      signal,
+    );
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Return', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
+      signal,
+    );
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+v', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
+      signal,
+    );
+    await this.delay(800, signal);
+
+    this.setStep(6, total, 'publish_output', 'Publishing updated WeeklySales.xlsx to Outputs…', 'atspi');
+    await this.callTool(
+      'shell_exec',
+      {
+        command:
+          'mkdir -p /workspace/out && ' +
+          'if [ -f /workspace/input/WeeklySales.xlsx ]; then cp -f /workspace/input/WeeklySales.xlsx /workspace/out/WeeklySales-with-chart.xlsx; fi',
+      },
+      signal,
+    );
+    await this.delay(300, signal);
+  }
+
+  // ==================== Scenario 4: VS Code Multi-Chord Edit + Live Takeover ====================
+  private async runVscodeTakeover(signal: AbortSignal): Promise<void> {
+    const total = 6;
+    await this.closeExistingDemoWindows(signal);
+
+    this.setStep(1, total, 'open_vscode', 'Opening hi0-demo-app in real VS Code (Wayland)…', 'dual');
+    await this.callTool(
+      'shell_exec',
+      {
+        command:
+          'mkdir -p /workspace/input /workspace/out && ' +
+          'if [ -d /usr/local/lib/hi0/demo-assets/hi0-demo-app ]; then rm -rf /workspace/input/hi0-demo-app && cp -r /usr/local/lib/hi0/demo-assets/hi0-demo-app /workspace/input/hi0-demo-app; fi',
+      },
+      signal,
+    );
+    await this.callTool(
+      'app_launch',
+      {
+        app: 'vscode',
+        args: ['/workspace/input/hi0-demo-app', '/workspace/input/hi0-demo-app/src/greeting.ts'],
+      },
+      signal,
+    );
+    const codeWin = await this.waitForWindow(
+      (w) => /code/i.test(normStr(w.appId)) || /visual studio code|greeting\.ts/i.test(normStr(w.title)),
+      20_000,
+      signal,
+    );
+    const codeWinId = codeWin?.windowId || codeWin?.id;
+    await this.delay(2400, signal);
+
+    this.setStep(2, total, 'observe_vscode', 'Reading semantic editor tree via dual-channel routing…', 'dual');
+    await this.callTool(
+      'ui_observe',
+      { app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}), channel: 'auto', maxNodes: 80 },
+      signal,
+    );
+    if (codeWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: codeWinId }, signal);
+      await this.delay(350, signal);
+    }
+
+    this.setStep(3, total, 'find_replace', 'Running Find & Replace ("text" → "Hi0 OS") via keyboard chords…', 'dual');
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+h', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(450, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'type', text: 'text', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(250, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Tab', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(250, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'type', text: 'Hi0 OS', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(350, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+Alt+Return', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(450, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Escape', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(250, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+s', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(400, signal);
+
+    this.setStep(4, total, 'command_palette', 'Testing VS Code multi-chord shortcut & Command Palette…', 'dual');
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+Shift+p', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(550, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'type', text: 'Toggle Minimap', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(550, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Escape', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+
+    this.setStep(5, total, 'takeover_prompt', 'Your turn! Click Take Over to edit code live in VS Code…', 'wayland');
+    await this.awaitTakeoverCheckpoint(
+      'Click Take Over to type directly in VS Code, then Hand Back to save to Outputs.',
+      7000,
+      signal,
+    );
+
+    this.setStep(6, total, 'save_coedit', 'Saving co-edited greeting.ts to Outputs…', 'dual');
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+s', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(350, signal);
+    await this.callTool(
+      'shell_exec',
+      {
+        command:
+          'mkdir -p /workspace/out && ' +
+          'if [ -f /workspace/input/hi0-demo-app/src/greeting.ts ]; then cp -f /workspace/input/hi0-demo-app/src/greeting.ts /workspace/out/greeting-coedited.ts; fi',
+      },
+      signal,
+    );
+    await this.delay(250, signal);
+  }
+}

@@ -115,7 +115,9 @@ import {
   type Hi0UpdateInfo,
 } from './components/UpdateAvailableModal';
 import { DemoCountdownHud } from './demo/DemoCountdownHud';
+import { DemoLiveDock } from './demo/DemoLiveDock';
 import { DemoUnsupportedModal } from './demo/DemoUnsupportedModal';
+import type { DemoDirectorState, DemoLiveScenarioId } from './demo/demo-helpers';
 import { getDemoCopy } from './demo/demo-helpers';
 import {
   openInFinder,
@@ -283,6 +285,7 @@ export function App() {
     open: false,
     reason: null,
   });
+  const [demoDirectorState, setDemoDirectorState] = useState<DemoDirectorState | null>(null);
   const showDemoUnsupported = useCallback((reason?: string) => {
     setDemoUnsupported({ open: true, reason: reason ?? null });
   }, []);
@@ -294,8 +297,7 @@ export function App() {
     try {
       const params = new URLSearchParams(window.location.search);
       if (params.get('demo') === '1') {
-        const sid = params.get('session')?.trim() || 'active';
-        return sessionStorage.getItem(`hi0.demo.onboarding.done.${sid}`) !== 'true';
+        return false;
       }
       if (params.get('onboarding') === '1') return true;
       return localStorage.getItem('hi0.onboarding.v1.done') !== 'true';
@@ -739,13 +741,6 @@ export function App() {
         if (typeof data.demoSessionId === 'string' && data.demoSessionId.trim()) {
           const sid = data.demoSessionId.trim();
           setDemoSessionId(sid);
-          try {
-            if (sessionStorage.getItem(`hi0.demo.onboarding.done.${sid}`) !== 'true') {
-              setOsOnboardingOpen(true);
-            }
-          } catch {
-            // Ignore storage restrictions
-          }
         }
       }
       setControlState(data.control.state);
@@ -2283,11 +2278,87 @@ export function App() {
   const latestEntryActionId = activityEntries[0]?.actionId ?? null;
   const hasNewAgentEntry =
     latestEntryActionId !== null && latestEntryActionId !== firstRunTour.baselineEntryId;
-  const starterActive =
-    desktopTourReady &&
-    (firstRunTour.starterStatus === 'open' || firstRunTour.starterStatus === 'collapsed') &&
-    !hasNewAgentEntry &&
-    !agentActive;
+  const starterActive = demoMode
+    ? desktopTourReady &&
+      (firstRunTour.starterStatus === 'open' || firstRunTour.starterStatus === 'collapsed') &&
+      !agentActive
+    : desktopTourReady &&
+      (firstRunTour.starterStatus === 'open' || firstRunTour.starterStatus === 'collapsed') &&
+      !hasNewAgentEntry &&
+      !agentActive;
+
+  // Poll live demo director state when demoMode is active
+  const refreshDemoDirector = useCallback(async () => {
+    if (!demoMode) return;
+    try {
+      const res = await fetch('/api/demo/scenarios');
+      if (!res.ok) return;
+      const data = (await res.json()) as DemoDirectorState & { ok?: boolean };
+      if (data.ok) {
+        setDemoDirectorState(data);
+      }
+    } catch {
+      // Ignore transient poll errors
+    }
+  }, [demoMode]);
+
+  useEffect(() => {
+    if (!demoMode) return;
+    void refreshDemoDirector();
+    const fast =
+      demoDirectorState?.status === 'running' ||
+      demoDirectorState?.status === 'takeover_prompt' ||
+      demoDirectorState?.status === 'human_takeover';
+    const timer = window.setInterval(() => {
+      void refreshDemoDirector();
+    }, fast ? 600 : 3500);
+    return () => window.clearInterval(timer);
+  }, [demoMode, demoDirectorState?.status, refreshDemoDirector]);
+
+  const handleRunDemoScenario = useCallback(
+    async (id: DemoLiveScenarioId) => {
+      if (!demoMode) return;
+      updateFirstRunTour((prev) => ({ ...prev, starterStatus: 'collapsed' }));
+      try {
+        const res = await fetch(`/api/demo/scenarios/${encodeURIComponent(id)}/run`, {
+          method: 'POST',
+        });
+        if (res.ok) {
+          const data = (await res.json()) as DemoDirectorState & { ok?: boolean };
+          if (data.ok) setDemoDirectorState(data);
+        }
+      } catch {
+        // Ignore network errors
+      }
+    },
+    [demoMode, updateFirstRunTour],
+  );
+
+  const handleStopDemoScenario = useCallback(async () => {
+    if (!demoMode) return;
+    try {
+      const res = await fetch('/api/demo/scenarios/stop', { method: 'POST' });
+      if (res.ok) {
+        const data = (await res.json()) as DemoDirectorState & { ok?: boolean };
+        if (data.ok) setDemoDirectorState(data);
+      }
+    } catch {
+      // Ignore network errors
+    }
+  }, [demoMode]);
+
+  const handleContinueDemoScenario = useCallback(async () => {
+    if (!demoMode) return;
+    try {
+      const res = await fetch('/api/demo/scenarios/continue', { method: 'POST' });
+      if (res.ok) {
+        const data = (await res.json()) as DemoDirectorState & { ok?: boolean };
+        if (data.ok) setDemoDirectorState(data);
+      }
+    } catch {
+      // Ignore network errors
+    }
+  }, [demoMode]);
 
   // Gently unfurl the L1 starter card beneath Dynamic Island shortly after entering or replaying
   useEffect(() => {
@@ -2337,9 +2408,9 @@ export function App() {
     }
   }, [agentActive, nativeApps.guide.open, closeNativeApp]);
 
-  // Transition L1 -> done automatically once external Agent starts a fresh real run
+  // Transition L1 -> done automatically once external Agent starts a fresh real run (desktop mode only)
   useEffect(() => {
-    if (!desktopTourReady) return;
+    if (!desktopTourReady || demoMode) return;
     if (!agentActive && !hasNewAgentEntry) return;
     updateFirstRunTour((prev) => {
       const nextStarter =
@@ -2353,11 +2424,13 @@ export function App() {
         hadFirstAgentRun: true,
       };
     });
-  }, [desktopTourReady, agentActive, hasNewAgentEntry, updateFirstRunTour]);
+  }, [demoMode, desktopTourReady, agentActive, hasNewAgentEntry, updateFirstRunTour]);
 
   const activeTourCue: TourCueId | null = useMemo(
     () =>
-      resolveActiveTourCue(firstRunTour, {
+      demoMode
+        ? null
+        : resolveActiveTourCue(firstRunTour, {
         desktopReady: desktopTourReady,
         hasModalOpen:
           settingsOpen ||
@@ -2372,6 +2445,7 @@ export function App() {
         dockVisible: !agentStageMode && !fullscreenWindow,
       }),
     [
+      demoMode,
       firstRunTour,
       desktopTourReady,
       settingsOpen,
@@ -2785,6 +2859,8 @@ export function App() {
               openNativeApp('activity', initialView === 'gallery' ? '__gallery__' : null);
             }}
             demoMode={demoMode}
+            demoDirectorState={demoDirectorState}
+            onRunDemoScenario={(id) => void handleRunDemoScenario(id)}
             onDemoUnsupported={showDemoUnsupported}
             starterActive={starterActive}
             starterOpen={firstRunTour.starterStatus === 'open' && starterRevealReady}
@@ -2809,7 +2885,13 @@ export function App() {
                 createdAt: new Date().toISOString(),
               });
             }}
-            onOpenConnectAgents={() => openSettingsAt('mcp')}
+            onOpenConnectAgents={() => {
+              if (demoMode) {
+                setOsOnboardingOpen(true);
+              } else {
+                openSettingsAt('mcp');
+              }
+            }}
             onOpenGuide={() => openNativeApp('guide')}
           />
 
@@ -3393,6 +3475,24 @@ export function App() {
       ) : null}
 
       {demoMode ? <DemoCountdownHud expiresAt={demoExpiresAt} /> : null}
+      {demoMode ? (
+        <DemoLiveDock
+          state={demoDirectorState}
+          starterOpen={starterActive && firstRunTour.starterStatus === 'open' && starterRevealReady}
+          onOpenScenarios={() => {
+            setStarterRevealReady(true);
+            updateFirstRunTour((prev) => ({ ...prev, starterStatus: 'open' }));
+          }}
+          onTakeover={handleTakeover}
+          onHandback={() => {
+            handleHandback();
+            void handleContinueDemoScenario();
+          }}
+          onContinue={() => void handleContinueDemoScenario()}
+          onStop={() => void handleStopDemoScenario()}
+          onOpenConnectMcp={() => setOsOnboardingOpen(true)}
+        />
+      ) : null}
       {demoMode ? (
         <DemoUnsupportedModal
           open={demoUnsupported.open}

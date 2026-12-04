@@ -47,6 +47,7 @@ import {
   DEFAULT_RELEASES_PAGE_URL,
   parseAllowedExternalHostUrl,
 } from './update-checker.js';
+import { DemoDirector, isDemoScenarioId } from './demo-director.js';
 import {
   createMcpRuntime,
   MCP_TOOL_DEFINITIONS,
@@ -1445,6 +1446,24 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
   let mcpRuntime = buildMcpRuntime(currentSpaceState.spaceDir);
 
+  const demoDirector = demoMode
+    ? new DemoDirector({
+        runTool: (tool, input, meta) => runMcpTool(tool, input, meta),
+        getControlSnapshot: () => arbiter.getSnapshot(),
+        handbackToAgent: () => {
+          performHumanHandback('demo-director');
+        },
+        yieldToHumanIdle: () => {
+          clearExternalAgentIdleTimer();
+          if (arbiter.getSnapshot().state === 'AGENT_CONTROL') {
+            shadow?.disconnect();
+            arbiter.takeover(lastHumanClientId, { locked: false, idleYield: true });
+            broadcastControlEvent(makeStateEvent());
+          }
+        },
+      })
+    : null;
+
   async function runMcpTool(
     tool: McpToolName,
     input: Record<string, unknown>,
@@ -2205,6 +2224,38 @@ export async function createHubServer(options: HubServerOptions = {}) {
         vm,
         ...(options.bootstrap ? { bootstrap: options.bootstrap.getSnapshot() } : {}),
       });
+      return;
+    }
+
+    if (url.pathname.startsWith('/api/demo/scenarios')) {
+      if (!demoMode || !demoDirector) {
+        sendJson(res, 403, { ok: false, error: 'Demo scenarios are only available in online demo mode' });
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/demo/scenarios') {
+        sendJson(res, 200, { ok: true, ...demoDirector.getSnapshot() });
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/demo/scenarios/stop') {
+        sendJson(res, 200, { ok: true, ...demoDirector.stop() });
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/demo/scenarios/continue') {
+        sendJson(res, 200, { ok: true, ...demoDirector.continueFromCheckpoint() });
+        return;
+      }
+      const runMatch = url.pathname.match(/^\/api\/demo\/scenarios\/([^/]+)\/run$/);
+      if (req.method === 'POST' && runMatch) {
+        const scenarioId = decodeURIComponent(runMatch[1]);
+        if (!isDemoScenarioId(scenarioId)) {
+          sendJson(res, 400, { ok: false, error: `Unknown demo scenario: ${scenarioId}` });
+          return;
+        }
+        const snap = await demoDirector.start(scenarioId);
+        sendJson(res, 200, { ok: true, ...snap });
+        return;
+      }
+      sendJson(res, 404, { ok: false, error: 'Not found' });
       return;
     }
 
@@ -6892,6 +6943,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     fillCredentialInBrowser,
     requestHumanHandoff,
     async close() {
+      demoDirector?.stop();
       clearExternalAgentIdleTimer();
       if (vaultEventsTimer) {
         clearInterval(vaultEventsTimer);

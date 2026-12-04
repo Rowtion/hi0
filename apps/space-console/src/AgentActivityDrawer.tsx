@@ -34,6 +34,7 @@ import {
   StarterPlaybookSheet,
   type ConnectedExternalClient,
 } from './onboarding/StarterPlaybookSheet';
+import type { DemoDirectorState, DemoLiveScenarioId } from './demo/demo-helpers';
 
 export interface LiveActivityHighlight {
   x: number;
@@ -120,6 +121,8 @@ export interface AgentActivityDrawerProps {
   onExpandWindow?: (initialView?: 'stream' | 'gallery') => void;
   /** L1 First-Run Starter Playbook attached seamlessly beneath Dynamic Island */
   demoMode?: boolean;
+  demoDirectorState?: DemoDirectorState | null;
+  onRunDemoScenario?: (id: DemoLiveScenarioId) => void;
   onDemoUnsupported?: (reason?: string) => void;
   starterActive?: boolean;
   starterOpen?: boolean;
@@ -354,6 +357,8 @@ export function AgentActivityDrawer({
   onViewOutputs,
   onExpandWindow,
   demoMode = false,
+  demoDirectorState = null,
+  onRunDemoScenario,
   onDemoUnsupported,
   starterActive = false,
   starterOpen = false,
@@ -796,6 +801,8 @@ export function AgentActivityDrawer({
           {starterMode ? (
             <StarterPlaybookSheet
               demoMode={demoMode}
+              demoDirectorState={demoDirectorState}
+              onRunDemoScenario={onRunDemoScenario}
               onDemoUnsupported={onDemoUnsupported}
               connectedClients={connectedClients}
               hasAnyConnectedClient={connectedClients.length > 0 || recentClientCount > 0}

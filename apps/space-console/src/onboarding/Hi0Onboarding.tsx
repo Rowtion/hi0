@@ -203,7 +203,7 @@ export function Hi0Onboarding({
   onComplete,
 }: Hi0OnboardingProps) {
   const { locale: language, setLocale } = useI18n();
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState(() => (demoMode ? STEP_AGENTS : 0));
   const [leavingToBoot, setLeavingToBoot] = useState(false);
   const [networkPrefs, setNetworkPrefs] = useState<OnboardingNetworkPrefs>({
     mode: 'standard',
@@ -250,10 +250,16 @@ export function Hi0Onboarding({
   const visibleSteps = useMemo(
     () =>
       demoMode
-        ? [0, STEP_LANGUAGE, STEP_WORKSPACE, STEP_AGENTS, STEP_READY]
+        ? [STEP_AGENTS, STEP_READY]
         : [0, STEP_LANGUAGE, STEP_WORKSPACE, STEP_NETWORK, STEP_AGENTS, STEP_DOWNLOAD, STEP_READY],
     [demoMode],
   );
+
+  useEffect(() => {
+    if (open && demoMode) {
+      setStep(STEP_AGENTS);
+    }
+  }, [open, demoMode]);
 
   const getNextStep = useCallback(
     (cur: number) => {

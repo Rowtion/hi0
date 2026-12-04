@@ -3,6 +3,110 @@ import type { StarterScenarioId } from '../onboarding/first-run-tour';
 
 export const HI0_MACOS_DOWNLOAD_URL = 'https://github.com/Rowtion/hi0/releases/latest';
 
+export type DemoLiveScenarioId =
+  | 'draw-relay'
+  | 'gimp-to-writer'
+  | 'calc-to-writer'
+  | 'vscode-takeover';
+
+export type DemoLiveChannel = 'cdp' | 'atspi' | 'wayland' | 'dual';
+
+export interface DemoLiveScenarioCard {
+  id: DemoLiveScenarioId;
+  icon: 'palette' | 'image' | 'chart' | 'code';
+  accent: string;
+  title: string;
+  subtitle: string;
+  tag: string;
+}
+
+export interface DemoDirectorState {
+  status: 'idle' | 'running' | 'takeover_prompt' | 'human_takeover' | 'completed' | 'error';
+  activeScenarioId: DemoLiveScenarioId | null;
+  stepIndex: number;
+  totalSteps: number;
+  stepKey: string | null;
+  stepText: string;
+  channel: DemoLiveChannel | null;
+  takeoverRemainingMs: number | null;
+  completedIds: DemoLiveScenarioId[];
+  error: string | null;
+}
+
+export function getDemoLiveScenarios(locale: LocaleId): DemoLiveScenarioCard[] {
+  const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
+  if (isZh) {
+    return [
+      {
+        id: 'draw-relay',
+        icon: 'palette',
+        accent: '#2474DB',
+        title: '你画我猜 · 人机接力',
+        subtitle: 'AI 实时画火箭，中途点接管添两笔',
+        tag: '趣味互动',
+      },
+      {
+        id: 'gimp-to-writer',
+        icon: 'image',
+        accent: '#E07A52',
+        title: 'GIMP 3.0 修图 → 贴进文档',
+        subtitle: '实时拉亮彩虹猫，Wayland 剪贴板贴进 Writer',
+        tag: 'GIMP + Writer',
+      },
+      {
+        id: 'calc-to-writer',
+        icon: 'chart',
+        accent: '#1FA854',
+        title: 'Calc 建图表 → 同步报告',
+        subtitle: '生成销售柱状图，富格式表格同步进 Writer',
+        tag: 'Calc + Writer',
+      },
+      {
+        id: 'vscode-takeover',
+        icon: 'code',
+        accent: '#7C5CFF',
+        title: 'VS Code 联调 · 随时接管',
+        subtitle: '快捷键批量重构，随时抢过鼠标敲两行',
+        tag: 'VS Code',
+      },
+    ];
+  }
+  return [
+    {
+      id: 'draw-relay',
+      icon: 'palette',
+      accent: '#2474DB',
+      title: 'Draw & Guess · AI Relay',
+      subtitle: 'Watch AI sketch live, then Take Over to draw together',
+      tag: 'Fun',
+    },
+    {
+      id: 'gimp-to-writer',
+      icon: 'image',
+      accent: '#E07A52',
+      title: 'GIMP 3.0 → Writer Doc',
+      subtitle: 'Brighten artwork live & paste across apps via Wayland',
+      tag: 'GIMP + Writer',
+    },
+    {
+      id: 'calc-to-writer',
+      icon: 'chart',
+      accent: '#1FA854',
+      title: 'Calc Chart → Writer Report',
+      subtitle: 'Build a live chart & sync styled table into Writer',
+      tag: 'Calc + Writer',
+    },
+    {
+      id: 'vscode-takeover',
+      icon: 'code',
+      accent: '#7C5CFF',
+      title: 'VS Code · Live Takeover',
+      subtitle: 'Keyboard-chord refactor with instant human takeover',
+      tag: 'VS Code',
+    },
+  ];
+}
+
 /** Heavy / deployment starter playbooks that require local Hi0 macOS runtime. */
 export const DEMO_UNSUPPORTED_SCENARIOS: ReadonlySet<StarterScenarioId> = new Set([
   'deploy-2048',
@@ -76,12 +180,12 @@ export function buildDemoTestPrompt(
   const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
   if (isZeroResidueCliAgent(agentId)) {
     return isZh
-      ? '请调用 hi0-demo 的 app_list 工具，验证当前 30 分钟 Hi0 在线试用沙盒已连通。'
-      : 'Call the hi0-demo MCP server’s app_list tool to verify this 30-minute Hi0 Online Demo is connected.';
+      ? '请调用 hi0-demo 的 app_launch 打开 http://127.0.0.1:48081/apps/draw-guess?agent=1，用蓝色画笔在画板上画一只小火箭，让我亲眼看到效果。'
+      : 'Use hi0-demo app_launch to open http://127.0.0.1:48081/apps/draw-guess?agent=1 and sketch a quick rocket on the canvas so I can watch it live.';
   }
   return isZh
-    ? `请调用临时 MCP 服务 hi0-demo 的 app_list 工具，验证当前 30 分钟 Hi0 在线试用沙盒已连通。（如果尚未添加 hi0-demo，请仅临时连接 Streamable HTTP MCP 地址 ${endpoint}，试用结束后移除该临时项。）`
-    : `Call the temporary hi0-demo MCP server’s app_list tool to verify this 30-minute Hi0 Online Demo is connected. (If hi0-demo is not added yet, temporarily connect via Streamable HTTP MCP at ${endpoint} and remove it after the 30-min trial.)`;
+    ? `请连接临时 MCP 服务 hi0-demo（Streamable HTTP 地址 ${endpoint}），调用 app_launch 打开 http://127.0.0.1:48081/apps/draw-guess?agent=1 并在画板上画一只小火箭，让我实时看到画面。`
+    : `Connect to temporary MCP server hi0-demo (Streamable HTTP ${endpoint}), call app_launch on http://127.0.0.1:48081/apps/draw-guess?agent=1, and sketch a rocket on the canvas so I can watch it live.`;
 }
 
 export interface DemoCopy {
