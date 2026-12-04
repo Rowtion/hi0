@@ -428,6 +428,11 @@ export class SpaceMemoryEngine {
           tokenize = 'trigram'
         );
       `);
+      // CREATE VIRTUAL TABLE IF NOT EXISTS succeeds as a no-op when the table already
+      // exists in sqlite_master (e.g. DB created by a Node build with FTS5). Probe both
+      // virtual tables directly so runtimes without FTS5 degrade cleanly to LIKE search.
+      db.prepare('SELECT 1 FROM cards_fts LIMIT 1').get();
+      db.prepare('SELECT 1 FROM session_messages_fts LIMIT 1').get();
       this.fts5Available = true;
     } catch {
       // Official standalone Node.js builds without SQLite FTS5 degrade cleanly to lexical/LIKE search

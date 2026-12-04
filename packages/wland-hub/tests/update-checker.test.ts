@@ -69,7 +69,9 @@ test('checkForHi0Update picks highest non-draft release and DMG asset URL', asyn
   const expectedUrl =
     process.platform === 'win32'
       ? 'https://github.com/Rowtion/hi0/releases/download/v0.1.0-alpha.2/Hi0-0.1.0-alpha.2-win-x64-setup.exe'
-      : 'https://github.com/Rowtion/hi0/releases/download/v0.1.0-alpha.2/Hi0-0.1.0-alpha.2-arm64.dmg';
+      : process.platform === 'darwin'
+        ? 'https://github.com/Rowtion/hi0/releases/download/v0.1.0-alpha.2/Hi0-0.1.0-alpha.2-arm64.dmg'
+        : 'https://github.com/Rowtion/hi0/releases/tag/v0.1.0-alpha.2';
   assert.equal(res.downloadUrl, expectedUrl);
   assert.equal(res.notes, 'Bug fixes and speed improvements.');
 
