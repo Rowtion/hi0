@@ -950,6 +950,14 @@ export class DemoDirector {
       signal,
     );
     await this.delay(250, signal);
+    // Copy the A1:D9 styled table BEFORE inserting the chart so the clipboard holds
+    // clean spreadsheet HTML/RTF cells (never the Chart OLE object).
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+c', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      signal,
+    );
+    await this.delay(350, signal);
 
     const insertObs = await this.callTool(
       'ui_observe',
@@ -997,23 +1005,11 @@ export class DemoDirector {
       } else {
         await this.callTool('ui_act', { action: 'press', key: 'Return', app: 'libreoffice-calc' }, signal);
       }
-      await this.delay(1200, signal);
-      // Exit chart edit focus completely (1st Escape exits inner chart edit -> Chart Area; 2nd Escape returns to sheet grid)
-      await this.callTool(
-        'ui_act',
-        { action: 'press', key: 'Escape', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
-        signal,
-      );
-      await this.delay(250, signal);
-      await this.callTool(
-        'ui_act',
-        { action: 'press', key: 'Escape', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
-        signal,
-      );
-      await this.delay(350, signal);
+      // Pause briefly so viewers clearly see the rendered Sales & COGS chart in Calc
+      await this.delay(1600, signal);
     }
 
-    // Prepare Writer first (pure ASCII heading) then copy table from Calc -> paste into Writer
+    // Open Writer, type pure ASCII heading (pure key events never overwrite Wayland clipboard)
     this.setStep(4, total, 'open_writer_report', 'Opening LibreOffice Writer for executive summary…', 'atspi');
     await this.callTool('app_launch', { app: 'libreoffice-writer' }, signal);
     const writerWin = await this.waitForWindow(
@@ -1049,51 +1045,43 @@ export class DemoDirector {
     );
     await this.delay(250, signal);
 
-    this.setStep(5, total, 'sync_table_to_writer', 'Copying styled table from Calc → pasting into Writer…', 'wayland');
-    if (calcWinId) {
-      await this.callTool('app_window', { action: 'focus', windowId: calcWinId }, signal);
-      await this.delay(350, signal);
+    this.setStep(5, total, 'sync_table_to_writer', 'Pasting styled HTML table from Calc into Writer…', 'wayland');
+    // Use Paste Special -> HTML (or RTF) so Writer renders a native styled table
+    // with blue header & zebra striping rather than a blank Calc OLE frame.
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+Shift+v', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
+      signal,
+    );
+    await this.delay(750, signal);
+    const pasteObs = await this.callTool(
+      'ui_observe',
+      { app: 'libreoffice-writer', channel: 'atspi', maxNodes: 80 },
+      signal,
+    );
+    const pasteNodes = extractObserveNodes(pasteObs);
+    const htmlOption =
+      findNode(pasteNodes, (n) => /html|hypertext/i.test(normStr(n.name))) ??
+      findNode(pasteNodes, (n) => /formatted text|rtf/i.test(normStr(n.name)));
+    if (htmlOption?.ref) {
+      await this.callTool('ui_act', { action: 'click', ref: htmlOption.ref, channel: 'atspi' }, signal);
+      await this.delay(250, signal);
+      const okPasteBtn = findNode(
+        pasteNodes,
+        (n) => /^ok$|^确定$/i.test(normStr(n.name)) && /button/i.test(normStr(n.role)),
+      );
+      if (okPasteBtn?.ref) {
+        await this.callTool('ui_act', { action: 'click', ref: okPasteBtn.ref, channel: 'atspi' }, signal);
+      } else {
+        await this.callTool('ui_act', { action: 'press', key: 'Return', app: 'libreoffice-writer' }, signal);
+      }
+    } else {
+      // Fallback: down arrow to RTF/HTML and Enter
+      await this.callTool('ui_act', { action: 'press', key: 'Down', app: 'libreoffice-writer' }, signal);
+      await this.delay(150, signal);
+      await this.callTool('ui_act', { action: 'press', key: 'Return', app: 'libreoffice-writer' }, signal);
     }
-    // Click directly on cell A2 ("Week 1") inside the Calc window so LibreOffice exits
-    // Chart Area selection and focuses the contiguous A1:D9 data range cleanly.
-    const latestWins = extractWindows(await this.callTool('app_list', {}, signal));
-    const latestCalc = latestWins.find(
-      (w) => (calcWinId && (w.windowId === calcWinId || w.id === calcWinId)) || /weeklysales|calc/i.test(normStr(w.title)),
-    );
-    const cb = latestCalc?.bounds ?? calcWin?.bounds ?? { x: 20, y: 150, width: 980, height: 620 };
-    await this.callTool(
-      'ui_pointer',
-      {
-        action: 'click',
-        x: Math.round(cb.x + Math.min(115, cb.width * 0.12)),
-        y: Math.round(cb.y + Math.min(200, cb.height * 0.32)),
-      },
-      signal,
-    );
-    await this.delay(300, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+a', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
-      signal,
-    );
-    await this.delay(250, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+c', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
-      signal,
-    );
-    await this.delay(550, signal);
-
-    if (writerWinId) {
-      await this.callTool('app_window', { action: 'focus', windowId: writerWinId }, signal);
-      await this.delay(350, signal);
-    }
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+v', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
-      signal,
-    );
-    await this.delay(900, signal);
+    await this.delay(950, signal);
 
     this.setStep(6, total, 'publish_output', 'Publishing updated WeeklySales.xlsx to Outputs…', 'atspi');
     await this.callTool(
