@@ -5,18 +5,18 @@ import type { ComponentPropsWithoutRef, ElementRef } from "react";
 import { Switch as SwitchPrimitive } from "radix-ui";
 import { animate, motion, useMotionValue, useReducedMotion } from "motion/react";
 import type { Transition } from "motion/react";
-import { motionTokens } from "../lib/motion-tokens";
+import { motionTokens } from "../motion-tokens";
 import styles from "./switch.module.css";
 
 export interface SwitchProps extends ComponentPropsWithoutRef<typeof SwitchPrimitive.Root> {
   label?: string;
 }
 
-/** Track inner width (42 - 6 padding) minus the 18px thumb; keep in sync with switch.module.css. */
-const size = 18;
-const travel = 18;
+/** Track inner width (36 - 4 padding) minus the 16px thumb; keep in sync with switch.module.css. */
+const size = 16;
+const travel = 16;
 /** How far the thumb widens toward the other side while pressed. */
-const stretch = 5;
+const stretch = 4;
 /** Critically damped: the thumb lands on its end without overshooting the state it reports. */
 const glide: Transition = { type: "spring", visualDuration: 0.3, bounce: 0 };
 

@@ -15,7 +15,6 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { MacScrollArea } from '../components/MacScrollArea';
@@ -627,7 +626,7 @@ export function Hi0GuideApp({ demoMode = false, onDemoUnsupported, onAction }: H
                       onClick={() => selectCollection(STARTER_COLLECTION_ID)}
                     >
                       <span className="hi0-guide-nav__badge" style={{ background: '#1868c4' }}>
-                        <Sparkles size={14} aria-hidden="true" />
+                        <Compass size={14} aria-hidden="true" />
                       </span>
                       <span className="hi0-guide-nav__text">
                         <strong>{t('guide.col.scenarios.title')}</strong>
@@ -668,7 +667,7 @@ export function Hi0GuideApp({ demoMode = false, onDemoUnsupported, onAction }: H
                           className="hi0-guide-nav__badge"
                           style={{ background: hit.accent }}
                         >
-                          <Sparkles size={14} aria-hidden="true" />
+                          <Compass size={14} aria-hidden="true" />
                         </span>
                         <span className="hi0-guide-result-row__body">
                           <strong>{hit.title}</strong>
@@ -714,7 +713,7 @@ export function Hi0GuideApp({ demoMode = false, onDemoUnsupported, onAction }: H
               <div className="hi0-guide-head">
                 <div className="hi0-guide-head__title-row">
                   <span className="hi0-guide-head__badge" style={{ background: '#1868c4' }}>
-                    <Sparkles size={14} aria-hidden="true" />
+                    <Compass size={14} aria-hidden="true" />
                   </span>
                   <div>
                     <h2>{t('guide.col.scenarios.title')}</h2>

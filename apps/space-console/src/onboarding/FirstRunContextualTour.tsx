@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   Activity,
+  CheckCircle2,
   FolderKanban,
   GalleryHorizontalEnd,
   Lightbulb,
   ListTree,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
@@ -57,7 +57,7 @@ const CUE_META: Record<TourCueId, CueMeta> = {
   outro: {
     titleKey: 'tour.l2.outro.title',
     bodyKey: 'tour.l2.outro.body',
-    icon: <Sparkles size={14} strokeWidth={2} aria-hidden="true" />,
+    icon: <CheckCircle2 size={14} strokeWidth={2} aria-hidden="true" />,
     arrow: 'top',
   },
 };

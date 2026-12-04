@@ -29,6 +29,7 @@ import {
   type BrandViewMode,
 } from './sections/BrandHeroHud';
 import { BrandStrategySection } from './sections/BrandStrategySection';
+import { PrimitivesKitchenSink } from './sections/PrimitivesKitchenSink';
 import './design-system.css';
 
 const NAV_ITEMS = [
@@ -61,7 +62,11 @@ function readViewModeFromLocation(): BrandViewMode {
   return params.get('mode') === 'agent' ? 'agent' : 'human';
 }
 
-export function DesignSystemShowcase() {
+export interface DesignSystemShowcaseProps {
+  standalone?: boolean;
+}
+
+export function DesignSystemShowcase({ standalone = false }: DesignSystemShowcaseProps = {}) {
   const mainRef = useRef<HTMLElement | null>(null);
   const [theme, setTheme] = useState<BrandThemeMode>('dark');
   const [viewMode, setViewMode] = useState<BrandViewMode>(() => readViewModeFromLocation());
@@ -69,8 +74,6 @@ export function DesignSystemShowcase() {
   const [iconSize, setIconSize] = useState<number>(64);
   const [showGrid, setShowGrid] = useState<boolean>(false);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
-  const [segDemo, setSegDemo] = useState<'all' | 'create' | 'dev'>('all');
-  const [switchDemo, setSwitchDemo] = useState(true);
   const [islandMode, setIslandMode] = useState<'ready' | 'working' | 'human' | 'locked'>('working');
 
   const foundationsChapter =
@@ -228,10 +231,17 @@ export function DesignSystemShowcase() {
             </a>
           </div>
 
-          <a className="hig-foot-link" href="/">
-            <span>返回 Hi0 桌面</span>
-            <ExternalLink size={12} aria-hidden="true" />
-          </a>
+          {standalone ? (
+            <a className="hig-foot-link" href="https://hi0.app" target="_blank" rel="noreferrer">
+              <span>访问 hi0.app</span>
+              <ExternalLink size={12} aria-hidden="true" />
+            </a>
+          ) : (
+            <a className="hig-foot-link" href="/">
+              <span>返回 Hi0 桌面</span>
+              <ExternalLink size={12} aria-hidden="true" />
+            </a>
+          )}
         </div>
       </aside>
 
@@ -546,72 +556,8 @@ export function DesignSystemShowcase() {
                     </div>
                   </div>
 
-                  {/* Standard Controls */}
-                  <div className="hig-subgrid-2">
-                    <div className="hig-card hig-comp-stack">
-                      <h3 className="hig-h3">标准控件</h3>
-                      <div className="hig-row-wrap">
-                        <button type="button" className="hig-btn hig-btn--primary">
-                          主要动作
-                        </button>
-                        <button type="button" className="hig-btn">
-                          次级按钮
-                        </button>
-                        <button type="button" className="hig-btn hig-btn--ghost">
-                          幽灵按钮
-                        </button>
-                        <button type="button" className="hig-btn hig-btn--danger">
-                          危险操作
-                        </button>
-                      </div>
-                      <div className="hig-row-wrap">
-                        <div className="hig-seg" role="group" aria-label="演示分段控件">
-                          {(
-                            [
-                              ['all', '全部'],
-                              ['create', '创作'],
-                              ['dev', '开发'],
-                            ] as const
-                          ).map(([k, label]) => (
-                            <button
-                              key={k}
-                              type="button"
-                              className="hig-seg__btn"
-                              aria-pressed={segDemo === k}
-                              onClick={() => setSegDemo(k)}
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </div>
-                        <button
-                          type="button"
-                          className="hig-switch"
-                          role="switch"
-                          aria-label="实时同步换肤开关"
-                          aria-checked={switchDemo}
-                          onClick={() => setSwitchDemo((v) => !v)}
-                        >
-                          <span className="hig-switch__thumb" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="hig-card hig-comp-stack">
-                      <h3 className="hig-h3">输入与无边框柔染胶囊</h3>
-                      <input
-                        className="hig-input"
-                        aria-label="搜索示例"
-                        placeholder="搜索应用、文件或命令…"
-                      />
-                      <div className="hig-row-wrap">
-                        <span className="hig-status-pill hig-status-pill--ok">在线就绪</span>
-                        <span className="hig-status-pill hig-status-pill--busy">实时同步</span>
-                        <span className="hig-status-pill hig-status-pill--warn">安全锁定</span>
-                        <span className="hig-status-pill hig-status-pill--err">连接中断</span>
-                      </div>
-                    </div>
-                  </div>
+                  {/* Official Hi0 Design System v2 Primitives Matrix (Live Kitchen Sink) */}
+                  <PrimitivesKitchenSink />
 
                   {/* 4-State Dynamic Island */}
                   <div className="hig-card hig-island-lab">

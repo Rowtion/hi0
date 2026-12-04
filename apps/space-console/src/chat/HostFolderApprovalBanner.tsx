@@ -1,7 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { FolderGit2 } from 'lucide-react';
 import { useState } from 'react';
-import { motionTokens } from '../components/arc/lib/motion-tokens';
+import { motionTokens } from '../ui';
 import { useI18n } from '../i18n';
 import { ArcAlert, ArcBadge, ArcButton } from '../ui/arc';
 import {

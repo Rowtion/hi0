@@ -9,8 +9,8 @@
  *   4. Built-in WebApps (draw_guess.html) load /sdk/hi0-app.css AFTER fallback tokens, and Foot configs remain Foot 1.21-safe.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -105,11 +105,33 @@ if (existsSync(appIconPath)) {
   }
 }
 
-// 4. Verify WebApp SDK exports [data-theme] overrides, --hi0-rim, and --hi0-radius-xl
+// 4. Verify WebApp SDK & Console generated tokens match tokens.json control heights and required selectors
+const consoleTokensPath = resolve(repoRoot, 'apps/space-console/src/styles/generated-tokens.css');
+if (existsSync(consoleTokensPath)) {
+  const consoleCss = readFileSync(consoleTokensPath, 'utf8');
+  for (const [k, v] of Object.entries(tokens.control?.height || {})) {
+    const decl = `--control-height-${k}: ${v};`;
+    if (!consoleCss.includes(decl)) {
+      failures.push(`[TOKENS DRIFT] apps/space-console/src/styles/generated-tokens.css missing "${decl}" (run pnpm design:build)`);
+    }
+  }
+}
+
 const sdkCssPath = resolve(repoRoot, 'container/configs/hi0-app.css');
 if (existsSync(sdkCssPath)) {
   const sdkCss = readFileSync(sdkCssPath, 'utf8');
-  for (const needle of [':root[data-theme="dark"]', ':root[data-theme="light"]', '--hi0-rim:', '--hi0-radius-xl:']) {
+  for (const needle of [
+    ':root[data-theme="dark"]',
+    ':root[data-theme="light"]',
+    '--hi0-rim:',
+    '--hi0-radius-xl:',
+    `--hi0-control-h-sm: ${tokens.control?.height?.sm || '28px'};`,
+    `--hi0-control-h-md: ${tokens.control?.height?.md || '32px'};`,
+    `--hi0-control-h-lg: ${tokens.control?.height?.lg || '36px'};`,
+    '.hi0-btn',
+    '.hi0-badge',
+    '.hi0-alert',
+  ]) {
     if (!sdkCss.includes(needle)) {
       failures.push(`[WEBAPP SDK] container/configs/hi0-app.css missing required token/selector: ${needle}`);
     }
@@ -149,6 +171,100 @@ for (const rel of ['container/configs/foot-light.ini', 'container/configs/foot-d
   }
 }
 
+// 7. Verify Hi0 Official UI Primitives entry boundary, zero business coupling, no Sparkles cliché, and HIG 2.0 CSS hygiene
+function walkFiles(dir, exts, out = []) {
+  if (!existsSync(dir)) return out;
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    if (ent.name === 'node_modules' || ent.name === 'dist' || ent.name === '.git') continue;
+    const full = resolve(dir, ent.name);
+    if (ent.isDirectory()) walkFiles(full, exts, out);
+    else if (exts.some((ext) => ent.name.endsWith(ext))) out.push(full);
+  }
+  return out;
+}
+
+const consoleSrcRoot = resolve(repoRoot, 'apps/space-console/src');
+const uiEntryPath = resolve(consoleSrcRoot, 'ui/index.tsx');
+const requiredOfficialExports = [
+  'Button',
+  'Badge',
+  'Alert',
+  'Input',
+  'Textarea',
+  'PasswordField',
+  'Select',
+  'Switch',
+  'SegmentedControl',
+  'Tooltip',
+  'Dialog',
+  'DialogContent',
+  'EmptyState',
+  'motionTokens',
+];
+
+if (!existsSync(uiEntryPath)) {
+  failures.push('[UI ENTRY] apps/space-console/src/ui/index.tsx is missing');
+} else {
+  const entrySrc = readFileSync(uiEntryPath, 'utf8');
+  for (const sym of requiredOfficialExports) {
+    const exportRe = new RegExp(`export\\s+(?:(?:function|const)\\s+|\\{[^}]*)\\b${sym}\\b`);
+    if (!exportRe.test(entrySrc)) {
+      failures.push(`[UI ENTRY] apps/space-console/src/ui/index.tsx missing official export: ${sym}`);
+    }
+  }
+}
+
+if (!existsSync(resolve(consoleSrcRoot, 'vendor/arc/LICENSE'))) {
+  failures.push('[LICENSE] apps/space-console/src/vendor/arc/LICENSE must be preserved for THIRD_PARTY_NOTICES.md');
+}
+
+const consoleTsFiles = walkFiles(consoleSrcRoot, ['.ts', '.tsx']);
+const internalImportRe = /(?:import|export)[\s\S]*?from\s+['"]([^'"]*(?:components\/arc|vendor\/arc)[^'"]*)['"]/g;
+const businessCouplingRe = /from\s+['"][^'"]*(?:\/chat\/|\/space\/|\/native-apps\/|\/onboarding\/|\/i18n\b|\/App\b)[^'"]*['"]/;
+
+for (const full of consoleTsFiles) {
+  const relPath = relative(repoRoot, full).replace(/\\/g, '/');
+  const src = readFileSync(full, 'utf8');
+  const isUiInternal =
+    relPath.startsWith('apps/space-console/src/ui/') ||
+    relPath.startsWith('apps/space-console/src/components/arc/') ||
+    relPath.startsWith('apps/space-console/src/vendor/arc/');
+
+  if (!isUiInternal) {
+    for (const match of src.matchAll(internalImportRe)) {
+      failures.push(
+        `[UI BOUNDARY] ${relPath} imports internal primitive path "${match[1]}". Import from "src/ui" instead.`,
+      );
+    }
+  } else if (
+    relPath.startsWith('apps/space-console/src/components/arc/') ||
+    relPath.startsWith('apps/space-console/src/vendor/arc/')
+  ) {
+    if (businessCouplingRe.test(src)) {
+      failures.push(`[UI ISOLATION] ${relPath} must not depend on product business modules`);
+    }
+  }
+
+  if (/\bSparkles\b/.test(src)) {
+    failures.push(`[ICON POLICY] ${relPath} uses banned AI cliché icon "Sparkles"`);
+  }
+}
+
+const primitiveCssFiles = [
+  ...walkFiles(resolve(consoleSrcRoot, 'components/arc'), ['.css']),
+  ...walkFiles(resolve(consoleSrcRoot, 'vendor/arc'), ['.css']),
+];
+for (const full of primitiveCssFiles) {
+  const relPath = relative(repoRoot, full).replace(/\\/g, '/');
+  const css = readFileSync(full, 'utf8');
+  if (/background(?:-color)?\s*:\s*var\(--foreground\)/.test(css)) {
+    failures.push(`[HIG 2.0 CSS] ${relPath} uses legacy inverted background: var(--foreground)`);
+  }
+  if (/--control-height-(?:sm|md|lg)\s*:\s*(?:2\.25rem|2\.75rem|3\.125rem|44px|50px)/.test(css)) {
+    failures.push(`[HIG 2.0 CSS] ${relPath} declares legacy web touch control height`);
+  }
+}
+
 if (warnings.length > 0) {
   for (const w of warnings) console.warn(`  ! ${w}`);
 }
@@ -159,4 +275,6 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`✓ Hi0 Design System v${tokens.meta.version}: WCAG AA contrast + ${expectedOutputs.length} compiled targets verified.`);
+console.log(
+  `✓ Hi0 Design System v${tokens.meta.version}: WCAG AA contrast + ${expectedOutputs.length} compiled targets + 12 official UI primitives boundary verified.`,
+);

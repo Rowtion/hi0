@@ -2,7 +2,7 @@ import type { ControlState } from '@hi0/protocol';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ExternalLink, Globe, Hand, LoaderCircle } from 'lucide-react';
 import { useState } from 'react';
-import { motionTokens } from '../components/arc/lib/motion-tokens';
+import { motionTokens } from '../ui';
 import { useI18n } from '../i18n';
 import type { BuiltinClientId } from '../onboarding/ai-agents';
 import { ArcBadge, ArcButton } from '../ui/arc';
