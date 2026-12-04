@@ -767,7 +767,8 @@ assert bridge._safe_rect(unmapped_node, FakeAtspi.CoordType.WINDOW) is None
 
 print("PYTHON_4TIER_OK")
 `;
-  const out = execFileSync('python3', ['-c', pyScript], { encoding: 'utf8', timeout: 15_000 });
+  const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
+  const out = execFileSync(pythonBin, ['-c', pyScript], { encoding: 'utf8', timeout: 15_000 });
   assert.ok(out.includes('PYTHON_4TIER_OK'));
 });
 
