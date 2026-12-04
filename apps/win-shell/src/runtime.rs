@@ -23,18 +23,28 @@ pub struct ResolvedRuntime {
     pub mcp_stdio_path: Option<PathBuf>,
 }
 
-pub fn log_dir() -> PathBuf {
+pub fn app_data_dir() -> PathBuf {
     if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
         if !local_app_data.trim().is_empty() {
-            return PathBuf::from(local_app_data).join("Hi0").join("logs");
+            return PathBuf::from(local_app_data).join("Hi0");
         }
     }
     if let Ok(home) = env::var("USERPROFILE").or_else(|_| env::var("HOME")) {
         if !home.trim().is_empty() {
-            return PathBuf::from(home).join("AppData").join("Local").join("Hi0").join("logs");
+            return PathBuf::from(home).join("AppData").join("Local").join("Hi0");
         }
     }
-    env::temp_dir().join("Hi0").join("logs")
+    env::temp_dir().join("Hi0")
+}
+
+pub fn log_dir() -> PathBuf {
+    app_data_dir().join("logs")
+}
+
+pub fn webview_data_dir() -> PathBuf {
+    let dir = app_data_dir().join("webview2");
+    let _ = fs::create_dir_all(&dir);
+    dir
 }
 
 pub fn log_shell(message: &str) {

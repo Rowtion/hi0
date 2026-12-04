@@ -81,6 +81,10 @@ jobs:
         shell: pwsh
         run: pwsh -File scripts/build-win.ps1 -Arch x64
 
+      - name: E2E smoke-test Windows installer, Hi0.exe, Hub, MCP stdio & uninstaller
+        shell: pwsh
+        run: pwsh -File scripts/e2e-win-smoke.ps1
+
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
