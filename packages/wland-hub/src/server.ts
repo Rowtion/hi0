@@ -3505,9 +3505,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
           if (
             toolResult.ok &&
+            typeof dataObj?.dataBase64 === 'string' &&
             (toolName === 'ui_screenshot' ||
-              (toolName === 'workspace_files' && dataObj?.kind === 'image')) &&
-            typeof dataObj?.dataBase64 === 'string'
+              (toolName === 'workspace_files' && dataObj?.kind === 'image') ||
+              (typeof dataObj?.mimeType === 'string' && dataObj.mimeType.startsWith('image/')))
           ) {
             const imageBase64 = dataObj.dataBase64;
             const mimeType = typeof dataObj.mimeType === 'string' ? dataObj.mimeType : 'image/png';

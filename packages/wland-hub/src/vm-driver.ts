@@ -85,6 +85,9 @@ export interface AtspiObservedNode {
   name: string;
   description: string;
   text: string;
+  value?: string | number;
+  minValue?: number;
+  maxValue?: number;
   actions: string[];
   states: string[];
   bounds: { x: number; y: number; width: number; height: number } | null;
@@ -104,6 +107,7 @@ export interface AtspiActResult {
   ok: boolean;
   method?: string;
   actionName?: string;
+  value?: number;
   availableActions?: string[];
   fallbackNeeded?: boolean;
   stale?: boolean;

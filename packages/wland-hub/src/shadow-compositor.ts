@@ -26,24 +26,75 @@ const KEY_ALIASES: Record<string, string> = {
   metaleft: 'MetaLeft',
   enter: 'Enter',
   return: 'Enter',
+  kp_enter: 'Enter',
+  numpadenter: 'Enter',
   tab: 'Tab',
   esc: 'Escape',
   escape: 'Escape',
   backspace: 'Backspace',
+  back_space: 'Backspace',
   space: 'Space',
   up: 'ArrowUp',
   arrowup: 'ArrowUp',
+  arrow_up: 'ArrowUp',
   down: 'ArrowDown',
   arrowdown: 'ArrowDown',
+  arrow_down: 'ArrowDown',
   left: 'ArrowLeft',
   arrowleft: 'ArrowLeft',
+  arrow_left: 'ArrowLeft',
   right: 'ArrowRight',
   arrowright: 'ArrowRight',
+  arrow_right: 'ArrowRight',
   delete: 'Delete',
+  del: 'Delete',
+  insert: 'Insert',
+  ins: 'Insert',
   home: 'Home',
   end: 'End',
   pageup: 'PageUp',
+  page_up: 'PageUp',
+  prior: 'PageUp',
   pagedown: 'PageDown',
+  page_down: 'PageDown',
+  next: 'PageDown',
+  control_l: 'ControlLeft',
+  control_r: 'ControlRight',
+  shift_l: 'ShiftLeft',
+  shift_r: 'ShiftRight',
+  alt_l: 'AltLeft',
+  alt_r: 'AltRight',
+  super_l: 'MetaLeft',
+  super_r: 'MetaRight',
+  capslock: 'CapsLock',
+  grave: 'Backquote',
+  backquote: 'Backquote',
+  '`': 'Backquote',
+  tilde: 'Backquote',
+  '~': 'Backquote',
+  minus: 'Minus',
+  '-': 'Minus',
+  equal: 'Equal',
+  equals: 'Equal',
+  '=': 'Equal',
+  plus: 'Equal',
+  bracketleft: 'BracketLeft',
+  '[': 'BracketLeft',
+  bracketright: 'BracketRight',
+  ']': 'BracketRight',
+  backslash: 'Backslash',
+  '\\': 'Backslash',
+  semicolon: 'Semicolon',
+  ';': 'Semicolon',
+  apostrophe: 'Quote',
+  quote: 'Quote',
+  "'": 'Quote',
+  comma: 'Comma',
+  ',': 'Comma',
+  period: 'Period',
+  '.': 'Period',
+  slash: 'Slash',
+  '/': 'Slash',
 };
 
 export function normalizeKeyCombo(combo: string): Key[] {
@@ -56,8 +107,34 @@ export function normalizeKeyCombo(combo: string): Key[] {
       if (KEY_ALIASES[lower]) return KEY_ALIASES[lower];
       if (/^[a-z]$/i.test(part)) return `Key${part.toUpperCase()}`;
       if (/^[0-9]$/.test(part)) return `Digit${part}`;
+      if (/^f([1-9]|1[0-2])$/i.test(part)) return `F${part.slice(1)}`;
       return part;
     });
+}
+
+/**
+ * Split space-separated multi-chord shortcuts (e.g. VS Code "ctrl+k ctrl+s") into
+ * sequential normalized key chords while preserving spaces around "+" ("Ctrl + S").
+ */
+export function normalizeKeyChordSequence(combo: string): Key[][] {
+  if (combo === ' ') return [['Space']];
+  const compactPlus = combo.trim().replace(/\s*\+\s*/g, '+');
+  if (!compactPlus) return [];
+  return compactPlus
+    .split(/\s+/)
+    .map((segment) => normalizeKeyCombo(segment))
+    .filter((keys) => keys.length > 0);
+}
+
+/**
+ * Convert pixel scroll delta (matching CDP Input.dispatchMouseEvent mouseWheel,
+ * where 120px ≈ 1 standard mouse wheel detent) into wland wheel detents.
+ * Clamped to ±20 detents per event so a huge pixel delta cannot overshoot whole documents.
+ */
+export function pixelsToWheelDetents(px: number): number {
+  if (!Number.isFinite(px) || px === 0) return 0;
+  const detents = px / 120;
+  return Math.max(-20, Math.min(20, detents));
 }
 
 export interface StripSlotRect {
@@ -90,6 +167,90 @@ export interface AgentStageSnapshot {
   focusedKey: string | null;
   commitSeq: number;
   windows: AgentStageWindowSnapshot[];
+}
+
+export interface FloatingDialogCandidate {
+  key: string;
+  conn: number;
+  width: number;
+  height: number;
+  minW: number;
+  minH: number;
+  maxW: number;
+  maxH: number;
+}
+
+/**
+ * Identify secondary modal/transient dialogs (e.g. LibreOffice "Confirm File Format",
+ * "Insert Sheet", "Chart Wizard", GIMP "Brightness-Contrast", "Welcome", GTK File Choosers)
+ * so the strip compositor centers them over their parent at natural size instead of
+ * stretching them to a full strip slot and shoving either the parent or dialog off-screen.
+ */
+export function classifyFloatingDialogs(
+  visible: readonly FloatingDialogCandidate[],
+  existingStripOrder: readonly string[] = [],
+): { primaryByConn: Map<number, string>; floatingKeys: Set<string> } {
+  const byConn = new Map<number, FloatingDialogCandidate[]>();
+  for (const w of visible) {
+    const arr = byConn.get(w.conn);
+    if (arr) arr.push(w);
+    else byConn.set(w.conn, [w]);
+  }
+
+  const orderIndex = new Map<string, number>();
+  existingStripOrder.forEach((k, idx) => orderIndex.set(k, idx));
+
+  const primaryByConn = new Map<number, string>();
+  const floatingKeys = new Set<string>();
+
+  for (const [conn, group] of byConn.entries()) {
+    if (group.length <= 1) {
+      if (group.length === 1) primaryByConn.set(conn, group[0].key);
+      continue;
+    }
+    // Primary window for a Wayland connection: prefer an existing strip window with largest area,
+    // otherwise the largest window in the connection.
+    const sorted = [...group].sort((a, b) => {
+      const aInStrip = orderIndex.has(a.key) ? 1 : 0;
+      const bInStrip = orderIndex.has(b.key) ? 1 : 0;
+      if (aInStrip !== bInStrip) return bInStrip - aInStrip;
+      const areaDiff = b.width * b.height - a.width * a.height;
+      if (areaDiff !== 0) return areaDiff;
+      return (orderIndex.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (orderIndex.get(b.key) ?? Number.MAX_SAFE_INTEGER);
+    });
+    const primary = sorted[0];
+    primaryByConn.set(conn, primary.key);
+
+    for (const w of sorted.slice(1)) {
+      const isSizeBounded =
+        (w.maxW > 0 && w.maxW < 960) ||
+        (w.maxH > 0 && w.maxH < 720) ||
+        (w.maxW > 0 && w.minW > 0 && Math.abs(w.maxW - w.minW) <= 4);
+      const isCompactDialog = w.width <= 860 && w.height <= 640;
+      if (isSizeBounded || isCompactDialog) {
+        floatingKeys.add(w.key);
+      }
+    }
+  }
+
+  return { primaryByConn, floatingKeys };
+}
+
+export function computeCenteredDialogRect(
+  winWidth: number,
+  winHeight: number,
+  viewport: { width: number; height: number } = { width: 1280, height: 800 },
+): { x: number; y: number; width: number; height: number } {
+  const topMargin = 36;
+  const bottomMargin = 48;
+  const sideMargin = 16;
+  const maxW = Math.max(200, viewport.width - sideMargin * 2);
+  const maxH = Math.max(160, viewport.height - topMargin - bottomMargin);
+  const width = Math.min(Math.max(160, Math.round(winWidth)), maxW);
+  const height = Math.min(Math.max(120, Math.round(winHeight)), maxH);
+  const x = Math.max(sideMargin, Math.round((viewport.width - width) / 2));
+  const y = Math.max(topMargin, Math.round(topMargin + (maxH - height) / 2));
+  return { x, y, width, height };
 }
 
 export function computeCenteredStripLayout(
@@ -135,6 +296,7 @@ export class ShadowCompositor {
   private previewCache: { seq: number; at: number; png: Buffer } | null = null;
   private windowPreviewCache = new Map<string, { seq: number; at: number; png: Buffer }>();
   private stripOrder: string[] = [];
+  private knownFloating = new Set<string>();
   private activeFocusKey: string | null = null;
   private manualGeometry = new Set<string>();
   private arranging = false;
@@ -292,28 +454,54 @@ export class ShadowCompositor {
 
     const visible = hl.windows().filter((w) => !w.minimized && !w.hidden);
     const liveKeys = new Set(visible.map((w) => w.key));
+    const byKey = new Map(visible.map((w) => [w.key, w]));
 
-    // Prune closed windows from stripOrder and manualGeometry
+    // Prune closed windows from stripOrder, knownFloating, and manualGeometry
     this.stripOrder = this.stripOrder.filter((k) => liveKeys.has(k));
+    for (const k of Array.from(this.knownFloating)) {
+      if (!liveKeys.has(k)) this.knownFloating.delete(k);
+    }
     for (const k of Array.from(this.manualGeometry)) {
       if (!liveKeys.has(k)) this.manualGeometry.delete(k);
     }
 
-    // Insert newly opened windows right after currently focused slot (niri paradigm)
-    const newlyOpened: string[] = [];
+    const { primaryByConn, floatingKeys } = classifyFloatingDialogs(visible, this.stripOrder);
+    // Keep already-classified floating dialogs out of stripOrder even if they resize slightly
+    for (const k of this.knownFloating) {
+      if (liveKeys.has(k)) floatingKeys.add(k);
+    }
+    for (const k of floatingKeys) {
+      this.knownFloating.add(k);
+    }
+    this.stripOrder = this.stripOrder.filter((k) => !floatingKeys.has(k));
+
+    // Insert newly opened primary windows right after currently focused slot (niri paradigm)
+    const newlyOpenedPrimary: string[] = [];
+    const newlyOpenedFloating: string[] = [];
     for (const w of visible) {
+      if (floatingKeys.has(w.key)) {
+        // Track newly opened floating dialogs (those not focused/seen before)
+        if (!this.activeFocusKey || w.focused) {
+          newlyOpenedFloating.push(w.key);
+        }
+        continue;
+      }
       if (!this.stripOrder.includes(w.key)) {
-        const anchorIdx = this.activeFocusKey ? this.stripOrder.indexOf(this.activeFocusKey) : -1;
+        const anchorKey =
+          this.activeFocusKey && floatingKeys.has(this.activeFocusKey)
+            ? primaryByConn.get(byKey.get(this.activeFocusKey)?.conn ?? -1) ?? null
+            : this.activeFocusKey;
+        const anchorIdx = anchorKey ? this.stripOrder.indexOf(anchorKey) : -1;
         if (anchorIdx >= 0) {
           this.stripOrder.splice(anchorIdx + 1, 0, w.key);
         } else {
           this.stripOrder.push(w.key);
         }
-        newlyOpened.push(w.key);
+        newlyOpenedPrimary.push(w.key);
       }
     }
 
-    if (this.stripOrder.length === 0) {
+    if (this.stripOrder.length === 0 && floatingKeys.size === 0) {
       this.activeFocusKey = null;
       return [];
     }
@@ -321,22 +509,49 @@ export class ShadowCompositor {
     const hlFocused = hl.focused();
     if (preferredFocusKey && liveKeys.has(preferredFocusKey)) {
       this.activeFocusKey = preferredFocusKey;
-    } else if (newlyOpened.length > 0) {
-      this.activeFocusKey = newlyOpened[newlyOpened.length - 1];
+    } else if (hlFocused && floatingKeys.has(hlFocused.key)) {
+      this.activeFocusKey = hlFocused.key;
+    } else if (newlyOpenedPrimary.length > 0) {
+      this.activeFocusKey = newlyOpenedPrimary[newlyOpenedPrimary.length - 1];
+    } else if (newlyOpenedFloating.length > 0) {
+      this.activeFocusKey = newlyOpenedFloating[newlyOpenedFloating.length - 1];
     } else if (hlFocused && liveKeys.has(hlFocused.key)) {
       this.activeFocusKey = hlFocused.key;
     } else if (!this.activeFocusKey || !liveKeys.has(this.activeFocusKey)) {
-      this.activeFocusKey = this.stripOrder[this.stripOrder.length - 1];
+      this.activeFocusKey = this.stripOrder[this.stripOrder.length - 1] ?? Array.from(floatingKeys)[0] ?? null;
     }
 
-    const slots = computeCenteredStripLayout(this.stripOrder, this.activeFocusKey, {
+    // Center the parent strip window when a floating dialog has focus so both parent and dialog stay visible
+    let stripFocusKey = this.activeFocusKey;
+    if (stripFocusKey && floatingKeys.has(stripFocusKey)) {
+      const dialogWin = byKey.get(stripFocusKey);
+      const parentKey = dialogWin ? primaryByConn.get(dialogWin.conn) : undefined;
+      stripFocusKey = parentKey && this.stripOrder.includes(parentKey) ? parentKey : (this.stripOrder[0] ?? null);
+    }
+
+    const slots = computeCenteredStripLayout(this.stripOrder, stripFocusKey, {
       width: 1280,
       height: 800,
     });
 
+    const floatingSlots: StripSlotRect[] = [];
+    for (const fKey of floatingKeys) {
+      const fWin = byKey.get(fKey);
+      if (!fWin) continue;
+      const rect = computeCenteredDialogRect(fWin.width, fWin.height, { width: 1280, height: 800 });
+      floatingSlots.push({
+        key: fKey,
+        order: slots.length + floatingSlots.length,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        focused: this.activeFocusKey === fKey,
+      });
+    }
+
     this.arranging = true;
     try {
-      const byKey = new Map(visible.map((w) => [w.key, w]));
       for (const slot of slots) {
         const win = byKey.get(slot.key);
         if (!win) continue;
@@ -358,6 +573,28 @@ export class ShadowCompositor {
           hl.move(slot.key, slot.x, slot.y);
         }
       }
+
+      // Position floating dialogs centered on-screen at their natural size (never forced to strip width)
+      for (const fSlot of floatingSlots) {
+        const win = byKey.get(fSlot.key);
+        if (!win || this.manualGeometry.has(fSlot.key)) continue;
+        const needMove = Math.abs(win.x - fSlot.x) > 4 || Math.abs(win.y - fSlot.y) > 4;
+        if (needMove) {
+          hl.move(fSlot.key, fSlot.x, fSlot.y);
+        }
+      }
+
+      if (stripFocusKey && byKey.has(stripFocusKey)) {
+        hl.raise(stripFocusKey);
+      }
+      // Keep floating dialogs belonging to the centered primary window raised above it
+      const focusedParentConn = stripFocusKey ? byKey.get(stripFocusKey)?.conn : undefined;
+      for (const fSlot of floatingSlots) {
+        const fWin = byKey.get(fSlot.key);
+        if (fWin && (fSlot.key === this.activeFocusKey || fWin.conn === focusedParentConn)) {
+          hl.raise(fSlot.key);
+        }
+      }
       if (this.activeFocusKey && byKey.has(this.activeFocusKey)) {
         hl.raise(this.activeFocusKey);
       }
@@ -365,7 +602,7 @@ export class ShadowCompositor {
     } finally {
       this.arranging = false;
     }
-    return slots;
+    return [...slots, ...floatingSlots];
   }
 
   getStageSnapshot(): AgentStageSnapshot | null {
@@ -553,20 +790,40 @@ export class ShadowCompositor {
       hl.pointerUp(btn);
     } else if (params.action === 'wheel') {
       hl.pointerMove(x, y);
-      hl.scroll(Math.round(params.deltaY ?? 240), Math.round(params.deltaX ?? 0));
+      hl.tick();
+      hl.scroll(
+        pixelsToWheelDetents(params.deltaY ?? 240),
+        pixelsToWheelDetents(params.deltaX ?? 0),
+      );
     } else if (params.action === 'drag') {
       const ex = Math.round(params.endX ?? x);
       const ey = Math.round(params.endY ?? y);
+      const dist = Math.hypot(ex - x, ey - y);
+      const steps = Math.max(4, Math.min(12, Math.ceil(dist / 24)));
       hl.pointerMove(x, y);
+      hl.tick();
       hl.pointerDown(btn);
-      await new Promise((r) => setTimeout(r, 30));
-      hl.pointerMove(ex, ey);
-      await new Promise((r) => setTimeout(r, 30));
+      hl.tick();
+      await new Promise((r) => setTimeout(r, 25));
+      for (let s = 1; s <= steps; s += 1) {
+        const t = s / steps;
+        hl.pointerMove(Math.round(x + (ex - x) * t), Math.round(y + (ey - y) * t));
+        hl.tick();
+        await new Promise((r) => setTimeout(r, 12));
+      }
+      await new Promise((r) => setTimeout(r, 25));
       hl.pointerUp(btn);
     } else if (params.action === 'key') {
       if (!params.key) throw new Error('key is required');
-      const keys = normalizeKeyCombo(params.key);
-      hl.press(...keys);
+      const chords = normalizeKeyChordSequence(params.key);
+      if (chords.length === 0) throw new Error(`key is empty: ${params.key}`);
+      for (let i = 0; i < chords.length; i += 1) {
+        hl.press(...chords[i]);
+        if (i < chords.length - 1) {
+          hl.tick();
+          await new Promise((r) => setTimeout(r, 60));
+        }
+      }
     }
     hl.tick();
   }

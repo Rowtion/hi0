@@ -11,6 +11,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.metadata
 import json
+import math
 import os
 import re
 import shlex
@@ -940,6 +941,7 @@ def _resolve_all_apps() -> tuple[list[dict], dict[str, dict]]:
         app_id = str(entry["id"])
         rec = {
             **entry,
+            "installKind": str(entry.get("kind") or "apt"),
             "kind": "catalog",
             "preinstalled": False,
             "pinnedInDock": bool(entry.get("pinnedInDock", False)),
@@ -2286,7 +2288,9 @@ def build_app_cmd(app: str, args: list[str] | None = None, entry: dict | None = 
         launch_args = [str(a) for a in (entry.get("launchArgs") or []) if isinstance(a, str)]
         default_args = [str(a) for a in (entry.get("args") or []) if isinstance(a, str)]
         if launch_args:
-            combined = [*launch_args, *extra]
+            has_positional_extra = any(not tok.startswith("-") for tok in extra)
+            fallback_args = [] if has_positional_extra else default_args
+            combined = [*launch_args, *fallback_args, *extra]
         elif extra:
             combined = extra
         else:
@@ -3727,7 +3731,10 @@ def install_app(
     if meta and meta.get("preinstalled"):
         return {"ok": False, "error": f"App {app} is already preinstalled", "status": 400}
 
-    resolved_kind = (kind or (str(meta.get("kind")) if meta else "")).strip().lower()
+    resolved_kind = (
+        kind
+        or (str(meta.get("installKind") or meta.get("kind") or "") if meta else "")
+    ).strip().lower()
     if resolved_kind == "webapp" or (meta and meta.get("kind") == "webapp"):
         manifest = load_apps_manifest()
         existing = {str(w["id"]) for w in manifest["webApps"]}
@@ -5574,6 +5581,30 @@ class AtspiBridge:
             pass
         return out
 
+    def _safe_value(self, acc, role: str = "") -> dict | None:
+        if role not in ("spin button", "slider", "dial", "progress bar", "scroll bar"):
+            return None
+        try:
+            Atspi = self._lib()
+            vi = acc.get_value_iface()
+            if vi is None:
+                return None
+            cur = float(Atspi.Value.get_current_value(vi))
+            if not math.isfinite(cur):
+                return None
+            info: dict[str, float] = {"value": round(cur, 4)}
+            try:
+                lo = float(Atspi.Value.get_minimum_value(vi))
+                hi = float(Atspi.Value.get_maximum_value(vi))
+                if math.isfinite(lo) and math.isfinite(hi) and hi >= lo:
+                    info["minValue"] = round(lo, 4)
+                    info["maxValue"] = round(hi, 4)
+            except Exception:
+                pass
+            return info
+        except Exception:
+            return None
+
     def list_apps(self) -> list[dict]:
         with self._lock:
             Atspi = self._lib()
@@ -5714,58 +5745,120 @@ class AtspiBridge:
             }
 
             nodes: list[dict] = []
+            hidden_query_matches: list[dict] = []
             picked_app = ""
             picked_win = ""
             picked_bounds = None
 
-            def walk(acc, path: list[int], depth: int) -> None:
-                nonlocal visited
-                if len(nodes) >= limit or depth > 32 or visited >= max_visited:
-                    return
-                visited += 1
+            from collections import deque
+
+            def _has_mapped_bounds(rect: dict | None) -> bool:
+                return bool(
+                    rect
+                    and rect.get("width", 0) > 0
+                    and rect.get("height", 0) > 0
+                    and rect.get("x", -1_000_000_000) > -1_000_000
+                    and rect.get("y", -1_000_000_000) > -1_000_000
+                )
+
+            def _is_closed_menu_container(role_str: str, st_set: set[str], acc_obj) -> bool:
+                """Detect collapsed GTK3/LibreOffice/GIMP menu subtrees so they don't flood observe()."""
+                if role_str not in ("menu", "popup menu"):
+                    return False
+                if "expanded" in st_set or "selected" in st_set:
+                    return False
+                # A menubar item like "File" itself has role="menu" and state="showing",
+                # while its submenu children ("New", "Open", ...) are NOT "showing" until opened.
                 try:
-                    role = str(acc.get_role_name() or "")
-                    name = str(acc.get_name() or "")
-                    actions = self._safe_actions(acc)
-                    text = self._safe_text(acc)
-                    states = self._safe_states(acc)
-                    bounds = self._safe_rect(acc, Atspi.CoordType.WINDOW)
-                    screen_bounds = self._safe_rect(acc, Atspi.CoordType.SCREEN)
+                    c_count = acc_obj.get_child_count()
+                    if c_count <= 0:
+                        return False
+                    for probe_idx in range(min(c_count, 5)):
+                        probe_child = acc_obj.get_child_at_index(probe_idx)
+                        if probe_child is None:
+                            continue
+                        pst = set(self._safe_states(probe_child))
+                        if "showing" in pst:
+                            return False
+                        prect = self._safe_rect(probe_child, Atspi.CoordType.WINDOW)
+                        if _has_mapped_bounds(prect):
+                            return False
+                    return True
                 except Exception:
-                    return
+                    return False
 
-                state_set = set(states)
-                if "defunct" in state_set:
-                    return
+            def walk_bfs(root_win, root_path: list[int]) -> None:
+                nonlocal visited
+                # Use breadth-first traversal so menubar headers, toolbars, sidebars, dialog inputs,
+                # and action buttons are discovered evenly instead of one deep menu/list starving maxNodes.
+                queue = deque([(root_win, root_path, 1)])
+                while queue and visited < max_visited:
+                    if not query_needle and len(nodes) >= limit:
+                        break
+                    if query_needle and len(nodes) >= limit:
+                        break
+                    acc, path, depth = queue.popleft()
+                    if depth > 32:
+                        continue
+                    visited += 1
+                    try:
+                        role = str(acc.get_role_name() or "")
+                        name = str(acc.get_name() or "")
+                        actions = self._safe_actions(acc)
+                        text = self._safe_text(acc)
+                        states = self._safe_states(acc)
+                        bounds = self._safe_rect(acc, Atspi.CoordType.WINDOW)
+                        screen_bounds = self._safe_rect(acc, Atspi.CoordType.SCREEN)
+                    except Exception:
+                        continue
 
-                is_visible = (
-                    "showing" in state_set
-                    or "visible" in state_set
-                    or "editable" in state_set
-                    or "focusable" in state_set
-                    or "enabled" in state_set
-                )
-                is_meaningful = (
-                    role in interactive_roles
-                    or len(actions) > 0
-                    or "editable" in state_set
-                    or "focusable" in state_set
-                    or (depth <= 2 and (name or text))
-                )
-                # Drop empty container wrappers that carry no name, text, action, or editable/focusable capability
-                has_content = bool(
-                    name.strip()
-                    or text.strip()
-                    or actions
-                    or "editable" in state_set
-                    or "focusable" in state_set
-                    or role in ("text", "entry", "terminal", "document text", "push button", "toggle button")
-                )
-                if is_meaningful and is_visible and has_content:
-                    desc = str(acc.get_description() or "")
-                    if not query_needle or query_needle in f"{role} {name} {text} {desc}".lower():
-                        nodes.append(
-                            {
+                    state_set = set(states)
+                    if "defunct" in state_set:
+                        continue
+
+                    mapped = _has_mapped_bounds(bounds)
+                    is_showing = "showing" in state_set or (mapped and "visible" in state_set)
+                    is_meaningful = (
+                        role in interactive_roles
+                        or len(actions) > 0
+                        or "editable" in state_set
+                        or "focusable" in state_set
+                        or (depth <= 2 and (name or text))
+                    )
+                    # Drop empty container wrappers that carry no name, text, action, or editable/focusable capability
+                    has_content = bool(
+                        name.strip()
+                        or text.strip()
+                        or actions
+                        or "editable" in state_set
+                        or "focusable" in state_set
+                        or role in ("text", "entry", "terminal", "document text", "push button", "toggle button")
+                    )
+
+                    if is_meaningful and has_content:
+                        desc = str(acc.get_description() or "")
+                        val_info = self._safe_value(acc, role)
+                        if query_needle:
+                            if query_needle in f"{role} {name} {text} {desc}".lower():
+                                rec = {
+                                    "path": path,
+                                    "role": role,
+                                    "name": name,
+                                    "description": desc,
+                                    "text": text,
+                                    "actions": actions,
+                                    "states": states[:12],
+                                    "bounds": bounds,
+                                    "screenBounds": screen_bounds,
+                                }
+                                if val_info:
+                                    rec.update(val_info)
+                                if is_showing:
+                                    nodes.append(rec)
+                                elif len(hidden_query_matches) < limit:
+                                    hidden_query_matches.append(rec)
+                        elif is_showing:
+                            rec = {
                                 "path": path,
                                 "role": role,
                                 "name": name,
@@ -5776,18 +5869,23 @@ class AtspiBridge:
                                 "bounds": bounds,
                                 "screenBounds": screen_bounds,
                             }
-                        )
+                            if val_info:
+                                rec.update(val_info)
+                            nodes.append(rec)
 
-                try:
-                    cnt = acc.get_child_count()
-                except Exception:
-                    cnt = 0
-                for ci in range(min(cnt, 120)):
-                    if len(nodes) >= limit or visited >= max_visited:
-                        break
-                    ch = acc.get_child_at_index(ci)
-                    if ch is not None:
-                        walk(ch, [*path, ci], depth + 1)
+                    # Skip descending into collapsed menus during unfiltered observe so closed submenus
+                    # (e.g. LibreOffice File->New->... with 300+ unmapped enabled items) never drown out the UI.
+                    if not query_needle and _is_closed_menu_container(role, state_set, acc):
+                        continue
+
+                    try:
+                        cnt = acc.get_child_count()
+                    except Exception:
+                        cnt = 0
+                    for ci in range(min(cnt, 120)):
+                        ch = acc.get_child_at_index(ci)
+                        if ch is not None:
+                            queue.append((ch, [*path, ci], depth + 1))
 
             all_windows: list[tuple[int, int, str, object, str]] = []
             matched_windows: list[tuple[int, int, str, object, str]] = []
@@ -5843,9 +5941,12 @@ class AtspiBridge:
                     picked_app = app_name
                     picked_win = wtitle
                     picked_bounds = self._safe_rect(win, Atspi.CoordType.WINDOW)
-                walk(win, [app_idx, wi], 1)
+                walk_bfs(win, [app_idx, wi])
                 if len(nodes) >= limit:
                     break
+
+            if query_needle and len(nodes) < limit and hidden_query_matches:
+                nodes.extend(hidden_query_matches[: limit - len(nodes)])
 
             return {
                 "appName": picked_app or (target_apps[0][2] if target_apps else ""),
@@ -5876,11 +5977,66 @@ class AtspiBridge:
 
             if action == "set_text":
                 val = "" if text is None else str(text)
-                et = node.get_editable_text_iface()
-                if et is not None:
-                    ok = Atspi.EditableText.set_text_contents(et, val)
-                    if ok:
-                        return {"ok": True, "method": "atspi_editable_text", "bounds": bounds, "screenBounds": screen_bounds}
+
+                def _try_set_node(target_node) -> dict | None:
+                    try:
+                        num = float(val.strip())
+                    except ValueError:
+                        num = None
+                    # On GTK3 GtkSpinButton / GimpSpinScale / LibreOffice spin buttons,
+                    # EditableText.set_text_contents only changes displayed text without updating
+                    # GtkAdjustment (so clicking OK via AT-SPI applies the old value!).
+                    # Calling Atspi.Value.set_current_value first commits the real numeric adjustment.
+                    if num is not None and math.isfinite(num):
+                        vi = target_node.get_value_iface()
+                        if vi is not None:
+                            try:
+                                if Atspi.Value.set_current_value(vi, num):
+                                    return {
+                                        "ok": True,
+                                        "method": "atspi_value",
+                                        "actionName": "set_current_value",
+                                        "value": num,
+                                        "bounds": bounds,
+                                        "screenBounds": screen_bounds,
+                                    }
+                            except Exception:
+                                pass
+                    et = target_node.get_editable_text_iface()
+                    if et is not None:
+                        try:
+                            if Atspi.EditableText.set_text_contents(et, val):
+                                return {
+                                    "ok": True,
+                                    "method": "atspi_editable_text",
+                                    "actionName": "set_text_contents",
+                                    "bounds": bounds,
+                                    "screenBounds": screen_bounds,
+                                }
+                        except Exception:
+                            pass
+                    return None
+
+                direct_res = _try_set_node(node)
+                if direct_res is not None:
+                    return direct_res
+
+                # Composite widgets (e.g. LibreOffice spin button / combo box) may host EditableText/Value on a direct child.
+                try:
+                    c_cnt = min(int(node.get_child_count() or 0), 6)
+                except Exception:
+                    c_cnt = 0
+                for ci in range(c_cnt):
+                    try:
+                        child = node.get_child_at_index(ci)
+                    except Exception:
+                        child = None
+                    if child is None:
+                        continue
+                    child_res = _try_set_node(child)
+                    if child_res is not None:
+                        return child_res
+
                 return {"ok": False, "fallbackNeeded": True, "bounds": bounds, "screenBounds": screen_bounds}
 
             # click / activate: 1) Atspi.Action.do_action — ONLY pick true activation actions (never scroll-to/copy!)
@@ -5933,7 +6089,7 @@ class AtspiBridge:
             # 3) For focusable text/editor/control nodes without Action, try grab_focus on activate/focus
             try:
                 role = str(node.get_role_name() or "").lower()
-                if role in ("text", "entry", "search box", "document text", "terminal"):
+                if role in ("text", "entry", "search box", "document text", "terminal", "spin button", "combo box"):
                     comp = node.get_component_iface()
                     if comp is not None and Atspi.Component.grab_focus(comp):
                         return {

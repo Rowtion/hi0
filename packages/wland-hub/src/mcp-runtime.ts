@@ -139,13 +139,13 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'ui_act',
     description:
-      'Execute semantic @e<epoch> ref, Tier-2.5 desktop coordinate actions, or zero-secret Hi0 Vault credential fill (action="fill_credential" with credentialId from hi0://vault/credentials) across CDP, AT-SPI2, and wland Shadow compositor fallback.',
+      'Execute semantic @e<epoch> ref, Tier-2.5 coordinate actions, atomic multi-step batch (action="batch" with steps[]), or zero-secret Hi0 Vault credential fill (action="fill_credential") across CDP, AT-SPI2, and wland Shadow compositor fallback. Coordinates default to desktop pixels (1280x800); pass coordinateSpace="window" with windowId when using coordinates measured on ui_screenshot(scope="window"). Pass includeScreenshot="desktop"|"window" to receive a post-action PNG in the same turn.',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['click', 'fill', 'type', 'press', 'navigate', 'scroll', 'hover', 'fill_credential'],
+          enum: ['click', 'dblclick', 'fill', 'type', 'press', 'navigate', 'scroll', 'hover', 'fill_credential', 'batch'],
         },
         ref: { type: 'string' },
         credentialId: {
@@ -153,6 +153,11 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
           description: 'Authorized Hi0 Vault credential id from hi0://vault/credentials (used with action="fill_credential"; secrets are never exposed).',
         },
         channel: { type: 'string', enum: ['auto', 'cdp', 'atspi', 'compositor'] },
+        coordinateSpace: {
+          type: 'string',
+          enum: ['desktop', 'window'],
+          description: 'Coordinate space for x/y on compositor actions (default "desktop"; pass "window" with windowId for window-screenshot coordinates).',
+        },
         windowId: { type: 'string' },
         app: { type: 'string' },
         targetId: { type: 'string' },
@@ -162,10 +167,24 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
         text: { type: 'string' },
         key: { type: 'string' },
         url: { type: 'string' },
-        deltaX: { type: 'number' },
-        deltaY: { type: 'number' },
+        deltaX: { type: 'number', description: 'Horizontal scroll delta in pixels (120 ≈ 1 wheel notch).' },
+        deltaY: { type: 'number', description: 'Vertical scroll delta in pixels (120 ≈ 1 wheel notch, default 240).' },
         submit: { type: 'boolean' },
         returnDelta: { type: 'boolean' },
+        steps: {
+          type: 'array',
+          description: 'Ordered list of up to 12 ui_act step objects executed sequentially when action="batch" (inherits windowId/app/channel/coordinateSpace).',
+          items: { type: 'object' },
+        },
+        stepDelayMs: {
+          type: 'number',
+          description: 'Optional settle delay between batch steps in ms (0-1000, default 120).',
+        },
+        includeScreenshot: {
+          type: 'string',
+          enum: ['desktop', 'window'],
+          description: 'Optional: attach a post-action PNG screenshot ("desktop" or "window") in this tool response to save a separate ui_screenshot turn.',
+        },
       },
       required: ['action'],
     },
@@ -173,7 +192,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'ui_pointer',
     description:
-      'Inject Tier 3 compositor pointer, drag, smooth multi-point stroke (for canvases/whiteboards/design apps), wheel, or key combo globally across any desktop window (or CDP when targetId/channel=cdp is specified).',
+      'Inject Tier 3 compositor pointer, drag, smooth multi-point stroke (for canvases/whiteboards/design apps), wheel, or key combo globally across any desktop window (or CDP when targetId/channel=cdp is specified). Default coordinates are desktop pixels (1280x800); when using coordinates measured on ui_screenshot(scope="window"), pass coordinateSpace="window" with windowId so Hi0 automatically adds the window origin. Wheel deltaX/deltaY are in pixels (120 ≈ 1 wheel notch, default 240).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -182,6 +201,11 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
           enum: ['move', 'click', 'dblclick', 'down', 'up', 'wheel', 'drag', 'stroke', 'key'],
         },
         channel: { type: 'string', enum: ['auto', 'compositor', 'cdp'] },
+        coordinateSpace: {
+          type: 'string',
+          enum: ['desktop', 'window'],
+          description: 'Coordinate space for x/y/endX/endY/points/strokes (default "desktop"; pass "window" with windowId for window-screenshot coordinates).',
+        },
         app: { type: 'string' },
         windowId: { type: 'string' },
         targetId: { type: 'string' },
@@ -222,9 +246,14 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
           description: 'Optional per-interpolation-step delay in ms (0-60, default 6).',
         },
         button: { type: 'string', enum: ['left', 'right', 'middle'] },
-        deltaX: { type: 'number' },
-        deltaY: { type: 'number' },
+        deltaX: { type: 'number', description: 'Horizontal scroll delta in pixels (120 ≈ 1 wheel notch).' },
+        deltaY: { type: 'number', description: 'Vertical scroll delta in pixels (120 ≈ 1 wheel notch, default 240).' },
         key: { type: 'string' },
+        includeScreenshot: {
+          type: 'string',
+          enum: ['desktop', 'window'],
+          description: 'Optional: attach a post-action PNG screenshot ("desktop" or "window") in this tool response.',
+        },
       },
       required: ['action'],
     },
@@ -232,7 +261,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'ui_type',
     description:
-      'Type Unicode/CJK text into any focused desktop window (via text_input_commit or race-free wl-copy paste fallback) or Chromium CDP target.',
+      'Type Unicode/CJK text into any focused desktop window (via text_input_commit or race-free wl-copy paste fallback) or Chromium CDP target. Pass clear=true to select-all and clear existing text first.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -242,7 +271,13 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
         targetId: { type: 'string' },
         cdpPort: { type: 'number' },
         channel: { type: 'string', enum: ['auto', 'compositor', 'cdp'] },
+        clear: { type: 'boolean', description: 'Select all and clear existing input before typing.' },
         pressEnter: { type: 'boolean' },
+        includeScreenshot: {
+          type: 'string',
+          enum: ['desktop', 'window'],
+          description: 'Optional: attach a post-action PNG screenshot ("desktop" or "window") in this tool response.',
+        },
       },
       required: ['text'],
     },
@@ -439,9 +474,10 @@ interface SnapshotRecord {
   nodes: Map<string, ObservedNodeRecord>;
 }
 
-const OBSERVE_EXPRESSION = `(snapId, maxNodes) => {
+const OBSERVE_EXPRESSION = `(snapId, maxNodes, rawQuery) => {
   const limit = Math.max(1, Math.min(Number(maxNodes) || 60, 120));
-  const selector = 'a[href],button,input,textarea,select,option,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="option"],[role="tab"],[role="menuitem"],h1,h2,h3,canvas,svg';
+  const queryNeedle = typeof rawQuery === 'string' ? rawQuery.trim().toLowerCase() : '';
+  const selector = 'a[href],button,input,textarea,select,option,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="option"],[role="tab"],[role="menuitem"],[role="menubar"],[role="treeitem"],[role="row"],[role="listitem"],[role="combobox"],[role="switch"],[role="gridcell"],h1,h2,h3,canvas,svg';
   const els = Array.from(document.querySelectorAll(selector));
   const reg = (window.__hi0Refs = window.__hi0Refs || {});
   // Keep only the latest snapshot map so stale refs cannot resolve to old DOM handles
@@ -611,6 +647,16 @@ const OBSERVE_EXPRESSION = `(snapId, maxNodes) => {
       width: Math.round(rect.width),
       height: Math.round(rect.height),
     };
+    if (queryNeedle) {
+      const hay = [node.role, node.name, node.text, node.value, node.attrName, node.href]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(queryNeedle)) {
+        delete snapMap[nodeId];
+        continue;
+      }
+    }
     if (existingChartIdx !== undefined) {
       nodes[existingChartIdx] = node;
     } else {
@@ -1179,6 +1225,92 @@ export function selectCdpTargetForApp(
   return bestScore > 0 ? best : undefined;
 }
 
+export function parseCdpKeyCombo(keyName: string): {
+  key: string;
+  code: string;
+  keyCode: number;
+  modifiers: number;
+} {
+  const parts = keyName
+    .split('+')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  let modifiers = 0;
+  let primary = keyName.trim();
+  if (parts.length > 1) {
+    const nonMod: string[] = [];
+    for (const part of parts) {
+      const low = part.toLowerCase();
+      if (low === 'alt' || low === 'option') modifiers |= 1;
+      else if (low === 'ctrl' || low === 'control') modifiers |= 2;
+      else if (low === 'meta' || low === 'cmd' || low === 'super') modifiers |= 4;
+      else if (low === 'shift') modifiers |= 8;
+      else nonMod.push(part);
+    }
+    if (nonMod.length > 0) primary = nonMod[nonMod.length - 1];
+  }
+  const aliasMap: Record<string, string> = {
+    enter: 'Enter',
+    return: 'Enter',
+    esc: 'Escape',
+    escape: 'Escape',
+    tab: 'Tab',
+    backspace: 'Backspace',
+    delete: 'Delete',
+    space: 'Space',
+    up: 'ArrowUp',
+    arrowup: 'ArrowUp',
+    down: 'ArrowDown',
+    arrowdown: 'ArrowDown',
+    left: 'ArrowLeft',
+    arrowleft: 'ArrowLeft',
+    right: 'ArrowRight',
+    arrowright: 'ArrowRight',
+    home: 'Home',
+    end: 'End',
+    pageup: 'PageUp',
+    pagedown: 'PageDown',
+  };
+  const canonical = aliasMap[primary.toLowerCase()] ?? primary;
+  const mapped = KEY_CODE_MAP[canonical];
+  if (mapped) {
+    return { key: mapped.key, code: mapped.code, keyCode: mapped.keyCode, modifiers };
+  }
+  if (/^[a-z]$/i.test(canonical)) {
+    const upper = canonical.toUpperCase();
+    const isShift = Boolean(modifiers & 8);
+    return {
+      key: isShift ? upper : upper.toLowerCase(),
+      code: `Key${upper}`,
+      keyCode: upper.charCodeAt(0),
+      modifiers,
+    };
+  }
+  if (/^[0-9]$/.test(canonical)) {
+    return {
+      key: canonical,
+      code: `Digit${canonical}`,
+      keyCode: canonical.charCodeAt(0),
+      modifiers,
+    };
+  }
+  if (/^f([1-9]|1[0-2])$/i.test(canonical)) {
+    const n = Number(canonical.slice(1));
+    return {
+      key: `F${n}`,
+      code: `F${n}`,
+      keyCode: 111 + n,
+      modifiers,
+    };
+  }
+  return {
+    key: canonical,
+    code: canonical,
+    keyCode: canonical.length === 1 ? canonical.toUpperCase().charCodeAt(0) : 0,
+    modifiers,
+  };
+}
+
 export function resolveAtspiWindowOrigin(
   win?: {
     x: number;
@@ -1585,11 +1717,8 @@ export function createMcpRuntime(options: {
     cdpPort?: number,
   ): Promise<void> {
     const cdp = await requireCdp();
-    const info = KEY_CODE_MAP[keyName] ?? {
-      code: keyName.length === 1 ? `Key${keyName.toUpperCase()}` : keyName,
-      key: keyName,
-      keyCode: keyName.length === 1 ? keyName.toUpperCase().charCodeAt(0) : 0,
-    };
+    const info = parseCdpKeyCombo(keyName);
+    const modField = info.modifiers > 0 ? { modifiers: info.modifiers } : {};
     await cdp(
       'Input.dispatchKeyEvent',
       {
@@ -1598,7 +1727,8 @@ export function createMcpRuntime(options: {
         code: info.code,
         windowsVirtualKeyCode: info.keyCode,
         nativeVirtualKeyCode: info.keyCode,
-        ...(info.key === '\r' || info.key === 'Enter' ? { text: '\r' } : {}),
+        ...modField,
+        ...(!info.modifiers && (info.key === '\r' || info.key === 'Enter') ? { text: '\r' } : {}),
       },
       targetId,
       cdpPort,
@@ -1611,6 +1741,7 @@ export function createMcpRuntime(options: {
         code: info.code,
         windowsVirtualKeyCode: info.keyCode,
         nativeVirtualKeyCode: info.keyCode,
+        ...modField,
       },
       targetId,
       cdpPort,
@@ -1646,7 +1777,112 @@ export function createMcpRuntime(options: {
     );
   }
 
+  async function resolveWindowOriginForCoords(
+    coordinateSpace: unknown,
+    hint: { windowId?: string; app?: string },
+  ): Promise<{ win?: ReturnType<ShadowCompositor['findWindow']>; error?: string }> {
+    if (coordinateSpace !== 'window') return {};
+    if (!shadow) {
+      return { error: 'Shadow compositor is unavailable for coordinateSpace="window".' };
+    }
+    await shadow.ensureConnected().catch(() => null);
+    let win =
+      hint.windowId || hint.app
+        ? findMatchingWindow({ windowId: hint.windowId, app: hint.app })
+        : shadow.windows().find((w) => w.focused) ?? shadow.windows()[0];
+    if (!win) {
+      return { error: `Window not found for coordinateSpace="window" (${hint.windowId ?? hint.app ?? 'active'})` };
+    }
+    if ((hint.windowId || hint.app) && !win.focused) {
+      await shadow.windowAction({ windowId: win.key }, 'focus').catch(() => null);
+      win = shadow.findWindow({ windowId: win.key }) ?? win;
+    }
+    return { win };
+  }
+
+  async function attachPostActionScreenshot(
+    res: ToolResponse<unknown>,
+    rawMode: unknown,
+    hint: { windowId?: string; app?: string },
+  ): Promise<ToolResponse<unknown>> {
+    if (!res.ok || !shadow || !res.data || typeof res.data !== 'object') return res;
+    const mode =
+      rawMode === true
+        ? hint.windowId || hint.app
+          ? 'window'
+          : 'desktop'
+        : rawMode === 'desktop' || rawMode === 'window'
+          ? rawMode
+          : null;
+    if (!mode) return res;
+    try {
+      await new Promise((r) => setTimeout(r, 160));
+      await shadow.ensureConnected().catch(() => null);
+      let winRef: string | undefined;
+      let winBounds: { x: number; y: number; width: number; height: number } | undefined;
+      let actualScope: 'desktop' | 'window' = mode;
+      if (mode === 'window') {
+        const win =
+          hint.windowId || hint.app
+            ? findMatchingWindow(hint)
+            : shadow.windows().find((w) => w.focused);
+        if (win) {
+          winRef = win.key;
+          winBounds = { x: win.x, y: win.y, width: win.width, height: win.height };
+        } else {
+          actualScope = 'desktop';
+        }
+      }
+      const { png, width, height } = await shadow.screenshotPng(winRef);
+      return {
+        ...res,
+        data: {
+          ...(res.data as Record<string, unknown>),
+          mimeType: 'image/png',
+          dataBase64: png.toString('base64'),
+          screenshotScope: actualScope,
+          screenshotWidth: width,
+          screenshotHeight: height,
+          ...(winRef ? { screenshotWindowId: winRef } : {}),
+          ...(winBounds ? { screenshotBounds: winBounds } : {}),
+          ...(actualScope === 'window' && winRef
+            ? {
+                coordinateHint: `Coordinates measured on this window image are window-relative; pass coordinateSpace="window" with windowId="${winRef}" in ui_pointer/ui_act, or add screenshotBounds.x/y for desktop coordinates.`,
+              }
+            : {}),
+        },
+      };
+    } catch {
+      return res;
+    }
+  }
+
   async function executeTool(
+    tool: McpToolName,
+    input: Record<string, unknown> = {},
+    hooks?: {
+      onShellChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+      onHighlight?: (highlight: { x: number; y: number; width: number; height: number }) => void;
+      userId?: string;
+    },
+  ): Promise<ToolResponse<unknown>> {
+    const res = await executeToolInner(tool, input, hooks);
+    if (
+      res.ok &&
+      (tool === 'ui_act' || tool === 'ui_pointer' || tool === 'ui_type') &&
+      input.includeScreenshot !== undefined &&
+      input.includeScreenshot !== false &&
+      input.includeScreenshot !== 'none'
+    ) {
+      return await attachPostActionScreenshot(res, input.includeScreenshot, {
+        windowId: typeof input.windowId === 'string' ? input.windowId : undefined,
+        app: typeof input.app === 'string' ? input.app : undefined,
+      });
+    }
+    return res;
+  }
+
+  async function executeToolInner(
     tool: McpToolName,
     input: Record<string, unknown> = {},
     hooks?: {
@@ -2067,17 +2303,25 @@ export function createMcpRuntime(options: {
             Boolean(reqApp || matchedWin) &&
             !cdpRoute.useCdp);
 
-        if (useAtspi) {
+        const runAtspiObserve = async () => {
           if (!vm?.atspiObserve) {
             return makeFail('SEMANTIC_UNAVAILABLE', 'AT-SPI bridge is not configured');
           }
           if (matchedWin && shadow) {
-            const focusedWin = await shadow
-              .windowAction({ windowId: matchedWin.key }, 'focus')
-              .catch(() => null);
-            // Re-read post-focus window bounds after arrangeStrip centers the window onto 1280x800
-            matchedWin =
-              shadow.findWindow({ windowId: matchedWin.key }) ?? focusedWin ?? matchedWin;
+            const currentFocused = shadow.windows().find((w) => w.focused);
+            const sameAppChildFocused =
+              currentFocused &&
+              currentFocused.conn === matchedWin.conn &&
+              currentFocused.key !== matchedWin.key;
+            // Avoid stealing focus from an already-focused window or an active child dialog/popup of the same app
+            if (!matchedWin.focused && !sameAppChildFocused) {
+              const focusedWin = await shadow
+                .windowAction({ windowId: matchedWin.key }, 'focus')
+                .catch(() => null);
+              // Re-read post-focus window bounds after arrangeStrip centers the window onto 1280x800
+              matchedWin =
+                shadow.findWindow({ windowId: matchedWin.key }) ?? focusedWin ?? matchedWin;
+            }
           }
           const res = await vm.atspiObserve({
             app: reqApp ?? matchedWin?.appId,
@@ -2114,18 +2358,22 @@ export function createMcpRuntime(options: {
             const gx = hasValidBounds ? Math.round(winOriginX + rel!.x + rel!.width / 2) : undefined;
             const gy = hasValidBounds ? Math.round(winOriginY + rel!.y + rel!.height / 2) : undefined;
             const hasNativeAction = Array.isArray(raw.actions) && raw.actions.length > 0;
+            const rawStates = Array.isArray(raw.states) ? raw.states : [];
+            const stateAllowsViewport =
+              rawStates.length === 0 || rawStates.includes('showing') || rawStates.includes('visible');
             const item: ObservedNodeRecord = {
               ref: nodeRef,
               channel: 'atspi',
               role: raw.role,
               name: raw.name,
               text: raw.text,
+              ...(raw.value !== undefined && raw.value !== null ? { value: String(raw.value) } : {}),
               actions: raw.actions,
               atspiPath: raw.path,
               windowKey: matchedWin?.key,
               inViewport: hasValidBounds
                 ? gx! >= 0 && gy! >= 0 && gx! <= 1280 && gy! <= 800
-                : hasNativeAction,
+                : hasNativeAction && stateAllowsViewport,
               ...(hasValidBounds
                 ? {
                     x: gx,
@@ -2139,7 +2387,9 @@ export function createMcpRuntime(options: {
             return item;
           });
 
-          const atspiScopeKey = `atspi:${matchedWin?.key ?? res.appName ?? reqApp ?? 'default'}`;
+          const atspiScopeKey = matchedWin?.key
+            ? `atspi:${matchedWin.key}`
+            : `atspi:${res.appName ?? reqApp ?? 'default'}:${res.windowTitle || 'main'}`;
           invalidateScopeSnapshots(atspiScopeKey);
           snapshots.set(snapId, {
             epoch: currentEpoch,
@@ -2168,45 +2418,79 @@ export function createMcpRuntime(options: {
             ...(reqQuery ? { query: reqQuery } : {}),
             nodes: filteredAtspiNodes,
           });
+        };
+
+        if (useAtspi) {
+          return await runAtspiObserve();
         }
 
         // Default T1: Chromium / WebApp / Multi-port Electron CDP semantic observation
         const effectiveCdpPort = reqCdpPort ?? cdpRoute.cdpPort;
-        const effectiveTargetId = await resolveCdpTargetId(reqTargetId, cdpRoute, {
-          app: reqApp,
-          win: matchedWin,
-        });
+        let effectiveTargetId: string | undefined;
+        let evaluated!: {
+          targetId?: string | null;
+          value: {
+            url: string;
+            title: string;
+            textSample?: string;
+            viewport: { width: number; height: number };
+            nodes: Array<{
+              tag: string;
+              role: string;
+              name: string;
+              text: string;
+              href?: string;
+              value?: string;
+              inputType?: string;
+              attrName?: string;
+              checked?: boolean;
+              selected?: boolean;
+              disabled?: boolean;
+              inViewport?: boolean;
+              x: number;
+              y: number;
+              width: number;
+              height: number;
+            }>;
+          };
+        };
 
         snapSeq += 1;
         const snapId = `s${snapSeq}`;
-        const evaluated = await evalPage<{
-          url: string;
-          title: string;
-          textSample?: string;
-          viewport: { width: number; height: number };
-          nodes: Array<{
-            tag: string;
-            role: string;
-            name: string;
-            text: string;
-            href?: string;
-            value?: string;
-            inputType?: string;
-            attrName?: string;
-            checked?: boolean;
-            selected?: boolean;
-            disabled?: boolean;
-            inViewport?: boolean;
-            x: number;
-            y: number;
-            width: number;
-            height: number;
-          }>;
-        }>(
-          `(${OBSERVE_EXPRESSION})(${JSON.stringify(snapId)}, ${Math.round(maxNodes)})`,
-          effectiveTargetId,
-          effectiveCdpPort,
-        );
+        const maxCdpAttempts = effectiveCdpPort !== undefined ? 4 : 1;
+        let lastCdpErr: unknown;
+        for (let attempt = 0; attempt < maxCdpAttempts; attempt += 1) {
+          try {
+            effectiveTargetId = await resolveCdpTargetId(reqTargetId, cdpRoute, {
+              app: reqApp,
+              win: matchedWin,
+            });
+            evaluated = await evalPage(
+              `(${OBSERVE_EXPRESSION})(${JSON.stringify(snapId)}, ${Math.round(maxNodes)}, ${JSON.stringify(reqQuery ?? '')})`,
+              effectiveTargetId,
+              effectiveCdpPort,
+            );
+            lastCdpErr = undefined;
+            break;
+          } catch (cdpErr) {
+            lastCdpErr = cdpErr;
+            const msg = cdpErr instanceof Error ? cdpErr.message : String(cdpErr);
+            const isConnRefused = /connection refused|econnrefused/i.test(msg);
+            if (isConnRefused && attempt < maxCdpAttempts - 1) {
+              await new Promise((r) => setTimeout(r, 350));
+              continue;
+            }
+            break;
+          }
+        }
+        if (lastCdpErr !== undefined) {
+          // Graceful degradation: if an Electron app's CDP port isn't ready yet (e.g. cold-start or native GTK dialog)
+          // and caller used channel="auto", fall back to AT-SPI2 instead of failing with Connection refused.
+          if (reqChannel === 'auto' && effectiveCdpPort !== undefined && vm?.atspiObserve) {
+            return await runAtspiObserve();
+          }
+          throw lastCdpErr;
+        }
 
         const resolvedTargetId = evaluated.targetId ?? effectiveTargetId;
         const cdpScopeKey = `cdp:${effectiveCdpPort ?? 'pipe'}:${resolvedTargetId ?? 'default'}`;
@@ -2270,6 +2554,105 @@ export function createMcpRuntime(options: {
         const reqCdpPort = parsedPort.port;
         let targetId = typeof input.targetId === 'string' ? input.targetId : undefined;
         let cdpPort: number | undefined = reqCdpPort;
+
+        if (action === 'batch') {
+          const rawSteps = Array.isArray(input.steps) ? input.steps : [];
+          if (rawSteps.length === 0) {
+            return makeFail('ACTION_BLOCKED', 'batch requires a non-empty steps array');
+          }
+          if (rawSteps.length > 12) {
+            return makeFail('ACTION_BLOCKED', `batch supports at most 12 steps (got ${rawSteps.length})`);
+          }
+          const stepDelayMs =
+            typeof input.stepDelayMs === 'number'
+              ? Math.max(0, Math.min(Math.round(input.stepDelayMs), 1000))
+              : 120;
+          const batchWindowsBefore = shadow ? shadow.windows() : [];
+          const batchBeforeKeys = new Set(batchWindowsBefore.map((w) => w.key));
+          const batchBeforeFocused = batchWindowsBefore.find((w) => w.focused)?.key ?? null;
+          const stepResults: Array<Record<string, unknown>> = [];
+
+          for (let i = 0; i < rawSteps.length; i += 1) {
+            const rawStep = rawSteps[i];
+            if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) {
+              return makeFail('ACTION_BLOCKED', `Batch step ${i + 1} must be an object`);
+            }
+            const stepObj = rawStep as Record<string, unknown>;
+            if (String(stepObj.action ?? '') === 'batch') {
+              return makeFail('ACTION_BLOCKED', 'Nested batch inside batch is not allowed');
+            }
+            const stepPayload: Record<string, unknown> = {
+              ...(reqWindowId ? { windowId: reqWindowId } : {}),
+              ...(reqApp ? { app: reqApp } : {}),
+              ...(reqChannel !== 'auto' ? { channel: reqChannel } : {}),
+              ...(typeof input.coordinateSpace === 'string' ? { coordinateSpace: input.coordinateSpace } : {}),
+              ...(targetId ? { targetId } : {}),
+              ...(reqCdpPort !== undefined ? { cdpPort: reqCdpPort } : {}),
+              ...stepObj,
+            };
+            delete stepPayload.includeScreenshot;
+            const stepRes = await executeToolInner('ui_act', stepPayload, hooks);
+            if (!stepRes.ok) {
+              const stepRetry = stepRes.disposition?.retry === 'safe' ? 'safe' : 'reobserve_first';
+              const stepDelivery =
+                i > 0 || stepRes.disposition?.delivery === 'dispatched' ? 'dispatched' : 'not_delivered';
+              return makeFail(
+                stepRes.error?.code ?? 'ACTION_BLOCKED',
+                `Batch failed at step ${i + 1}/${rawSteps.length}: ${stepRes.error?.message ?? 'unknown error'}`,
+                stepRetry,
+                stepDelivery,
+              );
+            }
+            stepResults.push({
+              step: i + 1,
+              action: String(stepObj.action ?? ''),
+              data: stepRes.data ?? null,
+            });
+            if (i < rawSteps.length - 1 && stepDelayMs > 0) {
+              await new Promise((r) => setTimeout(r, stepDelayMs));
+            }
+          }
+
+          let batchWindowDelta:
+            | {
+                opened?: Array<{ windowId: string; appId: string; title: string; bounds: { x: number; y: number; width: number; height: number } }>;
+                closed?: string[];
+                focusedWindowId?: string | null;
+              }
+            | undefined;
+          if (shadow) {
+            const batchWindowsAfter = shadow.windows();
+            const afterKeys = new Set(batchWindowsAfter.map((w) => w.key));
+            const opened = batchWindowsAfter
+              .filter((w) => !batchBeforeKeys.has(w.key))
+              .map((w) => ({
+                windowId: w.key,
+                appId: w.appId,
+                title: w.title,
+                bounds: { x: w.x, y: w.y, width: w.width, height: w.height },
+              }));
+            const closed = batchWindowsBefore.filter((w) => !afterKeys.has(w.key)).map((w) => w.key);
+            const afterFocused = batchWindowsAfter.find((w) => w.focused)?.key ?? null;
+            if (opened.length > 0 || closed.length > 0 || afterFocused !== batchBeforeFocused) {
+              batchWindowDelta = {
+                ...(opened.length > 0 ? { opened } : {}),
+                ...(closed.length > 0 ? { closed } : {}),
+                ...(afterFocused !== batchBeforeFocused ? { focusedWindowId: afterFocused } : {}),
+              };
+            }
+          }
+
+          return makeOk(
+            {
+              action: 'batch',
+              completedSteps: stepResults.length,
+              totalSteps: rawSteps.length,
+              results: stepResults,
+              ...(batchWindowDelta ? { windowDelta: batchWindowDelta } : {}),
+            },
+            { settled: true },
+          );
+        }
 
         if (action === 'fill_credential') {
           if (!options.fillVaultCredential) {
@@ -2393,6 +2776,26 @@ export function createMcpRuntime(options: {
           if (resolvedNode.channel === 'atspi' && reqChannel !== 'compositor') {
             const atspiPath = resolvedNode.atspiPath;
             let atspiErr: string | undefined;
+            // On GTK3/Wayland, AT-SPI grab_focus does NOT open hover submenus or trigger hover tooltips;
+            // prefer real Wayland compositor pointer hover whenever valid desktop coordinates exist.
+            if (action === 'hover' && shadow && cx !== undefined && cy !== undefined) {
+              if (cx >= 4) {
+                await shadow.pointerAction({ action: 'move', x: cx - 4, y: cy });
+                await new Promise((r) => setTimeout(r, 20));
+              }
+              await shadow.pointerAction({ action: 'move', x: cx, y: cy });
+              return makeOk(
+                {
+                  action,
+                  channel: 'compositor',
+                  ref,
+                  x: cx,
+                  y: cy,
+                  targetLabel: resolvedNode.name,
+                },
+                { settled: true },
+              );
+            }
             if ((action === 'click' || action === 'hover') && atspiPath && vm?.atspiAct) {
               const atspiWindowsBefore = shadow ? shadow.windows() : [];
               const atspiBeforeKeys = new Set(atspiWindowsBefore.map((w) => w.key));
@@ -2449,6 +2852,9 @@ export function createMcpRuntime(options: {
               const text = typeof input.text === 'string' ? input.text : '';
               const res = await vm.atspiAct({ path: atspiPath, action: 'set_text', text });
               if (res.ok) {
+                if (input.submit && shadow) {
+                  await shadow.pointerAction({ action: 'key', key: 'Enter' }).catch(() => null);
+                }
                 return makeOk(
                   {
                     action,
@@ -2456,6 +2862,7 @@ export function createMcpRuntime(options: {
                     ref,
                     method: res.method ?? 'atspi_editable_text',
                     actionUsed: res.actionName ?? 'set_text_contents',
+                    ...(res.value !== undefined ? { value: res.value } : {}),
                     targetLabel: resolvedNode.name,
                   },
                   { settled: true },
@@ -2520,11 +2927,16 @@ export function createMcpRuntime(options: {
           });
         }
 
-        if (shadow && ref === undefined && (reqWindowId || reqApp)) {
+        if (shadow && ref === undefined && (reqWindowId || reqApp || reqChannel === 'auto')) {
           await shadow.ensureConnected().catch(() => null);
         }
         const matchedActWin =
-          ref === undefined ? findMatchingWindow({ windowId: reqWindowId, app: reqApp }) : undefined;
+          ref === undefined
+            ? (findMatchingWindow({ windowId: reqWindowId, app: reqApp }) ??
+              (shadow && !targetId && reqCdpPort === undefined
+                ? shadow.windows().find((w) => w.focused)
+                : undefined))
+            : undefined;
         const actCdpRoute =
           ref === undefined
             ? resolveCdpRoute(reqApp, matchedActWin, reqCdpPort)
@@ -2533,7 +2945,8 @@ export function createMcpRuntime(options: {
           cdpPort = actCdpRoute.cdpPort;
         }
 
-        // Route Tier 2.5 / compositor fallback when AT-SPI node needed fallback OR explicit compositor coordinate mode
+        // Route Tier 2.5 / compositor fallback when AT-SPI node needed fallback, explicit compositor mode,
+        // or auto coordinate/key action targeting a native non-CDP window (including currently focused native app).
         const useCompositor =
           shadow &&
           (reqChannel === 'compositor' ||
@@ -2543,28 +2956,42 @@ export function createMcpRuntime(options: {
               !targetId &&
               cdpPort === undefined &&
               !actCdpRoute.useCdp &&
-              Boolean(reqWindowId || reqApp)));
+              Boolean(reqWindowId || reqApp || matchedActWin)));
 
         if (useCompositor && shadow) {
-          const targetWin = shadow.findWindow({
+          const reqCoordSpace = typeof input.coordinateSpace === 'string' ? input.coordinateSpace : 'desktop';
+          let coordWinOrigin: { x: number; y: number } | undefined;
+          let targetWin = shadow.findWindow({
             windowId:
               reqWindowId ??
               resolvedNode?.windowKey ??
               snapRecord?.windowKey,
             app: reqApp ?? snapRecord?.appName,
           });
-          if (targetWin) {
+          if (ref === undefined && reqCoordSpace === 'window') {
+            const originRes = await resolveWindowOriginForCoords('window', {
+              windowId: reqWindowId ?? snapRecord?.windowKey,
+              app: reqApp ?? snapRecord?.appName,
+            });
+            if (originRes.error || !originRes.win) {
+              return makeFail('WINDOW_NOT_FOUND', originRes.error ?? 'Window not found for coordinateSpace="window"');
+            }
+            targetWin = originRes.win;
+            coordWinOrigin = { x: targetWin.x, y: targetWin.y };
+            if (cx !== undefined) cx = Math.round(targetWin.x + cx);
+            if (cy !== undefined) cy = Math.round(targetWin.y + cy);
+          } else if (targetWin) {
             await shadow.windowAction({ windowId: targetWin.key }, 'focus');
           }
           const windowsBefore = shadow.windows();
           const beforeKeys = new Set(windowsBefore.map((w) => w.key));
           const beforeFocused = windowsBefore.find((w) => w.focused)?.key ?? null;
 
-          if (action === 'click') {
+          if (action === 'click' || action === 'dblclick') {
             if (cx === undefined || cy === undefined) {
-              return makeFail('ACTION_BLOCKED', 'click requires ref or x/y coordinates');
+              return makeFail('ACTION_BLOCKED', `${action} requires ref or x/y coordinates`);
             }
-            await shadow.pointerAction({ action: 'click', x: cx, y: cy });
+            await shadow.pointerAction({ action, x: cx, y: cy });
           } else if (action === 'hover') {
             if (cx === undefined || cy === undefined) {
               return makeFail('ACTION_BLOCKED', 'hover requires ref or x/y coordinates');
@@ -2614,7 +3041,7 @@ export function createMcpRuntime(options: {
                 focusedWindowId?: string | null;
               }
             | undefined;
-          if (action === 'press' || action === 'click') {
+          if (action === 'press' || action === 'click' || action === 'dblclick') {
             // Poll briefly (up to 220ms) so newly mapped Wayland dialogs/panels (e.g. Inkscape XML Editor, LibreOffice Find) are captured
             let windowsAfter = shadow.windows();
             for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -2653,6 +3080,7 @@ export function createMcpRuntime(options: {
               ...(atspiDegraded ? { degradedFrom: 'atspi' } : {}),
               ...(ref ? { ref } : {}),
               ...(cx !== undefined && cy !== undefined ? { x: cx, y: cy } : {}),
+              ...(coordWinOrigin ? { coordinateSpace: 'window', windowOrigin: coordWinOrigin } : {}),
               ...(resolvedNode ? { targetLabel: resolvedNode.name } : {}),
               ...(windowDelta ? { windowDelta } : {}),
             },
@@ -2676,9 +3104,9 @@ export function createMcpRuntime(options: {
               ).catch(() => null)
             : null;
 
-        if (action === 'click') {
+        if (action === 'click' || action === 'dblclick') {
           if (cx === undefined || cy === undefined) {
-            return makeFail('ACTION_BLOCKED', 'click requires either a valid @e ref or numeric x/y coordinates');
+            return makeFail('ACTION_BLOCKED', `${action} requires either a valid @e ref or numeric x/y coordinates`);
           }
           if (ref === undefined) {
             const vp = await evalPage<{ width: number; height: number }>(
@@ -2699,7 +3127,7 @@ export function createMcpRuntime(options: {
               );
             }
           }
-          await dispatchCdpClick(cx, cy, 'left', 1, targetId, cdpPort);
+          await dispatchCdpClick(cx, cy, 'left', action === 'dblclick' ? 2 : 1, targetId, cdpPort);
         } else if (action === 'hover') {
           if (cx === undefined || cy === undefined) {
             return makeFail('ACTION_BLOCKED', 'hover requires either a valid @e ref or numeric x/y coordinates');
@@ -2801,16 +3229,36 @@ export function createMcpRuntime(options: {
       if (tool === 'ui_pointer') {
         const action = String(input.action ?? '');
         const reqChannel = typeof input.channel === 'string' ? input.channel : 'auto';
+        const reqCoordSpace = typeof input.coordinateSpace === 'string' ? input.coordinateSpace : 'desktop';
         const reqApp = typeof input.app === 'string' ? input.app : undefined;
         const reqWindowId = typeof input.windowId === 'string' ? input.windowId : undefined;
         const parsedPort = parseOptionalCdpPortInput(input.cdpPort);
         if (parsedPort.error) return makeFail('ACTION_BLOCKED', parsedPort.error);
         const reqCdpPort = parsedPort.port;
         let targetId = typeof input.targetId === 'string' ? input.targetId : undefined;
-        const x = typeof input.x === 'number' ? input.x : 0;
-        const y = typeof input.y === 'number' ? input.y : 0;
+        let x = typeof input.x === 'number' ? input.x : 0;
+        let y = typeof input.y === 'number' ? input.y : 0;
+        let endX = typeof input.endX === 'number' ? input.endX : undefined;
+        let endY = typeof input.endY === 'number' ? input.endY : undefined;
         const button = (input.button === 'right' || input.button === 'middle' ? input.button : 'left') as Button;
         const wantCdp = reqChannel === 'cdp' || Boolean(targetId) || reqCdpPort !== undefined;
+        let ptrWinOrigin: { x: number; y: number } | undefined;
+        let ptrOriginWinId: string | undefined;
+        if (!wantCdp && reqCoordSpace === 'window' && action !== 'key') {
+          const originRes = await resolveWindowOriginForCoords('window', {
+            windowId: reqWindowId,
+            app: reqApp,
+          });
+          if (originRes.error || !originRes.win) {
+            return makeFail('WINDOW_NOT_FOUND', originRes.error ?? 'Window not found for coordinateSpace="window"');
+          }
+          ptrWinOrigin = { x: originRes.win.x, y: originRes.win.y };
+          ptrOriginWinId = originRes.win.key;
+          if (typeof input.x === 'number') x = Math.round(ptrWinOrigin.x + x);
+          if (typeof input.y === 'number') y = Math.round(ptrWinOrigin.y + y);
+          if (endX !== undefined) endX = Math.round(ptrWinOrigin.x + endX);
+          if (endY !== undefined) endY = Math.round(ptrWinOrigin.y + endY);
+        }
         if (wantCdp && shadow && (reqWindowId || reqApp)) {
           await shadow.ensureConnected().catch(() => null);
         }
@@ -2824,7 +3272,16 @@ export function createMcpRuntime(options: {
         const ptrCdpPort = reqCdpPort ?? ptrCdpRoute.cdpPort;
 
         if (action === 'stroke') {
-          const strokes = normalizeStrokesInput(input);
+          const rawStrokes = normalizeStrokesInput(input);
+          const strokes =
+            ptrWinOrigin
+              ? rawStrokes.map((s) =>
+                  s.map((p) => ({
+                    x: Math.round(ptrWinOrigin!.x + p.x),
+                    y: Math.round(ptrWinOrigin!.y + p.y),
+                  })),
+                )
+              : rawStrokes;
           if (strokes.length === 0) {
             return makeFail(
               'ACTION_BLOCKED',
@@ -2954,8 +3411,18 @@ export function createMcpRuntime(options: {
         }
 
         if (shadow && !wantCdp) {
-          const endX = typeof input.endX === 'number' ? input.endX : undefined;
-          const endY = typeof input.endY === 'number' ? input.endY : undefined;
+          if (action === 'key' && (reqWindowId || reqApp)) {
+            await shadow.ensureConnected().catch(() => null);
+            const targetPtrWin = findMatchingWindow({ windowId: reqWindowId, app: reqApp });
+            if (targetPtrWin && !targetPtrWin.focused) {
+              await shadow.windowAction({ windowId: targetPtrWin.key }, 'focus').catch(() => null);
+            }
+          }
+          const trackDelta = action === 'click' || action === 'dblclick' || action === 'key';
+          const ptrWindowsBefore = trackDelta ? shadow.windows() : [];
+          const ptrBeforeKeys = new Set(ptrWindowsBefore.map((w) => w.key));
+          const ptrBeforeFocused = ptrWindowsBefore.find((w) => w.focused)?.key ?? null;
+
           await shadow.pointerAction({
             action: action as 'move' | 'click' | 'dblclick' | 'down' | 'up' | 'wheel' | 'drag' | 'key',
             x,
@@ -2967,6 +3434,50 @@ export function createMcpRuntime(options: {
             deltaY: typeof input.deltaY === 'number' ? input.deltaY : undefined,
             key: typeof input.key === 'string' ? input.key : undefined,
           });
+
+          let ptrWindowDelta:
+            | {
+                opened?: Array<{
+                  windowId: string;
+                  appId: string;
+                  title: string;
+                  bounds: { x: number; y: number; width: number; height: number };
+                }>;
+                closed?: string[];
+                focusedWindowId?: string | null;
+              }
+            | undefined;
+          if (trackDelta) {
+            let ptrWindowsAfter = shadow.windows();
+            for (let attempt = 0; attempt < 4; attempt += 1) {
+              await new Promise((r) => setTimeout(r, 55));
+              ptrWindowsAfter = shadow.windows();
+              const changed =
+                ptrWindowsAfter.some((w) => !ptrBeforeKeys.has(w.key)) ||
+                ptrWindowsBefore.some((w) => !ptrWindowsAfter.some((a) => a.key === w.key)) ||
+                (ptrWindowsAfter.find((w) => w.focused)?.key ?? null) !== ptrBeforeFocused;
+              if (changed) break;
+            }
+            const afterKeys = new Set(ptrWindowsAfter.map((w) => w.key));
+            const opened = ptrWindowsAfter
+              .filter((w) => !ptrBeforeKeys.has(w.key))
+              .map((w) => ({
+                windowId: w.key,
+                appId: w.appId,
+                title: w.title,
+                bounds: { x: w.x, y: w.y, width: w.width, height: w.height },
+              }));
+            const closed = ptrWindowsBefore.filter((w) => !afterKeys.has(w.key)).map((w) => w.key);
+            const afterFocused = ptrWindowsAfter.find((w) => w.focused)?.key ?? null;
+            if (opened.length > 0 || closed.length > 0 || afterFocused !== ptrBeforeFocused) {
+              ptrWindowDelta = {
+                ...(opened.length > 0 ? { opened } : {}),
+                ...(closed.length > 0 ? { closed } : {}),
+                ...(afterFocused !== ptrBeforeFocused ? { focusedWindowId: afterFocused } : {}),
+              };
+            }
+          }
+
           return makeOk({
             action,
             channel: 'compositor',
@@ -2974,6 +3485,8 @@ export function createMcpRuntime(options: {
             y,
             ...(endX !== undefined ? { endX } : {}),
             ...(endY !== undefined ? { endY } : {}),
+            ...(ptrWinOrigin ? { coordinateSpace: 'window', windowOrigin: ptrWinOrigin, windowId: ptrOriginWinId } : {}),
+            ...(ptrWindowDelta ? { windowDelta: ptrWindowDelta } : {}),
           });
         }
 
@@ -3057,6 +3570,10 @@ export function createMcpRuntime(options: {
           }
           const typeRoute = resolveCdpRoute(app, activeWin, reqCdpPort);
           if (reqChannel === 'compositor' || !typeRoute.useCdp) {
+            if (input.clear === true) {
+              await shadow.pointerAction({ action: 'key', key: 'ControlLeft+KeyA' });
+              await shadow.pointerAction({ action: 'key', key: 'Backspace' });
+            }
             const res = await shadow.typeText(text, {
               pressEnter: Boolean(input.pressEnter),
               clipboardCopy: vm?.setGuestClipboard ? (t) => vm.setGuestClipboard!(t) : undefined,
@@ -3068,6 +3585,7 @@ export function createMcpRuntime(options: {
               method: res.method,
               windowId: activeWin?.key ?? null,
               typedLength: text.length,
+              cleared: Boolean(input.clear),
               pressEnter: Boolean(input.pressEnter),
             });
           }
@@ -3080,6 +3598,15 @@ export function createMcpRuntime(options: {
         const typeCdpPort = reqCdpPort ?? cdpRoute.cdpPort;
         targetId = await resolveCdpTargetId(targetId, cdpRoute, { app, win: activeWin });
         const cdp = await requireCdp();
+        if (input.clear === true) {
+          await evalPage(
+            `(() => { const el = document.activeElement; if (el && 'value' in el) { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); } })()`,
+            targetId,
+            typeCdpPort,
+          ).catch(() => null);
+          await dispatchCdpKey('Control+A', targetId, typeCdpPort);
+          await dispatchCdpKey('Backspace', targetId, typeCdpPort);
+        }
         const cdpLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
         for (let i = 0; i < cdpLines.length; i += 1) {
           if (cdpLines[i].length > 0) {
@@ -3151,6 +3678,11 @@ export function createMcpRuntime(options: {
               coordinateSpace: scope === 'window' ? 'window_pixels' : 'desktop_pixels',
               windowId: winRef ?? null,
               ...(winBounds ? { bounds: winBounds } : {}),
+              ...(scope === 'window' && winRef
+                ? {
+                    coordinateHint: `Coordinates measured on this window image are window-relative; pass coordinateSpace="window" with windowId="${winRef}" in ui_pointer/ui_act, or add bounds.x/bounds.y for desktop coordinates.`,
+                  }
+                : {}),
               width,
               height,
               dataBase64,

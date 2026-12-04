@@ -796,6 +796,370 @@ Exec={py_bin}
                 self.assertEqual(forced_sw["backend"], "software")
                 self.assertFalse(forced_sw["chromiumGpu"])
 
+    def test_catalog_install_preserves_install_kind_and_launch_args_separation(self) -> None:
+        _, by_id = guest_launcher._resolve_all_apps()
+        self.assertEqual(by_id["vscode"]["kind"], "catalog")
+        self.assertEqual(by_id["vscode"]["installKind"], "deb-url")
+        self.assertEqual(by_id["obsidian"]["installKind"], "tarball")
+        self.assertEqual(by_id["zotero"]["installKind"], "tarball")
+        self.assertEqual(by_id["libreoffice-calc"]["installKind"], "apt")
+
+        # Default launch includes /workspace fallback; explicit file/workspace launch must NOT duplicate /workspace
+        default_cmd = guest_launcher.build_app_cmd("vscode")
+        self.assertIn("/workspace", default_cmd)
+        self.assertIn("--ozone-platform=wayland", default_cmd)
+        self.assertIn("--remote-debugging-port=9230", default_cmd)
+
+        explicit_cmd = guest_launcher.build_app_cmd("vscode", ["/home/guiuser/project.code-workspace"])
+        self.assertNotIn("/workspace", explicit_cmd)
+        self.assertIn("/home/guiuser/project.code-workspace", explicit_cmd)
+        self.assertIn("--ozone-platform=wayland", explicit_cmd)
+        self.assertIn("--remote-debugging-port=9230", explicit_cmd)
+
+        # install_app("vscode") must take the deb-url download path rather than `apt-get install code`
+        downloaded: list[tuple[str, str, str | None]] = []
+
+        def fake_download(url: str, dst: str, sha: str | None = None) -> str:
+            downloaded.append((url, dst, sha))
+            with open(dst, "wb") as fh:
+                fh.write(b"fake-deb")
+            return sha or "0" * 64
+
+        fake_proc = mock.Mock(returncode=0, stdout="", stderr="")
+        with (
+            mock.patch.object(guest_launcher, "is_entry_installed", return_value=False),
+            mock.patch.object(guest_launcher, "_download_artifact", side_effect=fake_download),
+            mock.patch.object(guest_launcher.subprocess, "run", return_value=fake_proc) as run_mock,
+        ):
+            res = guest_launcher.install_app("vscode")
+        self.assertTrue(res.get("ok"), res)
+        self.assertEqual(len(downloaded), 1)
+        self.assertTrue(downloaded[0][0].endswith(".deb"))
+        self.assertEqual(run_mock.call_args[0][0][0:2], ["sudo", "/usr/local/sbin/hi0-install-app"])
+        self.assertTrue(run_mock.call_args[0][0][2].endswith(".deb"))
+
+    def test_atspi_observe_skips_collapsed_menus_and_uses_bfs_while_query_finds_menu_items(self) -> None:
+        class FakeState:
+            def __init__(self, nick: str) -> None:
+                self.value_nick = nick
+
+        class FakeStateSet:
+            def __init__(self, nicks: list[str]) -> None:
+                self._states = [FakeState(n) for n in nicks]
+
+            def get_states(self):
+                return self._states
+
+        class FakeExt:
+            def __init__(self, x: int, y: int, w: int, h: int) -> None:
+                self.x, self.y, self.width, self.height = x, y, w, h
+
+        class FakeAcc:
+            def __init__(
+                self,
+                role: str,
+                name: str,
+                *,
+                states: list[str] | None = None,
+                bounds: tuple[int, int, int, int] | None = None,
+                actions: list[str] | None = None,
+                children: list["FakeAcc"] | None = None,
+                pid: int = 1234,
+            ) -> None:
+                self._role = role
+                self._name = name
+                self._states = states or []
+                self._bounds = bounds
+                self._actions = actions or []
+                self._children = children or []
+                self._pid = pid
+
+            def get_role_name(self) -> str:
+                return self._role
+
+            def get_name(self) -> str:
+                return self._name
+
+            def get_description(self) -> str:
+                return ""
+
+            def get_child_count(self) -> int:
+                return len(self._children)
+
+            def get_child_at_index(self, idx: int):
+                return self._children[idx]
+
+            def get_state_set(self):
+                return FakeStateSet(self._states)
+
+            def get_component_iface(self):
+                return self._bounds
+
+            def get_action_iface(self):
+                return self._actions if self._actions else None
+
+            def get_text_iface(self):
+                return None
+
+            def get_process_id(self) -> int:
+                return self._pid
+
+        closed_items = [
+            FakeAcc("menu item", f"Hidden Submenu Item {i}", states=["enabled"], actions=["click"])
+            for i in range(40)
+        ]
+        closed_items.append(
+            FakeAcc("menu item", "Insert Sheet...", states=["enabled"], actions=["click"])
+        )
+        file_menu = FakeAcc(
+            "menu",
+            "File",
+            states=["showing", "visible", "enabled"],
+            bounds=(10, 10, 40, 24),
+            actions=["click"],
+            children=closed_items,
+        )
+        insert_menu = FakeAcc(
+            "menu",
+            "Insert",
+            states=["showing", "visible", "enabled"],
+            bounds=(60, 10, 50, 24),
+            actions=["click"],
+        )
+        ok_btn = FakeAcc(
+            "push button",
+            "OK",
+            states=["showing", "visible", "enabled"],
+            bounds=(400, 300, 80, 32),
+            actions=["click"],
+        )
+        menubar = FakeAcc("menu bar", "", states=["showing", "visible"], children=[file_menu, insert_menu])
+        body = FakeAcc("panel", "", states=["showing", "visible"], children=[ok_btn])
+        win = FakeAcc(
+            "frame",
+            "Sheet1.xlsx - LibreOffice Calc",
+            states=["showing", "visible", "active"],
+            bounds=(0, 0, 1024, 680),
+            children=[menubar, body],
+        )
+        app = FakeAcc("application", "soffice", children=[win], pid=4321)
+        desktop = FakeAcc("desktop frame", "main", children=[app])
+
+        class FakeAtspi:
+            class CoordType:
+                WINDOW = 1
+                SCREEN = 0
+
+            class Component:
+                @staticmethod
+                def get_extents(comp, _ct):
+                    return FakeExt(*comp)
+
+            class Action:
+                @staticmethod
+                def get_n_actions(ai):
+                    return len(ai)
+
+                @staticmethod
+                def get_action_name(ai, idx):
+                    return ai[idx]
+
+            @staticmethod
+            def get_desktop(_idx):
+                return desktop
+
+        bridge = guest_launcher.AtspiBridge()
+        bridge._atspi = FakeAtspi
+
+        unfiltered = bridge.observe(app_filter="libreoffice-calc", max_nodes=12)
+        names = [n["name"] for n in unfiltered["nodes"]]
+        self.assertIn("File", names)
+        self.assertIn("Insert", names)
+        self.assertIn("OK", names)
+        self.assertFalse(any("Hidden Submenu Item" in nm for nm in names), names)
+
+        queried = bridge.observe(app_filter="libreoffice-calc", query="Insert Sheet", max_nodes=10)
+        qnames = [n["name"] for n in queried["nodes"]]
+        self.assertIn("Insert Sheet...", qnames)
+
+    def test_atspi_observe_and_act_support_value_interface_and_child_editable_text(self) -> None:
+        class FakeState:
+            def __init__(self, nick: str) -> None:
+                self.value_nick = nick
+
+        class FakeStateSet:
+            def __init__(self, nicks: list[str]) -> None:
+                self._states = [FakeState(n) for n in nicks]
+
+            def get_states(self):
+                return self._states
+
+        class FakeExt:
+            def __init__(self, x: int, y: int, w: int, h: int) -> None:
+                self.x, self.y, self.width, self.height = x, y, w, h
+
+        class FakeValueHolder:
+            def __init__(self, cur: float, lo: float = -127.0, hi: float = 127.0) -> None:
+                self.cur = cur
+                self.lo = lo
+                self.hi = hi
+
+        class FakeEditableHolder:
+            def __init__(self, text: str = "") -> None:
+                self.text = text
+
+        class FakeAcc:
+            def __init__(
+                self,
+                role: str,
+                name: str,
+                *,
+                states: list[str] | None = None,
+                bounds: tuple[int, int, int, int] | None = None,
+                value_holder: FakeValueHolder | None = None,
+                editable_holder: FakeEditableHolder | None = None,
+                children: list["FakeAcc"] | None = None,
+                pid: int = 5678,
+            ) -> None:
+                self._role = role
+                self._name = name
+                self._states = states or []
+                self._bounds = bounds
+                self._value_holder = value_holder
+                self._editable_holder = editable_holder
+                self._children = children or []
+                self._pid = pid
+
+            def get_role_name(self) -> str:
+                return self._role
+
+            def get_name(self) -> str:
+                return self._name
+
+            def get_description(self) -> str:
+                return ""
+
+            def get_child_count(self) -> int:
+                return len(self._children)
+
+            def get_child_at_index(self, idx: int):
+                return self._children[idx]
+
+            def get_state_set(self):
+                return FakeStateSet(self._states)
+
+            def get_component_iface(self):
+                return self._bounds
+
+            def get_action_iface(self):
+                return None
+
+            def get_text_iface(self):
+                return None
+
+            def get_editable_text_iface(self):
+                return self._editable_holder
+
+            def get_value_iface(self):
+                return self._value_holder
+
+            def get_process_id(self) -> int:
+                return self._pid
+
+        brightness_val = FakeValueHolder(0.0, -127.0, 127.0)
+        brightness_edit = FakeEditableHolder("0")
+        brightness_slider = FakeAcc(
+            "spin button",
+            "Brightness",
+            states=["showing", "visible", "enabled", "focusable"],
+            bounds=(100, 120, 220, 28),
+            value_holder=brightness_val,
+            editable_holder=brightness_edit,
+        )
+        inner_edit = FakeEditableHolder("0")
+        inner_text_child = FakeAcc(
+            "text",
+            "",
+            states=["showing", "visible", "editable"],
+            bounds=(100, 160, 180, 26),
+            editable_holder=inner_edit,
+        )
+        composite_spin = FakeAcc(
+            "spin button",
+            "Contrast",
+            states=["showing", "visible", "enabled", "focusable"],
+            bounds=(100, 160, 220, 28),
+            children=[inner_text_child],
+        )
+        win = FakeAcc(
+            "dialog",
+            "Brightness-Contrast",
+            states=["showing", "visible", "active"],
+            bounds=(0, 0, 420, 300),
+            children=[brightness_slider, composite_spin],
+        )
+        app = FakeAcc("application", "gimp-3.0", children=[win], pid=5678)
+        desktop = FakeAcc("desktop frame", "main", children=[app])
+
+        class FakeAtspi:
+            class CoordType:
+                WINDOW = 1
+                SCREEN = 0
+
+            class Component:
+                @staticmethod
+                def get_extents(comp, _ct):
+                    return FakeExt(*comp)
+
+            class Value:
+                @staticmethod
+                def get_current_value(vi):
+                    return vi.cur
+
+                @staticmethod
+                def get_minimum_value(vi):
+                    return vi.lo
+
+                @staticmethod
+                def get_maximum_value(vi):
+                    return vi.hi
+
+                @staticmethod
+                def set_current_value(vi, val):
+                    vi.cur = float(val)
+                    return True
+
+            class EditableText:
+                @staticmethod
+                def set_text_contents(et, val):
+                    et.text = str(val)
+                    return True
+
+            @staticmethod
+            def get_desktop(_idx):
+                return desktop
+
+        bridge = guest_launcher.AtspiBridge()
+        bridge._atspi = FakeAtspi
+
+        obs = bridge.observe(app_filter="gimp", max_nodes=20)
+        by_name = {n["name"]: n for n in obs["nodes"]}
+        self.assertEqual(by_name["Brightness"]["value"], 0.0)
+        self.assertEqual(by_name["Brightness"]["minValue"], -127.0)
+        self.assertEqual(by_name["Brightness"]["maxValue"], 127.0)
+
+        # Setting numeric value on Value-only GimpSpinScale succeeds via atspi_value
+        res_val = bridge.act(by_name["Brightness"]["path"], "set_text", "-30")
+        self.assertTrue(res_val.get("ok"), res_val)
+        self.assertEqual(res_val.get("method"), "atspi_value")
+        self.assertEqual(brightness_val.cur, -30.0)
+
+        # Setting text on composite spinbutton delegates to direct EditableText child
+        res_child = bridge.act(by_name["Contrast"]["path"], "set_text", "15")
+        self.assertTrue(res_child.get("ok"), res_child)
+        self.assertEqual(res_child.get("method"), "atspi_editable_text")
+        self.assertEqual(inner_edit.text, "15")
+
 
 if __name__ == "__main__":
     unittest.main()

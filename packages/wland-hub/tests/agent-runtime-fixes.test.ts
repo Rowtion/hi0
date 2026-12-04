@@ -4,7 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { InputArbiter } from '../src/index.js';
-import { createMcpRuntime, type McpVmController } from '../src/mcp-runtime.js';
+import { createMcpRuntime, parseCdpKeyCombo, type McpVmController } from '../src/mcp-runtime.js';
+import {
+  classifyFloatingDialogs,
+  computeCenteredDialogRect,
+  normalizeKeyChordSequence,
+  normalizeKeyCombo,
+  pixelsToWheelDetents,
+  type ShadowCompositor,
+} from '../src/shadow-compositor.js';
 
 function makeBaseVm(overrides: Partial<McpVmController> = {}): McpVmController {
   return {
@@ -1063,4 +1071,552 @@ test('BaseHttpGuestVmDriver.launchApp routes chromium URL launches through /brow
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
+});
+
+test('classifyFloatingDialogs keeps modal dialogs off the strip and centered over their parent', () => {
+  const { primaryByConn, floatingKeys } = classifyFloatingDialogs(
+    [
+      { key: 'c6s26', conn: 6, width: 1024, height: 680, minW: 400, minH: 300, maxW: 0, maxH: 0 },
+      { key: 'c6s59', conn: 6, width: 460, height: 220, minW: 460, minH: 220, maxW: 460, maxH: 220 },
+      { key: 'c37s28', conn: 37, width: 1024, height: 680, minW: 0, minH: 0, maxW: 0, maxH: 0 },
+      { key: 'c37s32', conn: 37, width: 640, height: 420, minW: 0, minH: 0, maxW: 0, maxH: 0 },
+    ],
+    ['c6s26', 'c37s28'],
+  );
+  assert.equal(primaryByConn.get(6), 'c6s26');
+  assert.equal(primaryByConn.get(37), 'c37s28');
+  assert.equal(floatingKeys.has('c6s59'), true);
+  assert.equal(floatingKeys.has('c37s32'), true);
+  assert.equal(floatingKeys.has('c6s26'), false);
+  assert.equal(floatingKeys.has('c37s28'), false);
+
+  const rect = computeCenteredDialogRect(460, 220, { width: 1280, height: 800 });
+  assert.equal(rect.width, 460);
+  assert.equal(rect.height, 220);
+  assert.equal(rect.x, 410);
+  assert.ok(rect.x >= 16 && rect.x + rect.width <= 1264);
+  assert.ok(rect.y >= 36 && rect.y + rect.height <= 752);
+});
+
+test('parseCdpKeyCombo parses modifier chords and emits exact CDP modifiers bitmask', () => {
+  const ctrlH = parseCdpKeyCombo('Ctrl+H');
+  assert.equal(ctrlH.key, 'h');
+  assert.equal(ctrlH.code, 'KeyH');
+  assert.equal(ctrlH.keyCode, 72);
+  assert.equal(ctrlH.modifiers, 2);
+
+  const ctrlShiftP = parseCdpKeyCombo('ctrl+shift+p');
+  assert.equal(ctrlShiftP.key, 'P');
+  assert.equal(ctrlShiftP.code, 'KeyP');
+  assert.equal(ctrlShiftP.modifiers, 10);
+
+  const altF4 = parseCdpKeyCombo('Alt+F4');
+  assert.equal(altF4.key, 'F4');
+  assert.equal(altF4.code, 'F4');
+  assert.equal(altF4.keyCode, 115);
+  assert.equal(altF4.modifiers, 1);
+
+  const enter = parseCdpKeyCombo('Return');
+  assert.equal(enter.key, 'Enter');
+  assert.equal(enter.modifiers, 0);
+});
+
+test('ui_act auto-routes coordinate clicks to compositor when focused desktop window is a native non-CDP app', async () => {
+  const arbiter = new InputArbiter();
+  const pointerCalls: Array<Record<string, unknown>> = [];
+  let cdpCalled = false;
+  const fakeWin = {
+    key: 'c37s28',
+    conn: 37,
+    surface: 28,
+    appId: 'org.gimp.GIMP',
+    title: 'photo.png - GIMP',
+    x: 128,
+    y: 36,
+    originX: 128,
+    originY: 36,
+    width: 1024,
+    height: 680,
+    z: 1,
+    focused: true,
+    minimized: false,
+    maximized: false,
+    hidden: false,
+  };
+  const fakeShadow = {
+    async ensureConnected() {
+      return {};
+    },
+    windows() {
+      return [fakeWin];
+    },
+    findWindow(q: { windowId?: string; app?: string }) {
+      if (q.windowId === fakeWin.key || (q.app && q.app.toLowerCase().includes('gimp'))) return fakeWin;
+      return undefined;
+    },
+    async windowAction() {
+      return fakeWin;
+    },
+    async pointerAction(p: Record<string, unknown>) {
+      pointerCalls.push(p);
+    },
+  } as unknown as ShadowCompositor;
+
+  const vm = makeBaseVm({
+    async cdpCommand() {
+      cdpCalled = true;
+      return { ok: true, result: {} as never };
+    },
+  });
+  const runtime = createMcpRuntime({ arbiter, vm, shadow: fakeShadow });
+  const res = await runtime.executeTool('ui_act', { action: 'click', x: 302, y: 66 });
+  assert.equal(res.ok, true);
+  assert.equal(cdpCalled, false);
+  assert.equal((res.data as { channel?: string }).channel, 'compositor');
+  assert.equal(pointerCalls.length, 1);
+  assert.equal(pointerCalls[0].action, 'click');
+  assert.equal(pointerCalls[0].x, 302);
+  assert.equal(pointerCalls[0].y, 66);
+});
+
+test('ui_observe degrades Electron CDP connection refused to AT-SPI2 and marks unmapped nodes inViewport=false', async () => {
+  const arbiter = new InputArbiter();
+  const vm = makeBaseVm({
+    async cdpTargets() {
+      throw new Error('[Errno 111] Connection refused');
+    },
+    async atspiObserve() {
+      return {
+        ok: true,
+        appName: 'code',
+        windowTitle: 'Open Folder',
+        windowBounds: { x: 0, y: 0, width: 640, height: 420 },
+        nodes: [
+          {
+            path: [0, 0, 1],
+            role: 'push button',
+            name: 'OK',
+            text: '',
+            actions: ['click'],
+            states: ['showing', 'visible', 'enabled'],
+            bounds: { x: 520, y: 360, width: 80, height: 32 },
+          },
+          {
+            path: [0, 0, 2],
+            role: 'menu item',
+            name: 'Collapsed Item',
+            text: '',
+            actions: ['click'],
+            states: ['enabled'],
+            bounds: null,
+          },
+        ],
+      };
+    },
+  });
+  const runtime = createMcpRuntime({ arbiter, vm });
+  const res = await runtime.executeTool('ui_observe', { app: 'vscode' });
+  assert.equal(res.ok, true);
+  const data = res.data as { channel: string; nodes: Array<{ name: string; inViewport?: boolean }> };
+  assert.equal(data.channel, 'atspi');
+  const okBtn = data.nodes.find((n) => n.name === 'OK');
+  const hidden = data.nodes.find((n) => n.name === 'Collapsed Item');
+  assert.equal(okBtn?.inViewport, true);
+  assert.equal(hidden?.inViewport, false);
+});
+
+test('normalizeKeyCombo maps punctuation and function key aliases for Wayland shortcuts', () => {
+  assert.deepEqual(normalizeKeyCombo('ctrl+grave'), ['ControlLeft', 'Backquote']);
+  assert.deepEqual(normalizeKeyCombo('ctrl+,'), ['ControlLeft', 'Comma']);
+  assert.deepEqual(normalizeKeyCombo('ctrl+/'), ['ControlLeft', 'Slash']);
+  assert.deepEqual(normalizeKeyCombo('ctrl+bracketleft'), ['ControlLeft', 'BracketLeft']);
+  assert.deepEqual(normalizeKeyCombo('alt+f4'), ['AltLeft', 'F4']);
+});
+
+test('ui_act(hover) on AT-SPI ref moves real Wayland pointer and ui_pointer(key) focuses window & emits windowDelta', async () => {
+  const arbiter = new InputArbiter();
+  const pointerCalls: Array<Record<string, unknown>> = [];
+  const focusCalls: string[] = [];
+  let dialogOpen = false;
+
+  const mainWin = {
+    key: 'c8s26',
+    conn: 8,
+    surface: 26,
+    appId: 'libreoffice-writer',
+    title: 'Doc.docx - LibreOffice Writer',
+    x: 128,
+    y: 36,
+    originX: 128,
+    originY: 36,
+    width: 1024,
+    height: 680,
+    z: 1,
+    focused: false,
+    minimized: false,
+    maximized: false,
+    hidden: false,
+  };
+  const modalWin = {
+    key: 'c8s56',
+    conn: 8,
+    surface: 56,
+    appId: 'libreoffice-writer',
+    title: 'Confirm File Format',
+    x: 410,
+    y: 260,
+    originX: 410,
+    originY: 260,
+    width: 460,
+    height: 220,
+    z: 2,
+    focused: true,
+    minimized: false,
+    maximized: false,
+    hidden: false,
+  };
+
+  const fakeShadow = {
+    async ensureConnected() {
+      return {};
+    },
+    windows() {
+      return dialogOpen ? [{ ...mainWin, focused: false }, modalWin] : [mainWin];
+    },
+    findWindow(q: { windowId?: string; app?: string }) {
+      const wins = this.windows();
+      if (q.windowId) return wins.find((w) => w.key === q.windowId);
+      return wins[0];
+    },
+    async windowAction(q: { windowId?: string }, action: string) {
+      if (action === 'focus' && q.windowId) {
+        focusCalls.push(q.windowId);
+        mainWin.focused = true;
+      }
+      return mainWin;
+    },
+    async pointerAction(p: Record<string, unknown>) {
+      pointerCalls.push(p);
+      if (p.action === 'key' && p.key === 'ctrl+s') {
+        dialogOpen = true;
+      }
+    },
+  } as unknown as ShadowCompositor;
+
+  let atspiActCalled = false;
+  const vm = makeBaseVm({
+    async atspiObserve() {
+      return {
+        ok: true,
+        appName: 'soffice',
+        windowTitle: mainWin.title,
+        windowBounds: { x: 0, y: 0, width: 1024, height: 680 },
+        nodes: [
+          {
+            path: [0, 0, 5],
+            role: 'menu',
+            name: 'Convert',
+            text: '',
+            actions: ['click'],
+            states: ['showing', 'visible', 'enabled'],
+            bounds: { x: 200, y: 120, width: 100, height: 24 },
+          },
+        ],
+      };
+    },
+    async atspiAct() {
+      atspiActCalled = true;
+      return { ok: true, method: 'atspi_grab_focus' };
+    },
+  });
+
+  const runtime = createMcpRuntime({ arbiter, vm, shadow: fakeShadow });
+  const obs = await runtime.executeTool('ui_observe', { windowId: 'c8s26' });
+  assert.equal(obs.ok, true);
+  const ref = (obs.data as { nodes: Array<{ ref: string }> }).nodes[0].ref;
+
+  // Hover on AT-SPI ref must dispatch smooth compositor pointer move, NOT atspi_grab_focus
+  const hov = await runtime.executeTool('ui_act', { action: 'hover', ref });
+  assert.equal(hov.ok, true);
+  assert.equal(atspiActCalled, false);
+  assert.equal((hov.data as { channel?: string }).channel, 'compositor');
+  assert.ok(pointerCalls.some((p) => p.action === 'move' && p.x === 378 && p.y === 168));
+
+  // ui_pointer(key) with windowId focuses the window if unfocused and reports newly opened modal in windowDelta
+  mainWin.focused = false;
+  const ptr = await runtime.executeTool('ui_pointer', { action: 'key', key: 'ctrl+s', windowId: 'c8s26' });
+  assert.equal(ptr.ok, true);
+  assert.ok(focusCalls.includes('c8s26'));
+  const delta = (ptr.data as { windowDelta?: { opened?: Array<{ windowId: string; title: string }> } }).windowDelta;
+  assert.equal(delta?.opened?.[0]?.windowId, 'c8s56');
+  assert.equal(delta?.opened?.[0]?.title, 'Confirm File Format');
+});
+
+test('ui_observe retries transient Electron CDP Connection refused during cold start', async () => {
+  const arbiter = new InputArbiter();
+  let attempts = 0;
+  const vm = makeBaseVm({
+    async cdpTargets() {
+      return [{ targetId: 'VS1', type: 'page', title: 'VS Code', url: 'vscode-file://workbench' }];
+    },
+    async cdpCommand<T>(method: string) {
+      if (method === 'Runtime.evaluate') {
+        attempts += 1;
+        if (attempts < 2) {
+          throw new Error('[Errno 111] Connection refused');
+        }
+        return {
+          ok: true,
+          targetId: 'VS1',
+          result: {
+            result: {
+              value: {
+                url: 'vscode-file://workbench',
+                title: 'VS Code',
+                viewport: { width: 1024, height: 680 },
+                nodes: [
+                  { tag: 'div', role: 'treeitem', name: 'data1', text: 'data1', inViewport: true, x: 80, y: 120, width: 120, height: 22 },
+                ],
+              },
+            },
+          } as T,
+        };
+      }
+      return { ok: true, targetId: 'VS1', result: {} as T };
+    },
+  });
+  const runtime = createMcpRuntime({ arbiter, vm });
+  const obs = await runtime.executeTool('ui_observe', { channel: 'cdp', cdpPort: 9230, query: 'data1' });
+  assert.equal(obs.ok, true);
+  assert.equal(attempts, 2);
+  assert.equal((obs.data as { channel: string; nodes: unknown[] }).channel, 'cdp');
+  assert.equal((obs.data as { nodes: unknown[] }).nodes.length, 1);
+});
+
+test('normalizeKeyChordSequence supports X11 keysyms and multi-chord sequences; ui_act compositor supports dblclick', async () => {
+  // X11 keysym aliases commonly emitted by Linux desktop agents
+  assert.deepEqual(normalizeKeyCombo('Page_Down'), ['PageDown']);
+  assert.deepEqual(normalizeKeyCombo('Next'), ['PageDown']);
+  assert.deepEqual(normalizeKeyCombo('Page_Up'), ['PageUp']);
+  assert.deepEqual(normalizeKeyCombo('Prior'), ['PageUp']);
+  assert.deepEqual(normalizeKeyCombo('Back_Space'), ['Backspace']);
+  assert.deepEqual(normalizeKeyCombo('KP_Enter'), ['Enter']);
+
+  // Multi-chord shortcuts (e.g. VS Code "ctrl+k ctrl+s") vs padded single chord ("Ctrl + S")
+  assert.deepEqual(normalizeKeyChordSequence('ctrl+k ctrl+s'), [
+    ['ControlLeft', 'KeyK'],
+    ['ControlLeft', 'KeyS'],
+  ]);
+  assert.deepEqual(normalizeKeyChordSequence('Ctrl + Shift + P'), [
+    ['ControlLeft', 'ShiftLeft', 'KeyP'],
+  ]);
+  assert.deepEqual(normalizeKeyChordSequence(' '), [['Space']]);
+
+  // ui_act(dblclick) on native Wayland window routes cleanly to compositor dblclick
+  const arbiter = new InputArbiter();
+  const pointerCalls: Array<Record<string, unknown>> = [];
+  const win = {
+    key: 'c12s73',
+    conn: 12,
+    surface: 73,
+    appId: 'libreoffice-impress',
+    title: 'slide.pptx',
+    x: 128,
+    y: 40,
+    originX: 128,
+    originY: 40,
+    width: 1024,
+    height: 680,
+    z: 1,
+    focused: true,
+    minimized: false,
+    maximized: false,
+    hidden: false,
+  };
+  const fakeShadow = {
+    async ensureConnected() {
+      return {};
+    },
+    windows() {
+      return [win];
+    },
+    findWindow(q: { windowId?: string }) {
+      return q.windowId === win.key ? win : win;
+    },
+    async windowAction() {
+      return win;
+    },
+    async pointerAction(p: Record<string, unknown>) {
+      pointerCalls.push(p);
+    },
+  } as unknown as ShadowCompositor;
+
+  const runtime = createMcpRuntime({ arbiter, vm: makeBaseVm(), shadow: fakeShadow });
+  const res = await runtime.executeTool('ui_act', {
+    action: 'dblclick',
+    x: 428,
+    y: 165,
+    windowId: 'c12s73',
+  });
+  assert.equal(res.ok, true);
+  assert.ok(pointerCalls.some((p) => p.action === 'dblclick' && p.x === 428 && p.y === 165));
+});
+
+test('pixelsToWheelDetents converts pixel deltas to Wayland detents; coordinateSpace="window", ui_act batch, ui_type clear, and includeScreenshot work end-to-end', async () => {
+  // 1. Scroll unit conversion: 120px = 1 detent, default 240px = 2 detents, clamped at ±20
+  assert.equal(pixelsToWheelDetents(0), 0);
+  assert.equal(pixelsToWheelDetents(120), 1);
+  assert.equal(pixelsToWheelDetents(240), 2);
+  assert.equal(pixelsToWheelDetents(-360), -3);
+  assert.equal(pixelsToWheelDetents(10_000), 20);
+  assert.equal(pixelsToWheelDetents(-10_000), -20);
+
+  const arbiter = new InputArbiter();
+  const pointerCalls: Array<Record<string, unknown>> = [];
+  const strokeCalls: Array<Array<Array<{ x: number; y: number }>>> = [];
+  const typedTexts: string[] = [];
+  const focusCalls: string[] = [];
+  let shotCount = 0;
+
+  const win = {
+    key: 'c18s26',
+    conn: 18,
+    surface: 26,
+    appId: 'libreoffice-impress',
+    title: 'deck.pptx',
+    x: 128,
+    y: 40,
+    originX: 128,
+    originY: 40,
+    width: 1024,
+    height: 680,
+    z: 1,
+    focused: false,
+    minimized: false,
+    maximized: false,
+    hidden: false,
+  };
+
+  const fakeShadow = {
+    async ensureConnected() {
+      return {};
+    },
+    windows() {
+      return [win];
+    },
+    findWindow(q: { windowId?: string; app?: string }) {
+      if (q.windowId && q.windowId !== win.key) return undefined;
+      return win;
+    },
+    async windowAction(q: { windowId?: string }, action: string) {
+      if (action === 'focus' && q.windowId === win.key) {
+        focusCalls.push(q.windowId);
+        win.focused = true;
+      }
+      return win;
+    },
+    async pointerAction(p: Record<string, unknown>) {
+      pointerCalls.push(p);
+    },
+    async pointerStroke(strokes: Array<Array<{ x: number; y: number }>>) {
+      strokeCalls.push(strokes);
+      return { strokeCount: strokes.length, pointCount: strokes[0]?.length ?? 0, eventCount: 4 };
+    },
+    async typeText(text: string) {
+      typedTexts.push(text);
+      return { method: 'text_input' };
+    },
+    async screenshotPng(winRef?: string) {
+      shotCount += 1;
+      return {
+        png: Buffer.from('fake-png-bytes'),
+        width: winRef ? win.width : 1280,
+        height: winRef ? win.height : 800,
+      };
+    },
+  } as unknown as ShadowCompositor;
+
+  const runtime = createMcpRuntime({ arbiter, vm: makeBaseVm(), shadow: fakeShadow });
+
+  // 2. ui_screenshot(scope="window") returns explicit coordinateHint
+  const shot = await runtime.executeTool('ui_screenshot', { scope: 'window', windowId: 'c18s26' });
+  assert.equal(shot.ok, true);
+  const shotData = shot.data as { coordinateSpace: string; coordinateHint?: string };
+  assert.equal(shotData.coordinateSpace, 'window_pixels');
+  assert.ok(shotData.coordinateHint?.includes('coordinateSpace="window"'));
+
+  // 3. ui_pointer with coordinateSpace="window" focuses unfocused window and translates (100, 50) -> (228, 90)
+  const ptrClick = await runtime.executeTool('ui_pointer', {
+    action: 'click',
+    windowId: 'c18s26',
+    coordinateSpace: 'window',
+    x: 100,
+    y: 50,
+    includeScreenshot: 'window',
+  });
+  assert.equal(ptrClick.ok, true);
+  assert.ok(focusCalls.includes('c18s26'));
+  assert.ok(pointerCalls.some((p) => p.action === 'click' && p.x === 228 && p.y === 90));
+  const ptrData = ptrClick.data as { x: number; y: number; mimeType?: string; dataBase64?: string; screenshotScope?: string };
+  assert.equal(ptrData.x, 228);
+  assert.equal(ptrData.y, 90);
+  assert.equal(ptrData.mimeType, 'image/png');
+  assert.equal(ptrData.screenshotScope, 'window');
+  assert.ok(typeof ptrData.dataBase64 === 'string' && ptrData.dataBase64.length > 0);
+
+  // 4. ui_pointer(stroke) with coordinateSpace="window" translates all polyline points
+  const ptrStroke = await runtime.executeTool('ui_pointer', {
+    action: 'stroke',
+    windowId: 'c18s26',
+    coordinateSpace: 'window',
+    points: [
+      { x: 10, y: 20 },
+      { x: 50, y: 60 },
+    ],
+  });
+  assert.equal(ptrStroke.ok, true);
+  assert.deepEqual(strokeCalls[0], [[{ x: 138, y: 60 }, { x: 178, y: 100 }]]);
+
+  // 5. ui_act(batch) executes multiple steps in one turn inheriting windowId & coordinateSpace, plus attaches 1 screenshot
+  const shotsBeforeBatch = shotCount;
+  const batchRes = await runtime.executeTool('ui_act', {
+    action: 'batch',
+    windowId: 'c18s26',
+    coordinateSpace: 'window',
+    stepDelayMs: 0,
+    includeScreenshot: 'desktop',
+    steps: [
+      { action: 'click', x: 20, y: 30 },
+      { action: 'fill', text: '0000FF', submit: true },
+    ],
+  });
+  assert.equal(batchRes.ok, true);
+  const batchData = batchRes.data as { completedSteps: number; totalSteps: number; screenshotScope?: string; dataBase64?: string };
+  assert.equal(batchData.completedSteps, 2);
+  assert.equal(batchData.totalSteps, 2);
+  assert.equal(batchData.screenshotScope, 'desktop');
+  assert.ok(typeof batchData.dataBase64 === 'string');
+  assert.equal(shotCount, shotsBeforeBatch + 1);
+  assert.ok(pointerCalls.some((p) => p.action === 'click' && p.x === 148 && p.y === 70));
+  assert.ok(typedTexts.includes('0000FF'));
+
+  // Nested batch must be rejected
+  const nestedRes = await runtime.executeTool('ui_act', {
+    action: 'batch',
+    steps: [{ action: 'batch', steps: [{ action: 'press', key: 'Enter' }] }],
+  });
+  assert.equal(nestedRes.ok, false);
+
+  // 6. ui_type(clear=true) sends Ctrl+A + Backspace before typing
+  pointerCalls.length = 0;
+  const typeRes = await runtime.executeTool('ui_type', {
+    windowId: 'c18s26',
+    text: 'hello',
+    clear: true,
+    pressEnter: true,
+  });
+  assert.equal(typeRes.ok, true);
+  assert.equal(pointerCalls[0]?.key, 'ControlLeft+KeyA');
+  assert.equal(pointerCalls[1]?.key, 'Backspace');
+  assert.ok(typedTexts.includes('hello'));
 });

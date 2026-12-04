@@ -76,12 +76,15 @@ async function handleToolCall(
       [key: string]: unknown;
     };
 
-    if (
+    const isImagePayload =
       body.ok &&
-      (name === 'ui_screenshot' || (name === 'workspace_files' && body.data?.kind === 'image')) &&
       body.data &&
-      typeof body.data.dataBase64 === 'string'
-    ) {
+      typeof body.data.dataBase64 === 'string' &&
+      (name === 'ui_screenshot' ||
+        (name === 'workspace_files' && body.data?.kind === 'image') ||
+        (typeof body.data.mimeType === 'string' && body.data.mimeType.startsWith('image/')));
+
+    if (isImagePayload && body.data && typeof body.data.dataBase64 === 'string') {
       const imageBase64 = body.data.dataBase64;
       const mimeType = typeof body.data.mimeType === 'string' ? body.data.mimeType : 'image/png';
       const sanitizedData = { ...body.data };
