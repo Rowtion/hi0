@@ -45,6 +45,7 @@ import {
   checkForHi0Update,
   CURRENT_HI0_VERSION,
   DEFAULT_RELEASES_PAGE_URL,
+  parseAllowedExternalHostUrl,
 } from './update-checker.js';
 import {
   createMcpRuntime,
@@ -3678,15 +3679,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
       try {
         const body = await readJsonBody(req);
         const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
-        const parsed = new URL(rawUrl);
-        const allowedHosts = new Set([
-          'auth.openai.com',
-          'chatgpt.com',
-          'accounts.x.ai',
-          'x.ai',
-        ]);
-        if (parsed.protocol !== 'https:' || !allowedHosts.has(parsed.hostname)) {
-          sendJson(res, 400, { ok: false, error: 'Unsupported external sign-in URL' });
+        const parsed = parseAllowedExternalHostUrl(rawUrl);
+        if (!parsed) {
+          sendJson(res, 400, { ok: false, error: 'Unsupported external URL' });
           return;
         }
         await openExternalUrlOnHost(parsed.toString());

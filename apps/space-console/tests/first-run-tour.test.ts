@@ -6,6 +6,7 @@ import {
   createInitialFirstRunTourState,
   getTourCueProgress,
   markTourCueSeen,
+  resolveActiveStarterClients,
   resolveActiveTourCue,
   type TourRuntimeSignals,
 } from '../src/onboarding/first-run-tour';
@@ -146,4 +147,52 @@ test('replaying the desktop tour baselines existing history so prior activity ne
     }),
     'island',
   );
+});
+
+test('resolveActiveStarterClients only surfaces activated & enabled AI users ordered by activity', () => {
+  const resolveBuiltin = (id: string) =>
+    id === 'claude-code'
+      ? { id: 'claude-code' as const, name: 'Claude Code' }
+      : id === 'codex'
+        ? { id: 'codex' as const, name: 'Codex' }
+        : id === 'cursor'
+          ? { id: 'cursor' as const, name: 'Grok Build' }
+          : null;
+
+  const clients = [
+    { id: 'claude-code', userId: 'claude-code', connected: true },
+    { id: 'codex', userId: 'codex', connected: true },
+    { id: 'cursor', userId: 'cursor', connected: true },
+  ];
+
+  // Even when all 3 have host config files connected on disk, only active & enabled users appear
+  const onlyActivated = resolveActiveStarterClients(
+    clients,
+    [
+      { id: 'admin', displayName: 'Hi0 Admin', role: 'admin', enabled: true, lastSeenAt: null, actionCount: 0 },
+      { id: 'cursor', displayName: 'Grok Build', role: 'agent', enabled: true, lastSeenAt: 2000, actionCount: 14 },
+      { id: 'codex', displayName: 'Codex', role: 'agent', enabled: false, lastSeenAt: 3000, actionCount: 99 },
+    ],
+    resolveBuiltin,
+  );
+  assert.deepEqual(
+    onlyActivated.map((c) => ({ id: c.id, name: c.name, builtinClientId: c.builtinClientId })),
+    [{ id: 'cursor', name: 'Grok Build', builtinClientId: 'cursor' }],
+  );
+
+  // Multiple active users are ordered by recency, and custom agent users are also supported
+  const multiActive = resolveActiveStarterClients(
+    clients,
+    [
+      { id: 'claude-code', displayName: 'Claude Code', role: 'agent', enabled: true, lastSeenAt: 1000, actionCount: 5 },
+      { id: 'cursor', displayName: 'Grok Build', role: 'agent', enabled: true, lastSeenAt: 5000, actionCount: 2 },
+      { id: 'my-agent', displayName: 'My Agent', role: 'agent', enabled: true, lastSeenAt: 3000, color: '#10b981' },
+    ],
+    resolveBuiltin,
+  );
+  assert.deepEqual(
+    multiActive.map((c) => c.id),
+    ['cursor', 'my-agent', 'claude-code'],
+  );
+  assert.equal(multiActive[1]?.builtinClientId, undefined);
 });

@@ -4,6 +4,7 @@ import {
   checkForHi0Update,
   clearUpdateCheckCache,
   compareSemver,
+  parseAllowedExternalHostUrl,
 } from '../src/update-checker.js';
 
 test('compareSemver orders alpha, beta, and stable releases accurately', () => {
@@ -82,4 +83,23 @@ test('checkForHi0Update picks highest non-draft release and DMG asset URL', asyn
   });
   assert.equal(upToDate.ok, true);
   assert.equal(upToDate.updateAvailable, false);
+});
+
+test('parseAllowedExternalHostUrl permits official Hi0 release & OAuth HTTPS URLs only', () => {
+  assert.ok(
+    parseAllowedExternalHostUrl(
+      'https://github.com/Rowtion/hi0/releases/download/v0.1.0-alpha.2/Hi0-0.1.0-alpha.2-arm64.dmg',
+    ),
+  );
+  assert.ok(parseAllowedExternalHostUrl('https://github.com/Rowtion/hi0/releases/latest'));
+  assert.ok(parseAllowedExternalHostUrl('https://hi0.app'));
+  assert.ok(parseAllowedExternalHostUrl('https://dl.hi0.app/releases/v0.1.0-alpha.2/Hi0.dmg'));
+  assert.ok(parseAllowedExternalHostUrl('https://auth.openai.com/oauth/authorize'));
+  assert.ok(parseAllowedExternalHostUrl('https://chatgpt.com'));
+
+  assert.equal(parseAllowedExternalHostUrl('https://github.com/other/repo'), null);
+  assert.equal(parseAllowedExternalHostUrl('http://github.com/Rowtion/hi0/releases/latest'), null);
+  assert.equal(parseAllowedExternalHostUrl('https://evil.example.com/Rowtion/hi0'), null);
+  assert.equal(parseAllowedExternalHostUrl('file:///etc/passwd'), null);
+  assert.equal(parseAllowedExternalHostUrl('javascript:alert(1)'), null);
 });

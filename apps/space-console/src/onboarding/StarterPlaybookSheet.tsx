@@ -21,8 +21,10 @@ import {
 } from './first-run-tour';
 
 export interface ConnectedExternalClient {
-  id: BuiltinClientId;
+  id: string;
   name: string;
+  builtinClientId?: BuiltinClientId;
+  color?: string;
 }
 
 export interface StarterPlaybookSheetProps {
@@ -185,29 +187,45 @@ export function StarterPlaybookSheet({
         <div className="hi0-starter-sheet__clients">
           {connectedClients.length > 0 ? (
             connectedClients.slice(0, 3).map((client) => {
-              const meta = BUILTIN_AGENT_META[client.id];
+              const builtinId = client.builtinClientId;
+              const meta = builtinId ? BUILTIN_AGENT_META[builtinId] : null;
               return (
                 <button
                   key={client.id}
                   type="button"
                   className="hi0-starter-client-btn"
                   data-opening={openingClientId === client.id}
-                  onClick={() => void handleOpenClient(client.id)}
+                  onClick={() =>
+                    builtinId ? void handleOpenClient(builtinId) : onOpenConnectAgents()
+                  }
                 >
-                  <img
-                    src={meta.iconUrl}
-                    alt=""
-                    width={13}
-                    height={13}
-                    className={
-                      meta.invertIcon
-                        ? 'hi0-starter-client-btn__ico hi0-starter-client-btn__ico--invert'
-                        : 'hi0-starter-client-btn__ico'
-                    }
-                    aria-hidden="true"
-                  />
+                  {meta ? (
+                    <img
+                      src={meta.iconUrl}
+                      alt=""
+                      width={13}
+                      height={13}
+                      className={
+                        meta.invertIcon
+                          ? 'hi0-starter-client-btn__ico hi0-starter-client-btn__ico--invert'
+                          : 'hi0-starter-client-btn__ico'
+                      }
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <span
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: '50%',
+                        background: client.color || 'var(--hi0-accent, #2474db)',
+                        flexShrink: 0,
+                      }}
+                      aria-hidden="true"
+                    />
+                  )}
                   <span>{client.name}</span>
-                  <ExternalLink size={10} aria-hidden="true" />
+                  {builtinId ? <ExternalLink size={10} aria-hidden="true" /> : null}
                 </button>
               );
             })

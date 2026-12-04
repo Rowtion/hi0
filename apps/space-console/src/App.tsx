@@ -101,9 +101,11 @@ import {
   createInitialFirstRunTourState,
   loadFirstRunTourState,
   markTourCueSeen,
+  resolveActiveStarterClients,
   resolveActiveTourCue,
   saveFirstRunTourState,
   type FirstRunTourState,
+  type StarterOsUserLike,
   type TourCueId,
 } from './onboarding/first-run-tour';
 import { Hi0BootSplash } from './components/Hi0BootLogo';
@@ -2299,7 +2301,7 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [desktopTourReady, firstRunTour.starterStatus, firstRunTour.baselineEntryId, starterRevealSeq]);
 
-  // Load connected external AI clients so L1 starter card can offer 1-click launch buttons
+  // Load active & enabled AI users so L1 starter card only surfaces users activated in this Space
   useEffect(() => {
     if (!starterActive || settingsOpen) return;
     let cancelled = false;
@@ -2310,28 +2312,13 @@ export function App() {
           data: {
             ok?: boolean;
             clients?: HostMcpClientStatus[];
-            users?: Array<{ id: string; displayName: string; role: string; enabled: boolean; lastSeenAt: number | null }>;
+            users?: StarterOsUserLike[];
           } | null,
         ) => {
           if (cancelled || !data?.ok) return;
-          const next: ConnectedExternalClient[] = [];
-          const seen = new Set<string>();
-          if (Array.isArray(data.clients)) {
-            for (const c of data.clients) {
-              if (c.connected && isBuiltinClientId(c.id)) {
-                next.push({ id: c.id, name: BUILTIN_AGENT_META[c.id].name });
-                seen.add(c.id);
-              }
-            }
-          }
-          if (demoMode && Array.isArray(data.users)) {
-            for (const u of data.users) {
-              if (u.role === 'agent' && u.enabled && u.lastSeenAt && isBuiltinClientId(u.id) && !seen.has(u.id)) {
-                next.push({ id: u.id, name: BUILTIN_AGENT_META[u.id].name });
-                seen.add(u.id);
-              }
-            }
-          }
+          const next = resolveActiveStarterClients(data.clients, data.users, (id) =>
+            isBuiltinClientId(id) ? { id, name: BUILTIN_AGENT_META[id].name } : null,
+          );
           setConnectedExternalClients(next);
         },
       )
@@ -2341,7 +2328,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [demoMode, starterActive, settingsOpen]);
+  }, [starterActive, settingsOpen]);
 
   // Dismiss Tips window automatically when Agent takes control so the stage stays clear
   useEffect(() => {

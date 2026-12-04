@@ -10,6 +10,38 @@ export const DEFAULT_RELEASES_API_URL =
 export const DEFAULT_RELEASES_PAGE_URL =
   'https://github.com/Rowtion/hi0/releases/latest';
 
+const ALLOWED_EXTERNAL_EXACT_HOSTS = new Set([
+  'auth.openai.com',
+  'chatgpt.com',
+  'accounts.x.ai',
+  'x.ai',
+  'hi0.app',
+  'www.hi0.app',
+  'dl.hi0.app',
+]);
+
+/**
+ * Validates URLs permitted to open in the host default browser via
+ * `/api/system/open-external` (OAuth providers + official Hi0 releases/site).
+ */
+export function parseAllowedExternalHostUrl(rawUrl: string): URL | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  const host = parsed.hostname.toLowerCase();
+  if (ALLOWED_EXTERNAL_EXACT_HOSTS.has(host)) {
+    return parsed;
+  }
+  if (host === 'github.com' && /^\/rowtion\/hi0(\/|$)/i.test(parsed.pathname)) {
+    return parsed;
+  }
+  return null;
+}
+
 export interface ParsedSemver {
   major: number;
   minor: number;

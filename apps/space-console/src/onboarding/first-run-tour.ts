@@ -1,4 +1,5 @@
 import type { MessageKey } from '../i18n';
+import type { BuiltinClientId } from './ai-agents';
 
 export type StarterScenarioId =
   | 'draw-guess'
@@ -219,4 +220,90 @@ export function getTourCueProgress(cue: TourCueId): { current: number; total: nu
   const idx = ORDERED_EXPERIENCE_CUES.indexOf(cue);
   if (idx < 0) return null;
   return { current: idx + 1, total: ORDERED_EXPERIENCE_CUES.length };
+}
+
+export interface StarterClientStatusLike {
+  id: string;
+  userId?: string;
+  connected?: boolean;
+}
+
+export interface StarterOsUserLike {
+  id: string;
+  displayName?: string;
+  role: string;
+  enabled: boolean;
+  lastSeenAt?: number | null;
+  actionCount?: number;
+  color?: string;
+}
+
+export interface ActiveStarterClient {
+  id: string;
+  name: string;
+  builtinClientId?: BuiltinClientId;
+  color?: string;
+}
+
+/**
+ * Resolves the AI client shortcuts shown in the L1 Starter card strictly from
+ * activated & enabled OS users (`role === 'agent' && enabled`), rather than
+ * blindly listing every host IDE MCP config detected on disk.
+ */
+export function resolveActiveStarterClients(
+  clients: readonly StarterClientStatusLike[] | undefined,
+  users: readonly StarterOsUserLike[] | undefined,
+  resolveBuiltin: (id: string) => { id: BuiltinClientId; name: string } | null,
+): ActiveStarterClient[] {
+  if (!Array.isArray(users) || users.length === 0) return [];
+  const clientById = new Map<string, StarterClientStatusLike>();
+  if (Array.isArray(clients)) {
+    for (const c of clients) {
+      clientById.set(c.id, c);
+      if (c.userId) clientById.set(c.userId, c);
+    }
+  }
+
+  const activeUsers = users
+    .filter((u) => u && u.role === 'agent' && u.enabled)
+    .slice()
+    .sort((a, b) => {
+      const aSeen = typeof a.lastSeenAt === 'number' && a.lastSeenAt > 0 ? a.lastSeenAt : 0;
+      const bSeen = typeof b.lastSeenAt === 'number' && b.lastSeenAt > 0 ? b.lastSeenAt : 0;
+      if (aSeen !== bSeen) return bSeen - aSeen;
+      return (b.actionCount ?? 0) - (a.actionCount ?? 0);
+    });
+
+  const result: ActiveStarterClient[] = [];
+  const seen = new Set<string>();
+
+  for (const user of activeUsers) {
+    if (seen.has(user.id)) continue;
+    const builtin = resolveBuiltin(user.id);
+    if (builtin) {
+      const hostClient = clientById.get(user.id) ?? clientById.get(builtin.id);
+      const hasHandshake = typeof user.lastSeenAt === 'number' && user.lastSeenAt > 0;
+      // Built-in MCP host clients must either have an active host config or a completed handshake
+      if (hostClient && !hostClient.connected && !hasHandshake) {
+        continue;
+      }
+      result.push({
+        id: user.id,
+        name: user.displayName?.trim() || builtin.name,
+        builtinClientId: builtin.id,
+        color: user.color,
+      });
+      seen.add(user.id);
+      continue;
+    }
+
+    result.push({
+      id: user.id,
+      name: user.displayName?.trim() || user.id,
+      color: user.color,
+    });
+    seen.add(user.id);
+  }
+
+  return result;
 }
