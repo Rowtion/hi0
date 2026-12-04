@@ -28,8 +28,8 @@ if (-not $SetupExe) {
 }
 Write-Host "E2E Smoke Test using installer: $SetupExe"
 
-$InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\Hi0'
-$RegKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space'
+$InstallDir = Join-Path $env:ProgramFiles 'Hi0'
+$RegKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space'
 $Hi0Exe = Join-Path $InstallDir 'Hi0.exe'
 $UninstallExe = Join-Path $InstallDir 'Uninstall.exe'
 $BundledNode = Join-Path $InstallDir 'runtime\node.exe'

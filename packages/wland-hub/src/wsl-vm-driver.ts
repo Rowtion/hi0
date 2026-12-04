@@ -490,13 +490,13 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
 
         const escapedScript = escapePsSingleQuote(scriptPath);
         const launcherCmd =
-          `try { $p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','${escapedScript}' -Verb RunAs -Wait -PassThru -ErrorAction Stop; exit $p.ExitCode } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1223 }`;
+          `try { $p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File','${escapedScript}' -WindowStyle Hidden -Verb RunAs -Wait -PassThru -ErrorAction Stop; exit $p.ExitCode } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1223 }`;
 
         const launchOutcome = await new Promise<{ exitCode: number; stdout: string; stderr: string }>(
           (resolvePromise) => {
             execFile(
               'powershell.exe',
-              ['-NoProfile', '-NonInteractive', '-Command', launcherCmd],
+              ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', launcherCmd],
               {
                 encoding: 'utf8',
                 timeout: 300_000,
@@ -524,6 +524,9 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
           : null;
 
         if (report) {
+          if (report.output) {
+            console.log(`[hi0-wsl] setup (${report.method ?? 'auto'}, ok=${report.ok}, reboot=${report.needsReboot}):\n${report.output}`);
+          }
           const postDiag = await this.getEngineDiagnostics().catch(
             (): EngineDiagnostics => ({ available: false, needsReboot: report.needsReboot }),
           );
@@ -532,24 +535,33 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
             return {
               ok: true,
               needsReboot,
-              output:
-                (needsReboot
-                  ? 'WSL2 已启用，请重启 Windows 后重新打开 Hi0。'
-                  : report.output || postDiag.message || 'WSL2 已就绪。'),
+              output: needsReboot
+                ? '已开启 Windows 隔离沙盒，请重启电脑后重新打开 Hi0。'
+                : 'Windows 隔离沙盒已就绪。',
             };
           }
-          const rawOutput = report.output || postDiag.message || 'WSL2 启用失败，请查看系统日志。';
+          const rawOutput = report.output || postDiag.message || '';
           const needsReboot = /restart|reboot|重新启动|重启|3010/i.test(rawOutput);
+          if (needsReboot) {
+            return {
+              ok: true,
+              needsReboot: true,
+              output: '已开启 Windows 隔离沙盒，请重启电脑后重新打开 Hi0。',
+            };
+          }
           return {
-            ok: needsReboot,
-            needsReboot,
+            ok: false,
+            needsReboot: false,
             output: /0x80370102|HCS_E_HYPERV_NOT_INSTALLED|BIOS/i.test(rawOutput)
-              ? 'WSL2 虚拟化未启用（0x80370102）：请在 BIOS/UEFI 中开启虚拟化（Intel VT-x / AMD-V）后重启电脑。'
-              : rawOutput,
+              ? '当前电脑尚未开启硬件虚拟化，请在 BIOS 中启用虚拟化后重试。'
+              : '自动配置未完成，请重新运行 Hi0 安装程序或点击托盘「打开日志目录」查看详情。',
           };
         }
 
         const rawLaunchErr = launchOutcome.stderr || launchOutcome.stdout;
+        if (rawLaunchErr) {
+          console.error(`[hi0-wsl] elevation launcher error (code=${launchOutcome.exitCode}): ${rawLaunchErr}`);
+        }
         if (
           launchOutcome.exitCode === 1223 ||
           /canceled by the user|cancelled by the user|被用户取消|1223/i.test(rawLaunchErr)
@@ -557,15 +569,13 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
           return {
             ok: false,
             needsReboot: false,
-            output: '已取消管理员授权，请允许 UAC 弹窗或以管理员身份运行启用脚本。',
+            output: '已取消管理员授权，请在弹出的系统授权框中点击「是」以完成配置。',
           };
         }
         return {
           ok: false,
           needsReboot: false,
-          output:
-            rawLaunchErr ||
-            '未能启动管理员提权脚本，请右键开始菜单打开“终端（管理员）”手动启用 WSL2。',
+          output: '未能获取管理员授权，请重新运行 Hi0 安装程序完成一键配置。',
         };
       } catch (err) {
         const msg = (err as Error)?.message ?? String(err);

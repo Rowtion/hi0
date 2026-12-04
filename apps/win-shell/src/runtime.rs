@@ -93,7 +93,14 @@ pub fn check_hub_status(port: u16) -> bool {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
         return false;
     };
-    json.get("ok").and_then(|v| v.as_bool()) == Some(true) && json.get("control").is_some()
+    if json.get("ok").and_then(|v| v.as_bool()) != Some(true) || json.get("control").is_none() {
+        return false;
+    }
+    // Never reuse a stale Hub left over from a previous Hi0 version after an in-place upgrade
+    match json.get("appVersion").and_then(|v| v.as_str()) {
+        Some(ver) => ver == env!("CARGO_PKG_VERSION"),
+        None => false,
+    }
 }
 
 fn find_on_path(bin_name: &str) -> Option<PathBuf> {

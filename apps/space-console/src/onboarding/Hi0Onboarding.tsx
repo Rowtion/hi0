@@ -2015,11 +2015,11 @@ export function Hi0Onboarding({
                 const needEngineLabel = isWslEngine
                   ? bootstrap?.needsReboot
                     ? language.startsWith('zh')
-                      ? '请重启 Windows 完成 WSL2 启用'
-                      : 'Restart Windows to finish enabling WSL2'
+                      ? '请重启电脑以完成启用'
+                      : 'Restart Windows to finish setup'
                     : language.startsWith('zh')
-                      ? '需要启用 WSL2 运行底座'
-                      : 'WSL2 runtime required'
+                      ? '需要开启 Windows 隔离沙盒'
+                      : 'Windows sandbox required'
                   : isDockerEngine
                     ? language.startsWith('zh')
                       ? `需要启动 ${bootstrap?.runtimeEngine === 'podman' ? 'Podman' : 'Docker'} 引擎`
@@ -2148,22 +2148,6 @@ export function Hi0Onboarding({
                               {brewCopied ? <Check size={12} /> : <Copy size={12} />}
                             </span>
                           </button>
-                        ) : isWslEngine ? (
-                          <button
-                            type="button"
-                            className="hi0-ob-brew-cmd"
-                            onClick={() => {
-                              const cmd = 'wsl --install --no-distribution';
-                              void navigator.clipboard?.writeText(cmd).catch(() => null);
-                              setBrewCopied(true);
-                              window.setTimeout(() => setBrewCopied(false), 1800);
-                            }}
-                          >
-                            <code>wsl --install --no-distribution</code>
-                            <span className="hi0-ob-brew-cmd__icon" aria-hidden="true">
-                              {brewCopied ? <Check size={12} /> : <Copy size={12} />}
-                            </span>
-                          </button>
                         ) : null}
                         {wslInstallNotice ? (
                           <p className="hi0-ob-bootstrap-err">{wslInstallNotice}</p>
@@ -2183,29 +2167,38 @@ export function Hi0Onboarding({
                                     if (res.needsReboot) {
                                       setWslInstallNotice(
                                         language.startsWith('zh')
-                                          ? 'WSL2 已启用，请重启 Windows 后重新打开 Hi0。'
-                                          : 'WSL2 enabled. Restart Windows and reopen Hi0.',
+                                          ? '已开启 Windows 隔离沙盒，请重启电脑后重新打开 Hi0。'
+                                          : 'Windows sandbox enabled. Restart your PC and reopen Hi0.',
                                       );
                                       void triggerBootstrapStart();
                                     } else if (res.ok) {
                                       void triggerBootstrapStart();
                                     } else {
-                                      setWslInstallNotice(res.output || 'WSL2 install failed');
+                                      setWslInstallNotice(
+                                        res.output ||
+                                          (language.startsWith('zh')
+                                            ? '未能完成自动配置，请重新运行 Hi0 安装程序。'
+                                            : 'Automatic setup did not complete. Please rerun the Hi0 installer.'),
+                                      );
                                     }
                                   })
-                                  .catch((err) => {
-                                    setWslInstallNotice(err instanceof Error ? err.message : String(err));
+                                  .catch(() => {
+                                    setWslInstallNotice(
+                                      language.startsWith('zh')
+                                        ? '未能完成自动配置，请重新运行 Hi0 安装程序。'
+                                        : 'Automatic setup did not complete. Please rerun the Hi0 installer.',
+                                    );
                                   })
                                   .finally(() => setInstallingWsl(false));
                               }}
                             >
                               {installingWsl
                                 ? language.startsWith('zh')
-                                  ? '正在启用 WSL2…'
-                                  : 'Enabling WSL2…'
+                                  ? '正在自动配置，请稍候…'
+                                  : 'Configuring…'
                                 : language.startsWith('zh')
-                                  ? '一键启用 WSL2'
-                                  : 'Enable WSL2'}
+                                  ? '自动开启'
+                                  : 'Enable Automatically'}
                             </button>
                           ) : (
                             <button
@@ -2215,8 +2208,8 @@ export function Hi0Onboarding({
                             >
                               {isWslEngine
                                 ? language.startsWith('zh')
-                                  ? '查看 WSL2 指南'
-                                  : 'WSL2 Guide'
+                                  ? '查看帮助'
+                                  : 'Help'
                                 : isDockerEngine
                                   ? language.startsWith('zh')
                                     ? `下载 ${bootstrap.runtimeEngine === 'podman' ? 'Podman' : 'Docker'}`
@@ -2230,7 +2223,11 @@ export function Hi0Onboarding({
                             disabled={retryingBootstrap}
                             onClick={() => void triggerBootstrapStart()}
                           >
-                            {copy.bootstrap.checkAgainBtn}
+                            {isWslEngine
+                              ? language.startsWith('zh')
+                                ? '重新检测'
+                                : 'Check Again'
+                              : copy.bootstrap.checkAgainBtn}
                           </button>
                         </div>
                       </div>
@@ -2287,8 +2284,8 @@ export function Hi0Onboarding({
                               : 'Restart Windows to continue'
                             : isWslEngine
                               ? language.startsWith('zh')
-                                ? '请先启用 WSL2 运行底座'
-                                : 'Enable WSL2 runtime first'
+                                ? '请先开启 Windows 隔离沙盒'
+                                : 'Enable Windows sandbox first'
                               : copy.bootstrap.needContainerCli
                           : copy.bootstrap.bgPreparing
                         : copy.common.continue}

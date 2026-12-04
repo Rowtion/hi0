@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod i18n;
+mod installer_ops;
 mod runtime;
 mod win32;
 
@@ -364,6 +365,14 @@ fn shutdown_hub(hub_state: &Arc<Mutex<HubState>>) {
 }
 
 fn main() {
+    let cli_args: Vec<String> = env::args().collect();
+    if cli_args.iter().any(|a| a == "--stop-running") {
+        std::process::exit(installer_ops::run_stop_running());
+    }
+    if cli_args.iter().any(|a| a == "--setup-sandbox") {
+        std::process::exit(installer_ops::run_setup_sandbox());
+    }
+
     let _single_instance = match SingleInstanceGuard::acquire(SINGLE_INSTANCE_MUTEX, WINDOW_TITLE) {
         Some(guard) => guard,
         None => return,
