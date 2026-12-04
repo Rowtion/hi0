@@ -1054,28 +1054,26 @@ export class DemoDirector {
       await this.callTool('app_window', { action: 'focus', windowId: calcWinId }, signal);
       await this.delay(350, signal);
     }
-    // Ensure Calc focus is in cell grid (not Chart Area) before selecting A1:D9
+    // Click directly on cell A2 ("Week 1") inside the Calc window so LibreOffice exits
+    // Chart Area selection and focuses the contiguous A1:D9 data range cleanly.
+    const latestWins = extractWindows(await this.callTool('app_list', {}, signal));
+    const latestCalc = latestWins.find(
+      (w) => (calcWinId && (w.windowId === calcWinId || w.id === calcWinId)) || /weeklysales|calc/i.test(normStr(w.title)),
+    );
+    const cb = latestCalc?.bounds ?? calcWin?.bounds ?? { x: 20, y: 150, width: 980, height: 620 };
     await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Escape', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      'ui_pointer',
+      {
+        action: 'click',
+        x: Math.round(cb.x + Math.min(115, cb.width * 0.12)),
+        y: Math.round(cb.y + Math.min(200, cb.height * 0.32)),
+      },
       signal,
     );
-    await this.delay(200, signal);
+    await this.delay(300, signal);
     await this.callTool(
       'ui_act',
-      { action: 'press', key: 'Escape', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
-      signal,
-    );
-    await this.delay(200, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+Home', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
-      signal,
-    );
-    await this.delay(200, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+Shift+End', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      { action: 'press', key: 'Control+a', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
       signal,
     );
     await this.delay(250, signal);
