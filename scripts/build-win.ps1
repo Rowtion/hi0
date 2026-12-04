@@ -99,7 +99,9 @@ try {
   Pop-Location
 }
 
-Copy-Item -Recurse -Force (Join-Path $RootDir 'apps\space-console\dist') (Join-Path $RuntimeDir 'apps\space-console\dist')
+$ConsoleParent = Join-Path $RuntimeDir 'apps\space-console'
+New-Item -ItemType Directory -Force -Path $ConsoleParent | Out-Null
+Copy-Item -Recurse -Force (Join-Path $RootDir 'apps\space-console\dist') (Join-Path $ConsoleParent 'dist')
 
 # Prune any pnpm symlinks/junctions escaping runtime/ so Compress-Archive & NSIS stay self-contained
 $PruneScript = @'

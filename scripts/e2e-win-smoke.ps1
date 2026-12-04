@@ -35,7 +35,7 @@ $UninstallExe = Join-Path $InstallDir 'Uninstall.exe'
 $BundledNode = Join-Path $InstallDir 'runtime\node.exe'
 $BundledCli = Join-Path $InstallDir 'runtime\packages\wland-hub\dist\cli.js'
 $BundledMcp = Join-Path $InstallDir 'runtime\packages\mcp-server\dist\stdio.js'
-$BundledConsole = Join-Path $InstallDir 'runtime\static\index.html'
+$BundledConsole = Join-Path $InstallDir 'runtime\apps\space-console\dist\index.html'
 $LogsDir = Join-Path $env:LOCALAPPDATA 'Hi0\logs'
 
 function Dump-Hi0Logs {
