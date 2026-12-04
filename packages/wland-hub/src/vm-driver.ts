@@ -725,7 +725,7 @@ export class AppleContainerVmDriver {
   ): Promise<LaunchAppResult> {
     const effectiveArgs =
       app === 'foot' && (!args || args.length === 0)
-        ? ['--', '/bin/bash', '-i']
+        ? ['--', '/usr/bin/env', 'PROMPT_COMMAND=PS1="$ "; unset PROMPT_COMMAND', '/bin/bash', '-i']
         : args;
     const res = await fetch(`http://127.0.0.1:${this.launcherPort}/launch`, {
       method: 'POST',
