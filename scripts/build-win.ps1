@@ -85,15 +85,16 @@ if (-not (Test-Path $CachedNodeExe)) {
 }
 Copy-Item -Force $CachedNodeExe (Join-Path $RuntimeDir 'node.exe')
 
-# 5. Deploy production node_modules & built dist directly into runtime/ (same drive avoids Windows cross-volume junction move errors)
+# 5. Deploy production node_modules & built dist directly into runtime/ using flat hoisted layout
+#    (node-linker=hoisted avoids NTFS junctions that NSIS File /r flattens and breaks pnpm .pnpm resolution)
 $HubDest = Join-Path $RuntimeDir 'packages\wland-hub'
 $McpDest = Join-Path $RuntimeDir 'packages\mcp-server'
 Push-Location $RootDir
 try {
-  pnpm --filter @hi0/wland-hub --prod --legacy deploy $HubDest | Out-Null
+  pnpm --filter @hi0/wland-hub --prod --legacy --config.node-linker=hoisted deploy $HubDest | Out-Null
   Copy-Item -Recurse -Force (Join-Path $RootDir 'packages\wland-hub\dist') (Join-Path $HubDest 'dist')
 
-  pnpm --filter @hi0/mcp-server --prod --legacy deploy $McpDest | Out-Null
+  pnpm --filter @hi0/mcp-server --prod --legacy --config.node-linker=hoisted deploy $McpDest | Out-Null
   Copy-Item -Recurse -Force (Join-Path $RootDir 'packages\mcp-server\dist') (Join-Path $McpDest 'dist')
 } finally {
   Pop-Location
@@ -132,9 +133,14 @@ if (removed) console.log(`Pruned ${removed} external pnpm link(s)`);
 '@
 & (Join-Path $RuntimeDir 'node.exe') -e $PruneScript $RuntimeDir
 
-# Verify embedded node.exe & staged cli.js syntax cleanly
+# Verify embedded node.exe, staged cli.js/stdio.js syntax, and real ESM dependency loading
 $NodeVerOut = & (Join-Path $RuntimeDir 'node.exe') --version
 & (Join-Path $RuntimeDir 'node.exe') --check (Join-Path $HubDest 'dist\cli.js')
+& (Join-Path $RuntimeDir 'node.exe') --check (Join-Path $McpDest 'dist\stdio.js')
+& (Join-Path $RuntimeDir 'node.exe') -e "const { pathToFileURL } = require('node:url'); Promise.all([import(pathToFileURL(process.argv[1]).href), import(pathToFileURL(process.argv[2]).href)]).then(() => console.log('Runtime ESM imports verified')).catch((e) => { console.error(e); process.exit(1); });" (Join-Path $HubDest 'dist\server.js') (Join-Path $McpDest 'dist\index.js')
+if ($LASTEXITCODE -ne 0) {
+  throw "Bundled runtime ESM dependency verification failed"
+}
 Write-Host "Bundled self-contained runtime ($NodeVerOut) into $StageDir"
 
 # 6. Build Portable ZIP archive (prefer Windows built-in bsdtar for fast, junction-safe zipping)
