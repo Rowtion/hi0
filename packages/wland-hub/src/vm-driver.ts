@@ -943,15 +943,35 @@ export abstract class BaseHttpGuestVmDriver {
 
     return new Promise<ShellExecResult>((resolveResult) => {
       const child = this.localMode
-        ? spawn('runuser', ['-u', 'shelluser', '--', '/bin/bash', '-lc', command], {
-            cwd: resolvedCwd,
-            env: {
+        ? (() => {
+            const safeCwd = existsSync(resolvedCwd) ? resolvedCwd : '/workspace';
+            const runuserBin = existsSync('/usr/sbin/runuser')
+              ? '/usr/sbin/runuser'
+              : existsSync('/sbin/runuser')
+                ? '/sbin/runuser'
+                : existsSync('/usr/bin/runuser')
+                  ? '/usr/bin/runuser'
+                  : null;
+            const localEnv = {
               ...this.env(),
               HOME: '/home/shelluser',
               USER: 'shelluser',
-            },
-            stdio: ['ignore', 'pipe', 'pipe'],
-          })
+              PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+            };
+            if (runuserBin) {
+              return spawn(runuserBin, ['-u', 'shelluser', '--', '/bin/bash', '-lc', command], {
+                cwd: safeCwd,
+                env: localEnv,
+                stdio: ['ignore', 'pipe', 'pipe'],
+              });
+            }
+            const suBin = existsSync('/usr/bin/su') ? '/usr/bin/su' : '/bin/su';
+            return spawn(suBin, ['-s', '/bin/bash', 'shelluser', '-c', command], {
+              cwd: safeCwd,
+              env: localEnv,
+              stdio: ['ignore', 'pipe', 'pipe'],
+            });
+          })()
         : (() => {
             const spec = this.buildShellExecSpec(command, resolvedCwd);
             return spawn(spec.command, spec.args, {
