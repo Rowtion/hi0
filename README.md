@@ -15,8 +15,11 @@
 <p align="center">
   <a href="https://hi0.app">Website</a> ·
   <a href="https://github.com/Rowtion/hi0/releases">Releases</a> ·
-  <a href="LICENSE">Apache-2.0</a> ·
-  <a href="README.zh-CN.md">简体中文</a>
+  <a href="LICENSE">Apache-2.0</a>
+</p>
+
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">

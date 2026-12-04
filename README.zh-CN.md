@@ -15,8 +15,11 @@
 <p align="center">
   <a href="https://hi0.app">官网</a> ·
   <a href="https://github.com/Rowtion/hi0/releases">版本列表</a> ·
-  <a href="LICENSE">Apache-2.0</a> ·
-  <a href="README.md">English</a>
+  <a href="LICENSE">Apache-2.0</a>
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
 <p align="center">
