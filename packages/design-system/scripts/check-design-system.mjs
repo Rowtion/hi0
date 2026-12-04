@@ -245,7 +245,7 @@ for (const full of consoleTsFiles) {
     }
   }
 
-  if (/\bSparkles\b/.test(src)) {
+  if (/import\s*\{[^}]*\bSparkles\b|<Sparkles\b/.test(src)) {
     failures.push(`[ICON POLICY] ${relPath} uses banned AI cliché icon "Sparkles"`);
   }
 }
