@@ -11,8 +11,8 @@
 
 :root {
   color-scheme: light dark;
-  --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
-  --hi0-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono CJK SC", Menlo, Consolas, monospace;
+  --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --hi0-font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", Menlo, "Noto Sans Mono CJK SC", ui-monospace, monospace;
   --hi0-radius-xs: 6px;
   --hi0-radius-sm: 8px;
   --hi0-radius-md: 12px;
@@ -60,18 +60,18 @@
 }
 
 :root:lang(zh-Hant) {
-  --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Hiragino Sans CNS", "Segoe UI", "Microsoft JhengHei", "Noto Sans CJK TC", system-ui, sans-serif;
-  --hi0-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono CJK TC", Menlo, Consolas, monospace;
+  --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Hiragino Sans CNS", "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", "Noto Sans CJK TC", system-ui, sans-serif;
+  --hi0-font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", Menlo, "Noto Sans Mono CJK TC", ui-monospace, monospace;
 }
 
 :root:lang(ja) {
-  --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
-  --hi0-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono CJK JP", Menlo, Consolas, monospace;
+  --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
+  --hi0-font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", Menlo, "Noto Sans Mono CJK JP", ui-monospace, monospace;
 }
 
 :root:lang(ko) {
-  --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
-  --hi0-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono CJK KR", Menlo, Consolas, monospace;
+  --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
+  --hi0-font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", Menlo, "Noto Sans Mono CJK KR", ui-monospace, monospace;
 }
 
 @media (prefers-color-scheme: dark) {

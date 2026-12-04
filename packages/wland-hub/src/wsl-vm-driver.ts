@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   decodeWslOutput,
@@ -91,6 +92,194 @@ function parseWslDistroList(raw: string): string[] {
  * - `/opt/hi0-apps` and `/var/lib/hi0-browser-profile` remain on fast native WSL2 ext4 inside the distro VHDX.
  * - Egress firewall applies per-UID (`guiuser`/`shelluser`) rules so other user WSL distros remain unaffected.
  */
+export const WSL2_KERNEL_UPDATE_MSI_URL =
+  'https://wslstorestorage.blob.core.windows.net/wslblob/wsl_update_x64.msi';
+
+export interface WslInstallScriptResult {
+  ok: boolean;
+  needsReboot: boolean;
+  method?: string;
+  exitCode?: number;
+  output?: string;
+}
+
+function escapePsSingleQuote(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+/**
+ * Build a self-contained elevated PowerShell script for enabling/updating WSL2 globally:
+ * 1. Always enables built-in Windows WSL + VirtualMachinePlatform offline via `dism.exe`
+ *    (0 network required; exit code 3010 = success + reboot required).
+ * 2. Tries official `wsl.exe --install --no-distribution` (or `--update`) first so overseas
+ *    users and Store-enabled PCs get the latest Store/GitHub WSL 2.x/3.x with full `/dev/dxg` GPU.
+ * 3. Falls back to `--web-download` (for LTSC / Store-less PCs).
+ * 4. If DNS/GitHub/Store fails (e.g. Mainland China without proxy: ERROR_WINHTTP_NAME_NOT_RESOLVED),
+ *    falls back to Microsoft's global Azure Blob CDN kernel package (`wsl_update_x64.msi`, 16 MB)
+ *    installed silently via `msiexec.exe`.
+ * 5. Writes a UTF-8 JSON report to `resultPath` so the caller never sees opaque Start-Process errors.
+ */
+export function buildWslInstallPowerShellScript(options: {
+  resultPath: string;
+  msiTempPath: string;
+  needsKernelUpdate?: boolean;
+  kernelMsiUrl?: string;
+}): string {
+  const resultPs = escapePsSingleQuote(options.resultPath);
+  const msiPs = escapePsSingleQuote(options.msiTempPath);
+  const msiUrlPs = escapePsSingleQuote(options.kernelMsiUrl ?? WSL2_KERNEL_UPDATE_MSI_URL);
+  const kernelOnly = options.needsKernelUpdate ? '$true' : '$false';
+
+  return [
+    '$ErrorActionPreference = "Continue"',
+    '$ProgressPreference = "SilentlyContinue"',
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    '$env:WSL_UTF8 = "1"',
+    'try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}',
+    `$resultPath = '${resultPs}'`,
+    `$msiPath = '${msiPs}'`,
+    `$msiUrl = '${msiUrlPs}'`,
+    `$kernelOnly = ${kernelOnly}`,
+    '$logLines = New-Object System.Collections.Generic.List[string]',
+    '$needsReboot = $false',
+    '$dismOk = $false',
+    '$kernelOk = $false',
+    '$method = ""',
+    '$finalCode = 0',
+    '',
+    'function Add-Log([string]$line) {',
+    '  if (-not [string]::IsNullOrWhiteSpace($line)) {',
+    '    $clean = ($line -replace "\\0", "").Trim()',
+    '    if ($clean.Length -gt 0) {',
+    '      $logLines.Add($clean)',
+    '      Write-Host $clean',
+    '    }',
+    '  }',
+    '}',
+    '',
+    'function Invoke-Step([string]$label, [string]$exe, [string[]]$stepArgs) {',
+    '  Add-Log ("==> " + $label)',
+    '  $global:LASTEXITCODE = 0',
+    '  try {',
+    '    $raw = (& $exe @stepArgs 2>&1 | Out-String)',
+    '    $code = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }',
+    '    Add-Log $raw',
+    '    return @{ code = $code; text = ($raw -replace "\\0", "").Trim() }',
+    '  } catch {',
+    '    $errText = $_.Exception.Message',
+    '    Add-Log $errText',
+    '    return @{ code = 1; text = $errText }',
+    '  }',
+    '}',
+    '',
+    'function Test-RebootText([string]$text) {',
+    '  return ($text -match "restart|reboot|重新启动|重启|3010")',
+    '}',
+    '',
+    'try {',
+    '  if (-not $kernelOnly) {',
+    '    $r1 = Invoke-Step "DISM enable Microsoft-Windows-Subsystem-Linux" "dism.exe" @("/online", "/enable-feature", "/featurename:Microsoft-Windows-Subsystem-Linux", "/all", "/norestart")',
+    '    $r2 = Invoke-Step "DISM enable VirtualMachinePlatform" "dism.exe" @("/online", "/enable-feature", "/featurename:VirtualMachinePlatform", "/all", "/norestart")',
+    '    if (($r1.code -eq 0 -or $r1.code -eq 3010) -and ($r2.code -eq 0 -or $r2.code -eq 3010)) {',
+    '      $dismOk = $true',
+    '      if ($r1.code -eq 3010 -or $r2.code -eq 3010 -or (Test-RebootText $r1.text) -or (Test-RebootText $r2.text)) {',
+    '        $needsReboot = $true',
+    '      }',
+    '    }',
+    '  } else {',
+    '    $dismOk = $true',
+    '  }',
+    '',
+    '  $primaryArgs = if ($kernelOnly) { @("--update") } else { @("--install", "--no-distribution") }',
+    '  $w1 = Invoke-Step ("wsl.exe " + ($primaryArgs -join " ")) "wsl.exe" $primaryArgs',
+    '  if ($w1.code -eq 0 -or $w1.code -eq 3010 -or (Test-RebootText $w1.text)) {',
+    '    $kernelOk = $true',
+    '    $method = "wsl-store"',
+    '    if ($w1.code -eq 3010 -or (Test-RebootText $w1.text)) { $needsReboot = $true }',
+    '  }',
+    '',
+    '  if (-not $kernelOk) {',
+    '    $webArgs = if ($kernelOnly) { @("--update", "--web-download") } else { @("--install", "--no-distribution", "--web-download") }',
+    '    $w2 = Invoke-Step ("wsl.exe " + ($webArgs -join " ")) "wsl.exe" $webArgs',
+    '    if ($w2.code -eq 0 -or $w2.code -eq 3010 -or (Test-RebootText $w2.text)) {',
+    '      $kernelOk = $true',
+    '      $method = "wsl-web-download"',
+    '      if ($w2.code -eq 3010 -or (Test-RebootText $w2.text)) { $needsReboot = $true }',
+    '    }',
+    '  }',
+    '',
+    '  if (-not $kernelOk) {',
+    '    Add-Log ("==> Downloading Microsoft Azure CDN WSL2 kernel update: " + $msiUrl)',
+    '    try {',
+    '      Invoke-WebRequest -Uri $msiUrl -OutFile $msiPath -UseBasicParsing -TimeoutSec 120',
+    '      $mp = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/i", $msiPath, "/qn", "/norestart") -Wait -PassThru',
+    '      $mCode = if ($null -ne $mp.ExitCode) { [int]$mp.ExitCode } else { 1 }',
+    '      Add-Log ("msiexec exit code: " + $mCode)',
+    '      if ($mCode -eq 0 -or $mCode -eq 3010 -or $mCode -eq 1638) {',
+    '        $kernelOk = $true',
+    '        $method = "microsoft-cdn-msi"',
+    '        if ($mCode -eq 3010) { $needsReboot = $true }',
+    '      } else {',
+    '        $finalCode = $mCode',
+    '      }',
+    '    } catch {',
+    '      Add-Log ("MSI fallback failed: " + $_.Exception.Message)',
+    '      $finalCode = 1',
+    '    } finally {',
+    '      if (Test-Path $msiPath) { Remove-Item -Force $msiPath -ErrorAction SilentlyContinue }',
+    '    }',
+    '  }',
+    '',
+    '  if ($kernelOk -and -not $needsReboot) {',
+    '    $sv = Invoke-Step "wsl.exe --set-default-version 2" "wsl.exe" @("--set-default-version", "2")',
+    '    if (Test-RebootText $sv.text) { $needsReboot = $true }',
+    '  }',
+    '',
+    '  $ok = ($dismOk -and ($kernelOk -or $needsReboot))',
+    '  if ($ok) { $finalCode = 0 } elseif ($finalCode -eq 0) { $finalCode = 1 }',
+    '  $summary = ($logLines -join "`n")',
+    '  if ($summary.Length -gt 4000) { $summary = $summary.Substring($summary.Length - 4000) }',
+    '  $payload = @{',
+    '    ok = $ok',
+    '    needsReboot = $needsReboot',
+    '    method = $method',
+    '    exitCode = $finalCode',
+    '    output = $summary',
+    '  } | ConvertTo-Json -Depth 3',
+    '  [System.IO.File]::WriteAllText($resultPath, $payload, [System.Text.UTF8Encoding]::new($false))',
+    '  exit $finalCode',
+    '} catch {',
+    '  Add-Log $_.Exception.Message',
+    '  $payload = @{',
+    '    ok = $false',
+    '    needsReboot = $needsReboot',
+    '    method = $method',
+    '    exitCode = 1',
+    '    output = ($logLines -join "`n")',
+    '  } | ConvertTo-Json -Depth 3',
+    '  [System.IO.File]::WriteAllText($resultPath, $payload, [System.Text.UTF8Encoding]::new($false))',
+    '  exit 1',
+    '}',
+  ].join('\r\n');
+}
+
+export function parseWslInstallScriptResult(rawJson: string): WslInstallScriptResult | null {
+  try {
+    const cleaned = rawJson.replace(/^\uFEFF/, '').trim();
+    if (!cleaned) return null;
+    const parsed = JSON.parse(cleaned) as Partial<WslInstallScriptResult>;
+    return {
+      ok: Boolean(parsed.ok),
+      needsReboot: Boolean(parsed.needsReboot),
+      method: typeof parsed.method === 'string' ? parsed.method : undefined,
+      exitCode: typeof parsed.exitCode === 'number' ? parsed.exitCode : undefined,
+      output: typeof parsed.output === 'string' ? parsed.output : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export class WslVmDriver extends BaseHttpGuestVmDriver {
   readonly runtime = 'wsl2' as const;
   override readonly imageFormat = 'wsl-rootfs' as const;
@@ -271,9 +460,13 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
   }
 
   /**
-   * Trigger Windows built-in `wsl --install --no-distribution` (or `wsl --update` if kernel update is needed).
-   * On Windows when running non-elevated, automatically prompts UAC via `Start-Process -Verb RunAs`
-   * so normal per-user Hi0 installs never fail with `0x800702e4` (elevation required).
+   * Enable or update WSL2 globally with automatic offline + CDN fallback:
+   * - Runs one single UAC-elevated PowerShell helper script that:
+   *   1. Enables built-in Windows WSL + VirtualMachinePlatform features offline via `dism.exe`
+   *   2. Tries `wsl --install --no-distribution` (Store, latest WSL 2.x/3.x overseas)
+   *   3. Falls back to `--web-download` (GitHub, Store-less/LTSC)
+   *   4. Falls back to Microsoft Azure global CDN `wsl_update_x64.msi` (Mainland China DNS-safe)
+   * - Writes a structured UTF-8 JSON report so real errors & reboot requirements are surfaced clearly.
    */
   async installWslEngine(): Promise<{ ok: boolean; needsReboot: boolean; output: string }> {
     const diag = await this.getEngineDiagnostics().catch(
@@ -282,47 +475,109 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
     const wslArgs = diag.needsKernelUpdate ? ['--update'] : ['--install', '--no-distribution'];
 
     if (process.platform === 'win32' && !this.usesCustomExecWsl) {
+      const stamp = `${process.pid}-${Date.now()}`;
+      const scriptPath = join(tmpdir(), `hi0-wsl-setup-${stamp}.ps1`);
+      const resultPath = join(tmpdir(), `hi0-wsl-setup-${stamp}.json`);
+      const msiTempPath = join(tmpdir(), `hi0-wsl-update-${stamp}.msi`);
       try {
-        const argList = wslArgs.map((a) => `'${a}'`).join(',');
-        const psCmd = `$p = Start-Process -FilePath 'wsl.exe' -ArgumentList ${argList} -Verb RunAs -Wait -PassThru; exit $p.ExitCode`;
-        const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>(
-          (resolvePromise, rejectPromise) => {
+        const scriptContent = buildWslInstallPowerShellScript({
+          resultPath,
+          msiTempPath,
+          needsKernelUpdate: Boolean(diag.needsKernelUpdate),
+        });
+        // UTF-8 with BOM ensures Windows PowerShell 5.1 parses UTF-8 script text reliably
+        writeFileSync(scriptPath, `\uFEFF${scriptContent}`, 'utf8');
+
+        const escapedScript = escapePsSingleQuote(scriptPath);
+        const launcherCmd =
+          `try { $p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','${escapedScript}' -Verb RunAs -Wait -PassThru -ErrorAction Stop; exit $p.ExitCode } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1223 }`;
+
+        const launchOutcome = await new Promise<{ exitCode: number; stdout: string; stderr: string }>(
+          (resolvePromise) => {
             execFile(
               'powershell.exe',
-              ['-NoProfile', '-NonInteractive', '-Command', psCmd],
+              ['-NoProfile', '-NonInteractive', '-Command', launcherCmd],
               {
                 encoding: 'utf8',
-                timeout: 240_000,
+                timeout: 300_000,
                 windowsHide: true,
               },
               (err, out, errOut) => {
-                if (err) {
-                  rejectPromise(new Error((errOut || out || err.message || 'WSL2 elevation cancelled').trim()));
-                  return;
-                }
-                resolvePromise({ stdout: out ?? '', stderr: errOut ?? '' });
+                const code =
+                  err && typeof (err as { code?: unknown }).code === 'number'
+                    ? ((err as { code: number }).code as number)
+                    : err
+                      ? 1
+                      : 0;
+                resolvePromise({
+                  exitCode: code,
+                  stdout: (out ?? '').trim(),
+                  stderr: (errOut ?? '').trim(),
+                });
               },
             );
           },
         );
-        const postDiag = await this.getEngineDiagnostics().catch(
-          (): EngineDiagnostics => ({ available: false, needsReboot: true }),
-        );
-        const output = `${stdout}\n${stderr}`.trim() || postDiag.message || '';
+
+        const report = existsSync(resultPath)
+          ? parseWslInstallScriptResult(readFileSync(resultPath, 'utf8'))
+          : null;
+
+        if (report) {
+          const postDiag = await this.getEngineDiagnostics().catch(
+            (): EngineDiagnostics => ({ available: false, needsReboot: report.needsReboot }),
+          );
+          if (report.ok || postDiag.available) {
+            const needsReboot = Boolean(report.needsReboot || postDiag.needsReboot || !postDiag.available);
+            return {
+              ok: true,
+              needsReboot,
+              output:
+                (needsReboot
+                  ? 'WSL2 已启用，请重启 Windows 后重新打开 Hi0。'
+                  : report.output || postDiag.message || 'WSL2 已就绪。'),
+            };
+          }
+          const rawOutput = report.output || postDiag.message || 'WSL2 启用失败，请查看系统日志。';
+          const needsReboot = /restart|reboot|重新启动|重启|3010/i.test(rawOutput);
+          return {
+            ok: needsReboot,
+            needsReboot,
+            output: /0x80370102|HCS_E_HYPERV_NOT_INSTALLED|BIOS/i.test(rawOutput)
+              ? 'WSL2 虚拟化未启用（0x80370102）：请在 BIOS/UEFI 中开启虚拟化（Intel VT-x / AMD-V）后重启电脑。'
+              : rawOutput,
+          };
+        }
+
+        const rawLaunchErr = launchOutcome.stderr || launchOutcome.stdout;
+        if (
+          launchOutcome.exitCode === 1223 ||
+          /canceled by the user|cancelled by the user|被用户取消|1223/i.test(rawLaunchErr)
+        ) {
+          return {
+            ok: false,
+            needsReboot: false,
+            output: '已取消管理员授权，请允许 UAC 弹窗或以管理员身份运行启用脚本。',
+          };
+        }
         return {
-          ok: true,
-          needsReboot: Boolean(postDiag.needsReboot || !postDiag.available),
-          output,
+          ok: false,
+          needsReboot: false,
+          output:
+            rawLaunchErr ||
+            '未能启动管理员提权脚本，请右键开始菜单打开“终端（管理员）”手动启用 WSL2。',
         };
       } catch (err) {
         const msg = (err as Error)?.message ?? String(err);
         return {
           ok: false,
           needsReboot: /restart|reboot|重新启动|重启/i.test(msg),
-          output: /canceled by the user|被用户取消/i.test(msg)
-            ? '已取消管理员授权，请允许 UAC 弹窗或以管理员身份运行 wsl --install --no-distribution。'
-            : msg,
+          output: msg,
         };
+      } finally {
+        rmSync(scriptPath, { force: true });
+        rmSync(resultPath, { force: true });
+        rmSync(msiTempPath, { force: true });
       }
     }
 

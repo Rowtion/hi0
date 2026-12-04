@@ -8,10 +8,14 @@
   box-sizing: border-box;
 }
 
-/* Global Hi0 thin transparent-track scrollbars */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--hi0-border-strong) transparent;
+/* Global Hi0 thin transparent-track scrollbars.
+   Keep standard scrollbar-width scoped to non-WebKit engines so Chromium 121+ / Edge WebView2
+   on Windows continues using our sleek 6px ::-webkit-scrollbar pill instead of classic arrows. */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--hi0-border-strong) transparent;
+  }
 }
 
 *::-webkit-scrollbar {
@@ -57,6 +61,13 @@ body {
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+/* On Windows DirectWrite/ClearType, native subpixel rendering keeps Microsoft YaHei UI &
+   Segoe UI Variable crisp and prevents heavy/muddy CJK stems. */
+html[data-os="windows"] body {
+  -webkit-font-smoothing: auto;
+  text-rendering: auto;
 }
 
 /* Visible focus everywhere; the baseline keeps navigation minimal, so keyboard

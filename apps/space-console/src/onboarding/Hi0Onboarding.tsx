@@ -2183,9 +2183,10 @@ export function Hi0Onboarding({
                                     if (res.needsReboot) {
                                       setWslInstallNotice(
                                         language.startsWith('zh')
-                                          ? 'WSL2 已安装，请重启电脑后重新打开 Hi0。'
-                                          : 'WSL2 installed. Restart Windows and reopen Hi0.',
+                                          ? 'WSL2 已启用，请重启 Windows 后重新打开 Hi0。'
+                                          : 'WSL2 enabled. Restart Windows and reopen Hi0.',
                                       );
+                                      void triggerBootstrapStart();
                                     } else if (res.ok) {
                                       void triggerBootstrapStart();
                                     } else {
@@ -2267,6 +2268,7 @@ export function Hi0Onboarding({
                     bootstrap.phase === 'verifying' ||
                     bootstrap.phase === 'importing'),
               );
+              const isWslEngine = bootstrap?.runtimeEngine === 'wsl2';
               return (
                 <div className="hi0-ob-actions">
                   <button
@@ -2278,7 +2280,17 @@ export function Hi0Onboarding({
                     {runtimeDownloading && bootstrap
                       ? copy.bootstrap.preparingBtn(bootstrap.percent)
                       : !runtimeReady
-                        ? copy.bootstrap.bgPreparing
+                        ? bootstrap?.phase === 'need_container_cli'
+                          ? bootstrap.needsReboot
+                            ? language.startsWith('zh')
+                              ? '请重启电脑后继续'
+                              : 'Restart Windows to continue'
+                            : isWslEngine
+                              ? language.startsWith('zh')
+                                ? '请先启用 WSL2 运行底座'
+                                : 'Enable WSL2 runtime first'
+                              : copy.bootstrap.needContainerCli
+                          : copy.bootstrap.bgPreparing
                         : copy.common.continue}
                   </button>
                   <div className="hi0-ob-sub-actions">

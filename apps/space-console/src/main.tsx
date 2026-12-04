@@ -13,6 +13,10 @@ const DesignSystemShowcase = lazy(() =>
   })),
 );
 
+if (typeof document !== 'undefined' && typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent)) {
+  document.documentElement.dataset.os = 'windows';
+}
+
 applyFirstPaintWallpaperHint();
 
 const isDesignSystemView =

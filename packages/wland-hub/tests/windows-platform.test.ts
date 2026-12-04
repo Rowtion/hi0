@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +20,13 @@ import { RuntimeBootstrapManager } from '../src/runtime-bootstrap.js';
 import { isDirectoryEmpty, isSensitiveHostRoot } from '../src/space-config.js';
 import { selectReleaseDownloadAsset } from '../src/update-checker.js';
 import { createVmDriver, resolveVmRuntimeKind } from '../src/vm-driver-factory.js';
-import { toWslDistroName, WslVmDriver } from '../src/wsl-vm-driver.js';
+import {
+  buildWslInstallPowerShellScript,
+  parseWslInstallScriptResult,
+  toWslDistroName,
+  WSL2_KERNEL_UPDATE_MSI_URL,
+  WslVmDriver,
+} from '../src/wsl-vm-driver.js';
 
 test('platform helpers handle Windows base paths, drive roots, and case-insensitive containment', () => {
   const winBase = getDefaultBaseDataDir({
@@ -454,6 +461,54 @@ test('HostMcpRegistry detects Windows npm shims and LocalAppData IDE binaries', 
     assert.equal(reg.getClient('windsurf')?.detected, false);
   } finally {
     rmSync(dirOr(fakeHome), { recursive: true, force: true });
+  }
+});
+
+test('buildWslInstallPowerShellScript builds offline DISM + global CDN fallback script with valid PS syntax', () => {
+  const script = buildWslInstallPowerShellScript({
+    resultPath: "C:\\Users\\O'Brien\\AppData\\Local\\Temp\\hi0-wsl-result.json",
+    msiTempPath: "C:\\Users\\O'Brien\\AppData\\Local\\Temp\\hi0-wsl-update.msi",
+    needsKernelUpdate: false,
+  });
+  assert.match(script, /dism\.exe/);
+  assert.match(script, /Microsoft-Windows-Subsystem-Linux/);
+  assert.match(script, /VirtualMachinePlatform/);
+  assert.match(script, /--install.*--no-distribution/);
+  assert.match(script, /--web-download/);
+  assert.ok(script.includes(WSL2_KERNEL_UPDATE_MSI_URL));
+  assert.ok(script.includes("O''Brien"));
+
+  const parsed = parseWslInstallScriptResult(
+    '\uFEFF{"ok":true,"needsReboot":true,"method":"microsoft-cdn-msi","exitCode":0,"output":"done"}',
+  );
+  assert.deepEqual(parsed, {
+    ok: true,
+    needsReboot: true,
+    method: 'microsoft-cdn-msi',
+    exitCode: 0,
+    output: 'done',
+  });
+  assert.equal(parseWslInstallScriptResult('not-json'), null);
+
+  if (process.platform === 'win32') {
+    const dir = mkdtempSync(join(tmpdir(), 'hi0-ps-ast-'));
+    const psFile = join(dir, 'check.ps1');
+    try {
+      writeFileSync(psFile, `\uFEFF${script}`, 'utf8');
+      const errors = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `$t = $null; $e = $null; [System.Management.Automation.Language.Parser]::ParseFile('${psFile.replace(/'/g, "''")}', [ref]$t, [ref]$e) | Out-Null; if ($e.Count -gt 0) { $e | ForEach-Object { $_.Message }; exit 1 }`,
+        ],
+        { encoding: 'utf8' },
+      );
+      assert.equal(errors.trim(), '');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 

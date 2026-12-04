@@ -259,7 +259,7 @@
 /* Typography */
 .hi0-ob-eyebrow {
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 500;
   letter-spacing: 0.22em;
   text-transform: uppercase;
   color: var(--ob-text-muted);
@@ -286,6 +286,11 @@
   line-height: 1.2;
   letter-spacing: -0.025em;
   margin-bottom: 40px;
+}
+
+html[data-os="windows"] .hi0-ob-heading,
+html[data-os="windows"] .hi0-ob-heading--hero {
+  letter-spacing: -0.01em;
 }
 
 .hi0-ob-lead {
@@ -454,7 +459,6 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  scrollbar-width: thin;
 }
 
 .hi0-ob-lang-row {
@@ -497,8 +501,12 @@
 
 .hi0-ob-lang-name {
   font-size: 14px;
-  font-weight: 550;
+  font-weight: 500;
   color: var(--ob-text);
+}
+
+html[data-os="windows"] .hi0-ob-lang-name {
+  font-weight: 400;
 }
 
 .hi0-ob-lang-row[data-active="true"] .hi0-ob-lang-name {
@@ -966,7 +974,12 @@
   margin-bottom: 8px;
 }
 
-.hi0-ob-split-copy .hi0-ob-lead {
+.hi0-ob-split-copy html[data-os="windows"] .hi0-ob-heading,
+html[data-os="windows"] .hi0-ob-heading--hero {
+  letter-spacing: -0.01em;
+}
+
+.hi0-ob-lead {
   margin-bottom: 26px;
   max-width: 100%;
   font-size: 14px;
@@ -2557,7 +2570,6 @@
   gap: 10px 8px;
   padding: 6px 4px 10px;
   margin-bottom: 16px;
-  scrollbar-width: thin;
 }
 
 .hi0-ob-user-row--all .hi0-ob-user-item {

@@ -1185,8 +1185,6 @@
   flex-direction: column;
   gap: 8px;
   padding-right: 2px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--hi0-border-strong) transparent;
 }
 
 .hi0-ag-space-head {
@@ -1462,8 +1460,6 @@
   padding: 18px 26px 12px;
   display: flex;
   flex-direction: column;
-  scrollbar-width: thin;
-  scrollbar-color: var(--hi0-border-strong) transparent;
 }
 
 .hi0-ag-stream::-webkit-scrollbar,
@@ -2124,8 +2120,6 @@
   display: flex;
   flex-direction: column;
   gap: 9px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--hi0-border-strong) transparent;
 }
 
 .hi0-ag-art-card {
@@ -3049,7 +3043,6 @@
   display: flex;
   flex-direction: column;
   gap: 11px;
-  scrollbar-width: thin;
 }
 
 .hi0-agent-app--onboarding .zob-cc-group {
