@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   decodeWslOutput,
@@ -99,6 +99,7 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
   readonly wslInstallDir: string;
 
   private readonly execWslFn: WslExecFn;
+  private readonly usesCustomExecWsl: boolean;
   private readonly spawnWslFn: (
     command: string,
     args: string[],
@@ -106,6 +107,7 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
   ) => ChildProcess;
   private guestEntryProc: ChildProcess | null = null;
   private activeMappedPorts: { displayPort: number; launcherPort: number } | null = null;
+  private lastEntryStderr = '';
 
   constructor(options: WslVmDriverOptions = {}) {
     super({
@@ -115,6 +117,7 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
     this.distroName = options.distroName ?? (options.vmName ? toWslDistroName(options.vmName) : 'Hi0Space');
     this.wslBin = options.wslBin ?? 'wsl.exe';
     this.wslInstallDir = options.wslInstallDir ?? join(this.baseDataDir, 'wsl', this.distroName);
+    this.usesCustomExecWsl = typeof options.execWsl === 'function';
     this.execWslFn =
       options.execWsl ?? ((args, timeoutMs) => defaultExecWsl(this.wslBin, args, timeoutMs));
     this.spawnWslFn =
@@ -127,6 +130,54 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
         }));
   }
 
+  private portStateFilePath(): string {
+    return join(this.baseDataDir, `wsl-ports-${this.distroName}.json`);
+  }
+
+  private readPersistedPorts(): { displayPort: number; launcherPort: number } | null {
+    try {
+      const raw = readFileSync(this.portStateFilePath(), 'utf8');
+      const parsed = JSON.parse(raw) as { displayPort?: unknown; launcherPort?: unknown };
+      if (
+        typeof parsed.displayPort === 'number' &&
+        typeof parsed.launcherPort === 'number' &&
+        parsed.displayPort > 1024 &&
+        parsed.launcherPort > 1024
+      ) {
+        return { displayPort: parsed.displayPort, launcherPort: parsed.launcherPort };
+      }
+    } catch {
+      // Ignore missing or unreadable cache
+    }
+    return null;
+  }
+
+  private writePersistedPorts(displayPort: number, launcherPort: number): void {
+    try {
+      mkdirSync(this.baseDataDir, { recursive: true });
+      writeFileSync(
+        this.portStateFilePath(),
+        `${JSON.stringify({ displayPort, launcherPort, updatedAt: Date.now() })}\n`,
+        'utf8',
+      );
+    } catch {
+      // Best-effort
+    }
+  }
+
+  private async probeLauncherPort(port: number): Promise<boolean> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/health`, {
+        signal: AbortSignal.timeout(1_500),
+      });
+      if (!res.ok) return false;
+      const body = (await res.json()) as { ok?: boolean };
+      return Boolean(body?.ok);
+    } catch {
+      return false;
+    }
+  }
+
   private wslEnv(): NodeJS.ProcessEnv {
     return {
       ...this.env(),
@@ -136,41 +187,65 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
 
   async getEngineDiagnostics(): Promise<EngineDiagnostics> {
     if (this.localMode) return { available: true };
-    try {
-      const { stdout, stderr } = await this.execWslFn(['--status'], 10_000);
-      const combined = `${stdout}\n${stderr}`;
-      if (/restart|reboot|重新启动|重启/i.test(combined)) {
+    const classify = (text: string): EngineDiagnostics | null => {
+      if (/0x80370102|HCS_E_HYPERV_NOT_INSTALLED|virtualization.*bios|BIOS.*虚拟化|请启用虚拟机平台|Virtual Machine Platform/i.test(text)) {
+        return {
+          available: false,
+          needsReboot: /restart|reboot|重新启动|重启/i.test(text),
+          message:
+            'WSL2 虚拟化未启用（0x80370102）：请在 BIOS/UEFI 中开启虚拟化（Intel VT-x / AMD-V），并在 Windows 功能中启用“虚拟机平台”后重启电脑。',
+        };
+      }
+      if (/restart|reboot|重新启动|重启/i.test(text)) {
         return {
           available: false,
           needsReboot: true,
-          message: 'WSL2 已安装，请重启 Windows 后继续。',
+          message: 'WSL2 已安装，请重启 Windows 后重新打开 Hi0。',
         };
       }
-      if (/kernel.*update|wsl --update|内核/i.test(combined) && /error|failed|0x800/i.test(combined)) {
+      if (/0x800701bc|requires an update to its kernel|wsl --update|需要更新其内核组件|aka\.ms\/wsl2kernel/i.test(text)) {
         return {
           available: false,
           needsKernelUpdate: true,
-          message: 'WSL2 内核需要更新，请运行 wsl --update 后重试。',
+          message: 'WSL2 内核组件需要更新，请以管理员身份运行 wsl --update（或点击一键启用 WSL2）后重试。',
         };
       }
+      if (
+        /not enabled|not installed|未安装适用于\s*Linux|尚未安装|is not recognized|无法将.*wsl.*识别|0x8007019e/i.test(
+          text,
+        )
+      ) {
+        return {
+          available: false,
+          message: '未检测到已启用的 WSL2，请点击“一键启用 WSL2”完成安装。',
+        };
+      }
+      return null;
+    };
+
+    try {
+      const { stdout, stderr } = await this.execWslFn(['--status'], 10_000);
+      const combined = `${stdout}\n${stderr}`;
+      const issue = classify(combined);
+      if (issue) return issue;
       return { available: true };
     } catch (err) {
       const msg = (err as Error)?.message ?? '';
-      if (/restart|reboot|重新启动|重启|0x80370102/i.test(msg)) {
-        return {
-          available: false,
-          needsReboot: /restart|reboot|重新启动|重启/i.test(msg),
-          message: msg || '未检测到已启用的 WSL2（请开启“虚拟机平台”并安装 WSL2）。',
-        };
-      }
+      const issue = classify(msg);
+      if (issue) return issue;
       // Fallback: check `--version` in case `--status` returns non-zero when no default distro exists yet
       try {
-        await this.execWslFn(['--version'], 8_000);
+        const ver = await this.execWslFn(['--version'], 8_000);
+        const verIssue = classify(`${ver.stdout}\n${ver.stderr}`);
+        if (verIssue) return verIssue;
         return { available: true };
       } catch (verErr) {
+        const verMsg = (verErr as Error)?.message || msg;
+        const verIssue = classify(verMsg);
+        if (verIssue) return verIssue;
         return {
           available: false,
-          message: (verErr as Error)?.message || msg || '未检测到 WSL2，请先启用 Windows 子系统 Linux (WSL2)。',
+          message: verMsg || '未检测到 WSL2，请先启用 Windows 子系统 Linux (WSL2)。',
         };
       }
     }
@@ -196,11 +271,63 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
   }
 
   /**
-   * Trigger Windows built-in `wsl --install --no-distribution` (may prompt UAC on Windows).
+   * Trigger Windows built-in `wsl --install --no-distribution` (or `wsl --update` if kernel update is needed).
+   * On Windows when running non-elevated, automatically prompts UAC via `Start-Process -Verb RunAs`
+   * so normal per-user Hi0 installs never fail with `0x800702e4` (elevation required).
    */
   async installWslEngine(): Promise<{ ok: boolean; needsReboot: boolean; output: string }> {
+    const diag = await this.getEngineDiagnostics().catch(
+      (): EngineDiagnostics => ({ available: false }),
+    );
+    const wslArgs = diag.needsKernelUpdate ? ['--update'] : ['--install', '--no-distribution'];
+
+    if (process.platform === 'win32' && !this.usesCustomExecWsl) {
+      try {
+        const argList = wslArgs.map((a) => `'${a}'`).join(',');
+        const psCmd = `$p = Start-Process -FilePath 'wsl.exe' -ArgumentList ${argList} -Verb RunAs -Wait -PassThru; exit $p.ExitCode`;
+        const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>(
+          (resolvePromise, rejectPromise) => {
+            execFile(
+              'powershell.exe',
+              ['-NoProfile', '-NonInteractive', '-Command', psCmd],
+              {
+                encoding: 'utf8',
+                timeout: 240_000,
+                windowsHide: true,
+              },
+              (err, out, errOut) => {
+                if (err) {
+                  rejectPromise(new Error((errOut || out || err.message || 'WSL2 elevation cancelled').trim()));
+                  return;
+                }
+                resolvePromise({ stdout: out ?? '', stderr: errOut ?? '' });
+              },
+            );
+          },
+        );
+        const postDiag = await this.getEngineDiagnostics().catch(
+          (): EngineDiagnostics => ({ available: false, needsReboot: true }),
+        );
+        const output = `${stdout}\n${stderr}`.trim() || postDiag.message || '';
+        return {
+          ok: true,
+          needsReboot: Boolean(postDiag.needsReboot || !postDiag.available),
+          output,
+        };
+      } catch (err) {
+        const msg = (err as Error)?.message ?? String(err);
+        return {
+          ok: false,
+          needsReboot: /restart|reboot|重新启动|重启/i.test(msg),
+          output: /canceled by the user|被用户取消/i.test(msg)
+            ? '已取消管理员授权，请允许 UAC 弹窗或以管理员身份运行 wsl --install --no-distribution。'
+            : msg,
+        };
+      }
+    }
+
     try {
-      const { stdout, stderr } = await this.execWslFn(['--install', '--no-distribution'], 180_000);
+      const { stdout, stderr } = await this.execWslFn(wslArgs, 180_000);
       const output = `${stdout}\n${stderr}`.trim();
       const needsReboot = /restart|reboot|重新启动|重启/i.test(output);
       return { ok: true, needsReboot, output };
@@ -268,6 +395,10 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
       const health = await this.fetchGuestHealth();
       if (health !== null) return this.activeMappedPorts;
     }
+    const persisted = this.readPersistedPorts();
+    if (persisted && (await this.probeLauncherPort(persisted.launcherPort))) {
+      return persisted;
+    }
     const health = await this.fetchGuestHealth();
     if (health !== null) {
       return { displayPort: this.displayPort, launcherPort: this.launcherPort };
@@ -286,13 +417,14 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
       });
     }
     const workspaceWin = normalizeWindowsDrivePath(this.workspaceDir);
+    const workspaceB64 = Buffer.from(workspaceWin, 'utf8').toString('base64');
     const projectsB64 = Buffer.from(JSON.stringify(projects), 'utf8').toString('base64');
 
     const gpuMode = (process.env.HI0_GPU || 'auto').trim() || 'auto';
     const chromiumGpu = (process.env.HI0_CHROMIUM_GPU || '1').trim() || '1';
 
-    // Pass all host-to-guest runtime parameters directly via `env` argv (no shell interpolation,
-    // safe with spaces and non-ASCII Windows user directory names).
+    // Pass all host-to-guest runtime parameters via `env` argv + UTF-8 base64 for paths
+    // (immune to Chinese/non-ASCII Windows ACP codepages and spaces in usernames).
     return [
       '-d',
       this.distroName,
@@ -307,6 +439,7 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
       `HI0_LAUNCHER_PORT=${this.launcherPort}`,
       `HI0_SHM_SIZE=${this.shmSize}`,
       `HI0_MOUNT_WORKSPACE_WIN=${workspaceWin}`,
+      `HI0_MOUNT_WORKSPACE_B64=${workspaceB64}`,
       `HI0_MOUNT_PROJECTS_B64=${projectsB64}`,
       '/usr/local/bin/hi0-entrypoint.sh',
     ];
@@ -316,6 +449,7 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
     const health = await this.fetchGuestHealth();
     if (health?.waylandReady) {
       this.activeMappedPorts = { displayPort: this.displayPort, launcherPort: this.launcherPort };
+      this.writePersistedPorts(this.displayPort, this.launcherPort);
       return;
     }
 
@@ -333,14 +467,28 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
       this.guestEntryProc = null;
     }
 
+    this.lastEntryStderr = '';
     const args = this.buildEntrypointCommandArgs();
     const proc = this.spawnWslFn(this.wslBin, args, this.wslEnv());
     this.guestEntryProc = proc;
     this.activeMappedPorts = { displayPort: this.displayPort, launcherPort: this.launcherPort };
+    this.writePersistedPorts(this.displayPort, this.launcherPort);
 
-    proc.on('exit', () => {
+    // Continuously drain stderr so the 64 KB Windows OS pipe can never backpressure/deadlock the guest entrypoint.
+    proc.stderr?.on('data', (chunk: Buffer | string) => {
+      const text = decodeWslOutput(chunk);
+      if (!text) return;
+      this.lastEntryStderr = `${this.lastEntryStderr}${text}`.slice(-8192);
+    });
+
+    proc.on('exit', (code) => {
       if (this.guestEntryProc === proc) {
         this.guestEntryProc = null;
+      }
+      if (typeof code === 'number' && code !== 0 && this.lastEntryStderr.trim()) {
+        console.error(
+          `[hi0-wsl] distro ${this.distroName} exited (code ${code}): ${this.lastEntryStderr.trim().slice(-600)}`,
+        );
       }
     });
   }

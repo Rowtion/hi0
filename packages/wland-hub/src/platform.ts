@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve, win32 } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -143,14 +143,30 @@ export function decodeWslOutput(buf: Buffer | string): string {
   if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
     return buf.subarray(2).toString('utf16le').replace(/\u0000/g, '').replace(/\r\n/g, '\n');
   }
-  // Heuristic: many NUL bytes in odd positions indicate UTF-16LE ASCII/BMP text
-  let nulCount = 0;
-  const sampleLen = Math.min(buf.length, 128);
-  for (let i = 0; i < sampleLen; i += 1) {
-    if (buf[i] === 0) nulCount += 1;
+  // UTF-8 BOM
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return buf.subarray(3).toString('utf8').replace(/\u0000/g, '').replace(/\r\n/g, '\n');
   }
-  if (nulCount > sampleLen / 4) {
-    return buf.toString('utf16le').replace(/\u0000/g, '').replace(/\r\n/g, '\n');
+  // Heuristic for BOM-less UTF-16LE (including CJK text with only sparse ASCII punctuation/newlines):
+  // Valid UTF-8 text from wsl.exe never contains NUL bytes; UTF-16LE has 0x00 in odd byte positions for any ASCII char.
+  if (buf.length % 2 === 0) {
+    let oddNul = 0;
+    let evenNul = 0;
+    const sampleLen = Math.min(buf.length, 512);
+    for (let i = 0; i < sampleLen; i += 2) {
+      if (buf[i] === 0) evenNul += 1;
+      if (buf[i + 1] === 0) oddNul += 1;
+    }
+    if (oddNul > 0 && evenNul === 0) {
+      return buf.toString('utf16le').replace(/\u0000/g, '').replace(/\r\n/g, '\n');
+    }
+    // Pure non-ASCII CJK UTF-16LE (zero ASCII chars) is almost always invalid UTF-8
+    try {
+      const strictUtf8 = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+      return strictUtf8.replace(/^\uFEFF/, '').replace(/\u0000/g, '').replace(/\r\n/g, '\n');
+    } catch {
+      return buf.toString('utf16le').replace(/\u0000/g, '').replace(/\r\n/g, '\n');
+    }
   }
   return buf.toString('utf8').replace(/^\uFEFF/, '').replace(/\u0000/g, '').replace(/\r\n/g, '\n');
 }
@@ -306,6 +322,9 @@ export function findExecutableOnPath(
  * `mount -t drvfs <winPath> <linuxTarget>` inside WSL2.
  */
 export function normalizeWindowsDrivePath(hostPath: string): string {
+  if (/^[a-zA-Z]:[\\/]/.test(hostPath)) {
+    return win32.resolve(hostPath);
+  }
   const resolved = resolve(hostPath);
   return resolved.replace(/\//g, '\\');
 }

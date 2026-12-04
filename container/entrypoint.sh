@@ -14,13 +14,32 @@ if [ "${HI0_WSL_MODE:-0}" = "1" ]; then
   if [ -n "${HI0_SHM_SIZE:-}" ] && [ -d /dev/shm ]; then
     mount -o "remount,size=${HI0_SHM_SIZE}" /dev/shm >/dev/null 2>&1 || true
   fi
-  if [ -n "${HI0_MOUNT_WORKSPACE_WIN:-}" ]; then
+  if [ -n "${HI0_MOUNT_WORKSPACE_B64:-}" ] || [ -n "${HI0_MOUNT_WORKSPACE_WIN:-}" ]; then
     mkdir -p /workspace
-    if mountpoint -q /workspace 2>/dev/null; then
-      umount /workspace >/dev/null 2>&1 || true
-    fi
-    mount -t drvfs "$HI0_MOUNT_WORKSPACE_WIN" /workspace -o metadata,uid=1000,gid=2000,umask=002 || \
-      mount -t drvfs "$HI0_MOUNT_WORKSPACE_WIN" /workspace -o uid=1000,gid=2000,umask=002
+    python3 - "${HI0_MOUNT_WORKSPACE_B64:-}" "${HI0_MOUNT_WORKSPACE_WIN:-}" <<'PY'
+import base64, subprocess, sys
+
+ws_b64, ws_raw = sys.argv[1], sys.argv[2]
+ws_path = ""
+if ws_b64:
+    try:
+        ws_path = base64.b64decode(ws_b64).decode("utf-8").strip()
+    except Exception:
+        ws_path = ""
+if not ws_path:
+    ws_path = ws_raw.strip()
+if ws_path:
+    subprocess.run(["umount", "/workspace"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    res = subprocess.run(
+        ["mount", "-t", "drvfs", ws_path, "/workspace", "-o", "metadata,uid=1000,gid=2000,umask=002"]
+    )
+    if res.returncode != 0:
+        fallback = subprocess.run(
+            ["mount", "-t", "drvfs", ws_path, "/workspace", "-o", "uid=1000,gid=2000,umask=002"]
+        )
+        if fallback.returncode != 0:
+            sys.exit(fallback.returncode)
+PY
   fi
   if [ -n "${HI0_MOUNT_PROJECTS_B64:-}" ]; then
     mkdir -p /projects

@@ -27,7 +27,8 @@ mod imp {
     };
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        FindWindowW, MessageBoxW, SetForegroundWindow, ShowWindow, IDYES, MB_ICONERROR, MB_YESNO,
+        SW_RESTORE,
     };
 
     fn to_wide_null(s: &str) -> Vec<u16> {
@@ -150,6 +151,20 @@ mod imp {
         }
         "en-US".to_string()
     }
+
+    pub fn show_error_yes_no_dialog(title: &str, message: &str) -> bool {
+        unsafe {
+            let wide_title = to_wide_null(title);
+            let wide_msg = to_wide_null(message);
+            let res = MessageBoxW(
+                std::ptr::null_mut(),
+                wide_msg.as_ptr(),
+                wide_title.as_ptr(),
+                MB_ICONERROR | MB_YESNO,
+            );
+            res == IDYES
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -176,9 +191,16 @@ mod imp {
     pub fn detect_system_locale() -> String {
         std::env::var("LANG").unwrap_or_else(|_| "en-US".to_string())
     }
+
+    pub fn show_error_yes_no_dialog(_title: &str, _message: &str) -> bool {
+        false
+    }
 }
 
-pub use imp::{apply_window_chrome, detect_system_locale, JobObjectGuard, SingleInstanceGuard};
+pub use imp::{
+    apply_window_chrome, detect_system_locale, show_error_yes_no_dialog, JobObjectGuard,
+    SingleInstanceGuard,
+};
 
 pub fn assign_child_to_job(job: &Option<JobObjectGuard>, child: &Child) {
     if let Some(guard) = job {

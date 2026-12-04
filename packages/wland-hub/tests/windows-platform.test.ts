@@ -11,6 +11,7 @@ import {
   isPathEqualOrInside,
   isUnsafeDirectOpenFile,
   isWindowsDriveRoot,
+  normalizeWindowsDrivePath,
   openExternalUrlOnHost,
   openPathInHostFileManager,
 } from '../src/platform.js';
@@ -77,6 +78,12 @@ test('decodeWslOutput decodes UTF-16LE with BOM, UTF-16LE without BOM, and UTF-8
 
   const noBom = Buffer.from('Default Version: 2\r\n', 'utf16le');
   assert.equal(decodeWslOutput(noBom), 'Default Version: 2\n');
+
+  const cjkMixedNoBom = Buffer.from('默认版本: 2\r\n内核版本: 5.15.146.1\r\n', 'utf16le');
+  assert.equal(decodeWslOutput(cjkMixedNoBom), '默认版本: 2\n内核版本: 5.15.146.1\n');
+
+  const cjkPureNoBom = Buffer.from('请重启计算机以完成安装', 'utf16le');
+  assert.equal(decodeWslOutput(cjkPureNoBom), '请重启计算机以完成安装');
 
   const utf8 = Buffer.from('\uFEFFHi0Space\r\n', 'utf8');
   assert.equal(decodeWslOutput(utf8), 'Hi0Space\n');
@@ -228,6 +235,57 @@ test('WslVmDriver inspects distros, handles reboot diagnostics, imports rootfs, 
     const diag = await rebootDriver.getEngineDiagnostics();
     assert.equal(diag.available, false);
     assert.equal(diag.needsReboot, true);
+
+    // Chinese/space workspace path is base64-encoded for GBK/CP936 immunity
+    assert.equal(normalizeWindowsDrivePath('C:\\Users\\张三\\My Hi0 Space'), 'C:\\Users\\张三\\My Hi0 Space');
+    const cjkSpaceDir = join(dir, '张三', 'My Hi0 Space');
+    mkdirSync(cjkSpaceDir, { recursive: true });
+    const cjkSpaceDriver = new WslVmDriver({
+      baseDataDir: dir,
+      workspaceDir: cjkSpaceDir,
+      execWsl: async () => ({ stdout: '', stderr: '' }),
+    });
+    const cjkArgs = cjkSpaceDriver.buildEntrypointCommandArgs();
+    const wsB64Arg = cjkArgs.find((a) => a.startsWith('HI0_MOUNT_WORKSPACE_B64='));
+    assert.ok(wsB64Arg);
+    assert.equal(
+      Buffer.from(wsB64Arg!.slice('HI0_MOUNT_WORKSPACE_B64='.length), 'base64').toString('utf8'),
+      normalizeWindowsDrivePath(cjkSpaceDir),
+    );
+
+    // BIOS virtualization disabled (0x80370102)
+    const biosDriver = new WslVmDriver({
+      baseDataDir: dir,
+      execWsl: async () => {
+        throw new Error('WslRegisterDistribution failed with error: 0x80370102');
+      },
+    });
+    const biosDiag = await biosDriver.getEngineDiagnostics();
+    assert.equal(biosDiag.available, false);
+    assert.match(biosDiag.message ?? '', /0x80370102|BIOS/i);
+
+    // Kernel update required even when `wsl --status` returns exit code 0
+    const kernelDriver = new WslVmDriver({
+      baseDataDir: dir,
+      execWsl: async () => ({
+        stdout: 'WSL 2 需要更新其内核组件。有关信息，请访问 https://aka.ms/wsl2kernel',
+        stderr: '',
+      }),
+    });
+    const kernelDiag = await kernelDriver.getEngineDiagnostics();
+    assert.equal(kernelDiag.available, false);
+    assert.equal(kernelDiag.needsKernelUpdate, true);
+
+    // WSL not enabled/installed on Chinese Windows 11
+    const missingDriver = new WslVmDriver({
+      baseDataDir: dir,
+      execWsl: async () => ({
+        stdout: '未安装适用于 Linux 的 Windows 子系统。',
+        stderr: '',
+      }),
+    });
+    const missingDiag = await missingDriver.getEngineDiagnostics();
+    assert.equal(missingDiag.available, false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -287,3 +287,20 @@ pub fn open_url_in_browser(url: &str) {
         let _ = Command::new("xdg-open").arg(url).spawn();
     }
 }
+
+pub fn open_logs_folder() {
+    let dir = log_dir();
+    let _ = fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        let _ = Command::new("explorer.exe").arg(&dir).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(&dir).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(&dir).spawn();
+    }
+}

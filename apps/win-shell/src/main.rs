@@ -27,13 +27,17 @@ use tao::platform::windows::WindowExtWindows;
 
 use crate::i18n::ShellStrings;
 use crate::runtime::{
-    check_hub_status, is_local_port_available, log_shell, open_url_in_browser,
+    check_hub_status, is_local_port_available, log_shell, open_logs_folder, open_url_in_browser,
     pick_free_local_port, resolve_runtime_paths, spawn_hub_process, webview_data_dir,
 };
-use crate::win32::{apply_window_chrome, detect_system_locale, JobObjectGuard, SingleInstanceGuard};
+use crate::win32::{
+    apply_window_chrome, detect_system_locale, show_error_yes_no_dialog, JobObjectGuard,
+    SingleInstanceGuard,
+};
 
 const WINDOW_TITLE: &str = "Hi0 Space";
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\Hi0SpaceSingleInstanceMutex";
+const WEBVIEW2_DOWNLOAD_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../resources/tray-icon.png");
 
 #[derive(Debug)]
@@ -423,7 +427,7 @@ fn main() {
 
     let ipc_proxy = proxy.clone();
     let mut web_context = WebContext::new(Some(webview_data_dir()));
-    let webview = WebViewBuilder::with_web_context(&mut web_context)
+    let webview = match WebViewBuilder::with_web_context(&mut web_context)
         .with_html(boot_html(initial_locale))
         .with_initialization_script(NATIVE_BRIDGE_INIT_SCRIPT)
         .with_devtools(true)
@@ -434,7 +438,31 @@ fn main() {
             }
         })
         .build(&window)
-        .expect("failed to initialize WebView2");
+    {
+        Ok(wv) => wv,
+        Err(err) => {
+            log_shell(&format!("failed to initialize WebView2: {err}"));
+            let (title, msg) = if initial_locale.starts_with("zh") {
+                (
+                    "Hi0 Space 需要 Microsoft Edge WebView2",
+                    format!(
+                        "未能初始化 Microsoft Edge WebView2 运行时：\n{err}\n\n是否立即打开微软官方页面下载安装 WebView2？"
+                    ),
+                )
+            } else {
+                (
+                    "Hi0 Space Requires Microsoft Edge WebView2",
+                    format!(
+                        "Failed to initialize Microsoft Edge WebView2 Runtime:\n{err}\n\nOpen Microsoft's official WebView2 download page now?"
+                    ),
+                )
+            };
+            if show_error_yes_no_dialog(title, &msg) {
+                open_url_in_browser(WEBVIEW2_DOWNLOAD_URL);
+            }
+            return;
+        }
+    };
 
     // Build native Windows system tray menu
     let s = ShellStrings::for_locale(initial_locale);
@@ -442,6 +470,7 @@ fn main() {
     let item_toggle = MenuItem::with_id("toggle", s.hide_window, true, None);
     let item_runtime = MenuItem::with_id("runtime", s.runtime_starting, false, None);
     let item_browser = MenuItem::with_id("browser", s.open_in_browser, true, None);
+    let item_logs = MenuItem::with_id("logs", s.open_logs, true, None);
     let item_reload = MenuItem::with_id("reload", s.reload, true, None);
     let item_quit = MenuItem::with_id("quit", s.quit_hi0, true, None);
     let _ = tray_menu.append_items(&[
@@ -449,6 +478,7 @@ fn main() {
         &item_runtime,
         &PredefinedMenuItem::separator(),
         &item_browser,
+        &item_logs,
         &item_reload,
         &PredefinedMenuItem::separator(),
         &item_quit,
@@ -556,6 +586,7 @@ fn main() {
                                 s.runtime_starting.to_string()
                             });
                             item_browser.set_text(s.open_in_browser);
+                            item_logs.set_text(s.open_logs);
                             item_reload.set_text(s.reload);
                             item_quit.set_text(s.quit_hi0);
                         }
@@ -604,6 +635,9 @@ fn main() {
                     "browser" => {
                         let port = hub_state.lock().unwrap().port;
                         open_url_in_browser(&format!("http://127.0.0.1:{port}"));
+                    }
+                    "logs" => {
+                        open_logs_folder();
                     }
                     "reload" => {
                         let (loaded, port) = {
