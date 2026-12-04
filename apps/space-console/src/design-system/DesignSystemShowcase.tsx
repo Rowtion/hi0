@@ -1,486 +1,451 @@
-import { useEffect, useRef, useState } from 'react';
-import { ExternalLink, Menu, Moon, Sun, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Grid2x2, Moon, Printer, Sun, X } from 'lucide-react';
 import tokens from '../../../../packages/design-system/tokens.json';
 import { Hi0Wordmark } from '../components/Hi0BootLogo';
 import {
-  AllComponentsPage,
-  AlertPage,
-  BadgePage,
-  ButtonPage,
-  COMPONENT_LIST,
-  DialogPage,
-  EmptyStatePage,
-  InputPage,
-  PasswordPage,
-  SegmentedPage,
-  SelectPage,
-  SwitchPage,
-  TextareaPage,
-  TooltipPage,
-} from './pages/ComponentsPages';
+  Slide01Cover,
+  Slide02Manifesto,
+  Slide03BrandDivider,
+  Slide04LogoVersions,
+  Slide05LogoPalette,
+  Slide06ClearspaceAndSize,
+  Slide07ProhibitedUsage,
+} from './slides/BrandSlides';
 import {
-  CodeBlock,
-  ColorPage,
-  IconsPage,
-  LayoutPage,
-  TypographyPage,
-} from './pages/FoundationsPages';
-import './design-system.css';
+  Slide08FoundationsDivider,
+  Slide09SurfaceSystem,
+  Slide10DigitalColors,
+  Slide11TypographyAndGeometry,
+  type ThemeMode,
+} from './slides/FoundationSlides';
+import {
+  Slide12PrimitivesDivider,
+  Slide13ActionsAndFeedback,
+  Slide14FormControls,
+  Slide15OverlaysAndStates,
+  Slide16SdkAndClosing,
+} from './slides/PrimitiveSlides';
+import type { SlideMeta } from './slides/SlideFrame';
+import './brandbook.css';
 
 export interface DesignSystemShowcaseProps {
   standalone?: boolean;
 }
 
-type ThemeMode = 'light' | 'dark';
-
-interface NavEntry {
-  id: string;
-  label: string;
-  group: string;
-}
-
-const NAV_GROUPS: Array<{ group: string; items: Array<{ id: string; label: string }> }> = [
-  {
-    group: 'Overview',
-    items: [{ id: 'overview', label: 'Introduction' }],
-  },
-  {
-    group: 'Foundations',
-    items: [
-      { id: 'foundations/color', label: 'Color' },
-      { id: 'foundations/typography', label: 'Typography' },
-      { id: 'foundations/layout', label: 'Layout & Radius' },
-      { id: 'foundations/icons', label: 'Icons' },
-    ],
-  },
-  {
-    group: 'Components',
-    items: [
-      { id: 'components', label: 'All Components' },
-      ...COMPONENT_LIST.map((c) => ({ id: c.id, label: c.name })),
-    ],
-  },
-  {
-    group: 'SDK',
-    items: [{ id: 'sdk', label: 'WebApp SDK & Tokens' }],
-  },
+const SLIDES: readonly SlideMeta[] = [
+  { index: 0, page: '01', slug: 'cover', section: 'HI0 BRANDBOOK', group: '00 Introduction', title: 'Hi0 Guidelines Cover' },
+  { index: 1, page: '02', slug: 'manifesto', section: 'IDENTITY', group: '00 Introduction', title: 'Identity Statement' },
+  { index: 2, page: '03', slug: 'brand-mark', section: 'SECTION 01', group: '01 Brand Mark', title: 'Brand Mark Divider' },
+  { index: 3, page: '04', slug: 'logo-versions', section: 'BRAND MARK', group: '01 Brand Mark', title: 'Logo Versions' },
+  { index: 4, page: '05', slug: 'logo-palette', section: 'BRAND MARK', group: '01 Brand Mark', title: 'Logo Color Palette' },
+  { index: 5, page: '06', slug: 'clearspace', section: 'BRAND MARK', group: '01 Brand Mark', title: 'Clearspace & Minimum Size' },
+  { index: 6, page: '07', slug: 'prohibited', section: 'BRAND MARK', group: '01 Brand Mark', title: 'Prohibited Usage' },
+  { index: 7, page: '08', slug: 'foundations', section: 'SECTION 02', group: '02 Foundations', title: 'Foundations Divider' },
+  { index: 8, page: '09', slug: 'surfaces', section: 'FOUNDATIONS', group: '02 Foundations', title: 'Cloud × Abyss Surfaces' },
+  { index: 9, page: '10', slug: 'colors', section: 'FOUNDATIONS', group: '02 Foundations', title: 'Digital Colors' },
+  { index: 10, page: '11', slug: 'typography', section: 'FOUNDATIONS', group: '02 Foundations', title: 'Typography & Geometry' },
+  { index: 11, page: '12', slug: 'primitives', section: 'SECTION 03', group: '03 Primitives', title: 'Interface Primitives Divider' },
+  { index: 12, page: '13', slug: 'actions', section: 'PRIMITIVES', group: '03 Primitives', title: 'Actions & Feedback' },
+  { index: 13, page: '14', slug: 'forms', section: 'PRIMITIVES', group: '03 Primitives', title: 'Form Controls' },
+  { index: 14, page: '15', slug: 'overlays', section: 'PRIMITIVES', group: '03 Primitives', title: 'Toggles, Overlays & States' },
+  { index: 15, page: '16', slug: 'sdk', section: 'WEBAPP SDK', group: '04 SDK & Colophon', title: 'WebApp SDK & Endpoints' },
 ];
 
-const FLAT_NAV: NavEntry[] = NAV_GROUPS.flatMap((g) =>
-  g.items.map((item) => ({ ...item, group: g.group })),
+const SLIDE_GROUPS = Array.from(
+  SLIDES.reduce((map, slide) => {
+    const existing = map.get(slide.group) ?? [];
+    existing.push(slide);
+    map.set(slide.group, existing);
+    return map;
+  }, new Map<string, SlideMeta[]>()),
 );
 
-function readPageFromHash(): string {
-  if (typeof window === 'undefined') return 'overview';
-  const raw = window.location.hash.replace(/^#\/?/, '').trim();
-  if (!raw) return 'overview';
-  if (raw === 'primitives') return 'components';
-  return FLAT_NAV.some((item) => item.id === raw) ? raw : 'overview';
+const STORAGE_THEME_KEY = 'hi0-brandbook-theme';
+
+function readInitialTheme(): ThemeMode {
+  if (typeof window === 'undefined') return 'light';
+  try {
+    const saved = window.localStorage.getItem(STORAGE_THEME_KEY);
+    if (saved === 'dark' || saved === 'light') return saved;
+  } catch {
+    // Ignore storage access errors in restricted frames
+  }
+  return 'light';
 }
 
-function OverviewPage({ onNavigate }: { onNavigate: (id: string) => void }) {
-  return (
-    <div className="ds-page">
-      <header className="ds-page-head">
-        <h1>Hi0 Design System</h1>
-        <p>
-          Hi0 桌面操作系统的统一设计规范与组件库（v{tokens.meta.version}）。所有色彩、尺寸、圆角与跨端样式均由单一真源 tokens.json 编译生成。
-        </p>
-      </header>
-
-      <section className="ds-section">
-        <div className="ds-section__head">
-          <h2>System Rules</h2>
-          <span className="ds-section__meta">Desktop HIG 2.0</span>
-        </div>
-        <div className="ds-table-wrap">
-          <table className="ds-table">
-            <thead>
-              <tr>
-                <th>Dimension</th>
-                <th>Specification</th>
-                <th>Enforcement</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Themes</td>
-                <td><code>Cloud</code>（浅色）与 <code>Abyss</code>（深色）双主题同级</td>
-                <td><code>pnpm design:check</code> WCAG AA 校验</td>
-              </tr>
-              <tr>
-                <td>Control Heights</td>
-                <td><code>sm 28px</code> · <code>md 32px</code> · <code>lg 36px</code></td>
-                <td>禁止回归 44/50px Web 触屏高度</td>
-              </tr>
-              <tr>
-                <td>Radii</td>
-                <td><code>6px</code> 内嵌 · <code>8px</code> 控件 · <code>12px</code> 面板 · <code>16px</code> 弹窗</td>
-                <td>全部原语绑定 <code>--radius-*</code></td>
-              </tr>
-              <tr>
-                <td>UI Entry</td>
-                <td><code>apps/space-console/src/ui</code>（12 个官方原语）</td>
-                <td>CI 拦截绕过入口或反向依赖业务</td>
-              </tr>
-              <tr>
-                <td>WebApp SDK</td>
-                <td><code>/sdk/hi0-app.css</code>（容器内置与 Agent 生成 Web App）</td>
-                <td>与宿主机共享 <code>tokens.json</code></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section className="ds-section">
-        <div className="ds-section__head">
-          <h2>Compiled Targets</h2>
-          <span className="ds-section__meta">pnpm design:build</span>
-        </div>
-        <div className="ds-table-wrap">
-          <table className="ds-table">
-            <thead>
-              <tr>
-                <th>Surface</th>
-                <th>Artifact</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Host Console &amp; UI Primitives</td>
-                <td><code>apps/space-console/src/styles/generated-tokens.css</code></td>
-              </tr>
-              <tr>
-                <td>Container WebApp SDK</td>
-                <td><code>container/configs/hi0-app.css</code> (<code>/sdk/hi0-app.css</code>)</td>
-              </tr>
-              <tr>
-                <td>Container GTK4 / GTK3 / Qt</td>
-                <td><code>container/configs/gtk-4.0-*.css</code> · <code>gtk-*.css</code> · <code>qt-*.qss</code></td>
-              </tr>
-              <tr>
-                <td>Container Foot Terminal</td>
-                <td><code>container/configs/foot-*.ini</code></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section className="ds-section">
-        <div className="ds-section__head">
-          <h2>Quick Start</h2>
-        </div>
-        <div className="ds-dir-grid">
-          <button type="button" className="ds-dir-card" onClick={() => onNavigate('foundations/color')}>
-            <div className="ds-dir-card__top">
-              <strong>Color Tokens</strong>
-              <code>22 tokens</code>
-            </div>
-            <span>Cloud 与 Abyss 语义色板，点击即复制 CSS 变量。</span>
-          </button>
-          <button type="button" className="ds-dir-card" onClick={() => onNavigate('components/button')}>
-            <div className="ds-dir-card__top">
-              <strong>12 Primitives</strong>
-              <code>src/ui</code>
-            </div>
-            <span>交互式原语矩阵，覆盖所有尺寸、禁用与错误状态。</span>
-          </button>
-          <button type="button" className="ds-dir-card" onClick={() => onNavigate('sdk')}>
-            <div className="ds-dir-card__top">
-              <strong>WebApp SDK</strong>
-              <code>/sdk/hi0-app.css</code>
-            </div>
-            <span>容器内 Web App 一行样式接入，自动跟随系统深浅色。</span>
-          </button>
-        </div>
-      </section>
-    </div>
-  );
+function readSlideIndexFromHash(): number {
+  if (typeof window === 'undefined') return 0;
+  const raw = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
+  if (!raw) return 0;
+  const byNumber = Number.parseInt(raw, 10);
+  if (!Number.isNaN(byNumber) && byNumber >= 1 && byNumber <= SLIDES.length) {
+    return byNumber - 1;
+  }
+  const bySlug = SLIDES.findIndex((s) => s.slug === raw || s.page === raw);
+  if (bySlug >= 0) return bySlug;
+  if (raw === 'logo') return 3;
+  if (raw === 'components') return 12;
+  return 0;
 }
 
-function SdkPage() {
-  return (
-    <div className="ds-page">
-      <header className="ds-page-head">
-        <h1>WebApp SDK &amp; Tokens</h1>
-        <p>容器内内置应用与 Agent 动态生成的 Web App 只需引入一行样式表，即可自动继承 Cloud / Abyss 双主题与桌面控件刻度。</p>
-      </header>
-
-      <section className="ds-section">
-        <h2>Include Stylesheet</h2>
-        <CodeBlock code={`<link rel="stylesheet" href="/sdk/hi0-app.css" />`} />
-      </section>
-
-      <section className="ds-section">
-        <h2>Available SDK Classes</h2>
-        <div className="ds-table-wrap">
-          <table className="ds-table">
-            <thead>
-              <tr>
-                <th>Class</th>
-                <th>Modifiers</th>
-                <th>Height / Radius</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>.hi0-btn</code></td>
-                <td><code>--primary</code> <code>--ghost</code> <code>--danger</code> <code>--sm</code> <code>--lg</code></td>
-                <td><code>28 / 32 / 36px</code> · <code>8px</code></td>
-              </tr>
-              <tr>
-                <td><code>.hi0-input</code> / <code>.hi0-select</code></td>
-                <td><code>:focus</code> <code>:disabled</code></td>
-                <td><code>32px</code> · <code>8px</code></td>
-              </tr>
-              <tr>
-                <td><code>.hi0-textarea</code></td>
-                <td><code>:focus</code> <code>:disabled</code></td>
-                <td><code>88px min</code> · <code>8px</code></td>
-              </tr>
-              <tr>
-                <td><code>.hi0-seg</code> / <code>.hi0-seg__btn</code></td>
-                <td><code>[aria-pressed="true"]</code></td>
-                <td><code>32px</code> · <code>8px / 6px</code></td>
-              </tr>
-              <tr>
-                <td><code>.hi0-badge</code></td>
-                <td><code>--info</code> <code>--success</code> <code>--warning</code> <code>--danger</code></td>
-                <td><code>22px</code> · <code>pill</code></td>
-              </tr>
-              <tr>
-                <td><code>.hi0-alert</code></td>
-                <td><code>--info</code> <code>--success</code> <code>--warning</code> <code>--danger</code></td>
-                <td><code>12px</code> radius</td>
-              </tr>
-              <tr>
-                <td><code>.hi0-card</code> / <code>.hi0-empty</code></td>
-                <td>—</td>
-                <td><code>12px</code> radius</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section className="ds-section">
-        <h2>Machine-Readable Endpoints</h2>
-        <div className="ds-table-wrap">
-          <table className="ds-table">
-            <thead>
-              <tr>
-                <th>Endpoint</th>
-                <th>Purpose</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><a className="ds-foot-link" href="/tokens.json" target="_blank" rel="noreferrer">/tokens.json</a></td>
-                <td>唯一设计变量 JSON 真源</td>
-              </tr>
-              <tr>
-                <td><a className="ds-foot-link" href="/sdk/hi0-app.css" target="_blank" rel="noreferrer">/sdk/hi0-app.css</a></td>
-                <td>编译后的容器 WebApp CSS SDK</td>
-              </tr>
-              <tr>
-                <td><a className="ds-foot-link" href="/brand.md" target="_blank" rel="noreferrer">/brand.md</a></td>
-                <td>Markdown 规范摘要</td>
-              </tr>
-              <tr>
-                <td><a className="ds-foot-link" href="/brand.json" target="_blank" rel="noreferrer">/brand.json</a></td>
-                <td>结构化规范 JSON</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section className="ds-section">
-        <h2>Maintenance Commands</h2>
-        <CodeBlock code={`pnpm design:build && pnpm design:check\npnpm design:site:deploy`} />
-      </section>
-    </div>
-  );
+function renderSlideByIndex(index: number, theme: ThemeMode) {
+  switch (index) {
+    case 0:
+      return <Slide01Cover />;
+    case 1:
+      return <Slide02Manifesto />;
+    case 2:
+      return <Slide03BrandDivider />;
+    case 3:
+      return <Slide04LogoVersions />;
+    case 4:
+      return <Slide05LogoPalette />;
+    case 5:
+      return <Slide06ClearspaceAndSize />;
+    case 6:
+      return <Slide07ProhibitedUsage />;
+    case 7:
+      return <Slide08FoundationsDivider />;
+    case 8:
+      return <Slide09SurfaceSystem />;
+    case 9:
+      return <Slide10DigitalColors theme={theme} />;
+    case 10:
+      return <Slide11TypographyAndGeometry />;
+    case 11:
+      return <Slide12PrimitivesDivider />;
+    case 12:
+      return <Slide13ActionsAndFeedback />;
+    case 13:
+      return <Slide14FormControls />;
+    case 14:
+      return <Slide15OverlaysAndStates />;
+    case 15:
+      return <Slide16SdkAndClosing />;
+    default:
+      return <Slide01Cover />;
+  }
 }
 
 export function DesignSystemShowcase({ standalone = false }: DesignSystemShowcaseProps = {}) {
-  const mainRef = useRef<HTMLDivElement | null>(null);
-  const [theme, setTheme] = useState<ThemeMode>('light');
-  const [page, setPage] = useState<string>(() => readPageFromHash());
+  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [slideIdx, setSlideIdx] = useState<number>(readSlideIndexFromHash);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
+  const drawerRef = useRef<HTMLDialogElement>(null);
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.style.colorScheme = theme;
-  }, [theme]);
+  const currentSlide = SLIDES[slideIdx] ?? SLIDES[0];
 
-  useEffect(() => {
-    const onHashChange = () => {
-      setPage(readPageFromHash());
-      mainRef.current?.scrollTo({ top: 0 });
-    };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+  const goTo = useCallback((next: number) => {
+    const clamped = Math.max(0, Math.min(SLIDES.length - 1, next));
+    setSlideIdx(clamped);
+    const meta = SLIDES[clamped];
+    if (typeof window !== 'undefined' && meta) {
+      const targetHash = `#/${meta.page}`;
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(null, '', targetHash);
+      }
+    }
   }, []);
 
-  const navigate = (next: string) => {
-    setPage(next);
-    setDrawerOpen(false);
-    if (typeof window !== 'undefined') {
-      const targetHash = next === 'overview' ? '' : `#${next}`;
-      if (window.location.hash !== targetHash) {
-        window.history.pushState(null, '', targetHash || window.location.pathname);
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next: ThemeMode = prev === 'light' ? 'dark' : 'light';
+      try {
+        window.localStorage.setItem(STORAGE_THEME_KEY, next);
+      } catch {
+        // Ignore storage write errors
       }
-      mainRef.current?.scrollTo({ top: 0 });
-      window.scrollTo({ top: 0 });
-    }
-  };
+      return next;
+    });
+  }, []);
 
-  const currentNav = FLAT_NAV.find((item) => item.id === page) ?? FLAT_NAV[0];
+  const openDrawer = useCallback(() => {
+    const dialog = drawerRef.current;
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    setDrawerOpen(true);
+  }, []);
 
-  const renderPage = () => {
-    switch (page) {
-      case 'foundations/color':
-        return <ColorPage />;
-      case 'foundations/typography':
-        return <TypographyPage />;
-      case 'foundations/layout':
-        return <LayoutPage />;
-      case 'foundations/icons':
-        return <IconsPage />;
-      case 'components':
-        return <AllComponentsPage onNavigate={navigate} />;
-      case 'components/button':
-        return <ButtonPage />;
-      case 'components/badge':
-        return <BadgePage />;
-      case 'components/alert':
-        return <AlertPage />;
-      case 'components/input':
-        return <InputPage />;
-      case 'components/textarea':
-        return <TextareaPage />;
-      case 'components/password':
-        return <PasswordPage />;
-      case 'components/select':
-        return <SelectPage />;
-      case 'components/switch':
-        return <SwitchPage />;
-      case 'components/segmented':
-        return <SegmentedPage />;
-      case 'components/tooltip':
-        return <TooltipPage />;
-      case 'components/dialog':
-        return <DialogPage />;
-      case 'components/empty':
-        return <EmptyStatePage />;
-      case 'sdk':
-        return <SdkPage />;
-      default:
-        return <OverviewPage onNavigate={navigate} />;
-    }
-  };
+  const closeDrawer = useCallback(() => {
+    const dialog = drawerRef.current;
+    if (!dialog || !dialog.open) return;
+    dialog.close();
+    setDrawerOpen(false);
+  }, []);
+
+  // Sync theme to document root & <meta name="color-scheme">
+  useEffect(() => {
+    if (!standalone) return;
+    const prevTheme = document.documentElement.dataset.theme;
+    document.documentElement.dataset.theme = theme;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+    if (meta) meta.content = theme;
+    return () => {
+      if (prevTheme) {
+        document.documentElement.dataset.theme = prevTheme;
+      } else {
+        delete document.documentElement.dataset.theme;
+      }
+    };
+  }, [standalone, theme]);
+
+  // Sync document title
+  useEffect(() => {
+    if (!standalone) return;
+    document.title = `${currentSlide.page} · ${currentSlide.title} — Hi0 Brandbook`;
+  }, [standalone, currentSlide]);
+
+  // Mount full 16-slide print deck only while printing to keep active DOM minimal
+  useEffect(() => {
+    const onBeforePrint = () => setIsPrinting(true);
+    const onAfterPrint = () => setIsPrinting(false);
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+    };
+  }, []);
+
+  // Hash navigation listener
+  useEffect(() => {
+    const onHash = () => setSlideIdx(readSlideIndexFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  // Keyboard deck navigation
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      const isEditing =
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        Boolean(target?.isContentEditable);
+
+      if (isEditing) return;
+
+      // Do not hijack arrow keys while a Radix Dialog/Select listbox is open
+      const hasOpenOverlay = Boolean(
+        document.querySelector('[role="dialog"][data-state="open"], [role="listbox"]'),
+      );
+      if (hasOpenOverlay) return;
+
+      if (event.key === 'g' || event.key === 'G') {
+        event.preventDefault();
+        if (drawerRef.current?.open) closeDrawer();
+        else openDrawer();
+        return;
+      }
+
+      if (event.key === 't' || event.key === 'T') {
+        event.preventDefault();
+        toggleTheme();
+        return;
+      }
+
+      if (drawerRef.current?.open) return;
+
+      if (event.key === 'ArrowRight' || event.key === 'PageDown' || (event.key === ' ' && tag !== 'button')) {
+        event.preventDefault();
+        goTo(slideIdx + 1);
+      } else if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+        event.preventDefault();
+        goTo(slideIdx - 1);
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        goTo(0);
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        goTo(SLIDES.length - 1);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closeDrawer, goTo, openDrawer, slideIdx, toggleTheme]);
+
+  const progressPct = ((slideIdx + 1) / SLIDES.length) * 100;
 
   return (
-    <div className="ds-shell" data-hi0-theme={theme}>
-      {drawerOpen ? <div className="ds-backdrop" onClick={() => setDrawerOpen(false)} /> : null}
-
-      <aside className="ds-sidebar" data-open={drawerOpen} aria-label="Design System Navigation">
-        <div className="ds-sidebar__head">
-          <a
-            className="ds-brand"
-            href="#overview"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate('overview');
-            }}
+    <div className="bb-app" data-theme={theme}>
+      {/* Whisper-quiet top deck chrome outside the 16:9 artwork */}
+      <header className="bb-chrome" role="banner">
+        <div className="bb-chrome-left">
+          <button
+            type="button"
+            className="bb-brand-btn"
+            onClick={() => goTo(0)}
+            aria-label="Go to Cover slide"
           >
-            <Hi0Wordmark style={{ height: 18, width: 'auto' }} />
-            <span>Design</span>
-          </a>
-          <span className="ds-version">v{tokens.meta.version}</span>
+            <Hi0Wordmark className="bb-chrome-wordmark" />
+            <span className="bb-chrome-tag">{`BRANDBOOK · v${tokens.meta.version}`}</span>
+          </button>
         </div>
 
-        <nav className="ds-nav">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.group} className="ds-nav-group">
-              <span className="ds-nav-group__label">{group.group}</span>
-              {group.items.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="ds-nav-item"
-                  data-active={page === item.id}
-                  onClick={() => navigate(item.id)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          ))}
+        <nav className="bb-chrome-center" aria-label="Slide controls">
+          <button
+            type="button"
+            className="bb-icon-btn"
+            onClick={() => goTo(slideIdx - 1)}
+            disabled={slideIdx === 0}
+            aria-label="Previous slide"
+            title="Previous slide (←)"
+          >
+            <ChevronLeft size={15} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="bb-counter-btn"
+            onClick={openDrawer}
+            aria-expanded={drawerOpen}
+            aria-controls="bb-index-drawer"
+            title="Open slide index (G)"
+          >
+            <strong>{currentSlide.page}</strong>
+            <span>/ {String(SLIDES.length).padStart(2, '0')}</span>
+            <span className="bb-counter-title">· {currentSlide.title}</span>
+          </button>
+          <button
+            type="button"
+            className="bb-icon-btn"
+            onClick={() => goTo(slideIdx + 1)}
+            disabled={slideIdx === SLIDES.length - 1}
+            aria-label="Next slide"
+            title="Next slide (→)"
+          >
+            <ChevronRight size={15} aria-hidden="true" />
+          </button>
         </nav>
 
-        <div className="ds-sidebar__foot">
-          <a className="ds-foot-link" href="/tokens.json" target="_blank" rel="noreferrer">
-            tokens.json
-          </a>
-          <a className="ds-foot-link" href="/sdk/hi0-app.css" target="_blank" rel="noreferrer">
-            hi0-app.css
-          </a>
-          {standalone ? (
-            <a className="ds-foot-link" href="https://hi0.app" target="_blank" rel="noreferrer">
-              hi0.app <ExternalLink size={11} aria-hidden="true" />
-            </a>
-          ) : (
-            <a className="ds-foot-link" href="/">
-              Desktop <ExternalLink size={11} aria-hidden="true" />
-            </a>
-          )}
+        <div className="bb-chrome-right">
+          <button
+            type="button"
+            className="bb-chrome-btn"
+            onClick={openDrawer}
+            aria-expanded={drawerOpen}
+            aria-controls="bb-index-drawer"
+            title="Slide Index (G)"
+          >
+            <Grid2x2 size={14} aria-hidden="true" />
+            <span>Index</span>
+          </button>
+
+          <button
+            type="button"
+            className="bb-chrome-btn"
+            onClick={toggleTheme}
+            aria-label={`Switch to ${theme === 'light' ? 'Abyss dark' : 'Cloud light'} theme`}
+            title="Toggle Cloud / Abyss (T)"
+          >
+            {theme === 'light' ? <Moon size={14} aria-hidden="true" /> : <Sun size={14} aria-hidden="true" />}
+            <span>{theme === 'light' ? 'Cloud' : 'Abyss'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="bb-icon-btn"
+            onClick={() => {
+              setIsPrinting(true);
+              window.requestAnimationFrame(() => window.print());
+            }}
+            aria-label="Print or export PDF"
+            title="Print / Export 16:9 PDF"
+          >
+            <Printer size={14} aria-hidden="true" />
+          </button>
         </div>
-      </aside>
 
-      <div ref={mainRef} className="ds-main">
-        <header className="ds-topbar">
-          <div className="ds-breadcrumb">
+        <div className="bb-progress-track" aria-hidden="true">
+          <div className="bb-progress-fill" style={{ width: `${progressPct}%` }} />
+        </div>
+      </header>
+
+      {/* Main 16:9 slide stage */}
+      <main className="bb-stage-viewport">
+        <div className="bb-stage-frame" key={slideIdx}>
+          {renderSlideByIndex(slideIdx, theme)}
+        </div>
+      </main>
+
+      {/* Native top-layer <dialog> Index Drawer */}
+      <dialog
+        ref={drawerRef}
+        id="bb-index-drawer"
+        className="bb-drawer"
+        aria-label="Brandbook slide index"
+        onClose={() => setDrawerOpen(false)}
+        onClick={(event) => {
+          if (event.target === drawerRef.current) closeDrawer();
+        }}
+      >
+        <div className="bb-drawer-sheet">
+          <div className="bb-drawer-head">
+            <div>
+              <span className="bb-spec-key">// SLIDE INDEX</span>
+              <span className="bb-drawer-sub">16 SLIDES · USE ← / → OR CLICK TO JUMP</span>
+            </div>
             <button
               type="button"
-              className="ds-menu-btn"
-              aria-label="Toggle navigation"
-              onClick={() => setDrawerOpen((v) => !v)}
+              className="bb-icon-btn"
+              onClick={closeDrawer}
+              aria-label="Close slide index"
+              autoFocus
             >
-              {drawerOpen ? <X size={15} aria-hidden="true" /> : <Menu size={15} aria-hidden="true" />}
-            </button>
-            <span>{currentNav.group}</span>
-            <span>/</span>
-            <strong>{currentNav.label}</strong>
-          </div>
-
-          <div className="ds-topbar__actions">
-            <button
-              type="button"
-              className="ds-theme-toggle"
-              aria-label="Switch theme"
-              onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-            >
-              {theme === 'light' ? (
-                <>
-                  <Moon size={13} aria-hidden="true" />
-                  <span>Abyss</span>
-                </>
-              ) : (
-                <>
-                  <Sun size={13} aria-hidden="true" />
-                  <span>Cloud</span>
-                </>
-              )}
+              <X size={15} aria-hidden="true" />
             </button>
           </div>
-        </header>
 
-        <main className="ds-content">{renderPage()}</main>
-      </div>
+          <div className="bb-drawer-body">
+            {SLIDE_GROUPS.map(([groupName, items]) => (
+              <div key={groupName} className="bb-drawer-group">
+                <div className="bb-drawer-group__title">{groupName}</div>
+                <div className="bb-drawer-list">
+                  {items.map((slide) => {
+                    const active = slide.index === slideIdx;
+                    return (
+                      <button
+                        key={slide.page}
+                        type="button"
+                        className={active ? 'bb-drawer-item bb-drawer-item--active' : 'bb-drawer-item'}
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => {
+                          goTo(slide.index);
+                          closeDrawer();
+                        }}
+                      >
+                        <span className="bb-drawer-num">{slide.page}</span>
+                        <span className="bb-drawer-title">{slide.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="bb-drawer-foot">
+            <span>KEYS: ← → NAVIGATE · G INDEX · T THEME</span>
+          </div>
+        </div>
+      </dialog>
+
+      {/* Print-only full 16-slide deck mounted on demand for clean 16:9 PDF export */}
+      {isPrinting ? (
+        <div className="bb-print-deck" aria-hidden="true">
+          {SLIDES.map((slide) => (
+            <section key={slide.page} className="bb-print-page">
+              {renderSlideByIndex(slide.index, theme)}
+            </section>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
+
+export default DesignSystemShowcase;
