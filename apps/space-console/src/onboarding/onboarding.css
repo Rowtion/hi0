@@ -2401,6 +2401,41 @@
   color: var(--ob-danger);
 }
 
+.hi0-ob-bootstrap-cli {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hi0-ob-brew-cmd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 11px;
+  border-radius: 9px;
+  border: var(--ob-card-border-w) solid var(--ob-card-border);
+  background: var(--ob-input-bg);
+  color: var(--ob-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.hi0-ob-brew-cmd:hover {
+  border-color: var(--ob-blue);
+}
+
+.hi0-ob-brew-cmd__icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ob-text-dim);
+  flex-shrink: 0;
+}
+
 .hi0-ob-bootstrap-actions {
   display: flex;
   align-items: center;

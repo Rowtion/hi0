@@ -68,9 +68,21 @@ export interface AgentStageStepSummary {
   elapsedMs?: number;
 }
 
+export interface StageBootstrapIssue {
+  phase: 'error' | 'need_container_cli';
+  error: string | null;
+  errorCode: string | null;
+  containerDownloadUrl?: string;
+}
+
 export interface WlandStageProps {
   waylandReady: boolean;
   controlState: ControlState;
+  bootstrapIssue?: StageBootstrapIssue | null;
+  retryingBootstrap?: boolean;
+  onRetryBootstrap?: () => void;
+  onChooseSpaceFolder?: () => void;
+  onOpenExternalUrl?: (url: string) => void;
   apps?: readonly GuestAppInfo[];
   agentBusy?: boolean;
   agentIdentity?: AgentStageIdentity | null;
@@ -944,6 +956,11 @@ function syncAllWindows(
 export function WlandStage({
   waylandReady,
   controlState,
+  bootstrapIssue = null,
+  retryingBootstrap = false,
+  onRetryBootstrap,
+  onChooseSpaceFolder,
+  onOpenExternalUrl,
   apps = [],
   agentBusy = false,
   agentIdentity = null,
@@ -2561,10 +2578,60 @@ export function WlandStage({
         : null}
 
       {!hasEverBeenReady ? (
-        <div className="hi0-stage-pill" role="status">
-          <span className="hi0-pill-dot" />
-          <span>{t('stage.status.waking')}</span>
-        </div>
+        bootstrapIssue ? (() => {
+          const isMissingCli = bootstrapIssue.phase === 'need_container_cli';
+          const isSpaceConflict = Boolean(
+            bootstrapIssue.error?.includes('SPACE_DIR_NOT_EMPTY') ||
+              bootstrapIssue.error?.includes('SPACE_DIR_FORBIDDEN'),
+          );
+          const message = isMissingCli
+            ? t('stage.status.needContainerCli')
+            : isSpaceConflict
+              ? t('stage.status.spaceConflict')
+              : t('stage.status.wakeFailed');
+          return (
+            <div className="hi0-stage-pill hi0-stage-pill--action" role="alert">
+              <span
+                className={`hi0-pill-dot ${isMissingCli ? 'hi0-pill-dot--warn' : 'hi0-pill-dot--error'}`}
+                aria-hidden="true"
+              />
+              <span>{message}</span>
+              {isSpaceConflict && onChooseSpaceFolder ? (
+                <button
+                  type="button"
+                  className="hi0-pill-retry hi0-pill-retry--primary"
+                  onClick={onChooseSpaceFolder}
+                >
+                  {t('stage.status.chooseFolder')}
+                </button>
+              ) : null}
+              {isMissingCli && bootstrapIssue.containerDownloadUrl && onOpenExternalUrl ? (
+                <button
+                  type="button"
+                  className="hi0-pill-retry hi0-pill-retry--primary"
+                  onClick={() => onOpenExternalUrl(bootstrapIssue.containerDownloadUrl!)}
+                >
+                  {t('stage.status.downloadContainer')}
+                </button>
+              ) : null}
+              {onRetryBootstrap ? (
+                <button
+                  type="button"
+                  className="hi0-pill-retry"
+                  disabled={retryingBootstrap}
+                  onClick={onRetryBootstrap}
+                >
+                  {t('stage.status.retry')}
+                </button>
+              ) : null}
+            </div>
+          );
+        })() : (
+          <div className="hi0-stage-pill" role="status">
+            <span className="hi0-pill-dot" />
+            <span>{t('stage.status.waking')}</span>
+          </div>
+        )
       ) : !isAgentControl && linkStatus === 'error' ? (
         <div className="hi0-stage-pill hi0-stage-pill--action" role="status">
           <span>{takenOver ? t('stage.status.takenOver') : t('stage.status.disconnected')}</span>

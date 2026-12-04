@@ -148,6 +148,7 @@ import {
   WlandStage,
   type CapsuleActionPayload,
   type RuntimeAppId,
+  type StageBootstrapIssue,
 } from './WlandStage';
 import {
   nextRandomWallpaper,
@@ -190,6 +191,13 @@ interface StatusResponse {
     workspaceDir: string;
     apps: GuestAppInfo[];
     recentLaunchIssues?: LaunchCompatibilityIssue[];
+  };
+  bootstrap?: {
+    phase: string;
+    ready: boolean;
+    error: string | null;
+    errorCode: string | null;
+    containerDownloadUrl?: string;
   };
 }
 
@@ -303,6 +311,8 @@ export function App() {
   const lastHumanInputAtRef = useRef<number>(Date.now());
   const [waylandReady, setWaylandReady] = useState(false);
   const [vmRunning, setVmRunning] = useState(false);
+  const [bootstrapIssue, setBootstrapIssue] = useState<StageBootstrapIssue | null>(null);
+  const [retryingBootstrap, setRetryingBootstrap] = useState(false);
   const [vmResources, setVmResources] = useState<RuntimeResourcesInfo | null>(null);
   const [firewallActive, setFirewallActive] = useState(false);
   const [blockedCidrs, setBlockedCidrs] = useState<string[]>([]);
@@ -738,6 +748,20 @@ export function App() {
       setControlLocked(Boolean(data.control.locked));
       setVmRunning(data.vm.vmRunning);
       setWaylandReady(data.vm.waylandReady);
+      if (
+        !data.vm.waylandReady &&
+        data.bootstrap &&
+        (data.bootstrap.phase === 'error' || data.bootstrap.phase === 'need_container_cli')
+      ) {
+        setBootstrapIssue({
+          phase: data.bootstrap.phase,
+          error: data.bootstrap.error ?? null,
+          errorCode: data.bootstrap.errorCode ?? null,
+          containerDownloadUrl: data.bootstrap.containerDownloadUrl,
+        });
+      } else {
+        setBootstrapIssue(null);
+      }
       if (data.vm.resources) setVmResources(data.vm.resources);
       setFirewallActive(Boolean(data.vm.firewallActive));
       setBlockedCidrs(Array.isArray(data.vm.blockedCidrs) ? data.vm.blockedCidrs : []);
@@ -1588,7 +1612,15 @@ export function App() {
       }
       setWorkspaceDir(result.spaceDir);
       setEditingSpaceDir(false);
+      setBootstrapIssue(null);
       setAgentRevision((r) => r + 1);
+      if (!waylandReady) {
+        void fetch('/api/system/bootstrap/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ forceRetry: true }),
+        }).catch(() => null);
+      }
       await refreshStatus();
     } catch {
       setSpaceDirError(t('desktop.error.serviceUnavailable'));
@@ -1612,6 +1644,38 @@ export function App() {
     }
     setSpaceDirDraft(workspaceDir);
     setEditingSpaceDir(true);
+  }
+
+  async function handleRetryBootstrapFromStage() {
+    if (retryingBootstrap) return;
+    setRetryingBootstrap(true);
+    setBootstrapIssue(null);
+    try {
+      await fetch('/api/system/bootstrap/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forceRetry: true }),
+      });
+      await refreshStatus();
+    } catch {
+      // Next status poll will surface any persistent issue
+    } finally {
+      setRetryingBootstrap(false);
+    }
+  }
+
+  async function handleOpenExternalUrl(url: string) {
+    try {
+      const res = await fetch('/api/system/open-external', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
+      if (res.ok) return;
+    } catch {
+      // Fallback below
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
   }
 
   async function handleOpenSpaceFinder() {
@@ -2397,6 +2461,19 @@ export function App() {
       <WlandStage
         waylandReady={waylandReady}
         controlState={controlState}
+        bootstrapIssue={bootstrapIssue}
+        retryingBootstrap={retryingBootstrap}
+        onRetryBootstrap={() => void handleRetryBootstrapFromStage()}
+        onChooseSpaceFolder={() => {
+          if (typeof window.hi0Native?.pickFolder === 'function') {
+            void handleChangeSpaceDir();
+          } else {
+            setSettingsRequestedRoute((prev) => ({ route: 'general', seq: (prev?.seq ?? 0) + 1 }));
+            setSettingsOpen(true);
+            void handleChangeSpaceDir();
+          }
+        }}
+        onOpenExternalUrl={(url) => void handleOpenExternalUrl(url)}
         apps={apps}
         agentBusy={agentBusy}
         agentIdentity={activeAgentIdentity}

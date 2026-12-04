@@ -86,11 +86,13 @@ if [[ "${HI0_BUNDLE_RUNTIME:-0}" == "1" ]]; then
   trap - EXIT
   cp -R "$ROOT_DIR/apps/space-console/dist" "$RUNTIME_DIR/apps/space-console/dist"
 
-  # Strip any pnpm deploy symlinks escaping the app bundle (required for strict macOS codesign/notarization)
+  # 1. Strip any pnpm deploy symlinks escaping the app bundle (required for strict macOS codesign/notarization)
+  # 2. Break any pnpm store/workspace hardlinks so subsequent repo builds or branch switches never mutate Hi0.app
   python3 - "$RUNTIME_DIR" <<'PY'
-import os, sys
+import os, shutil, sys
 root = os.path.realpath(sys.argv[1])
 removed = 0
+unlinked = 0
 for dirpath, dirnames, filenames in os.walk(root):
     for name in list(dirnames) + list(filenames):
         full = os.path.join(dirpath, name)
@@ -99,12 +101,23 @@ for dirpath, dirnames, filenames in os.walk(root):
             if target != root and not target.startswith(root + os.sep):
                 os.unlink(full)
                 removed += 1
+        elif os.path.isfile(full):
+            st = os.lstat(full)
+            if st.st_nlink > 1:
+                tmp = full + ".hi0copy"
+                shutil.copy2(full, tmp)
+                os.replace(tmp, full)
+                unlinked += 1
 if removed:
     print(f"Pruned {removed} external pnpm symlink(s) for strict codesign compliance")
+if unlinked:
+    print(f"Decoupled {unlinked} pnpm hardlink(s) for full app-bundle isolation")
 PY
 
-  # Verify embedded standalone Node runs cleanly
+  # Verify embedded standalone Node and bundled MCP stdio entry load cleanly
   "$RUNTIME_DIR/node" --version >/dev/null
+  "$RUNTIME_DIR/node" --check "$RUNTIME_DIR/packages/wland-hub/dist/cli.js"
+  "$RUNTIME_DIR/node" --check "$RUNTIME_DIR/packages/mcp-server/dist/stdio.js"
   echo "Bundled self-contained runtime ($("$RUNTIME_DIR/node" --version)) into $RUNTIME_DIR"
 fi
 

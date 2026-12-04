@@ -611,6 +611,14 @@
   box-shadow: 0 0 10px color-mix(in srgb, var(--hi0-accent) 65%, transparent);
 }
 
+.hi0-pill-dot--warn {
+  background: var(--hi0-warning);
+}
+
+.hi0-pill-dot--error {
+  background: var(--hi0-danger);
+}
+
 .hi0-pill-retry {
   padding: 4px 10px;
   border-radius: 999px;
@@ -619,6 +627,17 @@
   color: var(--hi0-ink);
   font-size: 13px;
   font-weight: 500;
+  cursor: pointer;
+}
+
+.hi0-pill-retry--primary {
+  background: var(--hi0-accent);
+  border-color: transparent;
+  color: var(--hi0-accent-on);
+}
+
+.hi0-pill-retry--primary:hover {
+  filter: brightness(1.06);
 }
 
 .hi0-pill-retry:hover {

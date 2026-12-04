@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Check,
+  Copy,
   Download,
   FolderOpen,
   Globe,
@@ -223,6 +224,7 @@ export function Hi0Onboarding({
   const [testResults, setTestResults] = useState<Record<string, TestConnectionResult>>({});
   const [bootstrap, setBootstrap] = useState<RuntimeBootstrapSnapshot | null>(null);
   const [retryingBootstrap, setRetryingBootstrap] = useState(false);
+  const [brewCopied, setBrewCopied] = useState(false);
   const prevLiveSeenRef = useRef<Record<string, boolean>>({});
   const lastClientsJsonRef = useRef<string>('');
   const lastUsersJsonRef = useRef<string>('');
@@ -295,6 +297,16 @@ export function Hi0Onboarding({
       setRetryingBootstrap(false);
     }
   }, [networkPrefs.cnMirror]);
+
+  // Auto-recheck when the user finishes installing Apple container and focuses Hi0 again
+  useEffect(() => {
+    if (!open || demoMode || bootstrap?.phase !== 'need_container_cli') return;
+    const onFocus = () => {
+      void triggerBootstrapStart();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [open, demoMode, bootstrap?.phase, triggerBootstrapStart]);
 
   const openExternalLink = useCallback(async (url: string) => {
     try {
@@ -2095,22 +2107,39 @@ export function Hi0Onboarding({
                     ) : null}
 
                     {bootstrap && phase === 'need_container_cli' ? (
-                      <div className="hi0-ob-bootstrap-actions">
+                      <div className="hi0-ob-bootstrap-cli">
                         <button
                           type="button"
-                          className="hi0-ob-pill-btn"
-                          onClick={() => void openExternalLink(bootstrap.containerDownloadUrl)}
+                          className="hi0-ob-brew-cmd"
+                          onClick={() => {
+                            const cmd = 'brew install --cask container';
+                            void navigator.clipboard?.writeText(cmd).catch(() => null);
+                            setBrewCopied(true);
+                            window.setTimeout(() => setBrewCopied(false), 1800);
+                          }}
                         >
-                          {copy.bootstrap.downloadContainerBtn}
+                          <code>brew install --cask container</code>
+                          <span className="hi0-ob-brew-cmd__icon" aria-hidden="true">
+                            {brewCopied ? <Check size={12} /> : <Copy size={12} />}
+                          </span>
                         </button>
-                        <button
-                          type="button"
-                          className="hi0-ob-pill-btn"
-                          disabled={retryingBootstrap}
-                          onClick={() => void triggerBootstrapStart()}
-                        >
-                          {copy.bootstrap.checkAgainBtn}
-                        </button>
+                        <div className="hi0-ob-bootstrap-actions">
+                          <button
+                            type="button"
+                            className="hi0-ob-pill-btn"
+                            onClick={() => void openExternalLink(bootstrap.containerDownloadUrl)}
+                          >
+                            {copy.bootstrap.downloadContainerBtn}
+                          </button>
+                          <button
+                            type="button"
+                            className="hi0-ob-pill-btn"
+                            disabled={retryingBootstrap}
+                            onClick={() => void triggerBootstrapStart()}
+                          >
+                            {copy.bootstrap.checkAgainBtn}
+                          </button>
+                        </div>
                       </div>
                     ) : null}
 
