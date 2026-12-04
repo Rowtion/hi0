@@ -1620,3 +1620,112 @@ test('pixelsToWheelDetents converts pixel deltas to Wayland detents; coordinateS
   assert.equal(pointerCalls[1]?.key, 'Backspace');
   assert.ok(typedTexts.includes('hello'));
 });
+
+test('classifyFloatingDialogs floats wide wizards and GTK file choosers while raw desktop ui_act clicks avoid windowAction focus teleport', async () => {
+  const { primaryByConn, floatingKeys } = classifyFloatingDialogs(
+    [
+      {
+        key: 'c4s26',
+        conn: 4,
+        width: 1024,
+        height: 680,
+        minW: 0,
+        minH: 0,
+        maxW: 0,
+        maxH: 0,
+        appId: 'libreoffice-calc',
+        title: 'WeeklySales.xlsx — LibreOffice Calc',
+      },
+      {
+        key: 'c4s51',
+        conn: 4,
+        width: 1024,
+        height: 680,
+        minW: 0,
+        minH: 0,
+        maxW: 0,
+        maxH: 0,
+        appId: 'libreoffice-writer',
+        title: 'Untitled 1 — LibreOffice Writer',
+      },
+      {
+        key: 'c4s61',
+        conn: 4,
+        width: 1052,
+        height: 453,
+        minW: 0,
+        minH: 0,
+        maxW: 0,
+        maxH: 0,
+        appId: 'soffice',
+        title: 'Chart Type',
+      },
+      {
+        key: 'c4s66',
+        conn: 4,
+        width: 844,
+        height: 680,
+        minW: 0,
+        minH: 0,
+        maxW: 0,
+        maxH: 0,
+        appId: 'soffice',
+        title: 'Save',
+      },
+    ],
+    ['c4s26', 'c4s51'],
+  );
+
+  assert.equal(primaryByConn.get(4), 'c4s26');
+  // Second document window (Writer) stays on the strip, while Chart Wizard & Save dialog float!
+  assert.equal(floatingKeys.has('c4s51'), false);
+  assert.equal(floatingKeys.has('c4s61'), true);
+  assert.equal(floatingKeys.has('c4s66'), true);
+
+  // Raw desktop coordinate click without windowId must NOT call windowAction('focus')
+  const arbiter = new InputArbiter();
+  const focusCalls: string[] = [];
+  const pointerCalls: Array<Record<string, unknown>> = [];
+  const parentWin = {
+    key: 'c4s26',
+    conn: 4,
+    surface: 26,
+    appId: 'libreoffice-calc',
+    title: 'WeeklySales.xlsx',
+    x: 128,
+    y: 36,
+    originX: 128,
+    originY: 36,
+    width: 1024,
+    height: 680,
+    z: 1,
+    focused: false,
+    minimized: false,
+    maximized: false,
+    hidden: false,
+  };
+  const fakeShadow = {
+    async ensureConnected() {
+      return {};
+    },
+    windows() {
+      return [parentWin];
+    },
+    findWindow() {
+      return parentWin;
+    },
+    async windowAction(q: { windowId?: string }, action: string) {
+      if (action === 'focus' && q.windowId) focusCalls.push(q.windowId);
+      return parentWin;
+    },
+    async pointerAction(p: Record<string, unknown>) {
+      pointerCalls.push(p);
+    },
+  } as unknown as ShadowCompositor;
+
+  const runtime = createMcpRuntime({ arbiter, vm: makeBaseVm(), shadow: fakeShadow });
+  const res = await runtime.executeTool('ui_act', { action: 'click', x: 140, y: 148 });
+  assert.equal(res.ok, true);
+  assert.equal(focusCalls.length, 0);
+  assert.ok(pointerCalls.some((p) => p.action === 'click' && p.x === 140 && p.y === 148));
+});

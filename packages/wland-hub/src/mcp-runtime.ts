@@ -1816,7 +1816,7 @@ export function createMcpRuntime(options: {
           : null;
     if (!mode) return res;
     try {
-      await new Promise((r) => setTimeout(r, 160));
+      await new Promise((r) => setTimeout(r, 260));
       await shadow.ensureConnected().catch(() => null);
       let winRef: string | undefined;
       let winBounds: { x: number; y: number; width: number; height: number } | undefined;
@@ -2981,7 +2981,19 @@ export function createMcpRuntime(options: {
             if (cx !== undefined) cx = Math.round(targetWin.x + cx);
             if (cy !== undefined) cy = Math.round(targetWin.y + cy);
           } else if (targetWin) {
-            await shadow.windowAction({ windowId: targetWin.key }, 'focus');
+            const explicitTarget = Boolean(
+              reqWindowId || reqApp || resolvedNode?.windowKey || snapRecord?.windowKey,
+            );
+            const isPointerDesktopAction =
+              ref === undefined &&
+              cx !== undefined &&
+              cy !== undefined &&
+              (action === 'click' || action === 'dblclick' || action === 'hover' || action === 'scroll');
+            // Never call windowAction('focus') / arrangeStrip() before a raw desktop coordinate pointer action
+            // on an already-visible screen — doing so can shift newly mapped dialogs right out from under (x, y).
+            if ((!isPointerDesktopAction && !targetWin.focused) || (explicitTarget && !targetWin.focused)) {
+              await shadow.windowAction({ windowId: targetWin.key }, 'focus');
+            }
           }
           const windowsBefore = shadow.windows();
           const beforeKeys = new Set(windowsBefore.map((w) => w.key));

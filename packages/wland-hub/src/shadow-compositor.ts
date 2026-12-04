@@ -178,6 +178,8 @@ export interface FloatingDialogCandidate {
   minH: number;
   maxW: number;
   maxH: number;
+  appId?: string;
+  title?: string;
 }
 
 /**
@@ -226,8 +228,19 @@ export function classifyFloatingDialogs(
         (w.maxW > 0 && w.maxW < 960) ||
         (w.maxH > 0 && w.maxH < 720) ||
         (w.maxW > 0 && w.minW > 0 && Math.abs(w.maxW - w.minW) <= 4);
-      const isCompactDialog = w.width <= 860 && w.height <= 640;
-      if (isSizeBounded || isCompactDialog) {
+      const isCompactDialog =
+        (w.width <= 860 && w.height <= 640) ||
+        (w.width <= 1160 && w.height <= 560);
+      const isSubordinateDialogAppId = Boolean(
+        w.appId &&
+          primary.appId &&
+          w.appId.toLowerCase() !== primary.appId.toLowerCase() &&
+          w.appId.toLowerCase() === 'soffice',
+      );
+      const isFileChooserTitle = /^(save|save as|open|open file|select file|export|image export|print)\b/i.test(
+        (w.title ?? '').trim(),
+      );
+      if (isSizeBounded || isCompactDialog || isSubordinateDialogAppId || isFileChooserTitle) {
         floatingKeys.add(w.key);
       }
     }
@@ -298,6 +311,7 @@ export class ShadowCompositor {
   private stripOrder: string[] = [];
   private knownFloating = new Set<string>();
   private activeFocusKey: string | null = null;
+  private lastFocusedStripKey: string | null = null;
   private manualGeometry = new Set<string>();
   private arranging = false;
   private arrangeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -503,7 +517,12 @@ export class ShadowCompositor {
 
     if (this.stripOrder.length === 0 && floatingKeys.size === 0) {
       this.activeFocusKey = null;
+      this.lastFocusedStripKey = null;
       return [];
+    }
+
+    if (this.lastFocusedStripKey && !this.stripOrder.includes(this.lastFocusedStripKey)) {
+      this.lastFocusedStripKey = null;
     }
 
     const hlFocused = hl.focused();
@@ -518,14 +537,28 @@ export class ShadowCompositor {
     } else if (hlFocused && liveKeys.has(hlFocused.key)) {
       this.activeFocusKey = hlFocused.key;
     } else if (!this.activeFocusKey || !liveKeys.has(this.activeFocusKey)) {
-      this.activeFocusKey = this.stripOrder[this.stripOrder.length - 1] ?? Array.from(floatingKeys)[0] ?? null;
+      this.activeFocusKey =
+        (this.lastFocusedStripKey && liveKeys.has(this.lastFocusedStripKey) ? this.lastFocusedStripKey : null) ??
+        this.stripOrder[this.stripOrder.length - 1] ??
+        Array.from(floatingKeys)[0] ??
+        null;
     }
 
-    // Center the parent strip window when a floating dialog has focus so both parent and dialog stay visible
+    if (this.activeFocusKey && !floatingKeys.has(this.activeFocusKey) && this.stripOrder.includes(this.activeFocusKey)) {
+      this.lastFocusedStripKey = this.activeFocusKey;
+    }
+
+    // Center the parent strip window when a floating dialog has focus so both parent and dialog stay visible.
+    // Prefer the most recently focused strip window on the same Wayland connection (e.g. Writer over Calc).
     let stripFocusKey = this.activeFocusKey;
     if (stripFocusKey && floatingKeys.has(stripFocusKey)) {
       const dialogWin = byKey.get(stripFocusKey);
-      const parentKey = dialogWin ? primaryByConn.get(dialogWin.conn) : undefined;
+      const lastWin = this.lastFocusedStripKey ? byKey.get(this.lastFocusedStripKey) : undefined;
+      const sameConnLast =
+        dialogWin && lastWin && lastWin.conn === dialogWin.conn && this.stripOrder.includes(lastWin.key)
+          ? lastWin.key
+          : undefined;
+      const parentKey = sameConnLast ?? (dialogWin ? primaryByConn.get(dialogWin.conn) : undefined);
       stripFocusKey = parentKey && this.stripOrder.includes(parentKey) ? parentKey : (this.stripOrder[0] ?? null);
     }
 
