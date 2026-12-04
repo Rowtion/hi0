@@ -942,37 +942,35 @@ export function SystemSettingsIcon({ size = 34 }: { size?: number }) {
 
 export function SystemStoreIcon({ size = 34 }: { size?: number }) {
   const uid = useId();
-  const handleId = `${uid}-handle`;
+  const topId = `${uid}-top`;
+  const midId = `${uid}-mid`;
+  const frontId = `${uid}-front`;
   return (
     <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
       <defs>
-        <linearGradient id={uid} x1="10" y1="19" x2="54" y2="57" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#58B4FF" />
-          <stop offset="100%" stopColor="#1966DC" />
+        <linearGradient id={topId} x1="16" y1="8" x2="48" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#858CFF" />
+          <stop offset="100%" stopColor="#4F56E5" />
         </linearGradient>
-        <linearGradient id={handleId} x1="21" y1="7" x2="43" y2="21" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#72C4FF" />
-          <stop offset="100%" stopColor="#267AEB" />
+        <linearGradient id={midId} x1="11" y1="15" x2="53" y2="29" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#66C2FF" />
+          <stop offset="100%" stopColor="#2074EC" />
+        </linearGradient>
+        <linearGradient id={frontId} x1="6" y1="23" x2="58" y2="56" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FAFCFF" />
+          <stop offset="100%" stopColor="#DCE5F2" />
         </linearGradient>
       </defs>
-      {/* Sculpted arched handle */}
-      <path
-        d="M 21.5,21 V 16.5 C 21.5,10.7 26.2,6.5 32,6.5 C 37.8,6.5 42.5,10.7 42.5,16.5 V 21"
-        stroke={`url(#${handleId})`}
-        strokeWidth="4.4"
-        strokeLinecap="round"
-      />
-      {/* Sculpted sapphire app-store bag body */}
-      <path
-        d="M 12.5,20.5 H 51.5 C 54.4,20.5 56.5,23 56.1,25.8 L 53.2,50.2 C 52.7,54.1 49.4,57 45.5,57 H 18.5 C 14.6,57 11.3,54.1 10.8,50.2 L 7.9,25.8 C 7.5,23 9.6,20.5 12.5,20.5 Z"
-        fill={`url(#${uid})`}
-      />
-      <path d="M 15,23.2 H 49" stroke="#FFFFFF" strokeOpacity="0.34" strokeWidth="1.6" strokeLinecap="round" />
-      {/* Strictly Symmetrical 2×2 Crisp App Tiles */}
-      <rect x="21.5" y="28.5" width="9.2" height="9.2" rx="2.6" fill="#FFFFFF" />
-      <rect x="33.3" y="28.5" width="9.2" height="9.2" rx="2.6" fill="#D8F0FF" />
-      <rect x="21.5" y="40.3" width="9.2" height="9.2" rx="2.6" fill="#D8F0FF" />
-      <rect x="33.3" y="40.3" width="9.2" height="9.2" rx="2.6" fill="#FFFFFF" />
+      {/* Back app card peek */}
+      <rect x="16" y="8" width="32" height="14" rx="5.5" fill={`url(#${topId})`} />
+      {/* Middle app card peek */}
+      <rect x="11" y="15" width="42" height="16" rx="7" fill={`url(#${midId})`} />
+      {/* Front Cloud porcelain drawer body */}
+      <rect x="6" y="23" width="52" height="33" rx="10" fill={`url(#${frontId})`} />
+      <rect x="6.6" y="23.6" width="50.8" height="31.8" rx="9.4" stroke="#0F172A" strokeOpacity="0.1" strokeWidth="1.2" />
+      <path d="M 15,25 H 49" stroke="#FFFFFF" strokeOpacity="0.92" strokeWidth="1.4" strokeLinecap="round" />
+      {/* Single clean sapphire drawer handle */}
+      <rect x="23" y="37" width="18" height="5" rx="2.5" fill="#2578EC" />
     </svg>
   );
 }

@@ -2136,7 +2136,7 @@ export function App() {
         }
       }
       const storeTitle = t('catalog.app.store');
-      if (!q || storeTitle.toLowerCase().includes(q) || 'hi0 store 商店 应用商店 app store'.includes(q)) {
+      if (!q || storeTitle.toLowerCase().includes(q) || 'hi0 apps 应用 管理 安装 manager store'.includes(q)) {
         systemEntries.push({
           id: '__hi0_store__',
           title: storeTitle,
@@ -3327,6 +3327,10 @@ export function App() {
             onDemoUnsupported={showDemoUnsupported}
             initialMode={appStoreMode}
             onOpenChange={setAppStoreOpen}
+            apps={apps}
+            windows={windows}
+            pinnedDockSet={pinnedDockSet}
+            onTogglePinDock={togglePinDock}
             onAppsUpdated={(nextApps) => {
               if (nextApps && nextApps.length > 0) {
                 setApps(nextApps);
