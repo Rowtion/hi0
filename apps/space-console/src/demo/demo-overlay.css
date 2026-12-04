@@ -296,15 +296,20 @@
 }
 
 .hi0-demo-live-bar {
+  position: fixed;
+  bottom: 86px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12010;
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 12px;
-  max-width: min(560px, calc(100vw - 240px));
+  max-width: min(620px, calc(100vw - 32px));
   padding: 6px 8px 6px 12px;
   border-radius: 12px;
   color: var(--hi0-ink, #1A2B3C);
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.94);
   border: 1px solid var(--hi0-border-strong, rgba(26, 48, 69, 0.16));
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
   backdrop-filter: blur(18px) saturate(160%);

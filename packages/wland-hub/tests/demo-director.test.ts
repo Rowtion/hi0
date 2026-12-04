@@ -174,6 +174,9 @@ test('Hub HTTP endpoints expose /api/demo/scenarios strictly in demoMode', async
     baseDataDir: join(baseDir, 'demo'),
     workspaceDir: join(baseDir, 'demo-ws'),
     demoMode: true,
+    initialControlState: 'HUMAN_TAKEOVER',
+    initialControlLocked: false,
+    initialControllerClientId: 'local-console',
   });
   const normalHub = await createHubServer({
     port: 0,
@@ -190,6 +193,14 @@ test('Hub HTTP endpoints expose /api/demo/scenarios strictly in demoMode', async
       body.scenarios.map((s) => s.id),
       ['draw-relay', 'gimp-to-writer', 'calc-to-writer', 'vscode-takeover'],
     );
+
+    // Starting a scenario when HUMAN_TAKEOVER is held by local-console must handback cleanly (never 500)
+    const runRes = await fetch(`${demoHub.url}/api/demo/scenarios/draw-relay/run`, { method: 'POST' });
+    assert.equal(runRes.status, 200);
+    const runBody = (await runRes.json()) as { ok: boolean; status: string };
+    assert.equal(runBody.ok, true);
+    assert.equal(runBody.status, 'running');
+    await fetch(`${demoHub.url}/api/demo/scenarios/stop`, { method: 'POST' });
 
     const badRes = await fetch(`${demoHub.url}/api/demo/scenarios/nope/run`, { method: 'POST' });
     assert.equal(badRes.status, 400);

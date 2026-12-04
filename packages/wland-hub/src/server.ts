@@ -1451,7 +1451,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
         runTool: (tool, input, meta) => runMcpTool(tool, input, meta),
         getControlSnapshot: () => arbiter.getSnapshot(),
         handbackToAgent: () => {
-          performHumanHandback('demo-director');
+          const holder = arbiter.getSnapshot().controllerClientId || lastHumanClientId;
+          performHumanHandback(holder);
         },
         yieldToHumanIdle: () => {
           clearExternalAgentIdleTimer();

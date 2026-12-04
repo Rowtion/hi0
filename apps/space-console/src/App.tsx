@@ -3483,7 +3483,7 @@ export function App() {
             setStarterRevealReady(true);
             updateFirstRunTour((prev) => ({ ...prev, starterStatus: 'open' }));
           }}
-          onTakeover={handleTakeover}
+          onTakeover={() => handleTakeover()}
           onHandback={() => {
             handleHandback();
             void handleContinueDemoScenario();
