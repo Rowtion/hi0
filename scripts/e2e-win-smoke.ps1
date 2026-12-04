@@ -111,11 +111,12 @@ try {
   if ($htmlResp.StatusCode -ne 200 -or $htmlResp.Content -notmatch '<div id="root"') {
     throw "Unexpected console HTML response (status $($htmlResp.StatusCode))"
   }
-  $boot = Invoke-RestMethod -Uri "http://127.0.0.1:$TestPort/api/system/bootstrap" -TimeoutSec 5
-  if (-not $boot.runtimeEngine -or $boot.guestArch -ne 'amd64') {
-    throw "Unexpected bootstrap payload: $($boot | ConvertTo-Json -Compress)"
+  $bootResp = Invoke-RestMethod -Uri "http://127.0.0.1:$TestPort/api/system/bootstrap" -TimeoutSec 5
+  $boot = if ($bootResp.bootstrap) { $bootResp.bootstrap } else { $bootResp }
+  if ($bootResp.ok -ne $true -or $boot.runtimeEngine -ne 'wsl2' -or $boot.guestArch -ne 'amd64' -or $boot.runtimeImageFormat -ne 'wsl-rootfs') {
+    throw "Unexpected bootstrap payload: $($bootResp | ConvertTo-Json -Compress)"
   }
-  Write-Host "  OK: Console HTML (200) + /api/system/bootstrap (engine=$($boot.runtimeEngine), phase=$($boot.phase))"
+  Write-Host "  OK: Console HTML (200) + /api/system/bootstrap (engine=$($boot.runtimeEngine), format=$($boot.runtimeImageFormat), phase=$($boot.phase))"
 
   # 3. Single-instance Named Mutex verification
   Write-Host '[3/6] Verifying single-instance Named Mutex...'
