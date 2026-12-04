@@ -130,6 +130,7 @@
         "--enable-features=UseOzonePlatform",
         "--no-sandbox",
         "--disable-gpu-sandbox",
+        "--disable-dev-shm-usage",
         "--disable-workspace-trust",
         "--skip-welcome",
         "--skip-release-notes"

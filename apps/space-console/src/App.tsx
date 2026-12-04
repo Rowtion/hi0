@@ -3475,7 +3475,7 @@ export function App() {
       ) : null}
 
       {demoMode ? <DemoCountdownHud expiresAt={demoExpiresAt} /> : null}
-      {demoMode ? (
+      {demoMode && !osOnboardingOpen ? (
         <DemoLiveDock
           state={demoDirectorState}
           starterOpen={starterActive && firstRunTour.starterStatus === 'open' && starterRevealReady}

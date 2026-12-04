@@ -510,6 +510,7 @@ export class DemoDirector {
     tool: McpToolName,
     input: Record<string, unknown>,
     signal: AbortSignal,
+    timeoutMs = 22_000,
   ): Promise<ToolResponse<unknown>> {
     if (signal.aborted) throw new Error('ABORTED');
     await this.waitWhileHumanControls(signal);
@@ -517,10 +518,26 @@ export class DemoDirector {
     if (snap.state !== 'AGENT_CONTROL') {
       this.deps.handbackToAgent();
     }
-    const res = await this.deps.runTool(tool, input, DEMO_ACTOR_META);
+    const invoke = () =>
+      Promise.race<ToolResponse<unknown>>([
+        this.deps.runTool(tool, input, DEMO_ACTOR_META),
+        new Promise<ToolResponse<unknown>>((resolve) => {
+          const t = setTimeout(() => {
+            resolve({
+              ok: false,
+              epoch: snap.epoch ?? 0,
+              controlState: 'AGENT_CONTROL',
+              error: { code: 'TIMEOUT', message: `${tool} timed out after ${timeoutMs}ms` },
+              disposition: { delivery: 'not_delivered', retry: 'safe' },
+            });
+          }, this.deps.fastMode ? 2000 : timeoutMs);
+          t.unref?.();
+        }),
+      ]);
+    const res = await invoke();
     if (!res.ok && res.error?.code === 'HUMAN_IN_CONTROL') {
       await this.waitWhileHumanControls(signal);
-      return this.deps.runTool(tool, input, DEMO_ACTOR_META);
+      return invoke();
     }
     return res;
   }
@@ -551,8 +568,46 @@ export class DemoDirector {
       }
     }
     if (wins.length > 0) {
-      await this.delay(350, signal);
+      await this.delay(450, signal);
+      // Dismiss any lingering "Save changes? / Don't Save / Discard" modal dialogs
+      // (e.g., LibreOffice Writer/Calc, GIMP 3.0, or VS Code dirty editors).
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const afterRes = await this.callTool('app_list', {}, signal);
+        const remaining = extractWindows(afterRes);
+        if (remaining.length === 0) break;
+        let dismissedAny = false;
+        for (const rem of remaining) {
+          const rwid = rem.windowId || rem.id;
+          if (!rwid) continue;
+          const obs = await this.callTool(
+            'ui_observe',
+            { windowId: rwid, channel: 'atspi', maxNodes: 60 },
+            signal,
+            6000,
+          ).catch(() => null);
+          if (!obs) continue;
+          const discardBtn = findNode(
+            extractObserveNodes(obs),
+            (n) =>
+              /don.?t save|discard|close without saving|不保存|放弃/i.test(normStr(n.name)) &&
+              /button/i.test(normStr(n.role)),
+          );
+          if (discardBtn?.ref) {
+            await this.callTool('ui_act', { action: 'click', ref: discardBtn.ref, channel: 'atspi' }, signal, 6000).catch(() => null);
+            dismissedAny = true;
+            await this.delay(350, signal);
+          }
+        }
+        if (!dismissedAny) break;
+      }
     }
+    // Clear any lingering LibreOffice lock files between scenarios
+    await this.callTool(
+      'shell_exec',
+      { command: 'rm -f /workspace/input/.~lock.* /workspace/out/.~lock.* 2>/dev/null || true' },
+      signal,
+      5000,
+    ).catch(() => null);
   }
 
   private async executeScenario(id: DemoScenarioId, signal: AbortSignal): Promise<void> {
@@ -672,7 +727,10 @@ export class DemoDirector {
     );
 
     this.setStep(6, total, 'score_point', 'Recording round score on the board…', 'cdp');
-    const plusAi = findNode(nodesAfter, (n) => /ai.*加|\+1|aiPlus/i.test(normStr(n.name)));
+    const plusAi = findNode(
+      nodesAfter,
+      (n) => /ai.*加|add 1 to ai|increase ai|ai.*\+/i.test(normStr(n.name)),
+    );
     if (plusAi?.ref) {
       await this.callTool('ui_act', { action: 'click', ref: plusAi.ref, channel: 'cdp' }, signal);
     }
@@ -701,11 +759,11 @@ export class DemoDirector {
     );
     const gimpWin = await this.waitForWindow(
       (w) => /gimp/i.test(normStr(w.appId)) || /gimp|rainbow-cat/i.test(normStr(w.title)),
-      18_000,
+      20_000,
       signal,
     );
     const gimpWinId = gimpWin?.windowId || gimpWin?.id;
-    await this.delay(1800, signal);
+    await this.delay(2200, signal);
 
     this.setStep(2, total, 'open_brightness', 'Opening Colors → Brightness-Contrast via AT-SPI2…', 'atspi');
     const gimpObs = await this.callTool(
@@ -732,7 +790,7 @@ export class DemoDirector {
       );
       if (bcItem?.ref) {
         await this.callTool('ui_act', { action: 'click', ref: bcItem.ref, channel: 'atspi' }, signal);
-        await this.delay(700, signal);
+        await this.delay(750, signal);
       }
     }
 
@@ -765,38 +823,26 @@ export class DemoDirector {
     );
     if (okBtn?.ref) {
       await this.callTool('ui_act', { action: 'click', ref: okBtn.ref, channel: 'atspi' }, signal);
-      await this.delay(500, signal);
+      await this.delay(550, signal);
     }
 
     this.setStep(4, total, 'takeover_prompt', 'Try clicking Take Over to inspect GIMP live…', 'wayland');
     await this.awaitTakeoverCheckpoint(
-      'Want to try GIMP 3.0? Click Take Over to interact — or wait for Wayland clipboard paste.',
+      'Try GIMP 3.0 live! Click Take Over, or wait for Wayland paste.',
       5000,
       signal,
     );
 
-    this.setStep(5, total, 'copy_wayland_image', 'Copying full-color image via Pure Wayland binary clipboard…', 'wayland');
-    if (gimpWinId) {
-      await this.callTool('app_window', { action: 'focus', windowId: gimpWinId }, signal);
-      await this.delay(250, signal);
-    }
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+Shift+c', app: 'gimp', ...(gimpWinId ? { windowId: gimpWinId } : {}) },
-      signal,
-    );
-    await this.delay(500, signal);
-
-    this.setStep(6, total, 'paste_writer', 'Opening LibreOffice Writer & pasting image across apps…', 'atspi');
+    // Open Writer & type pure ASCII heading BEFORE copying from GIMP so typing never touches Wayland clipboard
+    this.setStep(5, total, 'open_writer', 'Opening LibreOffice Writer & preparing report title…', 'atspi');
     await this.callTool('app_launch', { app: 'libreoffice-writer' }, signal);
     const writerWin = await this.waitForWindow(
-      (w) => /writer|soffice/i.test(normStr(w.appId)) || /writer|untitled/i.test(normStr(w.title)),
-      16_000,
+      (w) => /writer/i.test(normStr(w.title)) || /untitled/i.test(normStr(w.title)),
+      18_000,
       signal,
     );
     const writerWinId = writerWin?.windowId || writerWin?.id;
-    await this.delay(1400, signal);
-
+    await this.delay(1500, signal);
     if (writerWinId) {
       await this.callTool('app_window', { action: 'focus', windowId: writerWinId }, signal);
       await this.delay(250, signal);
@@ -805,7 +851,7 @@ export class DemoDirector {
       'ui_act',
       {
         action: 'type',
-        text: 'Hi0 OS — Live GIMP 3.0 to LibreOffice Writer (Pure Wayland Clipboard)',
+        text: 'Hi0 OS - GIMP 3.0 to LibreOffice Writer (Pure Wayland Binary Clipboard)',
         app: 'libreoffice-writer',
         ...(writerWinId ? { windowId: writerWinId } : {}),
       },
@@ -822,14 +868,37 @@ export class DemoDirector {
       signal,
     );
     await this.delay(250, signal);
+
+    this.setStep(6, total, 'copy_paste_wayland', 'Copying full-color image from GIMP → pasting into Writer…', 'wayland');
+    if (gimpWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: gimpWinId }, signal);
+      await this.delay(350, signal);
+    }
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+a', app: 'gimp', ...(gimpWinId ? { windowId: gimpWinId } : {}) },
+      signal,
+    );
+    await this.delay(200, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+Shift+c', app: 'gimp', ...(gimpWinId ? { windowId: gimpWinId } : {}) },
+      signal,
+    );
+    await this.delay(550, signal);
+
+    if (writerWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: writerWinId }, signal);
+      await this.delay(350, signal);
+    }
     await this.callTool(
       'ui_act',
       { action: 'press', key: 'Control+v', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
       signal,
     );
-    await this.delay(900, signal);
+    await this.delay(950, signal);
 
-    this.setStep(7, total, 'save_output', 'Exporting finished report to Outputs…', 'atspi');
+    this.setStep(7, total, 'save_output', 'Exporting edited artwork to Outputs…', 'atspi');
     await this.callTool(
       'shell_exec',
       {
@@ -863,14 +932,14 @@ export class DemoDirector {
       signal,
     );
     const calcWin = await this.waitForWindow(
-      (w) => /calc|soffice/i.test(normStr(w.appId)) || /weeklysales|calc/i.test(normStr(w.title)),
+      (w) => /weeklysales|calc/i.test(normStr(w.title)) || /calc/i.test(normStr(w.appId)),
       18_000,
       signal,
     );
     const calcWinId = calcWin?.windowId || calcWin?.id;
-    await this.delay(1600, signal);
+    await this.delay(1800, signal);
 
-    this.setStep(2, total, 'select_copy_table', 'Selecting sales table & copying rich HTML format…', 'atspi');
+    this.setStep(2, total, 'open_chart_wizard', 'Selecting A1:D9 & opening Insert → Chart Wizard…', 'atspi');
     if (calcWinId) {
       await this.callTool('app_window', { action: 'focus', windowId: calcWinId }, signal);
       await this.delay(250, signal);
@@ -881,14 +950,7 @@ export class DemoDirector {
       signal,
     );
     await this.delay(250, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+c', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
-      signal,
-    );
-    await this.delay(300, signal);
 
-    this.setStep(3, total, 'open_chart_wizard', 'Opening Insert → Chart Wizard via AT-SPI2…', 'atspi');
     const insertObs = await this.callTool(
       'ui_observe',
       { app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}), channel: 'atspi', query: 'Insert' },
@@ -899,9 +961,10 @@ export class DemoDirector {
       (n) => /^insert$|^插入$/i.test(normStr(n.name)) && /menu/i.test(normStr(n.role)),
     ) ?? findNode(extractObserveNodes(insertObs), (n) => /^insert$|^插入$/i.test(normStr(n.name)));
 
+    let wizardOpened = false;
     if (insertMenu?.ref) {
       await this.callTool('ui_act', { action: 'click', ref: insertMenu.ref, channel: 'atspi' }, signal);
-      await this.delay(450, signal);
+      await this.delay(500, signal);
       const chartMenuObs = await this.callTool(
         'ui_observe',
         { app: 'libreoffice-calc', channel: 'atspi', query: 'Chart' },
@@ -913,26 +976,36 @@ export class DemoDirector {
       ) ?? findNode(extractObserveNodes(chartMenuObs), (n) => /^chart\.{0,3}$|^图表/i.test(normStr(n.name)));
       if (chartItem?.ref) {
         await this.callTool('ui_act', { action: 'click', ref: chartItem.ref, channel: 'atspi' }, signal);
-        await this.delay(950, signal);
+        wizardOpened = true;
+        await this.delay(1300, signal);
       }
     }
 
-    this.setStep(4, total, 'finish_chart', 'Generating Sales & COGS column chart in Chart Wizard…', 'atspi');
-    const wizObs = await this.callTool(
-      'ui_observe',
-      { app: 'libreoffice-calc', channel: 'atspi', query: 'Finish' },
-      signal,
-    );
-    const finishBtn = findNode(
-      extractObserveNodes(wizObs),
-      (n) => /^finish$|^完成$/i.test(normStr(n.name)) && /button/i.test(normStr(n.role)),
-    ) ?? findNode(extractObserveNodes(wizObs), (n) => /finish|完成/i.test(normStr(n.name)));
-    if (finishBtn?.ref) {
-      await this.callTool('ui_act', { action: 'click', ref: finishBtn.ref, channel: 'atspi' }, signal);
-      await this.delay(1100, signal);
+    this.setStep(3, total, 'finish_chart', 'Generating Sales & COGS column chart in Calc…', 'atspi');
+    if (wizardOpened) {
+      const wizObs = await this.callTool(
+        'ui_observe',
+        { app: 'libreoffice-calc', channel: 'atspi', query: 'Finish' },
+        signal,
+      );
+      const finishBtn = findNode(
+        extractObserveNodes(wizObs),
+        (n) => /^finish$|^完成$/i.test(normStr(n.name)) && /button/i.test(normStr(n.role)),
+      ) ?? findNode(extractObserveNodes(wizObs), (n) => /finish|完成/i.test(normStr(n.name)));
+      if (finishBtn?.ref) {
+        await this.callTool('ui_act', { action: 'click', ref: finishBtn.ref, channel: 'atspi' }, signal);
+      } else {
+        await this.callTool('ui_act', { action: 'press', key: 'Return', app: 'libreoffice-calc' }, signal);
+      }
+      await this.delay(1200, signal);
+      // Exit chart edit focus and save workbook with embedded chart
+      await this.callTool(
+        'ui_act',
+        { action: 'press', key: 'Escape', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+        signal,
+      );
+      await this.delay(300, signal);
     }
-
-    // Save updated workbook with chart into /workspace/out
     await this.callTool(
       'ui_act',
       { action: 'press', key: 'Control+s', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
@@ -940,15 +1013,16 @@ export class DemoDirector {
     );
     await this.delay(500, signal);
 
-    this.setStep(5, total, 'sync_to_writer', 'Pasting styled table into LibreOffice Writer…', 'wayland');
+    // Prepare Writer first (pure ASCII heading) then copy table from Calc -> paste into Writer
+    this.setStep(4, total, 'open_writer_report', 'Opening LibreOffice Writer for executive summary…', 'atspi');
     await this.callTool('app_launch', { app: 'libreoffice-writer' }, signal);
     const writerWin = await this.waitForWindow(
       (w) => /writer/i.test(normStr(w.title)) || /untitled/i.test(normStr(w.title)),
-      16_000,
+      18_000,
       signal,
     );
     const writerWinId = writerWin?.windowId || writerWin?.id;
-    await this.delay(1400, signal);
+    await this.delay(1500, signal);
     if (writerWinId) {
       await this.callTool('app_window', { action: 'focus', windowId: writerWinId }, signal);
       await this.delay(250, signal);
@@ -973,12 +1047,42 @@ export class DemoDirector {
       { action: 'press', key: 'Return', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
       signal,
     );
+    await this.delay(250, signal);
+
+    this.setStep(5, total, 'sync_table_to_writer', 'Copying styled table from Calc → pasting into Writer…', 'wayland');
+    if (calcWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: calcWinId }, signal);
+      await this.delay(350, signal);
+    }
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+Home', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      signal,
+    );
+    await this.delay(150, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+a', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      signal,
+    );
+    await this.delay(200, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+c', app: 'libreoffice-calc', ...(calcWinId ? { windowId: calcWinId } : {}) },
+      signal,
+    );
+    await this.delay(450, signal);
+
+    if (writerWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: writerWinId }, signal);
+      await this.delay(350, signal);
+    }
     await this.callTool(
       'ui_act',
       { action: 'press', key: 'Control+v', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
       signal,
     );
-    await this.delay(800, signal);
+    await this.delay(900, signal);
 
     this.setStep(6, total, 'publish_output', 'Publishing updated WeeklySales.xlsx to Outputs…', 'atspi');
     await this.callTool(
@@ -1012,17 +1116,23 @@ export class DemoDirector {
       'app_launch',
       {
         app: 'vscode',
-        args: ['/workspace/input/hi0-demo-app', '/workspace/input/hi0-demo-app/src/greeting.ts'],
+        args: [
+          '--disable-dev-shm-usage',
+          '--disable-gpu',
+          '--disable-gpu-compositing',
+          '/workspace/input/hi0-demo-app',
+          '/workspace/input/hi0-demo-app/src/greeting.ts',
+        ],
       },
       signal,
     );
     const codeWin = await this.waitForWindow(
       (w) => /code/i.test(normStr(w.appId)) || /visual studio code|greeting\.ts/i.test(normStr(w.title)),
-      20_000,
+      22_000,
       signal,
     );
     const codeWinId = codeWin?.windowId || codeWin?.id;
-    await this.delay(2400, signal);
+    await this.delay(2800, signal);
 
     this.setStep(2, total, 'observe_vscode', 'Reading semantic editor tree via dual-channel routing…', 'dual');
     await this.callTool(
@@ -1041,13 +1151,13 @@ export class DemoDirector {
       { action: 'press', key: 'Control+h', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
       signal,
     );
-    await this.delay(450, signal);
+    await this.delay(500, signal);
     await this.callTool(
       'ui_act',
       { action: 'type', text: 'text', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
       signal,
     );
-    await this.delay(250, signal);
+    await this.delay(300, signal);
     await this.callTool(
       'ui_act',
       { action: 'press', key: 'Tab', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
@@ -1100,7 +1210,7 @@ export class DemoDirector {
 
     this.setStep(5, total, 'takeover_prompt', 'Your turn! Click Take Over to edit code live in VS Code…', 'wayland');
     await this.awaitTakeoverCheckpoint(
-      'Click Take Over to type directly in VS Code, then Hand Back to save to Outputs.',
+      'Click Take Over to edit in VS Code, then Hand Back to save.',
       7000,
       signal,
     );
