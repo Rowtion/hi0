@@ -20,7 +20,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::WindowBuilder;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon as TrayIconImage, TrayIconBuilder, TrayIconEvent};
-use wry::WebViewBuilder;
+use wry::{WebContext, WebViewBuilder};
 
 #[cfg(windows)]
 use tao::platform::windows::WindowExtWindows;
@@ -28,7 +28,7 @@ use tao::platform::windows::WindowExtWindows;
 use crate::i18n::ShellStrings;
 use crate::runtime::{
     check_hub_status, is_local_port_available, log_shell, open_url_in_browser,
-    pick_free_local_port, resolve_runtime_paths, spawn_hub_process,
+    pick_free_local_port, resolve_runtime_paths, spawn_hub_process, webview_data_dir,
 };
 use crate::win32::{apply_window_chrome, detect_system_locale, JobObjectGuard, SingleInstanceGuard};
 
@@ -422,7 +422,8 @@ fn main() {
     }
 
     let ipc_proxy = proxy.clone();
-    let webview = WebViewBuilder::new()
+    let mut web_context = WebContext::new(Some(webview_data_dir()));
+    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_html(boot_html(initial_locale))
         .with_initialization_script(NATIVE_BRIDGE_INIT_SCRIPT)
         .with_devtools(true)
