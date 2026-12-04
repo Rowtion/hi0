@@ -1,21 +1,19 @@
-/* No row gap: grid tracks clamp a negative margin at zero, so a closed message row would still pay the gap. Each row carries its own space instead. */
+/* Hi0 HIG 2.0 Textarea — 8px radius, Cloud & Abyss surface & focus ring */
 .field { display: grid; min-width: 0; }
-.field label { margin-bottom: var(--space-2); font-size: var(--text-sm); font-weight: 500; }
-/* Same focus language as Input: the ring contracts onto the border while it fades in, and the box never changes size. */
-.control { width: 100%; min-height: 110px; resize: vertical; border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: var(--space-3); background: var(--surface); color: var(--foreground); font: inherit; font-size: var(--text-sm); line-height: var(--leading-body); outline: none; box-shadow: 0 0 0 6px transparent; transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-standard) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard); }
-.control::placeholder { color: var(--text-muted); }
-@media (hover: hover) and (pointer: fine) { .control:hover:not(:disabled, [aria-invalid="true"]) { border-color: var(--foreground); } }
-.control:focus-visible { border-color: var(--foreground); box-shadow: 0 0 0 3px var(--focus-ring); outline: 2px solid transparent; outline-offset: 2px; }
-.control[aria-invalid="true"] { border-color: var(--danger); }
-.control:disabled { cursor: not-allowed; background: var(--surface-muted); opacity: .6; }
-/* The row's space is padding inside the clipped slot, so the height animates from a true zero. */
+.field label { margin-bottom: 6px; color: var(--hi0-ink, var(--foreground)); font-size: var(--text-control, 13px); font-weight: 500; }
+.control { width: 100%; min-height: 88px; resize: vertical; border: 1px solid var(--hi0-border, var(--border)); border-radius: var(--radius-control, 8px); padding: 8px 11px; background: var(--hi0-control, var(--surface)); color: var(--hi0-ink, var(--foreground)); font: inherit; font-size: var(--text-control, 13px); line-height: var(--leading-body); outline: none; transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard); }
+.control::placeholder { color: var(--hi0-ink-tertiary, var(--text-muted)); }
+@media (hover: hover) and (pointer: fine) { .control:hover:not(:disabled, [aria-invalid="true"]) { border-color: var(--hi0-border-strong, var(--border-strong)); } }
+.control:focus-visible { border-color: var(--hi0-accent, var(--accent)); background: var(--hi0-card, var(--surface)); box-shadow: 0 0 0 2px var(--hi0-accent-soft, var(--accent-subtle)); outline: none; }
+.control[aria-invalid="true"] { border-color: var(--hi0-danger, var(--danger)); }
+.control[aria-invalid="true"]:focus-visible { border-color: var(--hi0-danger, var(--danger)); box-shadow: 0 0 0 2px var(--hi0-danger-soft, rgba(201, 56, 56, 0.14)); }
+.control:disabled { cursor: not-allowed; opacity: 1; color: var(--hi0-ink-tertiary, var(--text-muted)); background: var(--hi0-sunken, var(--surface-muted)); border-color: var(--hi0-border, var(--border)); }
 .messageSlot { display: block; overflow: hidden; }
-.hint, .error { display: block; padding-top: var(--space-2); font-size: var(--text-xs); line-height: var(--leading-body); }
-.hint { color: var(--text-muted); } .error { color: var(--danger); }
-/* Words are measured against this box when they pop out to leave, so it must be the positioned parent. */
+.hint, .error { display: block; padding-top: 6px; font-size: var(--text-xs, 12px); line-height: var(--leading-body); }
+.hint { color: var(--hi0-ink-tertiary, var(--text-muted)); }
+.error { color: var(--hi0-danger, var(--danger)); }
 .words { position: relative; display: block; }
 .word { display: inline-block; white-space: pre; }
-/* One column per character of a count. Tabular digits keep columns equal, so only a gained or lost digit changes the width. */
 .column { position: relative; display: inline-flex; justify-content: center; font-variant-numeric: tabular-nums; }
 .column > span { display: inline-block; }
 .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

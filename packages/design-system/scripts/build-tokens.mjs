@@ -140,14 +140,20 @@ function renderArcBridgeVars(t, mode) {
     `  --control-glyph: ${t.accent.on};`,
     `  --control-track: ${t.control.track};`,
     `  --control-track-hover: ${t.control.trackHover};`,
+    `  --control-height-sm: ${tokens.control.height.sm};`,
+    `  --control-height-md: ${tokens.control.height.md};`,
+    `  --control-height-lg: ${tokens.control.height.lg};`,
     `  --radius-control: ${tokens.radius.sm};`,
     `  --radius-panel: ${tokens.radius.md};`,
     `  --radius-surface: ${tokens.radius.lg};`,
+    `  --shadow-resting: ${t.shadow.resting};`,
+    `  --shadow-raised: ${t.shadow.raised};`,
+    `  --shadow-floating: ${t.shadow.float};`,
   ].join('\n');
 }
 
 function buildConsoleTokensCss() {
-  const { typography, space, radius, layout, motion, signature, themes } = tokens;
+  const { typography, space, radius, control, layout, motion, signature, themes } = tokens;
   const localeBlocks = Object.entries(typography.locales || {})
     .map(
       ([lang, fonts]) => `:root:lang(${lang}) {
@@ -203,6 +209,13 @@ function buildConsoleTokensCss() {
   --radius-lg: ${radius.lg};
   --radius-xl: ${radius.xl};
   --radius-pill: ${radius.pill};
+
+  --hi0-control-h-sm: ${control.height.sm};
+  --hi0-control-h-md: ${control.height.md};
+  --hi0-control-h-lg: ${control.height.lg};
+  --control-height-sm: ${control.height.sm};
+  --control-height-md: ${control.height.md};
+  --control-height-lg: ${control.height.lg};
 
   --hi0-titlebar-h: ${layout.titlebarHeight};
   --hi0-toolbar-h: ${layout.toolbarHeight};
@@ -941,7 +954,7 @@ function renderSdkThemeVars(t) {
 }
 
 function buildHi0AppSdkCss() {
-  const { typography, radius, layout, motion, signature, themes } = tokens;
+  const { typography, radius, control, layout, motion, signature, themes } = tokens;
   const L = themes.light;
   const D = themes.dark;
   const sdkLocaleBlocks = Object.entries(typography.locales || {})
@@ -954,20 +967,26 @@ function buildHi0AppSdkCss() {
     .join('\n\n');
   return `${HEADER_CSS}/* Hi0 Built-in & Agent Web App SDK Stylesheet (/sdk/hi0-app.css)
  * Include this stylesheet in any first-party or Agent-created Hi0 Web App to
- * inherit Hi0 HIG 2.0 Cloud & Abyss surfaces, Switch 2 hover-only focus, and
- * automatic Light/Dark parity (via prefers-color-scheme and [data-theme]).
+ * inherit Hi0 HIG 2.0 Cloud & Abyss surfaces, desktop control scale (28/32/36px),
+ * Switch 2 hover-only focus, and automatic Light/Dark parity.
  */
 
 :root {
   color-scheme: light dark;
   --hi0-font-ui: ${typography.fontUi};
   --hi0-font-mono: ${typography.fontMono};
+  --hi0-text-caption: ${typography.scale.caption};
+  --hi0-text-control: ${typography.scale.control};
+  --hi0-text-small: ${typography.scale.small};
   --hi0-radius-xs: ${radius.xs};
   --hi0-radius-sm: ${radius.sm};
   --hi0-radius-md: ${radius.md};
   --hi0-radius-lg: ${radius.lg};
   --hi0-radius-xl: ${radius.xl};
   --hi0-radius-pill: ${radius.pill};
+  --hi0-control-h-sm: ${control.height.sm};
+  --hi0-control-h-md: ${control.height.md};
+  --hi0-control-h-lg: ${control.height.lg};
   --hi0-titlebar-h: ${layout.titlebarHeight};
   --hi0-toolbar-h: ${layout.toolbarHeight};
   --hi0-sidebar-w: ${layout.sidebarWidth};
@@ -1010,40 +1029,61 @@ body {
   background: var(--hi0-canvas);
   color: var(--hi0-ink);
   font-family: var(--hi0-font-ui);
-  font-size: 13px;
+  font-size: var(--hi0-text-control);
   line-height: 1.45;
 }
 
+/* ── Button ── */
 .hi0-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 11px;
+  min-height: var(--hi0-control-h-md);
+  padding: 0 14px;
   border-radius: var(--hi0-radius-sm);
   border: 1px solid var(--hi0-border);
   background: var(--hi0-control);
   color: var(--hi0-ink);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--hi0-text-control);
   font-weight: 500;
+  line-height: 1.2;
   cursor: pointer;
   white-space: nowrap;
   transition: background var(--hi0-duration-fast) var(--hi0-ease),
               border-color var(--hi0-duration-fast) var(--hi0-ease),
               color var(--hi0-duration-fast) var(--hi0-ease),
-              transform 90ms var(--hi0-ease);
+              opacity var(--hi0-duration-fast) var(--hi0-ease);
 }
 
-.hi0-btn:hover {
+.hi0-btn--sm {
+  min-height: var(--hi0-control-h-sm);
+  padding: 0 11px;
+  font-size: var(--hi0-text-control);
+}
+
+.hi0-btn--lg {
+  min-height: var(--hi0-control-h-lg);
+  padding: 0 18px;
+  font-size: var(--hi0-text-small);
+}
+
+.hi0-btn:hover:not(:disabled) {
   background: var(--hi0-control-hover);
   border-color: var(--hi0-border-strong);
 }
 
-.hi0-btn:active {
-  transform: scale(0.975);
+.hi0-btn:active:not(:disabled) {
+  background: var(--hi0-control-active);
+}
+
+.hi0-btn:disabled {
+  cursor: not-allowed;
+  color: var(--hi0-ink-tertiary);
+  background: var(--hi0-sunken);
+  border-color: var(--hi0-border);
 }
 
 .hi0-btn:focus-visible {
@@ -1053,22 +1093,29 @@ body {
 
 .hi0-btn--primary {
   background: var(--hi0-accent);
-  border-color: transparent;
+  border-color: var(--hi0-accent);
   color: var(--hi0-accent-on);
 }
 
-.hi0-btn--primary:hover {
+.hi0-btn--primary:hover:not(:disabled) {
   background: var(--hi0-accent-hover);
-  border-color: transparent;
+  border-color: var(--hi0-accent-hover);
 }
 
 .hi0-btn--ghost {
   background: transparent;
   border-color: transparent;
+  color: var(--hi0-ink-secondary);
 }
 
-.hi0-btn--ghost:hover {
+.hi0-btn--ghost:hover:not(:disabled) {
+  color: var(--hi0-ink-strong);
   background: var(--hi0-control-hover);
+  border-color: transparent;
+}
+
+.hi0-btn--ghost:disabled {
+  background: transparent;
   border-color: transparent;
 }
 
@@ -1076,9 +1123,9 @@ body {
   color: var(--hi0-danger);
 }
 
-.hi0-btn--danger:hover {
+.hi0-btn--danger:hover:not(:disabled) {
   background: var(--hi0-danger-soft);
-  border-color: transparent;
+  border-color: var(--hi0-danger);
 }
 
 .hi0-btn[aria-pressed="true"] {
@@ -1087,12 +1134,13 @@ body {
   color: var(--hi0-accent);
 }
 
+/* ── Segmented Control ── */
 .hi0-seg {
   display: inline-flex;
   align-items: center;
-  padding: 2px;
+  padding: 3px;
   gap: 2px;
-  border-radius: 9px;
+  border-radius: var(--hi0-radius-sm);
   background: var(--hi0-sunken);
   border: 1px solid var(--hi0-border-subtle);
 }
@@ -1102,11 +1150,11 @@ body {
   background: transparent;
   color: var(--hi0-ink-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--hi0-text-control);
   font-weight: 500;
-  height: 26px;
+  min-height: 26px;
   padding: 0 11px;
-  border-radius: 7px;
+  border-radius: var(--hi0-radius-xs);
   cursor: pointer;
   transition: background var(--hi0-duration-fast) var(--hi0-ease),
               color var(--hi0-duration-fast) var(--hi0-ease),
@@ -1114,7 +1162,7 @@ body {
 }
 
 .hi0-seg__btn:hover {
-  color: var(--hi0-ink);
+  color: var(--hi0-ink-strong);
 }
 
 .hi0-seg__btn[aria-pressed="true"] {
@@ -1123,23 +1171,155 @@ body {
   box-shadow: var(--hi0-shadow-resting);
 }
 
-.hi0-input {
-  height: 32px;
+/* ── Input, Textarea & Select ── */
+.hi0-input,
+.hi0-select {
+  min-height: var(--hi0-control-h-md);
   padding: 0 10px;
   border-radius: var(--hi0-radius-sm);
   border: 1px solid var(--hi0-border);
-  background: var(--hi0-sunken);
+  background: var(--hi0-control);
   color: var(--hi0-ink);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--hi0-text-control);
   outline: none;
+  transition: border-color var(--hi0-duration-fast) var(--hi0-ease),
+              background var(--hi0-duration-fast) var(--hi0-ease),
+              box-shadow var(--hi0-duration-fast) var(--hi0-ease);
+}
+
+.hi0-textarea {
+  min-height: 88px;
+  padding: 8px 10px;
+  border-radius: var(--hi0-radius-sm);
+  border: 1px solid var(--hi0-border);
+  background: var(--hi0-control);
+  color: var(--hi0-ink);
+  font: inherit;
+  font-size: var(--hi0-text-control);
+  line-height: 1.45;
+  outline: none;
+  resize: vertical;
   transition: border-color var(--hi0-duration-fast) var(--hi0-ease),
               background var(--hi0-duration-fast) var(--hi0-ease);
 }
 
-.hi0-input:focus {
+.hi0-input:hover:not(:disabled),
+.hi0-select:hover:not(:disabled),
+.hi0-textarea:hover:not(:disabled) {
+  border-color: var(--hi0-border-strong);
+}
+
+.hi0-input:focus,
+.hi0-select:focus,
+.hi0-textarea:focus {
   background: var(--hi0-card);
   border-color: var(--hi0-accent);
+  box-shadow: 0 0 0 2px var(--hi0-accent-soft);
+}
+
+.hi0-input:disabled,
+.hi0-select:disabled,
+.hi0-textarea:disabled {
+  cursor: not-allowed;
+  background: var(--hi0-sunken);
+  color: var(--hi0-ink-tertiary);
+}
+
+/* ── Badge ── */
+.hi0-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: var(--hi0-radius-pill);
+  border: 1px solid var(--hi0-border);
+  background: var(--hi0-sunken);
+  color: var(--hi0-ink-secondary);
+  font-size: var(--hi0-text-caption);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.hi0-badge--info {
+  background: var(--hi0-accent-soft);
+  border-color: transparent;
+  color: var(--hi0-accent);
+}
+
+.hi0-badge--success {
+  background: var(--hi0-success-soft);
+  border-color: transparent;
+  color: var(--hi0-success);
+}
+
+.hi0-badge--warning {
+  background: var(--hi0-warning-soft);
+  border-color: transparent;
+  color: var(--hi0-warning);
+}
+
+.hi0-badge--danger {
+  background: var(--hi0-danger-soft);
+  border-color: transparent;
+  color: var(--hi0-danger);
+}
+
+/* ── Alert ── */
+.hi0-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--hi0-radius-md);
+  border: 1px solid var(--hi0-border);
+  background: var(--hi0-card);
+  color: var(--hi0-ink);
+  font-size: var(--hi0-text-control);
+  line-height: 1.45;
+}
+
+.hi0-alert--info {
+  background: var(--hi0-accent-soft);
+  border-color: color-mix(in oklab, var(--hi0-accent) 24%, var(--hi0-border));
+}
+
+.hi0-alert--success {
+  background: var(--hi0-success-soft);
+  border-color: color-mix(in oklab, var(--hi0-success) 24%, var(--hi0-border));
+}
+
+.hi0-alert--warning {
+  background: var(--hi0-warning-soft);
+  border-color: color-mix(in oklab, var(--hi0-warning) 24%, var(--hi0-border));
+}
+
+.hi0-alert--danger {
+  background: var(--hi0-danger-soft);
+  border-color: color-mix(in oklab, var(--hi0-danger) 24%, var(--hi0-border));
+}
+
+/* ── Card & Empty State ── */
+.hi0-card {
+  border-radius: var(--hi0-radius-md);
+  border: 1px solid var(--hi0-border);
+  background: var(--hi0-card);
+  box-shadow: var(--hi0-shadow-resting);
+  padding: 16px;
+}
+
+.hi0-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 28px 20px;
+  border-radius: var(--hi0-radius-md);
+  border: 1px dashed var(--hi0-border-strong);
+  background: var(--hi0-sunken);
+  color: var(--hi0-ink-secondary);
+  text-align: center;
 }
 `;
 }

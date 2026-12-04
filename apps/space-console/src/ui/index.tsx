@@ -1,0 +1,113 @@
+// Hi0 Design System v2 — Official UI Primitives Entry
+// All product views MUST import UI primitives and motionTokens from `src/ui` (or legacy `src/ui/arc`).
+import type { ComponentProps } from "react";
+import { Button as BaseButton } from "../components/arc/button/button";
+import { Input as BaseInput } from "../components/arc/input/input";
+import { Textarea as BaseTextarea } from "../components/arc/textarea/textarea";
+import { Switch as BaseSwitch } from "../components/arc/switch/switch";
+import { EmptyState as BaseEmptyState } from "../components/arc/empty-state/empty-state";
+import BaseSegmentedControl from "../components/arc/segmented-control/segmented-control";
+import {
+  Dialog as BaseDialog,
+  DialogClose,
+  DialogContent as BaseDialogContent,
+  DialogTrigger,
+} from "../components/arc/dialog/dialog";
+import { Tooltip as BaseTooltip } from "../components/arc/tooltip/tooltip";
+import { Badge as BaseBadge } from "../vendor/arc/registry/components/badge/badge";
+import { Select as BaseSelect } from "../vendor/arc/registry/components/select/select";
+import { PasswordField as BasePasswordField } from "../vendor/arc/registry/components/password-field/password-field";
+import { Alert as BaseAlert } from "../vendor/arc/registry/components/alert/alert";
+import "./arc.css";
+
+export { motionTokens } from "../components/arc/motion-tokens";
+
+export function Button({ className, ...props }: ComponentProps<typeof BaseButton>) {
+  return <BaseButton {...props} className={["arc-ui", className].filter(Boolean).join(" ")} />;
+}
+
+export function Badge({ className, ...props }: ComponentProps<typeof BaseBadge>) {
+  return <BaseBadge {...props} className={["arc-ui", className].filter(Boolean).join(" ")} />;
+}
+
+export function Alert(props: ComponentProps<typeof BaseAlert>) {
+  return (
+    <div className="arc-ui">
+      <BaseAlert {...props} />
+    </div>
+  );
+}
+
+export function Input(props: ComponentProps<typeof BaseInput>) {
+  return (
+    <div className="arc-ui">
+      <BaseInput {...props} />
+    </div>
+  );
+}
+
+export function Textarea(props: ComponentProps<typeof BaseTextarea>) {
+  return (
+    <div className="arc-ui">
+      <BaseTextarea {...props} />
+    </div>
+  );
+}
+
+export function PasswordField(props: ComponentProps<typeof BasePasswordField>) {
+  return (
+    <div className="arc-ui">
+      <BasePasswordField {...props} />
+    </div>
+  );
+}
+
+export function Select(props: ComponentProps<typeof BaseSelect>) {
+  return (
+    <div className="arc-ui">
+      <BaseSelect {...props} />
+    </div>
+  );
+}
+
+export function Switch(props: ComponentProps<typeof BaseSwitch>) {
+  return (
+    <div className="arc-ui">
+      <BaseSwitch {...props} />
+    </div>
+  );
+}
+
+export function SegmentedControl(props: ComponentProps<typeof BaseSegmentedControl>) {
+  return (
+    <div className="arc-ui">
+      <BaseSegmentedControl {...props} />
+    </div>
+  );
+}
+
+export function Tooltip(props: ComponentProps<typeof BaseTooltip>) {
+  return (
+    <div className="arc-ui">
+      <BaseTooltip {...props} />
+    </div>
+  );
+}
+
+export function Dialog(props: ComponentProps<typeof BaseDialog>) {
+  return <BaseDialog {...props} />;
+}
+
+export function DialogContent({ className, ...props }: ComponentProps<typeof BaseDialogContent>) {
+  return <BaseDialogContent {...props} className={["arc-ui", className].filter(Boolean).join(" ")} />;
+}
+
+export { DialogClose, DialogTrigger };
+
+export function EmptyState(props: ComponentProps<typeof BaseEmptyState>) {
+  return (
+    <div className="arc-ui">
+      <BaseEmptyState {...props} />
+    </div>
+  );
+}

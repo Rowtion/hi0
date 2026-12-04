@@ -2,7 +2,7 @@
 import { forwardRef, useEffect, useId, useRef, useState } from "react";
 import type { InputHTMLAttributes } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { motionTokens } from "../../../lib/motion-tokens";
+import { motionTokens } from "../../../../../components/arc/motion-tokens";
 import styles from "./password-field.module.css";
 /** The toggle's names. Both have English defaults; pass the ones you translate. */
 export interface PasswordFieldMessages { showPassword: string; hidePassword: string }
