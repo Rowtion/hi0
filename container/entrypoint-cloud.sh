@@ -2,6 +2,9 @@
 set -eu
 
 mkdir -p /run/hi0-gui /var/lib/hi0-browser-profile /var/lib/hi0-hub /opt/hi0-apps /workspace/input /workspace/downloads /workspace/out
+if [ -d /usr/local/lib/hi0/demo-assets ]; then
+  cp -rn /usr/local/lib/hi0/demo-assets/. /workspace/input/ 2>/dev/null || cp -r /usr/local/lib/hi0/demo-assets/. /workspace/input/ 2>/dev/null || true
+fi
 mkdir -p \
   /opt/hi0-apps/opt \
   /opt/hi0-apps/user/bin \
@@ -19,8 +22,9 @@ mkdir -p \
 
 chown -R guiuser:hi0ws /run/hi0-gui /var/lib/hi0-browser-profile /opt/hi0-apps /workspace
 chmod 0700 /run/hi0-gui /var/lib/hi0-browser-profile
-chmod 0755 /workspace /workspace/input
-chmod 0775 /workspace/downloads /workspace/out
+chmod 0755 /workspace
+chmod 0775 /workspace/input /workspace/downloads /workspace/out
+chmod -R g+rwX /workspace/input /workspace/out 2>/dev/null || true
 
 link_persist_dir() {
   src="$1"
@@ -132,6 +136,7 @@ while [ "$i" -lt 80 ]; do
   i=$((i + 1))
 done
 
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export HI0_CLOUD_LOCAL=1
 export HI0_DEMO_MODE=1
 export HI0_HUB_HOST=0.0.0.0
