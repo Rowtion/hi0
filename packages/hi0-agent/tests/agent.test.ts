@@ -587,7 +587,7 @@ test(
     });
     await runner.notifyConfigUpdated();
     await runner.sendMessage('hi', { dialogOpen: true });
-    await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => seenOptions.length >= 1);
 
     const firstOpts = seenOptions[0] as { provider?: { name?: string; baseUrl?: string } };
     assert.equal(firstOpts.provider?.name, 'hi0-openrouter');
@@ -601,7 +601,7 @@ test(
     );
     await runner.notifyConfigUpdated();
     await runner.sendMessage('hi again', { dialogOpen: true });
-    await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => seenOptions.length >= 2);
 
     const secondOpts = seenOptions[1] as { provider?: string };
     assert.equal(secondOpts.provider, 'codex');

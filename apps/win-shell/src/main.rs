@@ -423,7 +423,7 @@ fn main() {
 
     let ipc_proxy = proxy.clone();
     let mut web_context = WebContext::new(Some(webview_data_dir()));
-    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
+    let webview = WebViewBuilder::with_web_context(&mut web_context)
         .with_html(boot_html(initial_locale))
         .with_initialization_script(NATIVE_BRIDGE_INIT_SCRIPT)
         .with_devtools(true)
