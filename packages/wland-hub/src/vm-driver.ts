@@ -178,6 +178,10 @@ export interface LaunchAppResult {
   app?: string;
   pid?: number | null;
   alreadyRunning?: boolean;
+  openedUrl?: string;
+  targetId?: string;
+  tabId?: string;
+  cdp?: boolean;
   error?: string;
   code?: string;
   title?: string;
@@ -680,6 +684,43 @@ export abstract class BaseHttpGuestVmDriver {
   }
 
   async launchApp(app: string, args?: string[]): Promise<LaunchAppResult> {
+    if (
+      app === 'chromium' &&
+      args &&
+      args.length === 1 &&
+      typeof args[0] === 'string' &&
+      args[0].trim().length > 0 &&
+      !args[0].trim().startsWith('-')
+    ) {
+      try {
+        const tabRes = await fetch(`http://127.0.0.1:${this.launcherPort}/browser/tabs/new`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: args[0].trim() }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (tabRes.ok) {
+          const tabBody = (await tabRes.json()) as {
+            ok?: boolean;
+            tab?: { id?: string; url?: string; targetId?: string | null };
+            tabs?: unknown[];
+          };
+          if (tabBody.ok) {
+            return {
+              ok: true,
+              app: 'chromium',
+              alreadyRunning: (tabBody.tabs?.length ?? 0) > 1,
+              openedUrl: tabBody.tab?.url ?? args[0].trim(),
+              ...(tabBody.tab?.targetId ? { targetId: tabBody.tab.targetId } : {}),
+              ...(tabBody.tab?.id ? { tabId: tabBody.tab.id } : {}),
+              cdp: true,
+            };
+          }
+        }
+      } catch {
+        // Fall back to standard /launch endpoint if /browser/tabs/new is unavailable
+      }
+    }
     const effectiveArgs =
       app === 'foot' && (!args || args.length === 0)
         ? ['--', '/usr/bin/env', 'PROMPT_COMMAND=PS1="$ "; unset PROMPT_COMMAND', '/bin/bash', '-i']

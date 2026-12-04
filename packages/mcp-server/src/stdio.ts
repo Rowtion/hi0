@@ -91,14 +91,14 @@ async function handleToolCall(
         isError: false,
         content: [
           { type: 'image', data: imageBase64, mimeType },
-          { type: 'text', text: JSON.stringify(summary, null, 2) },
+          { type: 'text', text: JSON.stringify(summary) },
         ],
       };
     }
 
     return {
       isError: !body.ok,
-      content: [{ type: 'text', text: JSON.stringify(body, null, 2) }],
+      content: [{ type: 'text', text: JSON.stringify(body) }],
     };
   } catch (err) {
     return {

@@ -677,6 +677,9 @@ function buildAppWindowNeedles(app: string, info?: GuestAppInfo): string[] {
     }
   };
   push(app);
+  if (app === 'chromium') {
+    push('chrome-127.0.0.1__browser_t_');
+  }
   if (info?.title) push(info.title);
   if (app.startsWith('webapp-')) {
     push(app.slice(7));
@@ -1199,6 +1202,44 @@ export function createMcpRuntime(options: {
     return combined.length > MAX_JOB_RING_BYTES
       ? combined.slice(combined.length - MAX_JOB_RING_BYTES)
       : combined;
+  }
+
+  function filterAtspiActions(actions?: string[]): string[] | undefined {
+    if (!Array.isArray(actions) || actions.length === 0) return undefined;
+    const noisyPrefix = /^(settings|win|page|session|window|app)\./i;
+    const kept: string[] = [];
+    for (const raw of actions) {
+      const a = String(raw || '').trim();
+      if (!a || noisyPrefix.test(a) || a === 'default.activate') continue;
+      if (!kept.includes(a)) kept.push(a);
+      if (kept.length >= 8) break;
+    }
+    return kept.length > 0 ? kept : undefined;
+  }
+
+  function compactObservedNode(node: ObservedNodeRecord): Record<string, unknown> {
+    const out: Record<string, unknown> = {
+      ref: node.ref,
+      role: node.role,
+    };
+    if (node.tag && node.tag !== node.role) out.tag = node.tag;
+    if (node.name) out.name = node.name;
+    if (node.text && node.text !== node.name) out.text = node.text;
+    if (node.href) out.href = node.href;
+    if (node.value !== undefined && node.value !== '') out.value = node.value;
+    if (node.inputType) out.inputType = node.inputType;
+    if (node.attrName) out.attrName = node.attrName;
+    if (node.checked !== undefined) out.checked = node.checked;
+    if (node.selected !== undefined) out.selected = node.selected;
+    if (node.disabled) out.disabled = true;
+    const actions = filterAtspiActions(node.actions);
+    if (actions) out.actions = actions;
+    if (node.inViewport !== undefined) out.inViewport = node.inViewport;
+    out.x = node.x;
+    out.y = node.y;
+    out.width = node.width;
+    out.height = node.height;
+    return out;
   }
 
   function filterObservedNodes(
@@ -1988,7 +2029,9 @@ export function createMcpRuntime(options: {
           });
           latestSnapByScope.set(atspiScopeKey, snapId);
 
-          const filteredAtspiNodes = filterObservedNodes(nodes, reqQuery, reqIncludeOffscreen);
+          const filteredAtspiNodes = filterObservedNodes(nodes, reqQuery, reqIncludeOffscreen).map(
+            compactObservedNode,
+          );
 
           return makeOk({
             channel: 'atspi',
@@ -2074,7 +2117,9 @@ export function createMcpRuntime(options: {
         const effectiveTitle =
           evaluated.value.title || matchedWin?.title || evaluated.value.url || '';
 
-        const filteredCdpNodes = filterObservedNodes(nodes, reqQuery, reqIncludeOffscreen);
+        const filteredCdpNodes = filterObservedNodes(nodes, reqQuery, reqIncludeOffscreen).map(
+          compactObservedNode,
+        );
 
         return makeOk({
           channel: 'cdp',

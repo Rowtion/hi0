@@ -996,3 +996,71 @@ test('Batch 3 Hi0 Store API: catalog, install skill & webapp, and space manifest
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('ui_observe compacts duplicate text/internal fields and filters noisy GTK AT-SPI actions', async () => {
+  const arbiter = new InputArbiter();
+  const vm = makeBaseVm({
+    atspiObserve: async () => ({
+      ok: true,
+      appName: 'gnome-text-editor',
+      windowTitle: 'Notes',
+      nodes: [
+        {
+          role: 'frame',
+          name: 'Notes',
+          text: 'Notes',
+          actions: ['settings.spellcheck', 'win.close-current-page', 'window.minimize', 'default.activate', 'click'],
+          path: '/org/a11y/atspi/accessible/1',
+          bounds: { x: 0, y: 0, width: 800, height: 600 },
+        },
+      ],
+    }),
+  });
+  const runtime = createMcpRuntime({ arbiter, vm });
+  const res = await runtime.executeTool('ui_observe', { channel: 'atspi', app: 'gnome-text-editor' });
+  assert.equal(res.ok, true);
+  const data = res.data as { nodes: Array<Record<string, unknown>> };
+  assert.equal(data.nodes.length, 1);
+  const node = data.nodes[0];
+  assert.equal(node.name, 'Notes');
+  assert.equal('text' in node, false);
+  assert.equal('channel' in node, false);
+  assert.equal('atspiPath' in node, false);
+  assert.deepEqual(node.actions, ['click']);
+});
+
+test('BaseHttpGuestVmDriver.launchApp routes chromium URL launches through /browser/tabs/new', async () => {
+  const { createServer } = await import('node:http');
+  const { AppleContainerVmDriver } = await import('../dist/vm-driver.js');
+  const seenPaths: string[] = [];
+  const srv = createServer((req, res) => {
+    seenPaths.push(req.url ?? '');
+    if (req.url === '/browser/tabs/new') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          tab: { id: 't2', url: 'https://example.com', targetId: 'TARGET-2' },
+          tabs: [{ id: 't1' }, { id: 't2' }],
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  try {
+    const addr = srv.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const vm = new AppleContainerVmDriver({ launcherPort: port });
+    const res = await vm.launchApp('chromium', ['https://example.com']);
+    assert.equal(res.ok, true);
+    assert.equal(res.tabId, 't2');
+    assert.equal(res.targetId, 'TARGET-2');
+    assert.equal(res.alreadyRunning, true);
+    assert.deepEqual(seenPaths, ['/browser/tabs/new']);
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+});

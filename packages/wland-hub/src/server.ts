@@ -3510,7 +3510,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
                 isError: false,
                 content: [
                   { type: 'image', data: imageBase64, mimeType },
-                  { type: 'text', text: JSON.stringify({ ...toolResult, data: sanitized }, null, 2) },
+                  { type: 'text', text: JSON.stringify({ ...toolResult, data: sanitized }) },
                 ],
               },
             });
@@ -3522,7 +3522,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             id,
             result: {
               isError: !toolResult.ok,
-              content: [{ type: 'text', text: JSON.stringify(toolResult, null, 2) }],
+              content: [{ type: 'text', text: JSON.stringify(toolResult) }],
             },
           });
           return;
