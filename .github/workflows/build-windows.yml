@@ -98,6 +98,8 @@ jobs:
     name: Build Linux amd64 Runtime Image (WSL2 rootfs + OCI)
     runs-on: ubuntu-latest
     if: github.event_name != 'pull_request' || github.event.inputs.build_runtime_image == 'true'
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -137,7 +139,27 @@ jobs:
           HI0_RUNTIME_ARCH: amd64
           HI0_EXPORT_ENGINE: docker
           HI0_EXPORT_FORMAT: both
-        run: bash scripts/export-runtime-image.sh
+        run: |
+          bash scripts/export-runtime-image.sh
+          cat dist/release/runtime/v1/manifest.json
+
+      - name: Publish amd64 runtime mirror on main
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload runtime-v1-amd64 \
+            dist/release/runtime/v1/hi0-runtime-v1-amd64-rootfs.tar.gz \
+            dist/release/runtime/v1/hi0-runtime-v1-amd64.tar \
+            dist/release/runtime/v1/manifest.json \
+            --clobber
+
+      - name: Upload linux/amd64 runtime manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hi0-runtime-linux-amd64-manifest
+          path: dist/release/runtime/v1/manifest.json
+          if-no-files-found: error
 
       - name: Upload linux/amd64 runtime artifacts
         uses: actions/upload-artifact@v4
