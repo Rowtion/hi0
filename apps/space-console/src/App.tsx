@@ -2735,10 +2735,10 @@ export function App() {
           />
 
           {typeof document !== 'undefined' && document.documentElement?.dataset?.hi0Shell === 'windows' ? (
-            <div className="hi0-win-controls" role="group" aria-label="Window controls">
+            <div className="hi0-shell-win-controls" role="group" aria-label="Window controls">
               <button
                 type="button"
-                className="hi0-win-controls__btn"
+                className="hi0-shell-win-controls__btn"
                 aria-label="Minimize"
                 onClick={() => window.hi0Native?.minimizeWindow?.()}
               >
@@ -2748,7 +2748,7 @@ export function App() {
               </button>
               <button
                 type="button"
-                className="hi0-win-controls__btn"
+                className="hi0-shell-win-controls__btn"
                 aria-label="Maximize"
                 onClick={() => window.hi0Native?.toggleWindowZoom?.()}
               >
@@ -2758,7 +2758,7 @@ export function App() {
               </button>
               <button
                 type="button"
-                className="hi0-win-controls__btn hi0-win-controls__btn--close"
+                className="hi0-shell-win-controls__btn hi0-shell-win-controls__btn--close"
                 aria-label="Close"
                 onClick={() => window.hi0Native?.closeWindow?.()}
               >

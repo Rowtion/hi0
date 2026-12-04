@@ -4357,7 +4357,7 @@
   right: 138px;
 }
 
-.hi0-win-controls {
+.hi0-shell-win-controls {
   position: fixed;
   top: 0;
   right: 0;
@@ -4368,7 +4368,7 @@
   pointer-events: auto;
 }
 
-.hi0-win-controls__btn {
+.hi0-shell-win-controls__btn {
   width: 46px;
   height: 36px;
   border: 0;
@@ -4382,20 +4382,20 @@
   transition: background-color 140ms ease, opacity 140ms ease, color 140ms ease;
 }
 
-.hi0-win-controls__btn:hover {
+.hi0-shell-win-controls__btn:hover {
   opacity: 1;
   background: rgb(255 255 255 / 10%);
 }
 
-:root[data-theme='light'] .hi0-win-controls__btn {
+:root[data-theme='light'] .hi0-shell-win-controls__btn {
   color: #1a2b3c;
 }
 
-:root[data-theme='light'] .hi0-win-controls__btn:hover {
+:root[data-theme='light'] .hi0-shell-win-controls__btn:hover {
   background: rgb(26 48 69 / 8%);
 }
 
-.hi0-win-controls__btn--close:hover {
+.hi0-shell-win-controls__btn--close:hover {
   background: #e81123;
   color: #ffffff;
 }
