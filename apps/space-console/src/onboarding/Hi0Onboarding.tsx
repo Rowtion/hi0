@@ -20,7 +20,7 @@ import {
   buildDemoAgentConfigSnippet,
   buildDemoTestPrompt,
   getDemoCopy,
-  HI0_MACOS_DOWNLOAD_URL,
+  HI0_LANDING_PAGE_URL,
   isZeroResidueCliAgent,
 } from '../demo/demo-helpers';
 import {
@@ -1805,8 +1805,9 @@ export function Hi0Onboarding({
                         </span>
                       </div>
                       <a
-                        href={HI0_MACOS_DOWNLOAD_URL}
-                        download="Hi0-0.1.2.dmg"
+                        href={HI0_LANDING_PAGE_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         className="hi0-ob-demo-dl-primary"
                       >
                         <Download size={14} aria-hidden="true" />

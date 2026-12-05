@@ -19,7 +19,7 @@ import { useI18n } from '../i18n';
 import {
   getDemoCopy,
   getDemoLiveScenarios,
-  HI0_MACOS_DOWNLOAD_URL,
+  HI0_LANDING_PAGE_URL,
   isDemoUnsupportedScenario,
   type DemoDirectorState,
   type DemoLiveScenarioCard,
@@ -239,8 +239,9 @@ export function StarterPlaybookSheet({
             </button>
             {completedSet.size > 0 ? (
               <a
-                href={HI0_MACOS_DOWNLOAD_URL}
-                download="Hi0-0.1.2.dmg"
+                href={HI0_LANDING_PAGE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="hi0-starter-client-btn"
               >
                 <Download size={11.5} aria-hidden="true" />
