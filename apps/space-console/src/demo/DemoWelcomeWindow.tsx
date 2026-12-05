@@ -444,8 +444,8 @@ export function DemoWelcomeWindow({
                 </h1>
                 <p className="hi0-dw-sub">
                   {isZh
-                    ? '支持 Claude Code、Codex、Cursor、Antigravity、OpenClaw 等任意 Agent — 复制下方统一提示词直接发给它，连上后它会自动在桌面执行首秀任务。'
-                    : 'Works with Claude Code, Codex, Cursor, Antigravity, OpenClaw & any MCP agent — copy one prompt below, paste it to your AI, and watch it act live.'}
+                    ? '复制提示词发给任意 AI Agent，无需重启，连上即可在桌面实操。'
+                    : 'Copy one prompt to any AI agent — no restart needed, watch it act live.'}
                 </p>
               </div>
 
@@ -523,8 +523,8 @@ export function DemoWelcomeWindow({
                     <span className="hi0-dw-pulse-dot" aria-hidden="true" />
                     <span>
                       {isZh
-                        ? '正在监听外部 Agent 接入… 粘贴提示词后，你的 AI 会自动出现在顶部灵动岛并开始画画'
-                        : 'Listening for your AI agent… Once pasted, it will appear in the Dynamic Island and start acting live'}
+                        ? '等待外部 AI 接入… 粘贴后会自动出现在顶部灵动岛'
+                        : 'Listening for your AI… It will appear in the Dynamic Island once connected'}
                     </span>
                   </span>
                 )}

@@ -1719,7 +1719,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         ) {
           const isQuickReadOnly = tool === 'app_list';
           const idleDelayMs =
-            options.externalAgentIdleYieldMs ?? (isQuickReadOnly ? 1500 : 8000);
+            options.externalAgentIdleYieldMs ?? (isQuickReadOnly ? 1500 : demoMode ? 3000 : 8000);
           scheduleExternalAgentIdleYield(idleDelayMs);
         }
       }

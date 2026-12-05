@@ -202,37 +202,23 @@ export function buildDemoUnifiedPrompt(
   const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
   if (isZh) {
     return [
-      '请连接到我当前打开的 Hi0 OS 云端桌面（Streamable HTTP MCP），并在真实 Linux 桌面里执行一个现场首秀任务，让我亲眼看到你操作画面：',
+      `连接我的 Hi0 OS 云端桌面 MCP（Streamable HTTP）：${endpoint}`,
+      '（支持 HTTP MCP 请直连；否则 POST JSON-RPC 2.0，带 `Accept: application/json, text/event-stream`，先 `initialize` 取 `Mcp-Session-Id` 再调工具。）',
       '',
-      `MCP 地址：${endpoint}`,
-      '',
-      '接入方式（任选你当前环境最快的一种）：',
-      '1. 如果支持直接挂载 Streamable HTTP MCP，添加一个名为 hi0-demo 的临时服务指向上述地址并调用工具。',
-      '2. 如果当前会话无法热加载 MCP（无需重启），请直接用 curl 或 Python 向上述地址发 POST 请求（带请求头 Content-Type: application/json 和 Accept: application/json, text/event-stream）：',
-      '   - 先发 initialize（clientInfo.name 填你自己的名字），从响应头取出 Mcp-Session-Id；',
-      '   - 后续每次 tools/call 请求带上 Mcp-Session-Id 即可调用工具。',
-      '',
-      '连上后请立刻完成这个首秀任务：',
-      '1. 调用 app_launch，参数 {"app": "http://127.0.0.1:48081/apps/draw-guess?agent=1"} 打开实时画板；',
-      '2. 等待约 1.5 秒，调用 ui_observe（{"app": "chromium", "channel": "cdp"}）读取画布坐标，然后调用 ui_pointer（{"action": "stroke", "channel": "compositor", "strokes": [...]}）在画布上画一只小火箭和两颗星星；',
-      '3. 完成后告诉我，我会在灵动岛里实时观看，并随时点 Take Over 跟你一起画！',
+      '任务：',
+      '1. `app_launch`：`{"app": "http://127.0.0.1:48081/apps/draw-guess?agent=1&guess=rocket"}`',
+      '2. `ui_observe`（`{"app": "chromium", "channel": "cdp"}`）取画布与色板 ref',
+      '3. `ui_act` 切蓝/橙/黄色板，用 `ui_pointer`（`action: "stroke"`, `channel: "compositor"`, `coordinateSpace: "window"`, `windowId`）在画布中上方画火箭和星星',
     ].join('\n');
   }
   return [
-    'Connect to my live Hi0 OS cloud desktop (Streamable HTTP MCP) and run a quick live task so I can watch you operate real Linux apps on my screen:',
+    `Connect to my Hi0 OS desktop MCP (Streamable HTTP): ${endpoint}`,
+    '(Use native HTTP MCP, or POST JSON-RPC 2.0 with `Accept: application/json, text/event-stream` — `initialize` first, then send `Mcp-Session-Id` on `tools/call`.)',
     '',
-    `MCP Endpoint: ${endpoint}`,
-    '',
-    'How to connect (use whichever works fastest in your environment):',
-    '1. If you can attach a Streamable HTTP MCP server named "hi0-demo" with the URL above, connect and call its tools directly.',
-    '2. Otherwise (no IDE restart needed!), POST JSON-RPC 2.0 directly to the endpoint using curl or Python with headers `Content-Type: application/json` and `Accept: application/json, text/event-stream`:',
-    '   - First POST `initialize` (set `clientInfo.name` to your own agent name) and read the `Mcp-Session-Id` response header.',
-    '   - Include `Mcp-Session-Id` on every subsequent `tools/call` POST.',
-    '',
-    'Your live first task once connected:',
-    '1. Call `app_launch` with `{"app": "http://127.0.0.1:48081/apps/draw-guess?agent=1"}` to open the live Wayland canvas.',
-    '2. Wait ~1.5s, call `ui_observe` (`{"app": "chromium", "channel": "cdp"}`) to inspect the canvas bounds, then call `ui_pointer` (`{"action": "stroke", "channel": "compositor", "strokes": [...]}`) to sketch a rocket and two stars live on the board.',
-    '3. Let me know when done — I will watch every step live in the Dynamic Island and can click Take Over to draw alongside you!',
+    'Task:',
+    '1. `app_launch`: `{"app": "http://127.0.0.1:48081/apps/draw-guess?agent=1&guess=rocket"}`',
+    '2. `ui_observe` (`{"app": "chromium", "channel": "cdp"}`) for canvas bounds & color swatches.',
+    '3. Click Blue/Orange/Yellow via `ui_act`, then draw a rocket + stars in the upper-center canvas with `ui_pointer` (`action: "stroke"`, `channel: "compositor"`, `coordinateSpace: "window"`, `windowId`).',
   ].join('\n');
 }
 
