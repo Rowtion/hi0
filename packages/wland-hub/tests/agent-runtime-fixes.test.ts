@@ -968,13 +968,13 @@ test('Batch 3 Hi0 Store API: catalog, install desktop app, and space manifest ex
         jsonrpc: '2.0',
         id: 2,
         method: 'resources/read',
-        params: { uri: 'hi0://apps/draw-guess/guide' },
+        params: { uri: 'hi0://apps/gimp/guide' },
       }),
     });
     const guideJson = (await guideRes.json()) as {
       result: { contents: Array<{ uri: string; text: string }> };
     };
-    assert.ok(guideJson.result.contents[0].text.includes('ui_pointer'));
+    assert.ok(guideJson.result.contents[0].text.includes('GIMP'));
 
     const promptRes = await fetch(`${base}/mcp?user=cursor`, {
       method: 'POST',
@@ -983,13 +983,13 @@ test('Batch 3 Hi0 Store API: catalog, install desktop app, and space manifest ex
         jsonrpc: '2.0',
         id: 3,
         method: 'prompts/get',
-        params: { name: 'hi0-draw-guess' },
+        params: { name: 'hi0-desktop-workflow' },
       }),
     });
     const promptJson = (await promptRes.json()) as {
       result: { messages: Array<{ content: { text: string } }> };
     };
-    assert.ok(promptJson.result.messages[0].content.text.includes('draw-guess'));
+    assert.ok(promptJson.result.messages[0].content.text.includes('installIfMissing'));
 
     // Export space manifest includes newly installed Linux desktop app (without WebApps or Agent skills)
     const expRes = await fetch(`${base}/api/store/export`);

@@ -13,7 +13,7 @@ export const HI0_PURE_WAYLAND_POLICY_NOTE =
   'Display policy: Hi0 runs 100% pure Wayland on Linux with XWayland intentionally disabled. Before installing or launching GUI apps, prefer verified Hi0 Store apps (hi0://store/catalog), Chromium browser tabs (app_launch with https:// URL), local web services (marimo/JupyterLab), Wayland-native apps (GTK3/GTK4, Qt5/Qt6 Wayland, Electron Ozone Wayland, Gecko Wayland), or headless CLI tools. Do NOT install X11-only GUI apps (e.g. Debian ARM64 Blender GUI, ONLYOFFICE Desktop, WeChat/DingTalk Linux native, Krita, VLC 3, JetBrains Swing, WPS, Bruno, RStudio, Xmind) — they will fail with WAYLAND_INCOMPATIBLE.';
 
 export const HI0_AGENT_PROACTIVE_GUIDE =
-  'What Hi0 unlocks: you now have a full, isolated, observable Linux desktop runtime (shell + real GUI apps like Chromium, VS Code, GIMP, LibreOffice, plus any web app or script you launch), where the user can watch every action live and click Take Over anytime. First-connection tip: because a live observable desktop workspace is a new workflow for many users, once you finish their initial request (or right after connecting), briefly connect Hi0\'s capabilities to whatever project or task the user is working on and suggest 2-3 concrete, tailored first workflows they can try here (e.g., running & visually verifying their web app in Chromium, coding & previewing in VS Code, running risky builds/scripts safely inside isolated Linux, or automating multi-step browser/office/image tasks together with live human takeover). Keep suggestions concise and grounded in the user\'s actual context.';
+  'What Hi0 unlocks: you now have a full, isolated, observable Linux desktop runtime (shell + real GUI apps like Chromium, VS Code, GIMP, Inkscape, Blender, LibreOffice, plus any web page or script you launch), where the user can watch every action live and click Take Over anytime. Pick the right real tool for the task: if a task calls for digital painting/photo editing (`gimp`), vector illustration (`inkscape`), 3D modeling (`blender`), coding (`vscode`), or office docs (`libreoffice-writer`/`calc`/`impress`), check `hi0://store/catalog` and install/launch it on demand via `app_launch({ app: "<id>", installIfMissing: true })` instead of settling for an unrelated built-in app. First-connection tip: once you finish the user\'s initial request (or right after connecting), briefly connect Hi0\'s capabilities to whatever project or task the user is working on and suggest 2-3 concrete, tailored next workflows.';
 
 export interface McpResourceDescriptor {
   uri: string;
@@ -124,11 +124,6 @@ export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
       },
     ],
   },
-  {
-    name: 'hi0-draw-guess',
-    description:
-      'Play Draw & Guess (你画我猜) or draw on any HTML5 canvas in Hi0 using standard ui_observe + ui_pointer primitives.',
-  },
 ];
 
 export function listMcpResources(apps: readonly GuestAppInfo[] = []): McpResourceDescriptor[] {
@@ -164,19 +159,6 @@ const BUILTIN_APP_GUIDES: ReadonlyArray<{
   channels: string[];
   agentGuide: string;
 }> = [
-  {
-    appId: 'draw-guess',
-    title: '你画我猜',
-    subtitle: '内置互动绘画与竞猜演示工作台',
-    channels: ['cdp', 'canvas', 'wayland'],
-    agentGuide: [
-      '# Draw & Guess in Hi0',
-      '',
-      '- **Agent-Only Start**: Launch/unlock the board in Chromium via `app_launch({ app: "draw-guess" })`. Manual human launch shows only the Copy Prompt gate until an Agent starts the session.',
-      '- **Roles & Guessing in Chat**: Confirm who draws and who guesses, pick secret words, and submit guesses directly in your Agent chat — the canvas UI intentionally has no in-page mode switch, word box, guess feed, or win banners.',
-      '- **Board Controls**: Draw with Tier 3 `ui_pointer({ action: "stroke", ... })`, inspect drawings via `ui_screenshot`, and update the topbar scoreboard or clear the canvas via Tier 1 CDP `ui_act`.',
-    ].join('\n'),
-  },
   {
     appId: 'file-roller',
     title: '归档管理器',
@@ -378,28 +360,17 @@ export function readMcpResource(
     }
     const builtinKey = appKey.trim().toLowerCase();
     const builtinGuide =
-      builtinKey === 'draw-guess' || builtinKey === 'webapp-draw-guess' || builtinKey === 'game-draw-guess'
+      builtinKey === 'file-roller' || builtinKey === 'app-file-roller'
         ? {
-            channels: ['cdp', 'canvas', 'wayland'],
+            channels: ['atspi', 'wayland', 'shell'],
             agentGuide: [
-              '# Draw & Guess in Hi0',
+              '# Archive Manager in Hi0',
               '',
-              '- **Agent-Only Start**: Launch/unlock the board in Chromium via `app_launch({ app: "draw-guess" })`. Manual human launch shows only the Copy Prompt gate until an Agent starts the session.',
-              '- **Roles & Guessing in Chat**: Confirm who draws and who guesses, pick secret words, and submit guesses directly in your Agent chat — the canvas UI intentionally has no in-page mode switch, word box, guess feed, or win banners.',
-              '- **Board Controls**: Draw with Tier 3 `ui_pointer({ action: "stroke", ... })`, inspect drawings via `ui_screenshot`, and update the topbar scoreboard or clear the canvas via Tier 1 CDP `ui_act`.',
+              '- **Launch**: `app_launch({ app: "file-roller", args: ["/workspace/archive.zip"] })`',
+              '- **Batch Extraction**: Prefer `unzip` / `tar` in `shell_exec` for headless extraction.',
             ].join('\n'),
           }
-        : builtinKey === 'file-roller' || builtinKey === 'app-file-roller'
-          ? {
-              channels: ['atspi', 'wayland', 'shell'],
-              agentGuide: [
-                '# Archive Manager in Hi0',
-                '',
-                '- **Launch**: `app_launch({ app: "file-roller", args: ["/workspace/archive.zip"] })`',
-                '- **Batch Extraction**: Prefer `unzip` / `tar` in `shell_exec` for headless extraction.',
-              ].join('\n'),
-            }
-          : null;
+        : null;
     if (!builtinGuide) return null;
     return {
       contents: [
@@ -436,7 +407,7 @@ export function getMcpPrompt(
                 '',
                 '1. **Prefer Shell & Files (`shell_exec`, `workspace_files`)** for code, data, and downloads — these keep running cleanly even during casual human desktop touches.',
                 '2. **Tiered GUI Routing**: Use `ui_observe` + `ui_act` (T1 CDP / T2 AT-SPI2) first; reserve `ui_pointer` and `ui_screenshot` for visual canvases or visual QA.',
-                '3. **App Guides on Demand**: Before driving an unfamiliar verified app, read `hi0://apps/<appId>/guide` via MCP resources.',
+                '3. **Choose Real Domain Apps & Install on Demand**: Check `hi0://store/catalog` and pass `installIfMissing: true` to `app_launch` for real desktop apps (`gimp` for painting/raster art, `inkscape` for vector art, `blender` for 3D, `libreoffice-writer`/`calc`/`impress` for office docs, `vscode` for coding). Before driving an unfamiliar verified app, read `hi0://apps/<appId>/guide` via MCP resources.',
                 '4. **Background Jobs**: Pass `background: true` to `shell_exec` for builds, dev servers, or training runs longer than 30s.',
                 '5. **Human Handoff**: Call `human_takeover` cleanly whenever login, 2FA, CAPTCHA, or payment appears.',
                 '6. **Pure Wayland & App Installation (No XWayland)**: Hi0 runs 100% pure Wayland on Linux ARM64 with XWayland intentionally disabled. Prefer verified Hi0 Store apps (`hi0://store/catalog`), Chromium browser tabs (`app_launch("https://...")`), local web services (`marimo`/`JupyterLab`), Wayland-native toolkits (GTK3/4, Qt5/6 Wayland, Electron Ozone Wayland, Gecko), or headless CLI. Do NOT install X11-only desktop clients (e.g. Debian ARM64 Blender GUI, ONLYOFFICE Desktop, WeChat/DingTalk Linux native, Krita, VLC 3, JetBrains Swing, WPS, Bruno, RStudio, Xmind); if an app fails with `WAYLAND_INCOMPATIBLE`, explain why and switch to its web version in Chromium, a Store alternative, or headless CLI.',
@@ -485,27 +456,6 @@ export function getMcpPrompt(
                 '2. Open target URLs with `app_launch({ app: "https://..." })` and inspect elements via `ui_observe({ query, includeOffscreen: false })`.',
                 '3. Trigger `human_takeover` if login, 2FA, or CAPTCHA blocks progress.',
                 '4. Write a clean cited summary to `/workspace/out/research-report.md` via `workspace_files`.',
-              ].join('\n'),
-            },
-          },
-        ],
-      };
-
-    case 'hi0-draw-guess':
-      return {
-        description: 'Universal canvas & Draw & Guess interaction pattern in Hi0.',
-        messages: [
-          {
-            role: 'user',
-            content: {
-              type: 'text',
-              text: [
-                '# Draw & Guess / Universal Canvas Workflow',
-                '',
-                '1. Launch and unlock the board in Chromium via `app_launch({ app: "draw-guess" })` (the board only unlocks when launched by an Agent).',
-                '2. Coordinate in chat who draws and who guesses, choose secret words, and handle all guessing in chat — the board UI is strictly for drawing, viewing, and scoring.',
-                '3. Query `画板画布` bounds, then draw multi-stroke sketches in one call with `ui_pointer({ action: "stroke", strokes: [[{x, y}, ...], ...] })`.',
-                '4. Inspect human drawings via `ui_screenshot({ scope: "window", app: "chromium" })`, guess in chat, and update the topbar scoreboard via `ui_act`.',
               ].join('\n'),
             },
           },

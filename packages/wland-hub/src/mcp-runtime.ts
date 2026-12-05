@@ -95,7 +95,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'app_launch',
     description:
-      'Launch any pure-Wayland GUI app: a registered app id (builtin, catalog, .desktop, or user/Agent-registered), a direct http(s):// URL or /workspace/*.html (opens as a tab in Chromium), or a custom GUI script/binary under /workspace or /opt/hi0-apps/user. Note: Hi0 runs 100% pure Wayland (no XWayland) — X11-only GUI apps fail with WAYLAND_INCOMPATIBLE; prefer verified Store apps (hi0://store/catalog), Chromium browser tabs, local web services, or Wayland-native toolkits.',
+      'Launch any pure-Wayland GUI app: a registered app id (builtin, catalog, .desktop, or user/Agent-registered — pass installIfMissing: true to install verified Store desktop apps like gimp, inkscape, blender, vscode, or libreoffice-writer on demand), a direct http(s):// URL or /workspace/*.html (opens as a tab in Chromium), or a custom GUI script/binary under /workspace or /opt/hi0-apps/user. Note: Hi0 runs 100% pure Wayland (no XWayland) — X11-only GUI apps fail with WAYLAND_INCOMPATIBLE; prefer verified Store apps (hi0://store/catalog), Chromium browser tabs, local web services, or Wayland-native toolkits.',
     inputSchema: {
       type: 'object',
       properties: {

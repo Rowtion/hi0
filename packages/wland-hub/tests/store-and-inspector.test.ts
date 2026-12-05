@@ -113,7 +113,8 @@ test('MCP extensions expose space overview, store catalog, per-app guides, and w
   const resources = listMcpResources(apps);
   assert.ok(resources.some((r) => r.uri === 'hi0://space/overview'));
   assert.ok(resources.some((r) => r.uri === 'hi0://store/catalog'));
-  assert.ok(resources.some((r) => r.uri === 'hi0://apps/draw-guess/guide'));
+  assert.ok(resources.some((r) => r.uri === 'hi0://apps/gimp/guide'));
+  assert.equal(resources.some((r) => r.uri.includes('draw-guess')), false);
 
   const overview = readMcpResource('hi0://space/overview', {
     controlState: 'AGENT_CONTROL',
@@ -130,7 +131,7 @@ test('MCP extensions expose space overview, store catalog, per-app guides, and w
   assert.equal(parsedOverview.workspace.userHome, '/workspace/users/cursor');
   assert.equal(parsedOverview.installedApps.length, 2);
 
-  const guide = readMcpResource('hi0://apps/draw-guess/guide', {
+  const guide = readMcpResource('hi0://apps/gimp/guide', {
     controlState: 'AGENT_CONTROL',
     epoch: 3,
     vmRunning: true,
@@ -139,7 +140,7 @@ test('MCP extensions expose space overview, store catalog, per-app guides, and w
   });
   assert.ok(guide);
   assert.equal(guide.contents[0].mimeType, 'text/markdown');
-  assert.ok(guide.contents[0].text.includes('ui_pointer'));
+  assert.ok(guide.contents[0].text.includes('GIMP'));
   assert.ok(guide.contents[0].text.includes('Verified: verified'));
 
   assert.equal(
@@ -153,7 +154,8 @@ test('MCP extensions expose space overview, store catalog, per-app guides, and w
     null,
   );
 
-  assert.ok(MCP_PROMPTS.length >= 4);
+  assert.ok(MCP_PROMPTS.length >= 3);
+  assert.equal(MCP_PROMPTS.some((p) => p.name === 'hi0-draw-guess'), false);
   const dataPrompt = getMcpPrompt('hi0-data-analysis', { goal: 'Analyze CSV sales' });
   assert.ok(dataPrompt);
   assert.ok(dataPrompt.messages[0].content.text.includes('Analyze CSV sales'));
