@@ -340,15 +340,85 @@ def generate_weekly_sales_xlsx(out_path: str) -> None:
 
 
 def generate_vscode_sample_project(project_dir: str) -> None:
-    """Create a crisp TypeScript sample project for VS Code live edit + Takeover."""
+    """Create a crisp live-preview HTML + TypeScript sample project for VS Code <-> Chromium demo."""
     src_dir = os.path.join(project_dir, "src")
     os.makedirs(src_dir, exist_ok=True)
 
     with open(os.path.join(project_dir, "README.md"), "w", encoding="utf-8") as f:
         f.write(
             "# Hi0 Live Workspace\n\n"
-            "Real VS Code running inside a pure-Wayland Linux container.\n"
-            "Try clicking Take Over to edit alongside the Agent!\n"
+            "Real VS Code + live Chromium preview running inside a pure-Wayland Linux container.\n"
+            "Edit index.html and press Ctrl+S — Hi0 reloads Chromium live!\n"
+        )
+
+    with open(os.path.join(project_dir, "index.html"), "w", encoding="utf-8") as f:
+        f.write(
+            "<!DOCTYPE html>\n"
+            '<html lang="en">\n'
+            "<head>\n"
+            '  <meta charset="UTF-8" />\n'
+            "  <title>Draft App — Live Preview</title>\n"
+            "  <style>\n"
+            "    /* Hi0 Live Coding Demo: edit --accent or 'Draft App' and press Ctrl+S! */\n"
+            "    :root { --accent: #64748b; --bg: #f4f6f9; --card: #ffffff; --ink: #0f172a; }\n"
+            "    * { box-sizing: border-box; margin: 0; padding: 0; }\n"
+            "    body {\n"
+            "      min-height: 100vh; display: grid; place-items: center; padding: 28px;\n"
+            "      font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;\n"
+            "      background: radial-gradient(circle at 20% 0%, color-mix(in srgb, var(--accent) 16%, var(--bg)), var(--bg) 60%);\n"
+            "      color: var(--ink);\n"
+            "    }\n"
+            "    .card {\n"
+            "      width: min(560px, 100%); background: var(--card); border-radius: 22px;\n"
+            "      padding: 32px; border: 2px solid color-mix(in srgb, var(--accent) 34%, transparent);\n"
+            "      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.1);\n"
+            "    }\n"
+            "    .badge {\n"
+            "      display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px;\n"
+            "      border-radius: 999px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em;\n"
+            "      color: #fff; background: var(--accent); margin-bottom: 16px;\n"
+            "    }\n"
+            "    h1 { font-size: 32px; letter-spacing: -0.03em; margin-bottom: 10px; }\n"
+            "    p { font-size: 15px; line-height: 1.6; color: #475569; margin-bottom: 22px; }\n"
+            "    .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 22px; }\n"
+            "    .metric { padding: 12px; border-radius: 12px; background: #f8fafc; border: 1px solid #e2e8f0; }\n"
+            "    .metric b { display: block; font-size: 20px; color: var(--accent); }\n"
+            "    .metric span { font-size: 11.5px; color: #64748b; }\n"
+            "    .actions { display: flex; align-items: center; gap: 12px; }\n"
+            "    button {\n"
+            "      height: 40px; padding: 0 18px; border-radius: 11px; border: 0;\n"
+            "      background: var(--accent); color: #fff; font: inherit; font-size: 14px;\n"
+            "      font-weight: 600; cursor: pointer;\n"
+            "    }\n"
+            "    .status { font-size: 13px; font-weight: 600; color: var(--accent); }\n"
+            "  </style>\n"
+            "</head>\n"
+            "<body>\n"
+            '  <main class="card">\n'
+            '    <span class="badge">LIVE PREVIEW · Draft App</span>\n'
+            "    <h1>Draft App</h1>\n"
+            "    <p>Running inside Hi0 pure-Wayland Linux. Edit this page in VS Code and reload Chromium to see changes instantly.</p>\n"
+            '    <div class="metrics">\n'
+            '      <div class="metric"><b>120 FPS</b><span>Wayland Stream</span></div>\n'
+            '      <div class="metric"><b>CDP</b><span>Live DOM Control</span></div>\n'
+            '      <div class="metric"><b id="accentLabel">#64748b</b><span>Theme Accent</span></div>\n'
+            "    </div>\n"
+            '    <div class="actions">\n'
+            '      <button id="checkBtn" type="button">Run Live Check</button>\n'
+            '      <span id="statusText" class="status">Ready to verify</span>\n'
+            "    </div>\n"
+            "  </main>\n"
+            "  <script>\n"
+            "    let checks = 0;\n"
+            "    const btn = document.getElementById('checkBtn');\n"
+            "    const status = document.getElementById('statusText');\n"
+            "    btn.addEventListener('click', () => {\n"
+            "      checks += 1;\n"
+            "      status.textContent = '✓ Live check #' + checks + ' passed in Chromium';\n"
+            "    });\n"
+            "  </script>\n"
+            "</body>\n"
+            "</html>\n"
         )
 
     with open(os.path.join(src_dir, "greeting.ts"), "w", encoding="utf-8") as f:
@@ -358,16 +428,15 @@ def generate_vscode_sample_project(project_dir: str) -> None:
             "  runtime: string;\n"
             "  fps: number;\n"
             "}\n\n"
-            "// Demo task: replace every 'text' placeholder with 'Hi0 OS'\n"
+            "// Demo task: replace every 'Draft App' placeholder with 'Hi0 Live OS'\n"
             "export const BANNER: BannerConfig = {\n"
-            '  product: "text",\n'
+            '  product: "Draft App",\n'
             '  runtime: "Pure Wayland + CDP + AT-SPI2",\n'
             "  fps: 120,\n"
             "};\n\n"
             "export function renderBanner(cfg: BannerConfig = BANNER): string {\n"
-            '  return `Welcome to ${cfg.product} — text runtime at ${cfg.fps} FPS`;\n'
-            "}\n\n"
-            "export const STATUS_LINE = \"text is ready for human-agent takeover\";\n"
+            '  return `Welcome to ${cfg.product} — running at ${cfg.fps} FPS`;\n'
+            "}\n"
         )
 
 

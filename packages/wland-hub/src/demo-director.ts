@@ -75,8 +75,8 @@ export const DEMO_SCENARIOS: readonly DemoScenarioMeta[] = [
     id: 'vscode-takeover',
     category: 'dev',
     channel: 'dual',
-    estimatedSec: 16,
-    apps: ['vscode'],
+    estimatedSec: 22,
+    apps: ['chromium', 'vscode'],
     hasTakeoverCheckpoint: true,
   },
 ] as const;
@@ -468,6 +468,9 @@ export class DemoDirector {
   ): Promise<void> {
     const scaledWait = Math.max(this.deps.fastMode ? 40 : 1000, Math.round(waitMs * this.scaleMs));
     const endAt = Date.now() + scaledWait;
+    // Immediately yield unlocked human control so visitors can click/type inside the
+    // live Linux app directly (e.g. pick a guess or edit code) without an extra click.
+    this.deps.yieldToHumanIdle();
     this.status = 'takeover_prompt';
     this.stepKey = 'takeover_prompt';
     this.stepText = promptText;
@@ -632,10 +635,10 @@ export class DemoDirector {
     const total = 6;
     await this.closeExistingDemoWindows(signal);
 
-    this.setStep(1, total, 'launch_canvas', 'Launching live Draw & Guess canvas in Chromium…', 'cdp');
+    this.setStep(1, total, 'launch_canvas', 'Launching interactive Draw & Guess in Chromium…', 'cdp');
     await this.callTool(
       'app_launch',
-      { app: 'http://127.0.0.1:48081/apps/draw-guess?agent=1' },
+      { app: 'http://127.0.0.1:48081/apps/draw-guess?agent=1&guess=rocket' },
       signal,
     );
     const win = await this.waitForWindow(
@@ -687,7 +690,7 @@ export class DemoDirector {
       }
     };
 
-    this.setStep(3, total, 'draw_rocket', 'Sketching a rocket live on the Wayland canvas…', 'cdp');
+    this.setStep(3, total, 'draw_rocket', 'Sketching a secret drawing live on the Wayland canvas…', 'cdp');
     await clickSwatch(/蓝|blue/i, false);
     await this.callTool(
       'ui_pointer',
@@ -711,14 +714,14 @@ export class DemoDirector {
       signal,
     );
 
-    this.setStep(4, total, 'takeover_prompt', 'Your turn! Click Take Over to draw alongside AI…', 'wayland');
+    this.setStep(4, total, 'takeover_prompt', 'Your turn! Guess the drawing above or doodle directly on the canvas…', 'wayland');
     await this.awaitTakeoverCheckpoint(
-      'Your turn! Click Take Over to add your own strokes — or wait to watch AI finish.',
-      6500,
+      'Pick your guess at the top of the board — or draw your own strokes!',
+      9500,
       signal,
     );
 
-    this.setStep(5, total, 'draw_planet', 'Finishing with a ringed planet & updating score…', 'cdp');
+    this.setStep(5, total, 'draw_planet', 'Adding a ringed planet to complete the space scene…', 'cdp');
     const obsAfter = await this.callTool(
       'ui_observe',
       { app: 'chromium', ...(windowId ? { windowId } : {}), channel: 'cdp', maxNodes: 80 },
@@ -736,7 +739,7 @@ export class DemoDirector {
       signal,
     );
 
-    this.setStep(6, total, 'score_point', 'Recording round score on the board…', 'cdp');
+    this.setStep(6, total, 'score_point', 'Updating round score on the board…', 'cdp');
     const plusAi = findNode(
       nodesAfter,
       (n) => /ai.*加|add 1 to ai|increase ai|ai.*\+/i.test(normStr(n.name)),
@@ -747,9 +750,9 @@ export class DemoDirector {
     await this.delay(300, signal);
   }
 
-  // ==================== Scenario 2: GIMP 3.0 Photo Edit -> LibreOffice Writer ====================
+  // ==================== Scenario 2: GIMP 3.0 Multi-Step Edit <-> LibreOffice Writer ====================
   private async runGimpToWriter(signal: AbortSignal): Promise<void> {
-    const total = 7;
+    const total = 8;
     await this.closeExistingDemoWindows(signal);
 
     this.setStep(1, total, 'prep_asset', 'Loading rainbow-cat artwork into GIMP 3.0…', 'atspi');
@@ -775,7 +778,7 @@ export class DemoDirector {
     const gimpWinId = gimpWin?.windowId || gimpWin?.id;
     await this.delay(2200, signal);
 
-    this.setStep(2, total, 'open_brightness', 'Opening Colors → Brightness-Contrast via AT-SPI2…', 'atspi');
+    this.setStep(2, total, 'open_brightness', 'Adjusting Brightness-Contrast via GIMP 3.0 AT-SPI2…', 'atspi');
     const gimpObs = await this.callTool(
       'ui_observe',
       { app: 'gimp', ...(gimpWinId ? { windowId: gimpWinId } : {}), channel: 'atspi', query: 'Colors' },
@@ -804,7 +807,6 @@ export class DemoDirector {
       }
     }
 
-    this.setStep(3, total, 'adjust_brightness', 'Boosting brightness & contrast live in GIMP 3.0…', 'atspi');
     const dialogObs = await this.callTool(
       'ui_observe',
       { app: 'gimp', channel: 'atspi', maxNodes: 120 },
@@ -821,11 +823,11 @@ export class DemoDirector {
     );
     if (brightSpin?.ref) {
       await this.callTool('ui_act', { action: 'fill', ref: brightSpin.ref, text: '0.28', channel: 'atspi' }, signal);
-      await this.delay(400, signal);
+      await this.delay(350, signal);
     }
     if (contrastSpin?.ref) {
-      await this.callTool('ui_act', { action: 'fill', ref: contrastSpin.ref, text: '0.18', channel: 'atspi' }, signal);
-      await this.delay(650, signal);
+      await this.callTool('ui_act', { action: 'fill', ref: contrastSpin.ref, text: '0.22', channel: 'atspi' }, signal);
+      await this.delay(550, signal);
     }
     const okBtn = findNode(
       dialogNodes,
@@ -836,15 +838,60 @@ export class DemoDirector {
       await this.delay(550, signal);
     }
 
-    this.setStep(4, total, 'takeover_prompt', 'Try clicking Take Over to inspect GIMP live…', 'wayland');
+    this.setStep(3, total, 'flip_artwork', 'Mirroring artwork via Image → Transform → Flip Horizontally…', 'atspi');
+    const imageObs = await this.callTool(
+      'ui_observe',
+      { app: 'gimp', ...(gimpWinId ? { windowId: gimpWinId } : {}), channel: 'atspi', query: 'Image' },
+      signal,
+    );
+    const imageMenu = findNode(
+      extractObserveNodes(imageObs),
+      (n) => /^image$|^图像$/i.test(normStr(n.name)) && /menu/i.test(normStr(n.role)),
+    );
+    if (imageMenu?.ref) {
+      await this.callTool('ui_act', { action: 'click', ref: imageMenu.ref, channel: 'atspi' }, signal);
+      await this.delay(400, signal);
+      const tfObs = await this.callTool(
+        'ui_observe',
+        { app: 'gimp', channel: 'atspi', query: 'Transform' },
+        signal,
+      );
+      const tfMenu = findNode(
+        extractObserveNodes(tfObs),
+        (n) => /^transform$|^变换$/i.test(normStr(n.name)),
+      );
+      if (tfMenu?.ref) {
+        await this.callTool('ui_act', { action: 'click', ref: tfMenu.ref, channel: 'atspi' }, signal);
+        await this.delay(450, signal);
+        const flipObs = await this.callTool(
+          'ui_observe',
+          { app: 'gimp', channel: 'atspi', query: 'Flip Horizontally' },
+          signal,
+        );
+        const flipItem = findNode(
+          extractObserveNodes(flipObs),
+          (n) => /flip horizontally|水平翻转/i.test(normStr(n.name)),
+        );
+        if (flipItem?.ref) {
+          await this.callTool('ui_act', { action: 'click', ref: flipItem.ref, channel: 'atspi' }, signal);
+          await this.delay(750, signal);
+        } else {
+          await this.callTool('ui_act', { action: 'press', key: 'Escape', app: 'gimp' }, signal);
+        }
+      } else {
+        await this.callTool('ui_act', { action: 'press', key: 'Escape', app: 'gimp' }, signal);
+      }
+    }
+
+    this.setStep(4, total, 'takeover_prompt', 'Try GIMP 3.0 live — or continue to cross-app Writer handoff…', 'wayland');
     await this.awaitTakeoverCheckpoint(
-      'Try GIMP 3.0 live! Click Take Over, or wait for Wayland paste.',
-      5000,
+      'Try GIMP 3.0 live, or wait for multi-window handoff into Writer.',
+      4500,
       signal,
     );
 
-    // Open Writer & type pure ASCII heading BEFORE copying from GIMP so typing never touches Wayland clipboard
-    this.setStep(5, total, 'open_writer', 'Opening LibreOffice Writer & preparing report title…', 'atspi');
+    // Open Writer & type pure ASCII design-review notes BEFORE copying from GIMP
+    this.setStep(5, total, 'open_writer', 'Switching to LibreOffice Writer & drafting design review notes…', 'atspi');
     await this.callTool('app_launch', { app: 'libreoffice-writer' }, signal);
     const writerWin = await this.waitForWindow(
       (w) => /writer/i.test(normStr(w.title)) || /untitled/i.test(normStr(w.title)),
@@ -857,21 +904,28 @@ export class DemoDirector {
       await this.callTool('app_window', { action: 'focus', windowId: writerWinId }, signal);
       await this.delay(250, signal);
     }
-    await this.callTool(
-      'ui_act',
-      {
-        action: 'type',
-        text: 'Hi0 OS - GIMP 3.0 to LibreOffice Writer (Pure Wayland Binary Clipboard)',
-        app: 'libreoffice-writer',
-        ...(writerWinId ? { windowId: writerWinId } : {}),
-      },
-      signal,
-    );
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Return', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
-      signal,
-    );
+    const writerLines = [
+      'Hi0 OS Design Review - Rainbow Cat Asset',
+      '1. GIMP 3.0: Brightness +0.28, Contrast +0.22 (AT-SPI2)',
+      '2. GIMP 3.0: Flipped horizontally & copied via Wayland binary clipboard',
+    ];
+    for (const line of writerLines) {
+      await this.callTool(
+        'ui_act',
+        {
+          action: 'type',
+          text: line,
+          app: 'libreoffice-writer',
+          ...(writerWinId ? { windowId: writerWinId } : {}),
+        },
+        signal,
+      );
+      await this.callTool(
+        'ui_act',
+        { action: 'press', key: 'Return', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
+        signal,
+      );
+    }
     await this.callTool(
       'ui_act',
       { action: 'press', key: 'Return', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
@@ -879,10 +933,10 @@ export class DemoDirector {
     );
     await this.delay(250, signal);
 
-    this.setStep(6, total, 'copy_paste_wayland', 'Copying full-color image from GIMP → pasting into Writer…', 'wayland');
+    this.setStep(6, total, 'copy_from_gimp', 'Switching back to GIMP 3.0 & copying edited full-color artwork…', 'wayland');
     if (gimpWinId) {
       await this.callTool('app_window', { action: 'focus', windowId: gimpWinId }, signal);
-      await this.delay(350, signal);
+      await this.delay(550, signal);
     }
     await this.callTool(
       'ui_act',
@@ -897,18 +951,19 @@ export class DemoDirector {
     );
     await this.delay(550, signal);
 
+    this.setStep(7, total, 'paste_into_writer', 'Switching to Writer & pasting full-color image via Wayland…', 'wayland');
     if (writerWinId) {
       await this.callTool('app_window', { action: 'focus', windowId: writerWinId }, signal);
-      await this.delay(350, signal);
+      await this.delay(500, signal);
     }
     await this.callTool(
       'ui_act',
       { action: 'press', key: 'Control+v', app: 'libreoffice-writer', ...(writerWinId ? { windowId: writerWinId } : {}) },
       signal,
     );
-    await this.delay(950, signal);
+    await this.delay(1000, signal);
 
-    this.setStep(7, total, 'save_output', 'Exporting edited artwork to Outputs…', 'atspi');
+    this.setStep(8, total, 'save_output', 'Exporting edited artwork to Outputs…', 'atspi');
     await this.callTool(
       'shell_exec',
       {
@@ -1106,12 +1161,12 @@ export class DemoDirector {
     await this.delay(300, signal);
   }
 
-  // ==================== Scenario 4: VS Code Multi-Chord Edit + Live Takeover ====================
+  // ==================== Scenario 4: VS Code <-> Live Chromium Full-Stack Workflow ====================
   private async runVscodeTakeover(signal: AbortSignal): Promise<void> {
-    const total = 6;
+    const total = 7;
     await this.closeExistingDemoWindows(signal);
 
-    this.setStep(1, total, 'open_vscode', 'Opening hi0-demo-app in real VS Code (Wayland)…', 'dual');
+    this.setStep(1, total, 'open_preview', 'Launching live Draft App preview in Chromium…', 'cdp');
     await this.callTool(
       'shell_exec',
       {
@@ -1123,6 +1178,21 @@ export class DemoDirector {
     );
     await this.callTool(
       'app_launch',
+      { app: 'file:///workspace/input/hi0-demo-app/index.html' },
+      signal,
+    );
+    const previewWin = await this.waitForWindow(
+      (w) => /chrom/i.test(normStr(w.appId)) || /draft app|live preview/i.test(normStr(w.title)),
+      14_000,
+      signal,
+    );
+    const previewWinId = previewWin?.windowId || previewWin?.id;
+    // Pause briefly so viewers clearly see the muted slate-gray Draft App before refactoring
+    await this.delay(1700, signal);
+
+    this.setStep(2, total, 'open_vscode', 'Opening index.html in real VS Code (multi-window stage)…', 'dual');
+    await this.callTool(
+      'app_launch',
       {
         app: 'vscode',
         args: [
@@ -1130,113 +1200,119 @@ export class DemoDirector {
           '--disable-gpu',
           '--disable-gpu-compositing',
           '/workspace/input/hi0-demo-app',
-          '/workspace/input/hi0-demo-app/src/greeting.ts',
+          '/workspace/input/hi0-demo-app/index.html',
         ],
       },
       signal,
     );
     const codeWin = await this.waitForWindow(
-      (w) => /code/i.test(normStr(w.appId)) || /visual studio code|greeting\.ts/i.test(normStr(w.title)),
+      (w) => /code/i.test(normStr(w.appId)) || /visual studio code|index\.html/i.test(normStr(w.title)),
       22_000,
       signal,
     );
     const codeWinId = codeWin?.windowId || codeWin?.id;
     await this.delay(2800, signal);
 
-    this.setStep(2, total, 'observe_vscode', 'Reading semantic editor tree via dual-channel routing…', 'dual');
-    await this.callTool(
-      'ui_observe',
-      { app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}), channel: 'auto', maxNodes: 80 },
-      signal,
-    );
     if (codeWinId) {
       await this.callTool('app_window', { action: 'focus', windowId: codeWinId }, signal);
-      await this.delay(350, signal);
+      await this.delay(300, signal);
     }
 
-    this.setStep(3, total, 'find_replace', 'Running Find & Replace ("text" → "Hi0 OS") via keyboard chords…', 'dual');
+    const replaceAllInVscode = async (findText: string, replaceText: string) => {
+      const target = { app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) };
+      await this.callTool('ui_act', { action: 'press', key: 'Control+h', ...target }, signal);
+      await this.delay(450, signal);
+      await this.callTool('ui_act', { action: 'press', key: 'Control+a', ...target }, signal);
+      await this.delay(120, signal);
+      await this.callTool('ui_act', { action: 'type', text: findText, ...target }, signal);
+      await this.delay(260, signal);
+      await this.callTool('ui_act', { action: 'press', key: 'Tab', ...target }, signal);
+      await this.delay(200, signal);
+      await this.callTool('ui_act', { action: 'press', key: 'Control+a', ...target }, signal);
+      await this.delay(120, signal);
+      await this.callTool('ui_act', { action: 'type', text: replaceText, ...target }, signal);
+      await this.delay(300, signal);
+      await this.callTool('ui_act', { action: 'press', key: 'Control+Alt+Return', ...target }, signal);
+      await this.delay(450, signal);
+      await this.callTool('ui_act', { action: 'press', key: 'Escape', ...target }, signal);
+      await this.delay(220, signal);
+    };
+
+    this.setStep(3, total, 'refactor_theme', 'Refactoring theme accent (#64748b → #2474db) in VS Code…', 'dual');
+    await replaceAllInVscode('#64748b', '#2474db');
+
+    this.setStep(4, total, 'refactor_title', 'Renaming "Draft App" → "Hi0 Live OS" & saving (Ctrl+S)…', 'dual');
+    await replaceAllInVscode('Draft App', 'Hi0 Live OS');
     await this.callTool(
       'ui_act',
-      { action: 'press', key: 'Control+h', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      { action: 'press', key: 'Control+s', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
       signal,
     );
-    await this.delay(500, signal);
+    await this.delay(550, signal);
+
+    this.setStep(5, total, 'reload_preview', 'Switching to Chromium, reloading live UI & running CDP check…', 'cdp');
+    if (previewWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: previewWinId }, signal);
+      await this.delay(550, signal);
+    }
     await this.callTool(
       'ui_act',
-      { action: 'type', text: 'text', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      { action: 'press', key: 'Control+r', app: 'chromium', ...(previewWinId ? { windowId: previewWinId } : {}) },
       signal,
     );
-    await this.delay(300, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Tab', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+    await this.delay(900, signal);
+    const previewObs = await this.callTool(
+      'ui_observe',
+      { app: 'chromium', ...(previewWinId ? { windowId: previewWinId } : {}), channel: 'cdp', maxNodes: 60 },
       signal,
     );
-    await this.delay(250, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'type', text: 'Hi0 OS', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+    const checkBtn = findNode(
+      extractObserveNodes(previewObs),
+      (n) => /run live check/i.test(normStr(n.name)) && /button/i.test(normStr(n.role)),
+    );
+    if (checkBtn?.ref) {
+      await this.callTool('ui_act', { action: 'click', ref: checkBtn.ref, channel: 'cdp' }, signal);
+      await this.delay(1100, signal);
+    }
+
+    this.setStep(6, total, 'takeover_prompt', 'Switching to VS Code — edit index.html live & watch Chromium update!', 'wayland');
+    if (codeWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: codeWinId }, signal);
+      await this.delay(450, signal);
+    }
+    await this.awaitTakeoverCheckpoint(
+      'Edit index.html in VS Code (or click Take Over) — AI will save & reload Chromium!',
+      7500,
       signal,
     );
-    await this.delay(350, signal);
+
+    this.setStep(7, total, 'sync_final_preview', 'Saving VS Code edits, reloading Chromium & exporting output…', 'dual');
+    if (codeWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: codeWinId }, signal);
+      await this.delay(250, signal);
+    }
     await this.callTool(
       'ui_act',
-      { action: 'press', key: 'Control+Alt+Return', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      { action: 'press', key: 'Control+s', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
       signal,
     );
     await this.delay(450, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Escape', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
-      signal,
-    );
-    await this.delay(250, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+s', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
-      signal,
-    );
-    await this.delay(400, signal);
-
-    this.setStep(4, total, 'command_palette', 'Testing VS Code multi-chord shortcut & Command Palette…', 'dual');
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+Shift+p', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
-      signal,
-    );
-    await this.delay(550, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'type', text: 'Toggle Minimap', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
-      signal,
-    );
-    await this.delay(550, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Escape', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
-      signal,
-    );
-
-    this.setStep(5, total, 'takeover_prompt', 'Your turn! Click Take Over to edit code live in VS Code…', 'wayland');
-    await this.awaitTakeoverCheckpoint(
-      'Click Take Over to edit in VS Code, then Hand Back to save.',
-      7000,
-      signal,
-    );
-
-    this.setStep(6, total, 'save_coedit', 'Saving co-edited greeting.ts to Outputs…', 'dual');
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+s', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
-      signal,
-    );
-    await this.delay(350, signal);
+    if (previewWinId) {
+      await this.callTool('app_window', { action: 'focus', windowId: previewWinId }, signal);
+      await this.delay(450, signal);
+      await this.callTool(
+        'ui_act',
+        { action: 'press', key: 'Control+r', app: 'chromium', windowId: previewWinId },
+        signal,
+      );
+      await this.delay(800, signal);
+    }
     await this.callTool(
       'shell_exec',
       {
         command:
           'mkdir -p /workspace/out && ' +
-          'if [ -f /workspace/input/hi0-demo-app/src/greeting.ts ]; then cp -f /workspace/input/hi0-demo-app/src/greeting.ts /workspace/out/greeting-coedited.ts; fi',
+          'if [ -f /workspace/input/hi0-demo-app/index.html ]; then cp -f /workspace/input/hi0-demo-app/index.html /workspace/out/hi0-live-app.html; fi',
       },
       signal,
     );

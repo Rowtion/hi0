@@ -121,6 +121,10 @@ function createMockDirector(options?: { triggerTakeoverOnPrompt?: boolean }) {
               { ref: '@e7', role: 'menu', name: 'Insert', bounds: { x: 180, y: 60, width: 50, height: 24 } },
               { ref: '@e8', role: 'menuitem', name: 'Chart...', bounds: { x: 180, y: 140, width: 90, height: 24 } },
               { ref: '@e9', role: 'button', name: 'Finish', bounds: { x: 500, y: 420, width: 70, height: 28 } },
+              { ref: '@e10', role: 'menu', name: 'Image', bounds: { x: 150, y: 60, width: 50, height: 24 } },
+              { ref: '@e11', role: 'menu', name: 'Transform', bounds: { x: 150, y: 120, width: 90, height: 24 } },
+              { ref: '@e12', role: 'menuitem', name: 'Flip Horizontally', bounds: { x: 240, y: 120, width: 120, height: 24 } },
+              { ref: '@e13', role: 'button', name: 'Run Live Check', bounds: { x: 240, y: 360, width: 140, height: 40 } },
             ],
           },
         };
@@ -152,10 +156,12 @@ test('DemoDirector executes all 4 flagship scenarios cleanly and yields control 
   }
   assert.equal(director.getSnapshot().completedIds.length, 4);
   assert.ok(getYielded() >= 4);
+  assert.ok(calls.some((c) => c.tool === 'app_launch' && String(c.input.app).includes('guess=rocket')));
   assert.ok(calls.some((c) => c.tool === 'ui_pointer' && c.input.action === 'stroke'));
   assert.ok(calls.some((c) => c.tool === 'app_launch' && c.input.app === 'gimp'));
   assert.ok(calls.some((c) => c.tool === 'app_launch' && c.input.app === 'libreoffice-calc'));
   assert.ok(calls.some((c) => c.tool === 'app_launch' && c.input.app === 'vscode'));
+  assert.ok(calls.some((c) => c.tool === 'app_launch' && String(c.input.app).includes('hi0-demo-app/index.html')));
 });
 
 test('DemoDirector pauses cleanly on Human Takeover and resumes on Hand Back', async () => {

@@ -339,6 +339,160 @@
       cursor: crosshair;
     }
 
+    /* ── Interactive Human Guess Pill (active when ?guess=<answer>) ── */
+    .guess-wrap {
+      position: absolute;
+      left: 50%;
+      top: 24px;
+      transform: translateX(-50%);
+      z-index: 6;
+      max-width: calc(100% - 48px);
+    }
+
+    .guess-wrap[hidden] {
+      display: none;
+    }
+
+    .guess-bar {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 10px 6px 12px;
+      border-radius: 9999px;
+      background: var(--hi0-card);
+      border: 1px solid var(--hi0-border-strong);
+      box-shadow: var(--hi0-shadow-float);
+      transition: border-color 160ms var(--hi0-ease), box-shadow 160ms var(--hi0-ease);
+    }
+
+    .guess-bar[data-state="correct"] {
+      border-color: #1FA854;
+      box-shadow: 0 0 0 2px rgba(31, 168, 84, 0.2), var(--hi0-shadow-float);
+    }
+
+    .guess-bar[data-state="wrong"] {
+      animation: guessShake 280ms ease;
+    }
+
+    @keyframes guessShake {
+      0%, 100% { transform: translateX(0); }
+      25% { transform: translateX(-5px); }
+      75% { transform: translateX(5px); }
+    }
+
+    .guess-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--hi0-ink-secondary);
+      white-space: nowrap;
+      padding-right: 2px;
+    }
+
+    .guess-chips {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .guess-chip {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 9999px;
+      border: 1px solid var(--hi0-border-strong);
+      background: var(--hi0-sunken);
+      color: var(--hi0-ink-strong);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 550;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 120ms var(--hi0-ease), border-color 120ms var(--hi0-ease), color 120ms var(--hi0-ease), transform 100ms var(--hi0-ease);
+    }
+
+    .guess-chip:hover:not(:disabled) {
+      background: var(--hi0-accent-soft);
+      border-color: var(--hi0-accent);
+      color: var(--hi0-accent);
+      transform: translateY(-1px);
+    }
+
+    .guess-chip[data-wrong="true"] {
+      opacity: 0.45;
+      text-decoration: line-through;
+      cursor: default;
+    }
+
+    .guess-chip[data-correct="true"] {
+      background: rgba(31, 168, 84, 0.14);
+      border-color: #1FA854;
+      color: #16803C;
+    }
+
+    .guess-form {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 2px;
+    }
+
+    .guess-input {
+      width: 108px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 9999px;
+      border: 1px solid var(--hi0-border-strong);
+      background: var(--hi0-canvas);
+      color: var(--hi0-ink-strong);
+      font: inherit;
+      font-size: 12px;
+      outline: none;
+    }
+
+    .guess-input:focus {
+      border-color: var(--hi0-accent);
+    }
+
+    .guess-submit {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 9999px;
+      border: 0;
+      background: var(--hi0-accent);
+      color: var(--hi0-accent-on);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .guess-feedback {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #16803C;
+      white-space: nowrap;
+      padding: 0 4px;
+    }
+
+    .guess-feedback[data-tone="wrong"] {
+      color: var(--hi0-danger);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) .guess-chip[data-correct="true"],
+      :root:not([data-theme="light"]) .guess-feedback {
+        color: #4ADE80;
+      }
+    }
+
+    :root[data-theme="dark"] .guess-chip[data-correct="true"],
+    [data-hi0-theme="dark"] .guess-chip[data-correct="true"],
+    :root[data-theme="dark"] .guess-feedback,
+    [data-hi0-theme="dark"] .guess-feedback {
+      color: #4ADE80;
+    }
+
     /* ── Floating Matte Tool Dock ── */
     .toolbar-wrap {
       position: absolute;
@@ -649,6 +803,18 @@
     <main class="stage">
       <div class="canvas-shell">
         <canvas id="board" aria-label="画板画布" data-i18n-aria="canvasAria"></canvas>
+      </div>
+
+      <div id="guessWrap" class="guess-wrap" hidden>
+        <div id="guessBar" class="guess-bar" role="region" aria-label="猜一猜">
+          <span id="guessLabel" class="guess-label">猜猜 AI 画的是什么：</span>
+          <div id="guessChips" class="guess-chips" role="group"></div>
+          <form id="guessForm" class="guess-form">
+            <input id="guessInput" class="guess-input" type="text" autocomplete="off" placeholder="输入答案…" />
+            <button id="guessSubmit" class="guess-submit" type="submit">猜</button>
+          </form>
+          <span id="guessFeedback" class="guess-feedback" hidden></span>
+        </div>
       </div>
 
       <div class="toolbar-wrap">
@@ -1164,11 +1330,45 @@
 
       const params = new URLSearchParams(window.location.search);
       const forceUnlocked = params.get('agent') === '1' || params.get('autostart') === '1';
+      const guessTarget = (params.get('guess') || '').trim().toLowerCase();
+
+      const GUESS_PRESETS = {
+        rocket: {
+          answers: ['rocket', 'spaceship', 'spacecraft', '火箭', '飞船', '宇宙飞船', 'ロケット', '로켓'],
+          zh: {
+            label: '猜猜 AI 画的是什么：',
+            placeholder: '或输入答案…',
+            submit: '猜',
+            wrong: '再看看画布~',
+            correct: '✓ 猜对了！是 🚀 火箭（你 +1 分）· 还能继续添几笔',
+            options: [
+              { id: 'sailboat', label: '⛵ 帆船' },
+              { id: 'rocket', label: '🚀 火箭' },
+              { id: 'house', label: '🏠 小屋' },
+              { id: 'guitar', label: '🎸 吉他' },
+            ],
+          },
+          en: {
+            label: 'Guess the drawing:',
+            placeholder: 'Or type guess…',
+            submit: 'Guess',
+            wrong: 'Not quite — try again!',
+            correct: '✓ Spot on! It is a 🚀 Rocket (+1 You) — feel free to doodle too!',
+            options: [
+              { id: 'sailboat', label: '⛵ Sailboat' },
+              { id: 'rocket', label: '🚀 Rocket' },
+              { id: 'house', label: '🏠 House' },
+              { id: 'guitar', label: '🎸 Guitar' },
+            ],
+          },
+        },
+      };
 
       const state = {
         agentActive: forceUnlocked,
         humanScore: 0,
         aiScore: 0,
+        guessedCorrectly: false,
         color: PALETTE_BASE[0].hex,
         size: 7,
         tool: 'pen',
@@ -1194,6 +1394,108 @@
       const agentGateOverlay = document.getElementById('agentGateOverlay');
       const copyPromptBtn = document.getElementById('copyPromptBtn');
       const topbarCopyPromptBtn = document.getElementById('topbarCopyPromptBtn');
+      const guessWrap = document.getElementById('guessWrap');
+      const guessBar = document.getElementById('guessBar');
+      const guessLabel = document.getElementById('guessLabel');
+      const guessChips = document.getElementById('guessChips');
+      const guessForm = document.getElementById('guessForm');
+      const guessInput = document.getElementById('guessInput');
+      const guessSubmit = document.getElementById('guessSubmit');
+      const guessFeedback = document.getElementById('guessFeedback');
+
+      function getGuessCopy() {
+        const preset = GUESS_PRESETS[guessTarget] || GUESS_PRESETS.rocket;
+        const isZhLocale = currentLocale === 'zh-Hans' || currentLocale === 'zh-Hant';
+        return { preset, copy: isZhLocale ? preset.zh : preset.en };
+      }
+
+      function markGuessCorrect(matchedBtn) {
+        if (state.guessedCorrectly) return;
+        const { copy } = getGuessCopy();
+        state.guessedCorrectly = true;
+        state.humanScore += 1;
+        renderScores();
+        document.body.dataset.hi0Guessed = 'true';
+        guessBar.setAttribute('data-state', 'correct');
+        if (matchedBtn) {
+          matchedBtn.setAttribute('data-correct', 'true');
+        }
+        guessChips.hidden = true;
+        guessForm.hidden = true;
+        guessLabel.hidden = true;
+        guessFeedback.hidden = false;
+        guessFeedback.removeAttribute('data-tone');
+        guessFeedback.textContent = copy.correct;
+      }
+
+      function markGuessWrong(btn) {
+        const { copy } = getGuessCopy();
+        if (btn) {
+          btn.setAttribute('data-wrong', 'true');
+          btn.disabled = true;
+        }
+        guessBar.removeAttribute('data-state');
+        void guessBar.offsetWidth;
+        guessBar.setAttribute('data-state', 'wrong');
+        guessFeedback.hidden = false;
+        guessFeedback.setAttribute('data-tone', 'wrong');
+        guessFeedback.textContent = copy.wrong;
+        setTimeout(() => {
+          if (!state.guessedCorrectly) {
+            guessBar.removeAttribute('data-state');
+            guessFeedback.hidden = true;
+          }
+        }, 1600);
+      }
+
+      function renderGuessBar() {
+        if (!guessTarget || !guessWrap) {
+          if (guessWrap) guessWrap.hidden = true;
+          return;
+        }
+        guessWrap.hidden = false;
+        const { preset, copy } = getGuessCopy();
+        if (state.guessedCorrectly) {
+          guessFeedback.textContent = copy.correct;
+          return;
+        }
+        guessLabel.textContent = copy.label;
+        guessInput.placeholder = copy.placeholder;
+        guessSubmit.textContent = copy.submit;
+        guessChips.innerHTML = '';
+        copy.options.forEach((opt) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'guess-chip';
+          btn.textContent = opt.label;
+          btn.setAttribute('data-guess-id', opt.id);
+          btn.addEventListener('click', () => {
+            if (opt.id === guessTarget || preset.answers.includes(opt.id)) {
+              markGuessCorrect(btn);
+            } else {
+              markGuessWrong(btn);
+            }
+          });
+          guessChips.appendChild(btn);
+        });
+      }
+
+      if (guessForm) {
+        guessForm.addEventListener('submit', (e) => {
+          e.preventDefault();
+          if (state.guessedCorrectly) return;
+          const raw = (guessInput.value || '').trim().toLowerCase();
+          if (!raw) return;
+          const { preset } = getGuessCopy();
+          const matched = preset.answers.some((ans) => raw.includes(ans) || ans.includes(raw));
+          if (matched) {
+            markGuessCorrect(null);
+          } else {
+            guessInput.value = '';
+            markGuessWrong(null);
+          }
+        });
+      }
 
       function renderGate() {
         agentGateOverlay.hidden = Boolean(state.agentActive);
@@ -1260,6 +1562,7 @@
           if (k && L()[k]) el.setAttribute('title', L()[k]);
         });
         renderPalette();
+        renderGuessBar();
       }
 
       function drawStrokeOnCtx(stroke) {
