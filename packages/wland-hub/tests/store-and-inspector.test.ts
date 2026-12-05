@@ -49,10 +49,9 @@ test('Hi0 Store catalog contains only verified apps/bundles (no skills) with val
   const view = buildStoreCatalogView({
     apps: [
       {
-        id: 'webapp-excalidraw',
-        title: 'Excalidraw',
-        kind: 'webapp',
-        url: 'https://excalidraw.com',
+        id: 'vscode',
+        title: 'VS Code',
+        kind: 'deb-url',
         installed: true,
         preinstalled: false,
         running: false,
@@ -71,10 +70,12 @@ test('Hi0 Store catalog contains only verified apps/bundles (no skills) with val
     installedPythonPackages: ['numpy', 'pandas', 'scipy', 'matplotlib', 'seaborn', 'scikit_learn'],
   });
 
-  const excalidraw = view.find((i) => i.id === 'webapp-excalidraw');
-  assert.equal(excalidraw?.installed, true);
-  assert.equal(excalidraw?.launchable, true);
-  assert.equal(excalidraw?.removable, true);
+  assert.equal(view.some((i) => (i.kind as string) === 'webapp'), false);
+
+  const vscode = view.find((i) => i.id === 'app-vscode');
+  assert.equal(vscode?.installed, true);
+  assert.equal(vscode?.launchable, true);
+  assert.equal(vscode?.removable, true);
 
   const gimp = view.find((i) => i.id === 'app-gimp');
   assert.equal(gimp?.installed, true);
@@ -99,10 +100,9 @@ test('MCP extensions expose space overview, store catalog, per-app guides, and w
       pid: 123,
     },
     {
-      id: 'webapp-draw-guess',
-      title: '你画我猜',
-      kind: 'webapp' as const,
-      url: 'http://127.0.0.1:8081/apps/draw-guess',
+      id: 'gimp',
+      title: 'GIMP',
+      kind: 'catalog' as const,
       installed: true,
       preinstalled: false,
       running: false,
@@ -113,7 +113,7 @@ test('MCP extensions expose space overview, store catalog, per-app guides, and w
   const resources = listMcpResources(apps);
   assert.ok(resources.some((r) => r.uri === 'hi0://space/overview'));
   assert.ok(resources.some((r) => r.uri === 'hi0://store/catalog'));
-  assert.ok(resources.some((r) => r.uri === 'hi0://apps/webapp-draw-guess/guide'));
+  assert.ok(resources.some((r) => r.uri === 'hi0://apps/draw-guess/guide'));
 
   const overview = readMcpResource('hi0://space/overview', {
     controlState: 'AGENT_CONTROL',
@@ -130,7 +130,7 @@ test('MCP extensions expose space overview, store catalog, per-app guides, and w
   assert.equal(parsedOverview.workspace.userHome, '/workspace/users/cursor');
   assert.equal(parsedOverview.installedApps.length, 2);
 
-  const guide = readMcpResource('hi0://apps/webapp-draw-guess/guide', {
+  const guide = readMcpResource('hi0://apps/draw-guess/guide', {
     controlState: 'AGENT_CONTROL',
     epoch: 3,
     vmRunning: true,

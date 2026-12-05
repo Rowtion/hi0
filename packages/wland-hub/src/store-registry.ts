@@ -8,7 +8,6 @@ export type StoreItemKind =
   | 'deb-url'
   | 'tarball'
   | 'local-service'
-  | 'webapp'
   | 'builtin'
   | 'bundle';
 
@@ -75,7 +74,6 @@ export interface StoreAppSpecV2 {
   installedSizeMB?: number;
   pythonPackages?: string[];
   aptPackages?: string[];
-  webApps?: Array<{ id: string; title: string; url: string }>;
   channels: readonly AgentChannel[];
   cdpPort?: number | 'auto';
   requiresCapabilities?: readonly CapabilityPackId[];
@@ -108,7 +106,6 @@ export interface StoreCatalogItem {
   bundleAppIds?: string[];
   requiresCapabilities?: CapabilityPackId[];
   pythonPackages?: string[];
-  webApps?: Array<{ id: string; title: string; url: string }>;
   installed: boolean;
   launchable: boolean;
   removable: boolean;
@@ -122,13 +119,6 @@ const ALL_SEVEN_PASSED: StoreVerificationChecks = {
   windowMatch: true,
   workspaceIo: true,
   semantic: true,
-};
-
-const VERIFIED_WEBAPP: StoreVerificationInfo = {
-  status: 'verified',
-  testedAt: '2026-12-01',
-  runtime: 'hi0-runtime:v1 (arm64 / Chromium CDP)',
-  checks: { ...ALL_SEVEN_PASSED },
 };
 
 const VERIFIED_LINUX_GUI: StoreVerificationInfo = {
@@ -163,229 +153,6 @@ const VERIFIED_BUNDLE: StoreVerificationInfo = {
  */
 export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
   // ── Work & Collaboration (办公与协作) ─────────────────────────
-  {
-    id: 'webapp-feishu',
-    category: 'work',
-    kind: 'webapp',
-    title: '飞书',
-    subtitle: '云文档、多维表格、审批与团队即时协作平台',
-    runtimeLabel: '云端应用',
-    featured: true,
-    featuredRank: 1,
-    accentGradient: 'linear-gradient(135deg, #0077fa 0%, #00b8a9 56%, #34d399 100%)',
-    appId: 'webapp-feishu',
-    wmAppIds: [
-      'chrome-www.feishu.cn__messenger_-Default',
-      'chrome-www.feishu.cn__-Default',
-      'chrome-feishu.cn__-Default',
-      'chrome-accounts.feishu.cn__-Default',
-    ],
-    url: 'https://www.feishu.cn/messenger/',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 1120,
-      notes: 'SOP v2.0 实测通过：自动匹配 T1 CDP 40 节点 + 悬停动作 + 清晰中文字体；登录/扫码需配合 human_takeover。',
-    },
-    agentGuide: [
-      '# Feishu in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-feishu" })`',
-      '- **Auth**: Request `human_takeover({ kind: "login" })` for QR / SSO sign-in; browser profile persists the session.',
-      '- **Primary Channel**: Tier 1 CDP (`ui_observe` + `ui_act`) for cloud docs, Bitable, and messaging.',
-    ].join('\n'),
-  },
-  {
-    id: 'webapp-google-workspace',
-    category: 'work',
-    kind: 'webapp',
-    title: 'Google Workspace',
-    subtitle: 'Docs、Sheets、Slides、Drive 与 Gmail 全球云办公套件',
-    runtimeLabel: '云端应用',
-    featured: true,
-    featuredRank: 2,
-    accentGradient: 'linear-gradient(135deg, #1d4ed8 0%, #0ea5e9 52%, #10b981 100%)',
-    appId: 'webapp-google-workspace',
-    wmAppIds: [
-      'chrome-drive.google.com__-Default',
-      'chrome-workspace.google.com__-Default',
-      'chrome-docs.google.com__-Default',
-    ],
-    url: 'https://drive.google.com/',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 1080,
-      notes: 'SOP v2.0 实测通过：T1 CDP 40 节点 + 动作校验 + 中文页面渲染清晰。',
-    },
-    agentGuide: [
-      '# Google Workspace in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-google-workspace" })`',
-      '- **Auth**: Use `human_takeover({ kind: "login" })` for Google OAuth / 2FA.',
-      '- **Primary Channel**: Tier 1 CDP for Drive, Sheets, Gmail, Calendar; prefer API or export/import for long Docs bodies.',
-    ].join('\n'),
-  },
-  {
-    id: 'webapp-m365',
-    category: 'work',
-    kind: 'webapp',
-    title: 'Microsoft 365',
-    subtitle: 'Word、Excel、PowerPoint、Outlook 与 Teams 在线办公',
-    runtimeLabel: '云端应用',
-    appId: 'webapp-m365',
-    wmAppIds: [
-      'chrome-m365.cloud.microsoft__apps-Default',
-      'chrome-m365.cloud.microsoft__-Default',
-      'chrome-www.office.com__-Default',
-    ],
-    url: 'https://m365.cloud.microsoft/apps',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 1180,
-      notes: 'SOP v2.0 实测通过：自动重定向至 m365.cloud.microsoft，T1 CDP 40 节点 + 动作通过。',
-    },
-    agentGuide: [
-      '# Microsoft 365 in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-m365" })`',
-      '- **Auth**: Request `human_takeover({ kind: "login" })` for Microsoft SSO / MFA.',
-      '- **Primary Channel**: Tier 1 CDP for Office Online, Outlook, and Teams web workflows.',
-    ].join('\n'),
-  },
-  {
-    id: 'webapp-qq-docs',
-    category: 'work',
-    kind: 'webapp',
-    title: '腾讯文档',
-    subtitle: '在线文档、智能表格、收集表与跨团队协同编辑',
-    runtimeLabel: '云端应用',
-    appId: 'webapp-qq-docs',
-    wmAppIds: ['chrome-docs.qq.com__desktop_-Default', 'chrome-docs.qq.com__-Default'],
-    url: 'https://docs.qq.com/desktop/',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 990,
-      notes: 'SOP v2.0 实测通过：T1 CDP 20 节点 + 动作通过 + 中文页面渲染锐利。',
-    },
-    agentGuide: [
-      '# Tencent Docs in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-qq-docs" })`',
-      '- **Auth**: Use `human_takeover({ kind: "login" })` for WeChat / QQ QR sign-in.',
-      '- **Primary Channel**: Tier 1 CDP for document review, form collection, and `/workspace/downloads` export.',
-    ].join('\n'),
-  },
-  {
-    id: 'webapp-notion',
-    category: 'work',
-    kind: 'webapp',
-    title: 'Notion',
-    subtitle: '结构化团队知识库、项目文档与多维数据库',
-    runtimeLabel: '云端应用',
-    featured: true,
-    featuredRank: 3,
-    accentGradient: 'linear-gradient(135deg, #18181b 0%, #3f3f46 58%, #71717a 100%)',
-    appId: 'webapp-notion',
-    wmAppIds: [
-      'chrome-www.notion.so__login-Default',
-      'chrome-app.notion.com__login-Default',
-      'chrome-www.notion.so__-Default',
-      'chrome-www.notion.com__-Default',
-      'chrome-notion.so__-Default',
-      'chrome-notion.com__-Default',
-    ],
-    url: 'https://www.notion.so/login',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 980,
-      notes: '实测通过：T1 CDP 50 节点自动匹配与导航交互通过。',
-    },
-    agentGuide: [
-      '# Notion in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-notion" })`',
-      '- **Primary Channel**: Tier 1 CDP (`ui_observe` + `ui_act`) for structured pages and databases.',
-      '- **Auth**: Request `human_takeover({ kind: "login" })` when sign-in is needed.',
-    ].join('\n'),
-  },
-  {
-    id: 'webapp-slack',
-    category: 'work',
-    kind: 'webapp',
-    title: 'Slack',
-    subtitle: '全球团队频道沟通、消息检索与工作流协作中枢',
-    runtimeLabel: '云端应用',
-    appId: 'webapp-slack',
-    wmAppIds: [
-      'chrome-app.slack.com__client-Default',
-      'chrome-app.slack.com__-Default',
-      'chrome-slack.com__signin-Default',
-    ],
-    url: 'https://app.slack.com/client',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 1050,
-      notes: 'SOP v2.0 实测通过：T1 CDP 12 节点 + 动作通过；登录/SSO 配合 human_takeover。',
-    },
-    agentGuide: [
-      '# Slack in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-slack" })`',
-      '- **Auth**: Use `human_takeover({ kind: "login" })` for workspace SSO / 2FA.',
-      '- **Primary Channel**: Tier 1 CDP for channel triage and draft review (confirm with human before sending external messages).',
-    ].join('\n'),
-  },
-  {
-    id: 'webapp-linear',
-    category: 'work',
-    kind: 'webapp',
-    title: 'Linear',
-    subtitle: '高速敏捷研发需求追踪与迭代项目管理平台',
-    runtimeLabel: '云端应用',
-    appId: 'webapp-linear',
-    wmAppIds: ['chrome-linear.app__login-Default', 'chrome-linear.app__-Default'],
-    url: 'https://linear.app/login',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 920,
-      notes: '实测通过：T1 CDP 50 节点与菜单交互通过。',
-    },
-    agentGuide: [
-      '# Linear in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-linear" })`',
-      '- **Primary Channel**: Tier 1 CDP (`ui_observe` + `ui_act`) and keyboard shortcuts (`c` create issue, `Cmd/Ctrl+K` command menu).',
-    ].join('\n'),
-  },
-  {
-    id: 'webapp-airtable',
-    category: 'work',
-    kind: 'webapp',
-    title: 'Airtable',
-    subtitle: '关系型多维运营数据表、内容日历与审批看板',
-    runtimeLabel: '云端应用',
-    appId: 'webapp-airtable',
-    wmAppIds: ['chrome-airtable.com__login-Default', 'chrome-airtable.com__-Default'],
-    url: 'https://airtable.com/login',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 1140,
-      notes: 'SOP v2.0 实测通过：T1 CDP 40 节点 + 动作通过。',
-    },
-    agentGuide: [
-      '# Airtable in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-airtable" })`',
-      '- **Primary Channel**: Tier 1 CDP for Interface views & approvals; pair with REST API in `shell_exec` for bulk sync.',
-    ].join('\n'),
-  },
   {
     id: 'app-obsidian',
     category: 'work',
@@ -509,33 +276,6 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       '',
       '- **Launch**: `app_launch({ app: "zotero" })`',
       '- **Primary Channel**: Tier 2 / Tier 2.5 AT-SPI2 for library tree, search, PDF reader, and BibTeX exports to `/workspace`.',
-    ].join('\n'),
-  },
-  {
-    id: 'webapp-overleaf',
-    category: 'work',
-    kind: 'webapp',
-    title: 'Overleaf',
-    subtitle: '学术论文多人协同 LaTeX 排版与实时编译平台',
-    runtimeLabel: '云端应用',
-    appId: 'webapp-overleaf',
-    wmAppIds: [
-      'chrome-www.overleaf.com__project-Default',
-      'chrome-www.overleaf.com__login-Default',
-      'chrome-www.overleaf.com__-Default',
-    ],
-    url: 'https://www.overleaf.com/project',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 1090,
-      notes: 'SOP v2.0 实测通过：T1 CDP 40 节点 + 动作通过；可搭配本地学术排版能力包预编译验错。',
-    },
-    agentGuide: [
-      '# Overleaf in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-overleaf" })`',
-      '- **Primary Channel**: Tier 1 CDP for collaborative review; optionally enable `latex-publishing` capability pack to pre-compile `.tex` locally in `/workspace` via `xelatex`.',
     ].join('\n'),
   },
   {
@@ -732,52 +472,6 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
     ].join('\n'),
   },
   {
-    id: 'webapp-github',
-    category: 'dev',
-    kind: 'webapp',
-    title: 'GitHub',
-    subtitle: '代码托管、Pull Request 审阅与自动化流水线',
-    runtimeLabel: '云端应用',
-    appId: 'webapp-github',
-    wmAppIds: ['chrome-github.com__login-Default', 'chrome-github.com__-Default'],
-    url: 'https://github.com/login',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 910,
-      notes: '实测通过：T1 CDP 50 节点与页面导航通过。',
-    },
-    agentGuide: [
-      '# GitHub in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-github" })`',
-      '- **Primary Channel**: Tier 1 CDP for PR / Issues / Actions review; pair with `git` in `shell_exec`.',
-    ].join('\n'),
-  },
-  {
-    id: 'webapp-hoppscotch',
-    category: 'dev',
-    kind: 'webapp',
-    title: 'Hoppscotch',
-    subtitle: '现代可视化接口调试、GraphQL 与 WebSocket 工作台',
-    runtimeLabel: '云端应用',
-    appId: 'webapp-hoppscotch',
-    wmAppIds: ['chrome-hoppscotch.io__-Default'],
-    url: 'https://hoppscotch.io',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 890,
-      notes: '实测通过：自动匹配 T1 CDP 58 节点并切换 GraphQL 面板通过。',
-    },
-    agentGuide: [
-      '# Hoppscotch in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-hoppscotch" })`',
-      '- **Primary Channel**: Tier 1 CDP for REST / GraphQL / WebSocket requests.',
-    ].join('\n'),
-  },
-  {
     id: 'app-dbeaver',
     category: 'dev',
     kind: 'deb-url',
@@ -816,113 +510,6 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
   },
 
   // ── Design & Creative (设计与创作) ────────────────────────────
-  {
-    id: 'webapp-figma',
-    category: 'create',
-    kind: 'webapp',
-    title: 'Figma',
-    subtitle: '界面设计、设计系统与前端开发标注协同平台',
-    runtimeLabel: '云端应用',
-    featured: true,
-    featuredRank: 7,
-    accentGradient: 'linear-gradient(135deg, #be185d 0%, #9333ea 52%, #2563eb 100%)',
-    appId: 'webapp-figma',
-    wmAppIds: [
-      'chrome-www.figma.com__files_recents-and-sharing-Default',
-      'chrome-www.figma.com__login-Default',
-      'chrome-www.figma.com__-Default',
-      'chrome-figma.com__-Default',
-    ],
-    url: 'https://www.figma.com/files/recents-and-sharing',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 1020,
-      notes: '实测通过：T1 CDP 50 节点与交互通过；复杂画布配合 human_takeover 审阅。',
-    },
-    agentGuide: [
-      '# Figma in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-figma" })`',
-      '- **Primary Channel**: Tier 1 CDP for Dev Mode inspection and design tokens; use `human_takeover({ kind: "login" })` for account sign-in.',
-    ].join('\n'),
-  },
-  {
-    id: 'webapp-canva',
-    category: 'create',
-    kind: 'webapp',
-    title: 'Canva',
-    subtitle: '营销海报、社媒配图与可视化演示快速设计平台',
-    runtimeLabel: '云端应用',
-    featured: true,
-    featuredRank: 8,
-    accentGradient: 'linear-gradient(135deg, #06b6d4 0%, #3b82f6 52%, #8b5cf6 100%)',
-    appId: 'webapp-canva',
-    wmAppIds: [
-      'chrome-www.canva.com__login-Default',
-      'chrome-www.canva.com__-Default',
-      'chrome-canva.com__-Default',
-    ],
-    url: 'https://www.canva.com/login',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 1110,
-      notes: 'SOP v2.0 实测通过：T1 CDP 40 节点 + 动作通过 + 渐变/字体渲染清晰。',
-    },
-    agentGuide: [
-      '# Canva in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-canva" })`',
-      '- **Primary Channel**: Tier 1 CDP for template selection, text replacement, and multi-size export to `/workspace/downloads`.',
-    ].join('\n'),
-  },
-  {
-    id: 'webapp-excalidraw',
-    category: 'create',
-    kind: 'webapp',
-    title: 'Excalidraw',
-    subtitle: '手绘风格系统架构图、流程图与技术白板',
-    runtimeLabel: '云端应用',
-    appId: 'webapp-excalidraw',
-    wmAppIds: ['chrome-excalidraw.com__-Default'],
-    url: 'https://excalidraw.com',
-    channels: ['cdp', 'canvas', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 820,
-      notes: '实测通过：T1 选中矩形工具 + T3 拖拽绘制图形闭环通过。',
-    },
-    agentGuide: [
-      '# Excalidraw in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-excalidraw" })`',
-      '- **Primary Channel**: Tier 0 generate `.excalidraw` JSON in `/workspace` or Tier 1 CDP tool select + Tier 3 `ui_pointer` drawing.',
-    ].join('\n'),
-  },
-  {
-    id: 'webapp-miro',
-    category: 'create',
-    kind: 'webapp',
-    title: 'Miro',
-    subtitle: '跨团队在线白板、产品路线图与头脑风暴画布',
-    runtimeLabel: '云端应用',
-    appId: 'webapp-miro',
-    wmAppIds: ['chrome-miro.com__app_dashboard_-Default', 'chrome-miro.com__-Default'],
-    url: 'https://miro.com/app/dashboard/',
-    channels: ['cdp', 'wayland'],
-    verification: {
-      ...VERIFIED_WEBAPP,
-      coldStartMs: 1160,
-      notes: 'SOP v2.0 实测通过：T1 CDP 40 节点 + 动作 + 清晰渲染通过。',
-    },
-    agentGuide: [
-      '# Miro in Hi0 Space',
-      '',
-      '- **Launch**: `app_launch({ app: "webapp-miro" })`',
-      '- **Primary Channel**: Tier 1 CDP for board navigation and sticky-note workflows; use `human_takeover` for login.',
-    ].join('\n'),
-  },
   {
     id: 'app-blender',
     category: 'create',
@@ -1098,22 +685,28 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
     id: 'bundle-office-collab',
     category: 'bundles',
     kind: 'bundle',
-    title: '现代办公协作套件',
-    subtitle: '飞书 · Google Workspace · Notion · 腾讯文档一键就绪',
+    title: '桌面办公与文档套件',
+    subtitle: 'LibreOffice Writer · Calc · Impress · Okular · Obsidian 一键就绪',
     runtimeLabel: '场景套件',
     accentGradient: 'linear-gradient(135deg, #0077fa 0%, #0ea5e9 55%, #10b981 100%)',
-    bundleAppIds: ['webapp-feishu', 'webapp-google-workspace', 'webapp-notion', 'webapp-qq-docs'],
+    bundleAppIds: [
+      'app-libreoffice-writer',
+      'app-libreoffice-calc',
+      'app-libreoffice-impress',
+      'app-okular',
+      'app-obsidian',
+    ],
     requiresCapabilities: ['office-fonts'],
-    channels: ['cdp', 'wayland'],
+    channels: ['atspi', 'cdp', 'wayland', 'shell'],
     verification: {
       ...VERIFIED_BUNDLE,
-      notes: '一线云端办公协作全家桶，全量走 T1 CDP + 办公兼容字体包。',
+      notes: '原生离线文档排版、电子表格、演示文稿、PDF 审阅与本地双链笔记套件。',
     },
     agentGuide: [
-      '# Modern Office Collaboration Suite',
+      '# Desktop Office & Docs Suite',
       '',
-      '- Includes `webapp-feishu`, `webapp-google-workspace`, `webapp-notion`, and `webapp-qq-docs`.',
-      '- Use `human_takeover({ kind: "login" })` once per service; sessions persist in the isolated browser profile.',
+      '- Includes `libreoffice-writer`, `libreoffice-calc`, `libreoffice-impress`, `okular`, and `obsidian`.',
+      '- For cloud docs (Feishu, Google Workspace, Notion, etc.), open their URLs directly in Chromium.',
     ].join('\n'),
   },
   {
@@ -1121,19 +714,19 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
     category: 'bundles',
     kind: 'bundle',
     title: '全栈工程与数据套件',
-    subtitle: 'VS Code · marimo · GitHub · Hoppscotch · DBeaver 一键就绪',
+    subtitle: 'VS Code · marimo · DBeaver 一键就绪',
     runtimeLabel: '场景套件',
     accentGradient: 'linear-gradient(135deg, #0f172a 0%, #1d4ed8 56%, #0284c7 100%)',
-    bundleAppIds: ['app-vscode', 'app-marimo', 'webapp-github', 'webapp-hoppscotch', 'app-dbeaver'],
+    bundleAppIds: ['app-vscode', 'app-marimo', 'app-dbeaver'],
     channels: ['cdp', 'atspi', 'shell', 'wayland'],
     verification: {
       ...VERIFIED_BUNDLE,
-      notes: '覆盖编码、响应式数据笔记本、PR 审阅、API 调试与多源数据库管理。',
+      notes: '覆盖编码、响应式数据笔记本与多源数据库管理。',
     },
     agentGuide: [
       '# Fullstack & Data Engineering Suite',
       '',
-      '- Includes `vscode`, `marimo`, `webapp-github`, `webapp-hoppscotch`, and `dbeaver`.',
+      '- Includes `vscode`, `marimo`, and `dbeaver`.',
       '- Combine Tier 0 `shell_exec` builds/tests with Tier 1 CDP editor & notebook review.',
     ].join('\n'),
   },
@@ -1142,20 +735,20 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
     category: 'bundles',
     kind: 'bundle',
     title: '科研文献与论文套件',
-    subtitle: 'Zotero · Overleaf · JupyterLab · Okular 一键就绪',
+    subtitle: 'Zotero · JupyterLab · Okular 一键就绪',
     runtimeLabel: '场景套件',
     accentGradient: 'linear-gradient(135deg, #1d4ed8 0%, #4f46e5 52%, #7c3aed 100%)',
-    bundleAppIds: ['app-zotero', 'webapp-overleaf', 'app-jupyterlab', 'app-okular'],
+    bundleAppIds: ['app-zotero', 'app-jupyterlab', 'app-okular'],
     requiresCapabilities: ['office-fonts', 'python-science'],
     channels: ['cdp', 'atspi', 'shell', 'wayland'],
     verification: {
       ...VERIFIED_BUNDLE,
-      notes: '组合 Zotero 文献库、Overleaf 论文协作、JupyterLab 实验分析与 Okular 批注。',
+      notes: '组合 Zotero 文献库、JupyterLab 实验分析与 Okular 批注。',
     },
     agentGuide: [
       '# Research & Paper Writing Suite',
       '',
-      '- Includes `zotero`, `webapp-overleaf`, `jupyterlab`, and `okular`.',
+      '- Includes `zotero`, `jupyterlab`, and `okular`.',
       '- Optional: enable `latex-publishing` capability pack for local Chinese XeLaTeX compilation.',
     ].join('\n'),
   },
@@ -1164,19 +757,19 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
     category: 'bundles',
     kind: 'bundle',
     title: '视觉设计与内容创作套件',
-    subtitle: 'Figma · Canva · Excalidraw · LosslessCut · GIMP 一键就绪',
+    subtitle: 'Inkscape · GIMP · LosslessCut 一键就绪',
     runtimeLabel: '场景套件',
     accentGradient: 'linear-gradient(135deg, #be185d 0%, #9333ea 52%, #2563eb 100%)',
-    bundleAppIds: ['webapp-figma', 'webapp-canva', 'webapp-excalidraw', 'app-losslesscut', 'app-gimp'],
-    channels: ['cdp', 'atspi', 'canvas', 'shell'],
+    bundleAppIds: ['app-inkscape', 'app-gimp', 'app-losslesscut'],
+    channels: ['atspi', 'canvas', 'shell', 'wayland'],
     verification: {
       ...VERIFIED_BUNDLE,
-      notes: '覆盖 UI 设计、营销出图、技术白板、无损视频粗剪与位图精修。',
+      notes: '覆盖矢量排版、位图精修与无损视频粗剪。',
     },
     agentGuide: [
       '# Visual Design & Content Studio',
       '',
-      '- Includes `webapp-figma`, `webapp-canva`, `webapp-excalidraw`, `losslesscut`, and `gimp`.',
+      '- Includes `inkscape`, `gimp`, and `losslesscut`.',
       '- Save exported graphics and trimmed clips into `/workspace/out/`.',
     ].join('\n'),
   },
@@ -1208,7 +801,6 @@ export function buildStoreCatalogView(params: {
     if (item.kind === 'builtin') {
       installed = true;
     } else if (
-      item.kind === 'webapp' ||
       item.kind === 'apt' ||
       item.kind === 'deb-url' ||
       item.kind === 'tarball' ||
@@ -1219,9 +811,6 @@ export function buildStoreCatalogView(params: {
       const pyOk =
         !item.pythonPackages?.length ||
         item.pythonPackages.every((p) => installedPySet.has(p.toLowerCase().replace(/_/g, '-')));
-      const appsOk =
-        !item.webApps?.length ||
-        item.webApps.every((w) => installedAppMap.has(w.id.toLowerCase()));
       const bundleSubOk =
         !item.bundleAppIds?.length ||
         item.bundleAppIds.every((subId) => {
@@ -1229,13 +818,12 @@ export function buildStoreCatalogView(params: {
           const key = (sub?.appId ?? subId).toLowerCase();
           return installedAppMap.has(key);
         });
-      installed = pyOk && appsOk && bundleSubOk;
+      installed = pyOk && bundleSubOk;
     }
 
     const launchable = Boolean(
       item.appId &&
-        (item.kind === 'webapp' ||
-          item.kind === 'apt' ||
+        (item.kind === 'apt' ||
           item.kind === 'deb-url' ||
           item.kind === 'tarball' ||
           item.kind === 'local-service' ||
@@ -1244,8 +832,7 @@ export function buildStoreCatalogView(params: {
     const removable = Boolean(
       installed &&
         item.appId &&
-        (item.kind === 'webapp' ||
-          item.kind === 'apt' ||
+        (item.kind === 'apt' ||
           item.kind === 'deb-url' ||
           item.kind === 'tarball' ||
           item.kind === 'local-service'),
@@ -1274,7 +861,6 @@ export function buildStoreCatalogView(params: {
       ...(item.bundleAppIds?.length ? { bundleAppIds: [...item.bundleAppIds] } : {}),
       ...(item.requiresCapabilities?.length ? { requiresCapabilities: [...item.requiresCapabilities] } : {}),
       ...(item.pythonPackages ? { pythonPackages: item.pythonPackages } : {}),
-      ...(item.webApps ? { webApps: item.webApps } : {}),
       installed,
       launchable,
       removable,

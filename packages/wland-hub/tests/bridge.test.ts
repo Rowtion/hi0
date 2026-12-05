@@ -30,7 +30,7 @@ function withTempDir(fn: (dir: string) => Promise<void> | void) {
 }
 
 test(
-  'AppleContainerVmDriver injects CAP_NET_ADMIN, reads firewall health, and supports dynamic apps + webapps',
+  'AppleContainerVmDriver injects CAP_NET_ADMIN, reads firewall health, filters legacy webapps, and routes URLs to Chromium',
   withTempDir(async (dir) => {
     const apps: GuestAppInfo[] = [
       {
@@ -100,29 +100,15 @@ test(
         res.end(JSON.stringify({ ok: true, app: parsed?.app, pid: 222 }));
         return;
       }
-      if (req.method === 'POST' && url.pathname === '/apps/webapp') {
-        const entry: GuestAppInfo = {
-          id: 'webapp-notion',
-          title: String(parsed?.title ?? 'Notion'),
-          kind: 'webapp',
-          url: String(parsed?.url ?? 'https://www.notion.so'),
-          installed: true,
-          preinstalled: false,
-          running: false,
-          pid: null,
-          pinnedInDock: false,
-        };
-        apps.push(entry);
+      if (req.method === 'POST' && url.pathname === '/browser/tabs/new') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, app: entry, apps }));
-        return;
-      }
-      if (req.method === 'DELETE' && url.pathname === '/apps/webapp') {
-        const id = url.searchParams.get('id');
-        const next = apps.filter((a) => a.id !== id);
-        apps.splice(0, apps.length, ...next);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, apps }));
+        res.end(
+          JSON.stringify({
+            ok: true,
+            tab: { id: 't1', url: String(parsed?.url ?? ''), targetId: 'T-1' },
+            tabs: [{ id: 't1', url: String(parsed?.url ?? ''), targetId: 'T-1' }],
+          }),
+        );
         return;
       }
       res.writeHead(404);
@@ -157,16 +143,10 @@ test(
       assert.equal(installRes.ok, true);
       assert.equal(installRes.pkg, 'mousepad');
 
-      const createRes = await vm.createWebApp({ title: 'Notion', url: 'https://www.notion.so' });
-      assert.equal(createRes.ok, true);
-      assert.equal(createRes.app?.id, 'webapp-notion');
-
-      const launchRes = await vm.launchApp('webapp-notion');
-      assert.equal(launchRes.ok, true);
-
-      const delRes = await vm.deleteWebApp('webapp-notion');
-      assert.equal(delRes.ok, true);
-      assert.equal(delRes.apps?.some((a) => a.id === 'webapp-notion'), false);
+      const launchUrlRes = await vm.launchApp('https://www.notion.so');
+      assert.equal(launchUrlRes.ok, true);
+      assert.equal(launchUrlRes.app, 'chromium');
+      assert.equal(launchUrlRes.openedUrl, 'https://www.notion.so');
 
       // Verify offline status defaults firewall fields cleanly
       const offlineVm = new AppleContainerVmDriver({
@@ -216,12 +196,11 @@ test('MCP runtime keeps 12 frozen V1 tools and relaxes app_launch to dynamic app
         workspaceDir: '/tmp/ws',
         apps: [
           {
-            id: 'webapp-notion',
-            title: 'Notion',
-            kind: 'webapp',
-            url: 'https://www.notion.so',
+            id: 'chromium',
+            title: 'Chromium',
+            kind: 'builtin',
             installed: true,
-            preinstalled: false,
+            preinstalled: true,
             running: false,
             pid: null,
           },
@@ -253,8 +232,8 @@ test('MCP runtime keeps 12 frozen V1 tools and relaxes app_launch to dynamic app
     },
   });
 
-  const webAppRes = await runtime.executeTool('app_launch', { app: 'webapp-notion' });
-  assert.equal(webAppRes.ok, true);
+  const urlRes = await runtime.executeTool('app_launch', { app: 'https://www.notion.so' });
+  assert.equal(urlRes.ok, true);
 
   const catalogRes = await runtime.executeTool('app_launch', {
     app: 'mousepad',
@@ -263,13 +242,13 @@ test('MCP runtime keeps 12 frozen V1 tools and relaxes app_launch to dynamic app
   assert.equal(catalogRes.ok, true);
   assert.deepEqual(installed, ['mousepad']);
   assert.deepEqual(launched, [
-    { app: 'webapp-notion', args: undefined },
+    { app: 'https://www.notion.so', args: undefined },
     { app: 'mousepad', args: undefined },
   ]);
 });
 
 test(
-  'Hub serves Web App, MCP config/test, Approval policy/resolve, Vault zero-secret, and Handoff resume routes + /ws/agent events',
+  'Hub serves app install, MCP config/test, Approval policy/resolve, Vault zero-secret, and Handoff resume routes + /ws/agent events',
   withTempDir(async (dir) => {
     const baseDataDir = join(dir, 'app-support');
     const agentDir = join(baseDataDir, 'agent');
@@ -333,7 +312,7 @@ test(
     const mcpAddr = mcpServer.address();
     const mcpPort = typeof mcpAddr === 'object' && mcpAddr ? mcpAddr.port : 0;
 
-    const webApps: GuestAppInfo[] = [];
+    const appsList: GuestAppInfo[] = [];
     const installCalls: Array<{ app: string; pkg?: string }> = [];
 
     const hub = await createHubServer({
@@ -352,7 +331,7 @@ test(
           firewallActive: true,
           blockedCidrs: ['10.0.0.0/8'],
           workspaceDir: spaceDir,
-          apps: webApps,
+          apps: appsList,
         }),
         ensureRunning: async () => {
           throw new Error('unused');
@@ -365,57 +344,17 @@ test(
         reset: async () => {
           throw new Error('unused');
         },
-        createWebApp: async (input) => {
-          const created: GuestAppInfo = {
-            id: input.id ?? 'webapp-notion',
-            title: input.title,
-            kind: 'webapp',
-            url: input.url,
-            installed: true,
-            preinstalled: false,
-            running: false,
-            pid: null,
-          };
-          webApps.push(created);
-          return { ok: true, app: created, apps: webApps };
-        },
-        deleteWebApp: async (id) => {
-          const next = webApps.filter((w) => w.id !== id);
-          webApps.splice(0, webApps.length, ...next);
-          return { ok: true, apps: webApps };
-        },
       },
     });
 
     try {
-      // 1. Web App routes + install pkg forwarding
-      const badWebApp = await fetch(`${hub.url}/api/apps/webapp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: 'Bad', url: 'ftp://example.com' }),
-      });
-      assert.equal(badWebApp.status, 400);
-
-      const goodWebApp = await fetch(`${hub.url}/api/apps/webapp`, {
+      // 1. Legacy /api/apps/webapp routes are removed; install pkg forwarding works
+      const removedWebApp = await fetch(`${hub.url}/api/apps/webapp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: 'Notion', url: 'https://www.notion.so' }),
       });
-      assert.equal(goodWebApp.status, 200);
-      const webAppBody = (await goodWebApp.json()) as {
-        ok: boolean;
-        app: GuestAppInfo;
-        apps: GuestAppInfo[];
-      };
-      assert.equal(webAppBody.ok, true);
-      assert.equal(webAppBody.app.id, 'webapp-notion');
-
-      const delWebApp = await fetch(`${hub.url}/api/apps/webapp?id=webapp-notion`, {
-        method: 'DELETE',
-      });
-      assert.equal(delWebApp.status, 200);
-      const delWebAppBody = (await delWebApp.json()) as { ok: boolean; apps: GuestAppInfo[] };
-      assert.equal(delWebAppBody.apps.length, 0);
+      assert.equal(removedWebApp.status, 404);
 
       const installPkgRes = await fetch(`${hub.url}/api/apps/install`, {
         method: 'POST',

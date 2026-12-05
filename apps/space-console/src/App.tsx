@@ -557,7 +557,7 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [appStoreOpen, setAppStoreOpen] = useState(false);
   const [appStoreMode, setAppStoreMode] = useState<AppStoreMode>('discover');
-  const [deletingWebAppId, setDeletingWebAppId] = useState<string | null>(null);
+  const [uninstallingAppId, setUninstallingAppId] = useState<string | null>(null);
   const [confirmUninstallApp, setConfirmUninstallApp] = useState<GuestAppInfo | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [pinnedDockIds, setPinnedDockIds] = useState<string[]>(() => {
@@ -1458,7 +1458,7 @@ export function App() {
       }
     }
     if (entry && !entry.installed) {
-      if (demoMode && entry.kind !== 'webapp') {
+      if (demoMode) {
         showDemoUnsupported(getDemoCopy(locale).unsupported.storeInstallBody);
         return;
       }
@@ -1552,7 +1552,7 @@ export function App() {
               createdAt: new Date().toISOString(),
             });
           }
-        } else if (!entry?.preinstalled && entry?.kind !== 'webapp') {
+        } else if (!entry?.preinstalled) {
           window.setTimeout(() => {
             void refreshStatus();
           }, 2400);
@@ -1607,11 +1607,11 @@ export function App() {
     }
   }
 
-  async function handleDeleteWebApp(id: string) {
-    if (deletingWebAppId === id) return;
-    setDeletingWebAppId(id);
+  async function handleUninstallApp(id: string) {
+    if (uninstallingAppId === id) return;
+    setUninstallingAppId(id);
     try {
-      const res = await fetch(`/api/apps/webapp?id=${encodeURIComponent(id)}`, {
+      const res = await fetch(`/api/store/app?id=${encodeURIComponent(id)}`, {
         method: 'DELETE',
       });
       const data = (await res.json().catch(() => ({ ok: false }))) as {
@@ -1624,7 +1624,7 @@ export function App() {
         await refreshStatus();
       }
     } finally {
-      setDeletingWebAppId(null);
+      setUninstallingAppId(null);
     }
   }
 
@@ -2020,7 +2020,7 @@ export function App() {
         );
       }
 
-      if (source === 'launcher' && item.kind === 'webapp') {
+      if (source === 'launcher' && !item.preinstalled && item.kind !== 'builtin') {
         items.push(
           { type: 'separator', id: 'sep-uninstall' },
           {
@@ -2029,7 +2029,7 @@ export function App() {
             label: t('menu.app.uninstall'),
             icon: <Trash2 size={14} aria-hidden="true" />,
             tone: 'danger',
-            disabled: deletingWebAppId === item.id,
+            disabled: uninstallingAppId === item.id,
             onSelect: () => setConfirmUninstallApp(item),
           },
         );
@@ -2040,7 +2040,7 @@ export function App() {
     [
       builtinAgentEnabled,
       closeNativeApp,
-      deletingWebAppId,
+      uninstallingAppId,
       dispatchAgentPrompt,
       focusNativeApp,
       locale,
@@ -3167,7 +3167,7 @@ export function App() {
           </button>
         </ArcTooltip>
 
-        {/* Section 2 (Middle): Transient Running Apps (unpinned Linux, WebApp, and native apps) */}
+        {/* Section 2 (Middle): Transient Running Apps (unpinned Linux and native apps) */}
         {renderedDynamicDock.length > 0 ? (
           <span
             className="hi0-dock__sep"
@@ -3689,7 +3689,7 @@ export function App() {
               <ArcButton
                 size="sm"
                 variant="danger"
-                disabled={!confirmUninstallApp || deletingWebAppId === confirmUninstallApp.id}
+                disabled={!confirmUninstallApp || uninstallingAppId === confirmUninstallApp.id}
                 onClick={() => {
                   if (!confirmUninstallApp) return;
                   const targetId = confirmUninstallApp.id;
@@ -3703,7 +3703,7 @@ export function App() {
                     }
                     return next;
                   });
-                  void handleDeleteWebApp(targetId);
+                  void handleUninstallApp(targetId);
                 }}
               >
                 {t('desktop.uninstall.confirm')}

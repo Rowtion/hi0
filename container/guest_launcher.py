@@ -424,7 +424,6 @@ def load_app_catalog() -> dict[str, list[dict]]:
         "builtins": [],
         "catalog": [],
         "cli": [],
-        "webAppPresets": [],
     }
     path = _resolve_catalog_path()
     if not path:
@@ -464,7 +463,6 @@ BROWSER_TABS_LOCK = threading.Lock()
 CHROMIUM_LAUNCH_LOCK = threading.Lock()
 PROCESSES: dict[str, subprocess.Popen] = {}
 RETIRED_PROCS: list[subprocess.Popen] = []
-RUNNING_WEBAPPS: dict[str, dict] = {}
 BROWSER_TABS: list[dict] = []
 BROWSER_TAB_SEQ = 0
 BROWSER_ACTIVE_TAB_ID: str | None = None
@@ -501,7 +499,7 @@ def _is_pid_alive_non_zombie(pid: int) -> bool:
 def load_apps_manifest() -> dict:
     """Load /workspace/.hi0/apps.json safely, returning normalized structure."""
     path = apps_manifest_path()
-    default = {"webApps": [], "installedPackages": [], "installedDebs": []}
+    default = {"installedPackages": [], "installedDebs": []}
     if not os.path.isfile(path):
         return default
     try:
@@ -511,26 +509,6 @@ def load_apps_manifest() -> dict:
         return default
     if not isinstance(raw, dict):
         return default
-    web_apps = []
-    seen_web: set[str] = set()
-    for item in raw.get("webApps") or []:
-        if not isinstance(item, dict):
-            continue
-        app_id = str(item.get("id") or "").strip()
-        title = str(item.get("title") or "").strip()
-        url = str(item.get("url") or "").strip()
-        if not app_id or not title or not url or app_id in seen_web:
-            continue
-        seen_web.add(app_id)
-        web_apps.append(
-            {
-                "id": app_id,
-                "title": title,
-                "url": url,
-                "category": str(item.get("category") or "web"),
-                "description": str(item.get("description") or url),
-            }
-        )
     installed_pkgs: list[str] = []
     seen_pkgs: set[str] = set()
     for pkg in raw.get("installedPackages") or []:
@@ -548,7 +526,6 @@ def load_apps_manifest() -> dict:
                 seen_debs.add(clean)
                 installed_debs.append(clean)
     return {
-        "webApps": web_apps,
         "installedPackages": installed_pkgs,
         "installedDebs": installed_debs,
     }
@@ -561,7 +538,6 @@ def save_apps_manifest(manifest: dict) -> None:
     with MANIFEST_LOCK:
         os.makedirs(hi0_dir, exist_ok=True)
         payload = {
-            "webApps": list(manifest.get("webApps") or []),
             "installedPackages": list(manifest.get("installedPackages") or []),
             "installedDebs": list(manifest.get("installedDebs") or []),
         }
@@ -866,11 +842,11 @@ def _is_under_roots(path: str, roots: tuple[str, ...]) -> bool:
     return False
 
 
-def validate_webapp_url(url: str) -> str:
-    """Validate that a Web App URL uses http://, https://, or a safe file:///workspace/... path."""
+def validate_browser_url(url: str) -> str:
+    """Validate that a URL opened in Chromium uses http://, https://, or a safe file:///workspace/... path."""
     clean = (url or "").strip()
     if not clean or any(ch in clean for ch in ("\r", "\n", "\x00")):
-        raise ValueError("Invalid Web App URL")
+        raise ValueError("Invalid URL")
     parsed = urllib.parse.urlparse(clean)
     scheme = parsed.scheme.lower()
     if scheme in ("http", "https") and parsed.netloc:
@@ -880,25 +856,12 @@ def validate_webapp_url(url: str) -> str:
         norm = os.path.normpath(decoded)
         if norm == WORKSPACE_DIR or norm.startswith(WORKSPACE_DIR + "/"):
             return f"file://{urllib.parse.quote(norm, safe='/')}"
-        raise ValueError("file:// Web App URL must reside inside /workspace")
-    raise ValueError("Web App URL must start with http://, https://, or file:///workspace/...")
-
-
-def slugify_webapp_id(raw: str, url: str) -> str:
-    """Generate a safe webapp-<slug> identifier."""
-    slug = re.sub(r"[^a-z0-9]+", "-", (raw or "").lower()).strip("-")
-    if slug.startswith("webapp-"):
-        candidate = slug
-    elif slug:
-        candidate = f"webapp-{slug}"
-    else:
-        digest = hashlib.sha1(url.encode("utf-8")).hexdigest()[:8]
-        candidate = f"webapp-{digest}"
-    return candidate[:64].rstrip("-")
+        raise ValueError("file:// URL must reside inside /workspace")
+    raise ValueError("URL must start with http://, https://, or file:///workspace/...")
 
 
 def _resolve_all_apps() -> tuple[list[dict], dict[str, dict]]:
-    """Combine catalog, manifest webApps, presets, .desktop apps, and custom installed packages."""
+    """Combine catalog, .desktop apps, and custom installed packages."""
     catalog = load_app_catalog()
     manifest = load_apps_manifest()
     items: list[dict] = []
@@ -963,84 +926,6 @@ def _resolve_all_apps() -> tuple[list[dict], dict[str, dict]]:
         exclude_ids.add(app_id)
         if rec.get("bin"):
             exclude_bins.add(str(rec["bin"]))
-
-    LEGACY_WEBAPP_LANDING_URLS: dict[str, str] = {
-        "webapp-feishu": "https://www.feishu.cn",
-        "webapp-google-workspace": "https://workspace.google.com",
-        "webapp-m365": "https://www.office.com",
-        "webapp-qq-docs": "https://docs.qq.com",
-        "webapp-notion": "https://www.notion.so",
-        "webapp-slack": "https://slack.com/signin",
-        "webapp-linear": "https://linear.app",
-        "webapp-airtable": "https://airtable.com",
-        "webapp-overleaf": "https://www.overleaf.com",
-        "webapp-github": "https://github.com",
-        "webapp-figma": "https://www.figma.com",
-        "webapp-canva": "https://www.canva.com",
-        "webapp-miro": "https://miro.com",
-        "webapp-draw-guess": "http://127.0.0.1:8081/apps/draw-guess",
-    }
-
-    user_webapps_by_id = {str(w["id"]): w for w in manifest["webApps"]}
-    preset_webapps_by_id = {str(p["id"]): p for p in catalog["webAppPresets"]}
-    seen_webapp_ids: set[str] = set()
-    migrated_manifest = False
-
-    for w in manifest["webApps"]:
-        app_id = str(w["id"])
-        preset_meta = preset_webapps_by_id.get(app_id) or {}
-        raw_url = str(w.get("url") or "").strip()
-        legacy_url = LEGACY_WEBAPP_LANDING_URLS.get(app_id)
-        preset_url = str(preset_meta.get("url") or "").strip()
-        if legacy_url and preset_url and raw_url.rstrip("/") == legacy_url.rstrip("/"):
-            w["url"] = preset_url
-            raw_url = preset_url
-            migrated_manifest = True
-        wm_ids = w.get("wmAppIds") or preset_meta.get("wmAppIds")
-        rec = {
-            "id": app_id,
-            "title": w["title"],
-            "kind": "webapp",
-            "category": w.get("category") or preset_meta.get("category") or "web",
-            "description": w.get("description") or raw_url,
-            "url": raw_url,
-            "installed": True,
-            "preinstalled": bool(preset_meta.get("preinstalled", False)),
-            "pinnedInDock": False,
-            **({"wmAppIds": list(wm_ids)} if isinstance(wm_ids, list) and wm_ids else {}),
-        }
-        items.append(rec)
-        by_id[app_id] = rec
-        seen_webapp_ids.add(app_id)
-
-    if migrated_manifest:
-        try:
-            save_apps_manifest(manifest)
-        except Exception:
-            pass
-
-    for preset in catalog["webAppPresets"]:
-        app_id = str(preset["id"])
-        if app_id in seen_webapp_ids or app_id in user_webapps_by_id:
-            continue
-        wm_ids = preset.get("wmAppIds")
-        is_preinstalled = bool(preset.get("preinstalled", False))
-        rec = {
-            "id": app_id,
-            "title": str(preset.get("title") or app_id),
-            "kind": "webapp",
-            "category": str(preset.get("category") or "web"),
-            "description": str(preset.get("description") or preset.get("url") or ""),
-            "url": str(preset.get("url") or ""),
-            "installed": is_preinstalled,
-            "preinstalled": is_preinstalled,
-            "pinnedInDock": False,
-            "preset": True,
-            **({"wmAppIds": list(wm_ids)} if isinstance(wm_ids, list) and wm_ids else {}),
-        }
-        items.append(rec)
-        by_id[app_id] = rec
-        seen_webapp_ids.add(app_id)
 
     for desktop_app in discover_desktop_apps(exclude_ids=exclude_ids, exclude_bins=exclude_bins):
         app_id = desktop_app["id"]
@@ -2013,8 +1898,6 @@ def _is_dpkg_installed(pkg: str) -> bool:
 
 
 def is_entry_installed(meta: dict) -> bool:
-    if meta.get("kind") == "webapp":
-        return bool(meta.get("installed", False))
     if meta.get("kind") == "desktop":
         if "execCmd" in meta and meta["execCmd"]:
             return _is_binary_available(str(meta["execCmd"][0]))
@@ -2571,9 +2454,29 @@ def create_browser_tab(raw_url: str | None = None) -> dict:
     singleton_sock = os.path.join(PROFILE_DIR, "SingletonSocket")
 
     if not chromium_running or CDP_CLIENT is None or CDP_CLIENT._closed or not os.path.exists(singleton_sock):
-        launch_res = launch_chromium([target_url] if target_url else None)
+        cold_arg = None if target_url.startswith("file://") else (target_url or None)
+        launch_res = launch_chromium([cold_arg] if cold_arg else None)
         if not launch_res.get("ok"):
             return launch_res
+        if target_url.startswith("file://") and CDP_CLIENT is not None and not CDP_CLIENT._closed:
+            deadline = time.time() + 3.0
+            first_tid: str | None = None
+            while time.time() < deadline:
+                try:
+                    for t in CDP_CLIENT.get_targets():
+                        if t.get("type") == "page" and t.get("targetId"):
+                            first_tid = str(t["targetId"])
+                            break
+                except Exception:
+                    break
+                if first_tid:
+                    break
+                time.sleep(0.08)
+            if first_tid:
+                try:
+                    CDP_CLIENT.call("Page.navigate", {"url": target_url}, first_tid)
+                except Exception:
+                    pass
         state = list_browser_tabs()
         tab = state["tabs"][-1] if state.get("tabs") else None
         return {"ok": True, "tab": tab, "activeTabId": state.get("activeTabId"), "tabs": state.get("tabs", [])}
@@ -2589,7 +2492,7 @@ def create_browser_tab(raw_url: str | None = None) -> dict:
         pass
 
     tab_id = _next_browser_tab_id()
-    launch_url = _browser_tab_launch_url(tab_id, target_url or None)
+    launch_url = _browser_tab_launch_url(tab_id, None if target_url.startswith("file://") else (target_url or None))
     chromium_bin = (
         CHROMIUM_DIRECT_BIN
         if os.path.isfile(CHROMIUM_DIRECT_BIN) and os.access(CHROMIUM_DIRECT_BIN, os.X_OK)
@@ -2641,6 +2544,11 @@ def create_browser_tab(raw_url: str | None = None) -> dict:
                 if item["id"] == tab_id:
                     item["targetId"] = new_tid
                     break
+        if target_url.startswith("file://"):
+            try:
+                CDP_CLIENT.call("Page.navigate", {"url": target_url}, new_tid)
+            except Exception:
+                pass
         _apply_chromium_color_scheme_to_target(new_tid)
 
     state = list_browser_tabs()
@@ -2898,26 +2806,43 @@ def _launch_chromium_locked(args: list[str] | None = None) -> dict:
     }
 
 
-def launch_webapp(entry: dict) -> dict:
-    app_id = str(entry["id"])
-    url = str(entry.get("url") or "")
-    title = str(entry.get("title") or app_id)
-    if not url:
-        return {"ok": False, "error": f"Web App {app_id} is missing URL"}
+def open_url_in_chromium(url: str) -> dict:
+    """Open an http(s):// or file:///workspace/... URL as a regular tab inside Chromium."""
+    if not _is_binary_available("chromium") and not (
+        os.path.isfile(CHROMIUM_DIRECT_BIN) and os.access(CHROMIUM_DIRECT_BIN, os.X_OK)
+    ):
+        return {"ok": False, "error": "Chromium is not installed"}
+
+    was_running, ch_pid = is_running("chromium")
+    tab_res = create_browser_tab(url)
+    if not tab_res.get("ok"):
+        return tab_res
+    tab = tab_res.get("tab") or {}
+    _, live_pid = is_running("chromium")
+    return {
+        "ok": True,
+        "app": "chromium",
+        "pid": live_pid or ch_pid,
+        "openedUrl": url,
+        "alreadyRunning": was_running,
+        "cdp": True,
+        **({"tabId": tab["id"]} if tab.get("id") else {}),
+        **({"targetId": tab["targetId"]} if tab.get("targetId") else {}),
+    }
+
+
+def _launch_local_service_window(app_id: str, url: str) -> dict:
+    """Open a dedicated Chromium window for a local-service desktop app (e.g. marimo, JupyterLab)."""
     if not _is_binary_available("chromium") and not (
         os.path.isfile(CHROMIUM_DIRECT_BIN) and os.access(CHROMIUM_DIRECT_BIN, os.X_OK)
     ):
         return {"ok": False, "error": "Chromium is not installed"}
 
     chromium_running, ch_pid = is_running("chromium")
-    is_transient = bool(entry.get("transient"))
     singleton_sock = os.path.join(PROFILE_DIR, "SingletonSocket")
 
-    # Registered Web Apps (GitHub, Notion, Linear, Figma, ...) open as true chromeless --app= PWA windows
-    # via Chromium's ProcessSingleton IPC into the already-running single-instance CDP browser.
     if (
-        not is_transient
-        and chromium_running
+        chromium_running
         and CDP_CLIENT is not None
         and not CDP_CLIENT._closed
         and os.path.exists(singleton_sock)
@@ -2936,15 +2861,6 @@ def launch_webapp(entry: dict) -> dict:
                 timeout=6.0,
             )
             if fwd.returncode == 0:
-                with PROC_LOCK:
-                    RUNNING_WEBAPPS[app_id] = {
-                        "id": app_id,
-                        "title": title,
-                        "url": url,
-                        "targetId": None,
-                        "pid": ch_pid,
-                        "launchedAt": time.monotonic(),
-                    }
                 _sync_chromium_color_scheme_async()
                 return {
                     "ok": True,
@@ -2952,13 +2868,11 @@ def launch_webapp(entry: dict) -> dict:
                     "pid": ch_pid,
                     "openedUrl": url,
                     "alreadyRunning": False,
-                    "pwa": True,
                     "cdp": True,
                 }
         except Exception:
             pass
 
-    # Unified single-instance Chromium with live CDP pipe: never spawn a competing process on PROFILE_DIR.
     if chromium_running and CDP_CLIENT is not None and not CDP_CLIENT._closed:
         try:
             created = CDP_CLIENT.call("Target.createTarget", {"url": url, "newWindow": True})
@@ -2969,14 +2883,6 @@ def launch_webapp(entry: dict) -> dict:
                 except Exception:
                     pass
                 _apply_chromium_color_scheme_to_target(new_tid)
-                with PROC_LOCK:
-                    RUNNING_WEBAPPS[app_id] = {
-                        "id": app_id,
-                        "title": title,
-                        "url": url,
-                        "targetId": new_tid,
-                        "pid": ch_pid,
-                    }
                 return {
                     "ok": True,
                     "app": app_id,
@@ -2987,19 +2893,10 @@ def launch_webapp(entry: dict) -> dict:
                     "cdp": True,
                 }
         except Exception:
-            # CDP pipe failed; fall through to clean Chromium relaunch with --remote-debugging-pipe
             pass
 
     res = launch_chromium([f"--app={url}"])
     if res.get("ok"):
-        with PROC_LOCK:
-            RUNNING_WEBAPPS[app_id] = {
-                "id": app_id,
-                "title": title,
-                "url": url,
-                "targetId": None,
-                "pid": res.get("pid"),
-            }
         return {
             "ok": True,
             "app": app_id,
@@ -3047,15 +2944,14 @@ def _launch_direct_target(target: str, clean_args: list[str]) -> dict | None:
     if not raw:
         return None
 
-    # 1. Direct http(s):// or file:///workspace/... Web App URL -> chromeless app window
+    # 1. Direct http(s):// or file:///workspace/... URL -> open tab inside Chromium
     if raw.startswith(("http://", "https://", "file://")):
         try:
-            valid_url = validate_webapp_url(raw)
+            valid_url = validate_browser_url(raw)
         except ValueError as err:
             return {"ok": False, "error": str(err)}
         ensure_workspace_subdirs()
-        ad_hoc_id = slugify_webapp_id("", valid_url)
-        return launch_webapp({"id": ad_hoc_id, "url": valid_url})
+        return open_url_in_chromium(valid_url)
 
     # 2. Direct path under /workspace or /opt/hi0-apps/user
     if raw.startswith("/"):
@@ -3070,8 +2966,7 @@ def _launch_direct_target(target: str, clean_args: list[str]) -> dict | None:
         if real_path.lower().endswith((".html", ".htm")):
             file_url = f"file://{urllib.parse.quote(real_path, safe='/')}"
             ensure_workspace_subdirs()
-            ad_hoc_id = slugify_webapp_id(os.path.basename(real_path), file_url)
-            return launch_webapp({"id": ad_hoc_id, "url": file_url})
+            return open_url_in_chromium(file_url)
 
         ensure_workspace_subdirs()
         cmd = _build_direct_launch_cmd(real_path, clean_args)
@@ -3407,13 +3302,15 @@ def launch_local_service_app(entry: dict, extra_args: list[str] | None = None) -
     target_url = url
     if extra_args and extra_args[0].startswith(("http://127.0.0.1:", "/")):
         target_url = extra_args[0] if extra_args[0].startswith("http://") else f"{url.rstrip('/')}{extra_args[0]}"
-    webapp_proxy = {**entry, "kind": "webapp", "url": target_url}
-    return launch_webapp(webapp_proxy)
+    return _launch_local_service_window(app_id, target_url)
 
 
 def launch_app(app: str, args: list[str] | None = None) -> dict:
     _, by_id = _resolve_all_apps()
     clean_args = [str(a).strip() for a in (args or []) if isinstance(a, str) and str(a).strip()]
+    if app in ("draw-guess", "webapp-draw-guess"):
+        ensure_workspace_subdirs()
+        return open_url_in_chromium(f"http://127.0.0.1:{LAUNCHER_PORT}/apps/draw-guess")
     entry = by_id.get(app)
     if not entry:
         direct = _launch_direct_target(app, clean_args)
@@ -3425,9 +3322,6 @@ def launch_app(app: str, args: list[str] | None = None) -> dict:
         return {"ok": False, "error": f"{app} is a CLI tool; run '{bin_name}' inside Terminal"}
 
     reap_retired_procs()
-    if entry.get("kind") == "webapp":
-        ensure_workspace_subdirs()
-        return launch_webapp(entry)
 
     if not is_entry_installed(entry):
         return {"ok": False, "error": f"App {app} is not installed yet"}
@@ -3947,8 +3841,6 @@ def uninstall_app(app_id: str) -> dict:
         return {"ok": False, "error": f"Unknown app: {clean_id}", "status": 404}
     if meta.get("preinstalled"):
         return {"ok": False, "error": f"Built-in app {clean_id} cannot be uninstalled", "status": 400}
-    if meta.get("kind") == "webapp":
-        return delete_webapp(clean_id)
 
     with INSTALL_LOCK:
         # Stop running process if tracked
@@ -3996,67 +3888,6 @@ def uninstall_app(app_id: str) -> dict:
     return {"ok": True, "uninstalled": clean_id, "apps": payload["apps"]}
 
 
-def add_webapp(title: str, url: str, app_id: str | None = None) -> dict:
-    clean_title = (title or "").strip()
-    if not clean_title:
-        return {"ok": False, "error": "Missing Web App title", "status": 400}
-    try:
-        clean_url = validate_webapp_url(url)
-    except ValueError as err:
-        return {"ok": False, "error": str(err), "status": 400}
-
-    manifest = load_apps_manifest()
-    web_apps = list(manifest["webApps"])
-
-    explicit_id = str(app_id or "").strip()
-    candidate_id = slugify_webapp_id(explicit_id or clean_title, clean_url)
-    if not explicit_id:
-        existing_ids = {str(w["id"]): str(w["url"]) for w in web_apps}
-        base = candidate_id
-        suffix = 2
-        while candidate_id in existing_ids and existing_ids[candidate_id] != clean_url:
-            candidate_id = f"{base[:58]}-{suffix}"
-            suffix += 1
-
-    new_entry = {
-        "id": candidate_id,
-        "title": clean_title,
-        "url": clean_url,
-        "category": "web",
-        "description": clean_url,
-    }
-    replaced = False
-    for idx, existing in enumerate(web_apps):
-        if existing.get("id") == candidate_id:
-            web_apps[idx] = new_entry
-            replaced = True
-            break
-    if not replaced:
-        web_apps.append(new_entry)
-
-    manifest["webApps"] = web_apps
-    save_apps_manifest(manifest)
-
-    payload = status_payload()
-    app_info = next((a for a in payload["apps"] if a["id"] == candidate_id), None)
-    return {"ok": True, "app": app_info or new_entry, "apps": payload["apps"]}
-
-
-def delete_webapp(app_id: str) -> dict:
-    clean_id = (app_id or "").strip()
-    if not clean_id:
-        return {"ok": False, "error": "Missing Web App id", "status": 400}
-    catalog = load_app_catalog()
-    for preset in catalog.get("webAppPresets") or []:
-        if preset.get("id") == clean_id and preset.get("preinstalled"):
-            return {"ok": False, "error": "Built-in system apps cannot be removed", "status": 400}
-    manifest = load_apps_manifest()
-    manifest["webApps"] = [w for w in manifest["webApps"] if w.get("id") != clean_id]
-    save_apps_manifest(manifest)
-    payload = status_payload()
-    return {"ok": True, "apps": payload["apps"]}
-
-
 def is_running(app: str, meta: dict | None = None) -> tuple[bool, int | None]:
     with PROC_LOCK:
         proc = PROCESSES.get(app)
@@ -4068,14 +3899,6 @@ def is_running(app: str, meta: dict | None = None) -> tuple[bool, int | None]:
         _, by_id = _resolve_all_apps()
         meta = by_id.get(app)
     if not meta:
-        return False, None
-    if meta.get("kind") == "webapp":
-        with PROC_LOCK:
-            rec = RUNNING_WEBAPPS.get(app)
-        if rec:
-            ch_running, ch_pid = is_running("chromium")
-            if ch_running:
-                return True, rec.get("pid") or ch_pid
         return False, None
     if meta.get("kind") == "cli":
         return False, None
@@ -4099,81 +3922,6 @@ def is_running(app: str, meta: dict | None = None) -> tuple[bool, int | None]:
                 if _is_pid_alive_non_zombie(pid):
                     return True, pid
     return False, None
-
-
-def _prune_running_webapps(chromium_running: bool) -> dict[str, dict]:
-    live_targets_by_id: dict[str, dict] | None = None
-    live_page_hosts: set[str] | None = None
-    if chromium_running and CDP_CLIENT is not None and not CDP_CLIENT._closed:
-        try:
-            targets = CDP_CLIENT.get_targets()
-            live_targets_by_id = {
-                str(t.get("targetId")): t
-                for t in targets
-                if t.get("targetId")
-            }
-            live_page_hosts = set()
-            for t in targets:
-                if t.get("type") != "page":
-                    continue
-                t_url = str(t.get("url") or "").strip()
-                if not t_url:
-                    continue
-                try:
-                    p = urllib.parse.urlsplit(t_url)
-                    h = (p.hostname or "").lower().removeprefix("www.")
-                    if h:
-                        live_page_hosts.add(h)
-                        if p.path:
-                            live_page_hosts.add(f"{h}{p.path.rstrip('/')}")
-                except Exception:
-                    pass
-        except Exception:
-            live_targets_by_id = None
-            live_page_hosts = None
-    now = time.monotonic()
-    with PROC_LOCK:
-        if not chromium_running:
-            RUNNING_WEBAPPS.clear()
-            return {}
-        for wid in list(RUNNING_WEBAPPS.keys()):
-            rec = RUNNING_WEBAPPS[wid]
-            tid = rec.get("targetId")
-            if tid and live_targets_by_id is not None:
-                if tid not in live_targets_by_id:
-                    RUNNING_WEBAPPS.pop(wid, None)
-                    continue
-                live_t = live_targets_by_id[tid]
-                if live_t.get("url"):
-                    rec["url"] = str(live_t["url"])
-                if live_t.get("title"):
-                    rec["title"] = str(live_t["title"])
-            elif not tid and live_page_hosts is not None:
-                launched_at = float(rec.get("launchedAt") or 0.0)
-                # Give newly launched ProcessSingleton webapps a 3.5s grace period to create their page target
-                if launched_at and (now - launched_at) < 3.5:
-                    continue
-                rec_url = str(rec.get("url") or "").strip()
-                if rec_url:
-                    try:
-                        rp = urllib.parse.urlsplit(rec_url)
-                        rh = (rp.hostname or "").lower().removeprefix("www.")
-                        # Match exact host or base domain (e.g. office.com -> m365.cloud.microsoft, notion.so -> notion.com)
-                        base_label = rh.split(".")[-2] if rh.count(".") >= 1 else rh
-                        matched_live = (
-                            (rh in live_page_hosts)
-                            or (
-                                base_label
-                                and len(base_label) >= 4
-                                and any(base_label in lh for lh in live_page_hosts)
-                            )
-                        )
-                        if not matched_live:
-                            RUNNING_WEBAPPS.pop(wid, None)
-                            continue
-                    except Exception:
-                        pass
-        return {k: dict(v) for k, v in RUNNING_WEBAPPS.items()}
 
 
 def read_resource_profile() -> dict:
@@ -5275,12 +5023,9 @@ def status_payload() -> dict:
     reap_retired_procs()
     entries, by_id = _resolve_all_apps()
     chromium_running, _ = is_running("chromium", meta=by_id.get("chromium"))
-    active_webapps = _prune_running_webapps(chromium_running)
     apps = []
-    seen_ids: set[str] = set()
     for meta in entries:
         app_id = str(meta["id"])
-        seen_ids.add(app_id)
         running, pid = is_running(app_id, meta=meta)
         item: dict = {
             "id": app_id,
@@ -5300,31 +5045,7 @@ def status_payload() -> dict:
             item["wmAppIds"] = [str(w) for w in meta["wmAppIds"] if isinstance(w, str) and w]
         if isinstance(meta.get("installedSizeMB"), (int, float)):
             item["installedSizeMB"] = int(meta["installedSizeMB"])
-        if app_id in active_webapps and active_webapps[app_id].get("targetId"):
-            item["targetId"] = active_webapps[app_id]["targetId"]
         apps.append(item)
-
-    # Surface active transient webapps (e.g. launched via app_launch("https://...")) in apps[]
-    for wid, rec in active_webapps.items():
-        if wid in seen_ids:
-            continue
-        apps.append(
-            {
-                "id": wid,
-                "title": str(rec.get("title") or wid),
-                "kind": "webapp",
-                "category": "web",
-                "description": str(rec.get("url") or ""),
-                "installed": True,
-                "preinstalled": False,
-                "running": True,
-                "transient": True,
-                "pid": rec.get("pid"),
-                "pinnedInDock": False,
-                "url": str(rec.get("url") or ""),
-                **({"targetId": rec["targetId"]} if rec.get("targetId") else {}),
-            }
-        )
 
     fw = read_firewall_status()
     recent_issues = get_recent_launch_issues()
@@ -6485,17 +6206,6 @@ class Handler(BaseHTTPRequestHandler):
             err_status = int(res.pop("status", 400)) if not res.get("ok") else 200
             self._send_json(200 if res.get("ok") else err_status, res)
             return
-        if path == "/apps/webapp":
-            title = str(body.get("title", ""))
-            url = str(body.get("url", ""))
-            app_id = body.get("id")
-            try:
-                res = add_webapp(title, url, str(app_id) if isinstance(app_id, str) else None)
-                err_status = int(res.pop("status", 400)) if not res.get("ok") else 200
-                self._send_json(200 if res.get("ok") else err_status, res)
-            except Exception as exc:
-                self._send_json(500, {"ok": False, "error": str(exc)})
-            return
         if path == "/browser/tabs/new":
             raw_url = body.get("url")
             res = create_browser_tab(str(raw_url) if isinstance(raw_url, str) else None)
@@ -6672,7 +6382,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
-        if parsed.path not in ("/apps/webapp", "/apps/uninstall"):
+        if parsed.path != "/apps/uninstall":
             self._send_json(404, {"ok": False, "error": "Not found"})
             return
         query = urllib.parse.parse_qs(parsed.query)
@@ -6684,7 +6394,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             app_id = str(body.get("id") or "")
         try:
-            res = delete_webapp(app_id) if parsed.path == "/apps/webapp" else uninstall_app(app_id)
+            res = uninstall_app(app_id)
             err_status = int(res.pop("status", 400)) if not res.get("ok") else 200
             self._send_json(200 if res.get("ok") else err_status, res)
         except Exception as exc:

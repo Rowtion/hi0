@@ -105,19 +105,19 @@ class Hi0AppUniversalPathTests(unittest.TestCase):
             self.assertEqual(parsed["title"], "My Board")
             self.assertEqual(parsed["cwd"], os.path.abspath(proj))
 
-    def test_validate_webapp_url_allows_workspace_html_and_blocks_escape(self) -> None:
+    def test_validate_browser_url_allows_workspace_html_and_blocks_escape(self) -> None:
         self.assertEqual(
-            guest_launcher.validate_webapp_url("http://127.0.0.1:5173/"),
+            guest_launcher.validate_browser_url("http://127.0.0.1:5173/"),
             "http://127.0.0.1:5173/",
         )
         self.assertEqual(
-            guest_launcher.validate_webapp_url("file:///workspace/my-app/index.html"),
+            guest_launcher.validate_browser_url("file:///workspace/my-app/index.html"),
             "file:///workspace/my-app/index.html",
         )
         with self.assertRaises(ValueError):
-            guest_launcher.validate_webapp_url("file:///etc/passwd")
+            guest_launcher.validate_browser_url("file:///etc/passwd")
         with self.assertRaises(ValueError):
-            guest_launcher.validate_webapp_url("file:///workspace/../etc/passwd")
+            guest_launcher.validate_browser_url("file:///workspace/../etc/passwd")
 
     def test_build_direct_launch_cmd_variants(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -124,7 +124,7 @@ file_existed = os.path.exists(path)
 orig_stat = os.stat(path) if file_existed else None
 
 os.makedirs(hi0_dir, exist_ok=True)
-data = {"webApps": [], "installedPackages": [], "installedDebs": []}
+data = {"installedPackages": [], "installedDebs": []}
 if file_existed:
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -140,8 +140,6 @@ if not isinstance(debs, list):
 if deb_name not in debs:
     debs.append(deb_name)
 data["installedDebs"] = debs
-if not isinstance(data.get("webApps"), list):
-    data["webApps"] = []
 if not isinstance(data.get("installedPackages"), list):
     data["installedPackages"] = []
 
@@ -199,7 +197,7 @@ file_existed = os.path.exists(path)
 orig_stat = os.stat(path) if file_existed else None
 
 os.makedirs(hi0_dir, exist_ok=True)
-data = {"webApps": [], "installedPackages": [], "installedDebs": []}
+data = {"installedPackages": [], "installedDebs": []}
 if file_existed:
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -216,8 +214,6 @@ for pkg in new_pkgs:
     if pkg not in pkgs:
         pkgs.append(pkg)
 data["installedPackages"] = pkgs
-if not isinstance(data.get("webApps"), list):
-    data["webApps"] = []
 if not isinstance(data.get("installedDebs"), list):
     data["installedDebs"] = []
 

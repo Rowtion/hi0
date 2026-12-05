@@ -162,9 +162,9 @@ const WELCOME_SPECS: Record<WelcomeAppId, WelcomeSpec> = {
         icon: <Box size={17} strokeWidth={1.9} />,
         tone: 'blue',
         titleZh: '隔离容器按需安装',
-        descZh: 'Linux 软件与常用 WebApp 均装于独立容器，不污染本机。',
+        descZh: '所有 Linux 桌面应用均装于独立容器，不污染本机。',
         titleEn: 'Isolated On-Demand Apps',
-        descEn: 'Install Linux apps and WebApps inside the sandboxed container.',
+        descEn: 'Install desktop apps inside the sandboxed container.',
       },
       {
         icon: <Layers size={17} strokeWidth={1.9} />,

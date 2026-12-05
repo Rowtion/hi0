@@ -298,7 +298,7 @@ export function Slide15OverlaysAndStates() {
             <EmptyState
               icon={<FolderOpen size={18} strokeWidth={1.75} aria-hidden="true" />}
               title="No running apps"
-              description="Launch a terminal, browser, or WebApp to inspect."
+              description="Launch a terminal, browser, or desktop app to inspect."
               action={<Button size="sm" variant="primary">Open Terminal</Button>}
             />
           </div>

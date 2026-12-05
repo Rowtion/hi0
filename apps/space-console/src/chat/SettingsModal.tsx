@@ -808,10 +808,7 @@ export function SettingsModal({
       setUninstallingAppId(app.id);
       setAppsNotice(null);
       try {
-        const endpoint =
-          app.kind === 'webapp'
-            ? `/api/apps/webapp?id=${encodeURIComponent(app.id)}`
-            : `/api/store/app?id=${encodeURIComponent(app.id)}`;
+        const endpoint = `/api/store/app?id=${encodeURIComponent(app.id)}`;
         const res = await fetch(endpoint, { method: 'DELETE' });
         const data = (await res.json().catch(() => ({ ok: false }))) as {
           ok?: boolean;
@@ -1110,9 +1107,7 @@ export function SettingsModal({
       const isSystemApp = Boolean(app.preinstalled) || app.kind === 'builtin';
       const kindLabel = isSystemApp
         ? t('settings.apps.kindBuiltin')
-        : app.kind === 'webapp'
-          ? t('settings.apps.kindWebapp')
-          : t('settings.apps.kindDesktop');
+        : t('settings.apps.kindDesktop');
       const sizeMB =
         typeof app.installedSizeMB === 'number' && app.installedSizeMB > 0
           ? app.installedSizeMB
@@ -1121,7 +1116,7 @@ export function SettingsModal({
             : 0;
       const removable =
         !isSystemApp &&
-        (app.kind === 'webapp' || Boolean(catMeta?.removable) || app.kind !== 'builtin');
+        (Boolean(catMeta?.removable) || app.kind !== 'builtin');
       const subtitle = app.description || catMeta?.subtitle || app.url || app.id;
       return {
         app,

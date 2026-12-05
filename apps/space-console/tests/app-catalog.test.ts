@@ -8,7 +8,6 @@ import {
   formatAppTitle,
   isDesktopGuiApp,
   isValidDebianPackageName,
-  isValidWebAppUrl,
   resolveUnifiedAppCategory,
   resolveWindowAppBadge,
   type GuestAppInfo,
@@ -105,6 +104,17 @@ const SAMPLE_APPS: GuestAppInfo[] = [
     pinnedInDock: false,
   },
   {
+    id: 'inkscape',
+    title: 'Inkscape',
+    kind: 'catalog',
+    category: 'graphics',
+    installed: true,
+    preinstalled: false,
+    running: true,
+    pid: 4242,
+    pinnedInDock: false,
+  },
+  {
     id: 'git',
     title: 'Git',
     kind: 'cli',
@@ -136,61 +146,24 @@ const SAMPLE_APPS: GuestAppInfo[] = [
     pid: null,
     pinnedInDock: false,
   },
-  {
-    id: 'webapp-github',
-    title: 'GitHub',
-    kind: 'webapp',
-    url: 'https://github.com',
-    installed: true,
-    preinstalled: false,
-    running: false,
-    pid: null,
-    pinnedInDock: false,
-  },
-  {
-    id: 'webapp-notion',
-    title: 'Notion',
-    kind: 'webapp',
-    url: 'https://www.notion.so',
-    installed: true,
-    preinstalled: false,
-    running: true,
-    pid: 4242,
-    pinnedInDock: false,
-  },
-  {
-    id: 'webapp-linear',
-    title: 'Linear',
-    kind: 'webapp',
-    url: 'https://linear.app',
-    installed: true,
-    preinstalled: false,
-    running: false,
-    pid: null,
-    pinnedInDock: false,
-  },
 ];
 
-test('isDesktopGuiApp excludes CLI tools and footclient helper entries', () => {
+test('isDesktopGuiApp excludes CLI tools, legacy webapp entries, and footclient helper entries', () => {
   assert.equal(isDesktopGuiApp({ id: 'ffmpeg', kind: 'cli' }), false);
   assert.equal(isDesktopGuiApp({ id: 'git', kind: 'cli' }), false);
   assert.equal(isDesktopGuiApp({ id: 'footclient', kind: 'desktop' }), false);
+  assert.equal(isDesktopGuiApp({ id: 'legacy-web', kind: 'webapp' as unknown as GuestAppInfo['kind'] }), false);
   assert.equal(isDesktopGuiApp({ id: 'nautilus', kind: 'builtin' }), true);
-  assert.equal(isDesktopGuiApp({ id: 'webapp-github', kind: 'webapp' }), true);
+  assert.equal(isDesktopGuiApp({ id: 'gimp', kind: 'catalog' }), true);
 });
 
 test('computeDockApps includes pinned builtins plus running GUI apps only and never leaks CLI tools', () => {
   const gimpWin = makeWindow({ key: 'w-gimp', appId: 'gimp-2.10', title: 'GNU Image Manipulation Program' });
-  const githubWin = makeWindow({
-    key: 'w-gh',
-    appId: 'chrome-github.com__-Default',
-    title: 'GitHub · Change is constant',
-  });
-  const dock = computeDockApps(SAMPLE_APPS, [gimpWin, githubWin]);
+  const dock = computeDockApps(SAMPLE_APPS, [gimpWin]);
 
   assert.deepEqual(
     dock.map((item) => item.id),
-    ['chromium', 'nautilus', 'foot', 'gimp', 'webapp-github', 'webapp-notion'],
+    ['chromium', 'nautilus', 'foot', 'gimp', 'inkscape'],
   );
   assert.equal(dock.some((item) => item.id === 'git' || item.id === 'ffmpeg'), false);
 });
@@ -204,50 +177,29 @@ test('filterLauncherApps excludes CLI tools and footclient across all tabs and s
   assert.equal(installed.some((a) => a.id === 'gimp'), false);
   assert.equal(installed.some((a) => a.id === 'ffmpeg'), false);
   assert.equal(installed.some((a) => a.id === 'git'), false);
-  assert.equal(installed.some((a) => a.id === 'webapp-notion'), true);
+  assert.equal(installed.some((a) => a.id === 'inkscape'), true);
 
   const catalog = filterLauncherApps(SAMPLE_APPS, 'catalog', '');
   assert.deepEqual(
     catalog.map((a) => a.id),
+    ['inkscape', 'gimp'],
+  );
+
+  const searchGimp = filterLauncherApps(SAMPLE_APPS, 'all', 'gimp');
+  assert.deepEqual(
+    searchGimp.map((a) => a.id),
     ['gimp'],
-  );
-
-  const webapps = filterLauncherApps(SAMPLE_APPS, 'webapp', '');
-  assert.deepEqual(
-    webapps.map((a) => a.id),
-    ['webapp-notion', 'webapp-github', 'webapp-linear'],
-  );
-
-  const searchUrl = filterLauncherApps(SAMPLE_APPS, 'all', 'linear.app');
-  assert.deepEqual(
-    searchUrl.map((a) => a.id),
-    ['webapp-linear'],
   );
 
   assert.deepEqual(filterLauncherApps(SAMPLE_APPS, 'all', 'ffmpeg'), []);
 });
 
-test('findMatchingWindows prevents git/GitHub and Celluloid/GitHub cross-matching while matching GNOME appIds', () => {
+test('findMatchingWindows matches Chromium browser tabs and GNOME reverse-DNS appIds without cross-matching', () => {
   const chromiumWin = makeWindow({ key: 'w-chr', appId: 'chromium', title: 'Example Domain - Chromium' });
   const chromiumGithubTab = makeWindow({
     key: 'w-chr-gh',
     appId: 'chrome-127.0.0.1__browser_t_t1-Default',
     title: 'GitHub · Change is constant',
-  });
-  const githubWin = makeWindow({
-    key: 'w-gh',
-    appId: 'chrome-github.com__-Default',
-    title: 'GitHub · Change is constant. GitHub keeps you ahead.',
-  });
-  const notionPwaWin = makeWindow({
-    key: 'w-n',
-    appId: 'chrome-www.notion.so__-Default',
-    title: 'Workspace - Notion',
-  });
-  const linearPwaWin = makeWindow({
-    key: 'w-l',
-    appId: 'chrome-linear.app__-Default',
-    title: 'linear.app',
   });
   const chromiumNotionTab = makeWindow({
     key: 'w-chr-n',
@@ -266,9 +218,6 @@ test('findMatchingWindows prevents git/GitHub and Celluloid/GitHub cross-matchin
   const allWins = [
     chromiumWin,
     chromiumGithubTab,
-    githubWin,
-    notionPwaWin,
-    linearPwaWin,
     chromiumNotionTab,
     footWin,
     nautilusWin,
@@ -279,13 +228,7 @@ test('findMatchingWindows prevents git/GitHub and Celluloid/GitHub cross-matchin
   // CLI git never matches anything (especially not GitHub!)
   assert.deepEqual(findMatchingWindows(allWins, SAMPLE_APPS.find((a) => a.id === 'git')!), []);
 
-  // GitHub Web App matches only the GitHub PWA window, never regular Chromium tabs, Terminal, or Celluloid
-  assert.deepEqual(
-    findMatchingWindows(allWins, SAMPLE_APPS.find((a) => a.id === 'webapp-github')!).map((w) => w.key),
-    ['w-gh'],
-  );
-
-  // Chromium matches normal Chromium browser windows & hosted browser tabs, not standalone PWA windows
+  // Chromium matches normal Chromium browser windows & hosted browser tabs
   assert.deepEqual(
     findMatchingWindows(allWins, SAMPLE_APPS.find((a) => a.id === 'chromium')!).map((w) => w.key),
     ['w-chr', 'w-chr-gh', 'w-chr-n'],
@@ -304,31 +247,15 @@ test('findMatchingWindows prevents git/GitHub and Celluloid/GitHub cross-matchin
     findMatchingWindows(allWins, SAMPLE_APPS.find((a) => a.id === 'celluloid')!).map((w) => w.key),
     ['w-vid'],
   );
-
-  // Notion & Linear match only their dedicated chromeless PWA windows, never plain Chromium tabs
-  assert.deepEqual(
-    findMatchingWindows(allWins, SAMPLE_APPS.find((a) => a.id === 'webapp-notion')!).map((w) => w.key),
-    ['w-n'],
-  );
-  assert.deepEqual(
-    findMatchingWindows(allWins, SAMPLE_APPS.find((a) => a.id === 'webapp-linear')!).map((w) => w.key),
-    ['w-l'],
-  );
 });
 
 test('formatAppTitle and validators handle edge cases cleanly', () => {
-  assert.equal(formatAppTitle({ id: 'webapp-excalidraw' }), 'excalidraw');
   assert.equal(formatAppTitle({ id: 'chromium' }), 'Chromium');
   assert.equal(formatAppTitle({ id: 'nautilus' }, 'zh-Hans'), '文件管理器');
   assert.equal(formatAppTitle({ id: 'foot' }, 'zh-Hans'), '终端');
   assert.equal(formatAppTitle({ id: 'eog' }, 'zh-Hans'), '预览');
   assert.equal(formatAppTitle({ id: 'guide' }, 'zh-Hans'), '提示');
   assert.equal(formatAppTitle({ id: 'custom', title: 'My App' }), 'My App');
-
-  assert.equal(isValidWebAppUrl('https://notion.so'), true);
-  assert.equal(isValidWebAppUrl('http://localhost:3000'), true);
-  assert.equal(isValidWebAppUrl('javascript:alert(1)'), false);
-  assert.equal(isValidWebAppUrl('not a url'), false);
 
   assert.equal(isValidDebianPackageName('htop'), true);
   assert.equal(isValidDebianPackageName('libgtk-3-0'), true);
@@ -357,28 +284,26 @@ test('resolveWindowAppBadge pins static App icon & label regardless of dynamic w
   const term = resolveWindowAppBadge('foot', SAMPLE_APPS, 'guiuser@hi0:/workspace/downloads');
   assert.deepEqual(term, { id: 'foot', label: 'Terminal', iconUrl: '/api/apps/foot/icon' });
 
-  const webapp = resolveWindowAppBadge('chrome-github.com__-Default', SAMPLE_APPS, 'Issues · hi0');
-  assert.deepEqual(webapp, {
-    id: 'webapp-github',
-    label: 'GitHub',
-    iconUrl: '/api/apps/webapp-github/icon',
-    url: 'https://github.com',
+  // Any unmatched chrome-* window resolves cleanly to Chromium rather than spawning synthetic WebApp badges
+  const chromeTab = resolveWindowAppBadge('chrome-github.com__-Default', SAMPLE_APPS, 'Issues · hi0');
+  assert.deepEqual(chromeTab, {
+    id: 'chromium',
+    label: 'Chromium',
+    iconUrl: '/api/apps/chromium/icon',
   });
 });
 
 test('resolveUnifiedAppCategory unifies store, builtin, sideloaded .desktop, and uncategorized apps into 5+1 categories', () => {
-  assert.equal(resolveUnifiedAppCategory({ id: 'webapp-figma', category: 'create' }), 'create');
   assert.equal(resolveUnifiedAppCategory({ id: 'gimp', category: 'graphics' }), 'create');
   assert.equal(resolveUnifiedAppCategory({ id: 'celluloid', category: 'media' }), 'create');
-  assert.equal(resolveUnifiedAppCategory({ id: 'webapp-notion', category: 'productivity' }), 'work');
+  assert.equal(resolveUnifiedAppCategory({ id: 'obsidian', category: 'productivity' }), 'work');
   assert.equal(resolveUnifiedAppCategory({ id: 'gnome-text-editor' }), 'work');
-  assert.equal(resolveUnifiedAppCategory({ id: 'webapp-draw-guess', category: 'games' }), 'game');
   assert.equal(resolveUnifiedAppCategory({ id: 'foot', category: 'terminal' }), 'dev');
   assert.equal(resolveUnifiedAppCategory({ id: 'vscode', category: 'development' }), 'dev');
   assert.equal(resolveUnifiedAppCategory({ id: 'chromium' }), 'utility');
   assert.equal(resolveUnifiedAppCategory({ id: '__hi0_store__' }), 'utility');
   // Sideloaded or Agent-built app without known category gracefully falls back to "other"
-  assert.equal(resolveUnifiedAppCategory({ id: 'my-custom-webapp' }), 'other');
+  assert.equal(resolveUnifiedAppCategory({ id: 'my-custom-app' }), 'other');
   assert.equal(resolveUnifiedAppCategory({ id: 'agent-demo', category: 'desktop' }), 'other');
 });
 
@@ -429,29 +354,9 @@ test('StoreAppSpecV2 wmAppIds precisely match VS Code, Obsidian, and btop window
   assert.equal(resolveWindowAppBadge('hi0-btop', storeApps).id, 'btop');
 });
 
-test('WebApp chrome-www.* and local-service windows resolve to real WebApp badges instead of Chromium', () => {
-  const appsWithWebApps: GuestAppInfo[] = [
+test('local-service windows keep dedicated badges while browser tabs resolve to Chromium', () => {
+  const appsWithLocalService: GuestAppInfo[] = [
     ...SAMPLE_APPS,
-    {
-      id: 'webapp-feishu',
-      title: '飞书',
-      kind: 'webapp',
-      url: 'https://www.feishu.cn',
-      installed: true,
-      preinstalled: false,
-      running: false,
-      pid: null,
-    },
-    {
-      id: 'webapp-figma',
-      title: 'Figma',
-      kind: 'webapp',
-      url: 'https://www.figma.com',
-      installed: true,
-      preinstalled: false,
-      running: false,
-      pid: null,
-    },
     {
       id: 'marimo',
       title: 'marimo',
@@ -462,45 +367,14 @@ test('WebApp chrome-www.* and local-service windows resolve to real WebApp badge
       running: false,
       pid: null,
     },
-    {
-      id: 'webapp-draw-guess',
-      title: '你画我猜',
-      kind: 'webapp',
-      url: 'http://127.0.0.1:48081/apps/draw-guess',
-      wmAppIds: ['chrome-127.0.0.1__apps_draw-guess-Default'],
-      installed: true,
-      preinstalled: true,
-      running: false,
-      pid: null,
-    },
   ];
 
-  // Even without wmAppIds, chrome-www.* must resolve to the WebApp, NEVER Chromium
-  const feishuBadge = resolveWindowAppBadge('chrome-www.feishu.cn__-Default', appsWithWebApps, 'www.feishu.cn_/');
-  assert.equal(feishuBadge.id, 'webapp-feishu');
-  assert.equal(feishuBadge.label, '飞书');
-
-  const notionBadge = resolveWindowAppBadge('chrome-www.notion.so__-Default', appsWithWebApps, 'Notion');
-  assert.equal(notionBadge.id, 'webapp-notion');
-  assert.equal(notionBadge.label, 'Notion');
-
-  const figmaBadge = resolveWindowAppBadge('chrome-www.figma.com__-Default', appsWithWebApps, 'Figma');
-  assert.equal(figmaBadge.id, 'webapp-figma');
-  assert.equal(figmaBadge.label, 'Figma');
-
-  const marimoBadge = resolveWindowAppBadge('chrome-127.0.0.1__-Default', appsWithWebApps, 'marimo');
+  const marimoBadge = resolveWindowAppBadge('chrome-127.0.0.1__-Default', appsWithLocalService, 'marimo');
   assert.equal(marimoBadge.id, 'marimo');
 
   // Chromium's own browser tab stays Chromium
-  const tabBadge = resolveWindowAppBadge('chrome-127.0.0.1__browser_t_t1-Default', appsWithWebApps, 'Example Domain');
+  const tabBadge = resolveWindowAppBadge('chrome-127.0.0.1__browser_t_t1-Default', appsWithLocalService, 'Example Domain');
   assert.equal(tabBadge.id, 'chromium');
-
-  // findMatchingWindows also matches chrome-www.* WebApps
-  const feishuWin = makeWindow({ key: 'w-fs', appId: 'chrome-www.feishu.cn__-Default', title: '飞书' });
-  assert.deepEqual(
-    findMatchingWindows([feishuWin], appsWithWebApps.find((a) => a.id === 'webapp-feishu')!).map((w) => w.key),
-    ['w-fs'],
-  );
 
   // liveWindowsOnly immediately removes stale running apps once their window closes, while keeping launchingIds
   const dockAfterClose = computeDockApps(SAMPLE_APPS, [], undefined, {

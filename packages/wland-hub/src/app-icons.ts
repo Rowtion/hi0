@@ -723,9 +723,7 @@ export class AppIconStore {
     const task = (async (): Promise<ResolvedAppIcon | null> => {
       try {
         let resolved: ResolvedAppIcon | null = null;
-        if (app.kind === 'webapp' && app.url) {
-          resolved = await fetchWebAppIcon(app.url, app.title);
-        } else if (app.installed && app.kind !== 'cli' && readContainerIcon) {
+        if (app.installed && app.kind !== 'cli' && readContainerIcon) {
           resolved = await readContainerIcon(app.id);
         }
         if (resolved) {

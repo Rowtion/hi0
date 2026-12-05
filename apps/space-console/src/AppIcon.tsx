@@ -1069,7 +1069,7 @@ function resolveKnownVectorIconElement(
   if (id === 'eog' || id === 'loupe' || id === 'papers' || id === 'preview') {
     return <BuiltinPreviewIcon size={size} />;
   }
-  if (id === 'webapp-draw-guess' || id === 'game-draw-guess') {
+  if (id === 'draw-guess' || id === 'game-draw-guess') {
     return <BuiltinDrawGuessIcon size={size} />;
   }
   if (
@@ -1188,43 +1188,6 @@ export function SystemActivityIcon({ size = 34 }: { size?: number }) {
   );
 }
 
-/**
- * Offline fallback marks ONLY used when `/api/apps/:id/icon` cannot fetch the
- * official WebApp logo (never overrides real icons when online/cached).
- */
-const OFFLINE_FALLBACK_BRAND_BY_APP_ID: Record<string, BrandMarkSpec> = {
-  'webapp-feishu': {
-    path: 'M3.2 4.4L14.5 9.8L10.3 13.6L3.2 4.4ZM20.8 6.2L12.6 19.6L9.4 15.2L20.8 6.2ZM3.6 15.6L9.1 15.6L12.2 19.6H6.2L3.6 15.6Z',
-    colorFrom: '#00D6B9',
-    colorTo: '#3370FF',
-    scale: 2.15,
-  },
-  'webapp-m365': {
-    path: 'M3 3h8.4v8.4H3V3zm9.6 0H21v8.4h-8.4V3zM3 12.6h8.4V21H3v-8.4zm9.6 0H21V21h-8.4v-8.4z',
-    colorFrom: '#3B82F6',
-    colorTo: '#1D4ED8',
-    scale: 2.05,
-  },
-  'webapp-qq-docs': {
-    path: 'M5 3h10.5L20 7.5V21H5V3zm3 7h8v2H8v-2zm0 4h8v2H8v-2zm0 4h5v2H8v-2z',
-    colorFrom: '#3B82F6',
-    colorTo: '#1E40AF',
-    scale: 2.08,
-  },
-  'webapp-slack': {
-    path: 'M6 15a2 2 0 1 1-2-2h2v2zm1 0a2 2 0 1 1 4 0v5a2 2 0 1 1-4 0v-5zM9 6a2 2 0 1 1 2-2v2H9zm0 1a2 2 0 1 1 0 4H4a2 2 0 1 1 0-4h5zm9 2a2 2 0 1 1 2 2h-2V9zm-1 0a2 2 0 1 1-4 0V4a2 2 0 1 1 4 0v5zm-2 9a2 2 0 1 1-2 2v-2h2zm0-1a2 2 0 1 1 0-4h5a2 2 0 1 1 0 4h-5z',
-    colorFrom: '#E01E5A',
-    colorTo: '#4A154B',
-    scale: 2.08,
-  },
-  'webapp-canva': {
-    path: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm3.8 13.7c-.8 1.2-2.2 2.1-3.9 2.1-2.8 0-4.9-2.2-4.9-5.3 0-3.4 2.4-6.1 5.6-6.1 1.7 0 3 .8 3.5 1.8.3.6-.1 1.4-.8 1.4-.4 0-.8-.2-1.1-.6-.4-.5-1-.9-1.7-.9-1.9 0-3.3 1.8-3.3 4.3 0 2 1.1 3.5 2.8 3.5 1 0 1.8-.5 2.4-1.2.4-.5 1.2-.5 1.6 0 .3.3.3.7-.2 1z',
-    colorFrom: '#00C4CC',
-    colorTo: '#7D2AE8',
-    scale: 2.15,
-  },
-};
-
 export function AppIcon({ app, size = 64 }: AppIconProps) {
   // 1 & 2. First-party system apps, bespoke store icons, and official simple-icons vector marks
   const knownVector = resolveKnownVectorIconElement(app, size);
@@ -1232,13 +1195,10 @@ export function AppIcon({ app, size = 64 }: AppIconProps) {
     return knownVector;
   }
 
-  // 3. Real official Web App icons & installed third-party Linux desktop apps via Hub cache.
-  //    WebApp icons are independent of install state so installing/uninstalling in Store never flickers or blanks.
-  const canHaveRealIcon = app.kind === 'webapp' || (app.installed && app.kind !== 'cli');
+  // 3. Installed third-party Linux desktop app icons via Hub cache.
+  const canHaveRealIcon = Boolean(app.installed && app.kind !== 'cli');
   const iconUrl = canHaveRealIcon
-    ? app.kind === 'webapp'
-      ? `/api/apps/${encodeURIComponent(app.id)}/icon?v=8`
-      : `/api/apps/${encodeURIComponent(app.id)}/icon?v=8&i=${app.installed ? '1' : '0'}`
+    ? `/api/apps/${encodeURIComponent(app.id)}/icon?v=8&i=1`
     : null;
 
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -1257,7 +1217,7 @@ export function AppIcon({ app, size = 64 }: AppIconProps) {
 
   const radius = Math.max(6, Math.round(size * 0.22));
   const [bg1, bg2] = FALLBACK_TONES[hashSeed(app.id) % FALLBACK_TONES.length];
-  const monogram = (app.title?.trim() || app.id.replace(/^webapp-/, '')).slice(0, 2).toUpperCase();
+  const monogram = (app.title?.trim() || app.id).slice(0, 2).toUpperCase();
 
   if (iconUrl && !imgFailed) {
     return (
@@ -1283,13 +1243,6 @@ export function AppIcon({ app, size = 64 }: AppIconProps) {
         />
       </span>
     );
-  }
-
-  const offlineBrand =
-    OFFLINE_FALLBACK_BRAND_BY_APP_ID[app.id.trim().toLowerCase()] ??
-    OFFLINE_FALLBACK_BRAND_BY_APP_ID[app.id];
-  if (offlineBrand) {
-    return <BorderlessBrandIcon size={size} spec={offlineBrand} />;
   }
 
   return (

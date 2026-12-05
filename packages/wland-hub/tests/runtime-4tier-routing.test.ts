@@ -88,28 +88,26 @@ test('resolveCdpRoute routes Electron Store apps, WebApps, explicit ports, and n
   assert.equal(customElectron.useCdp, true);
   assert.equal(customElectron.cdpPort, 9245);
 
-  // WebApp by app id and by chrome-<host>__-Default window appId
-  const hoppscotchByApp = resolveCdpRoute('webapp-hoppscotch');
-  assert.equal(hoppscotchByApp.useCdp, true);
-  assert.equal(hoppscotchByApp.cdpPort, undefined);
-  assert.equal(hoppscotchByApp.isWebApp, true);
+  // Direct browser URL and chrome-* windows route to Chromium CDP
+  const urlRoute = resolveCdpRoute('https://hoppscotch.io');
+  assert.equal(urlRoute.useCdp, true);
+  assert.equal(urlRoute.cdpPort, undefined);
+  assert.equal(urlRoute.isBrowserUrl, true);
 
-  const hoppscotchByWin = resolveCdpRoute(undefined, {
-    appId: 'chrome-hoppscotch.io__-Default',
+  const chromeWin = resolveCdpRoute(undefined, {
+    appId: 'chrome-127.0.0.1__browser_t_t1-Default',
     title: 'Hoppscotch',
   });
-  assert.equal(hoppscotchByWin.useCdp, true);
-  assert.equal(hoppscotchByWin.cdpPort, undefined);
-  assert.equal(hoppscotchByWin.isWebApp, true);
-  assert.equal(hoppscotchByWin.storeApp?.appId, 'webapp-hoppscotch');
+  assert.equal(chromeWin.useCdp, true);
+  assert.equal(chromeWin.cdpPort, undefined);
 
-  // Unregistered PWA window still routes to CDP
-  const customPwa = resolveCdpRoute(undefined, {
-    appId: 'chrome-example.org__-Default',
-    title: 'Example Domain',
+  // Local-service Store app (marimo) resolves via STORE_CATALOG wmAppIds
+  const marimoByWin = resolveCdpRoute(undefined, {
+    appId: 'chrome-127.0.0.1__-Default',
+    title: 'marimo',
   });
-  assert.equal(customPwa.useCdp, true);
-  assert.equal(customPwa.isWebApp, true);
+  assert.equal(marimoByWin.useCdp, true);
+  assert.equal(marimoByWin.storeApp?.appId, 'marimo');
 
   // Native non-CDP Store apps never misroute to Chromium even when a Chromium window is passed
   for (const nativeApp of ['gimp', 'okular', 'gnome-calculator', 'aisleriot', 'libreoffice-writer']) {
@@ -156,10 +154,10 @@ test('selectCdpTargetForApp selects matching WebApp page target over unrelated t
   });
   assert.equal(pickedHopp?.targetId, 'TAB_HOPP');
 
-  // Loopback webapp must match path (/apps/draw-guess), not /browser/t/t0
-  const drawRoute = resolveCdpRoute('webapp-draw-guess');
+  // Direct URL must match path (/apps/draw-guess), not /browser/t/t0
+  const drawRoute = resolveCdpRoute('http://127.0.0.1:8081/apps/draw-guess');
   const pickedDraw = selectCdpTargetForApp(targets, {
-    app: 'webapp-draw-guess',
+    app: 'http://127.0.0.1:8081/apps/draw-guess',
     storeApp: drawRoute.storeApp,
   });
   assert.equal(pickedDraw?.targetId, 'TAB_DRAW');

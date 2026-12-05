@@ -4,7 +4,6 @@ import { t, tDynamic, type LocaleId, type MessageKey } from './i18n';
 export type GuestAppKind =
   | 'builtin'
   | 'catalog'
-  | 'webapp'
   | 'desktop'
   | 'cli'
   | 'apt'
@@ -112,8 +111,6 @@ const KNOWN_APP_CATEGORY_BY_ID: Record<string, UnifiedAppCategory> = {
   marimo: 'dev',
   jupyterlab: 'dev',
   dbeaver: 'dev',
-  'webapp-github': 'dev',
-  'webapp-hoppscotch': 'dev',
   'gnome-text-editor': 'work',
   papers: 'work',
   'libreoffice-writer': 'work',
@@ -122,15 +119,6 @@ const KNOWN_APP_CATEGORY_BY_ID: Record<string, UnifiedAppCategory> = {
   siyuan: 'work',
   zotero: 'work',
   okular: 'work',
-  'webapp-feishu': 'work',
-  'webapp-google-workspace': 'work',
-  'webapp-m365': 'work',
-  'webapp-qq-docs': 'work',
-  'webapp-notion': 'work',
-  'webapp-slack': 'work',
-  'webapp-linear': 'work',
-  'webapp-airtable': 'work',
-  'webapp-overleaf': 'work',
   eog: 'create',
   loupe: 'create',
   celluloid: 'create',
@@ -139,16 +127,11 @@ const KNOWN_APP_CATEGORY_BY_ID: Record<string, UnifiedAppCategory> = {
   gimp: 'create',
   inkscape: 'create',
   'libreoffice-impress': 'create',
-  'webapp-figma': 'create',
-  'webapp-canva': 'create',
-  'webapp-excalidraw': 'create',
-  'webapp-miro': 'create',
-  'webapp-draw-guess': 'game',
 };
 
 /**
  * Resolves any app (Store-installed, system builtin, sideloaded Linux .desktop,
- * custom Web App, or Agent-built app) into the single OS-wide 5+1 category model.
+ * or Agent-built app) into the single OS-wide 5+1 category model.
  */
 export function resolveUnifiedAppCategory(
   app: Pick<GuestAppInfo, 'id' | 'category'>,
@@ -162,13 +145,12 @@ export function resolveUnifiedAppCategory(
   return 'other';
 }
 
-export type LauncherTab = 'all' | 'installed' | 'catalog' | 'webapp';
+export type LauncherTab = 'all' | 'installed' | 'catalog';
 
 export const LAUNCHER_TABS: ReadonlyArray<{ id: LauncherTab; label: string }> = [
   { id: 'all', label: '全部' },
   { id: 'installed', label: '已装' },
   { id: 'catalog', label: '应用目录' },
-  { id: 'webapp', label: 'Web App' },
 ];
 
 export function getLocalizedLauncherTabLabel(
@@ -240,21 +222,8 @@ export const DEFAULT_GUEST_APPS: GuestAppInfo[] = [
   },
 ];
 
-export interface WebAppPreset {
-  title: string;
-  url: string;
-}
-
-export const WEBAPP_PRESETS: readonly WebAppPreset[] = [
-  { title: 'Notion', url: 'https://www.notion.so/login' },
-  { title: 'Figma', url: 'https://www.figma.com/files/recents-and-sharing' },
-  { title: 'Linear', url: 'https://linear.app/login' },
-  { title: 'GitHub', url: 'https://github.com/login' },
-  { title: 'Excalidraw', url: 'https://excalidraw.com' },
-];
-
 export function isDesktopGuiApp(app: Pick<GuestAppInfo, 'id' | 'kind'>): boolean {
-  if (app.kind === 'cli') return false;
+  if (app.kind === 'cli' || (app.kind as string | undefined) === 'webapp') return false;
   if (HIDDEN_DESKTOP_IDS.has(app.id.toLowerCase())) return false;
   return true;
 }
@@ -286,11 +255,10 @@ export function formatAppTitle(
   if (app.id === 'gnome-calculator' || app.id === 'galculator') {
     return t('catalog.app.calculator', undefined, localeOverride);
   }
-  if (app.id === 'webapp-draw-guess') return t('catalog.app.drawGuess', undefined, localeOverride);
   const raw = app.title?.trim();
   if (raw) return raw;
   if (app.id === 'chromium') return 'Chromium';
-  return app.id.replace(/^webapp-/, '');
+  return app.id;
 }
 
 export function getLocalizedAppLabel(
@@ -329,26 +297,8 @@ function isBuiltInChromiumWindowAppId(winAppId: string): boolean {
   );
 }
 
-function isBrowserFamilyAppId(winAppId: string): boolean {
-  return (
-    !winAppId ||
-    isBuiltInChromiumWindowAppId(winAppId) ||
-    winAppId.startsWith('chrome-')
-  );
-}
-
 function normalizeChromeAppId(winAppId: string): string {
   return winAppId.trim().toLowerCase().replace(/^chrome-www\./, 'chrome-');
-}
-
-function extractChromeWebAppHost(lowerAppId: string): string | null {
-  if (!lowerAppId.startsWith('chrome-')) return null;
-  // Ignore Chromium's own internal browser tab windows (chrome-127.0.0.1__browser_t_t1-default)
-  if (lowerAppId.startsWith('chrome-127.0.0.1__browser_t_')) return null;
-  const rest = lowerAppId.slice('chrome-'.length);
-  const hostPart = rest.split('__')[0]?.replace(/^www\./, '').trim() ?? '';
-  if (!hostPart || hostPart === '127.0.0.1' || hostPart === 'localhost') return null;
-  return hostPart;
 }
 
 export function findMatchingWindows(
@@ -358,7 +308,6 @@ export function findMatchingWindows(
   const appId = typeof app === 'string' ? app : app.id;
   const appTitle = typeof app === 'string' ? undefined : app.title;
   const kind = typeof app === 'string' ? undefined : app.kind;
-  const url = typeof app === 'string' ? undefined : app.url;
   const wmAppIds =
     typeof app === 'string'
       ? []
@@ -370,16 +319,6 @@ export function findMatchingWindows(
   if (!idNeedle) return [];
   const compactId = compactToken(idNeedle);
   const titleNeedle = appTitle?.trim().toLowerCase() || '';
-  const slugNeedle = idNeedle.startsWith('webapp-') ? idNeedle.slice(7) : '';
-
-  let hostNeedle = '';
-  if (url) {
-    try {
-      hostNeedle = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
-    } catch {
-      // Ignore malformed URL
-    }
-  }
 
   return windows.filter((w) => {
     const winAppId = w.appId.trim().toLowerCase();
@@ -387,24 +326,6 @@ export function findMatchingWindows(
 
     if (winAppId && wmAppIds.length > 0 && wmAppIds.includes(winAppId)) {
       return true;
-    }
-
-    if (kind === 'webapp') {
-      // Built-in Chromium browser windows (and hosted Hi0 browser tabs) belong solely to Chromium,
-      // never to an installed WebApp even when browsing that WebApp's domain (e.g. github.com).
-      if (isBuiltInChromiumWindowAppId(winAppId)) return false;
-      if (!isBrowserFamilyAppId(winAppId)) return false;
-      if (winAppId === idNeedle) return true;
-      const normWinAppId = normalizeChromeAppId(winAppId);
-      if (hostNeedle && (winAppId.startsWith(`chrome-${hostNeedle}`) || normWinAppId.startsWith(`chrome-${hostNeedle}`))) {
-        return true;
-      }
-      if (!winAppId) {
-        if (hostNeedle.length >= 3 && hasBoundaryToken(winTitle, hostNeedle)) return true;
-        if (titleNeedle.length >= 2 && hasBoundaryToken(winTitle, titleNeedle)) return true;
-        if (slugNeedle.length >= 2 && hasBoundaryToken(winTitle, slugNeedle)) return true;
-      }
-      return false;
     }
 
     if (idNeedle === 'chromium') {
@@ -482,7 +403,6 @@ export function matchesLauncherTab(app: GuestAppInfo, tab: LauncherTab, hasQuery
   if (!isDesktopGuiApp(app)) return false;
   if (tab === 'all') return hasQuery ? true : app.installed;
   if (tab === 'installed') return app.installed;
-  if (tab === 'webapp') return app.kind === 'webapp';
   if (tab === 'catalog') {
     return (
       app.kind === 'catalog' ||
@@ -517,21 +437,11 @@ export function filterLauncherApps(
   const groupRank = (app: GuestAppInfo): number => {
     if (app.running) return 0;
     if (app.kind === 'builtin') return 1;
-    if (app.kind === 'webapp') return 2;
-    if (app.installed) return 3;
-    return 4;
+    if (app.installed) return 2;
+    return 3;
   };
 
   return [...filtered].sort((a, b) => groupRank(a) - groupRank(b));
-}
-
-export function isValidWebAppUrl(input: string): boolean {
-  try {
-    const parsed = new URL(input.trim());
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
 }
 
 export interface WindowAppBadge {
@@ -581,7 +491,6 @@ const KNOWN_WINDOW_APP_LABELS: Record<string, { id: string; label?: string; labe
   dbeaver: { id: 'dbeaver', label: 'DBeaver CE' },
   'chrome-127.0.0.1__-default': { id: 'marimo', label: 'marimo' },
   'chrome-127.0.0.1__lab-default': { id: 'jupyterlab', label: 'JupyterLab' },
-  'chrome-127.0.0.1__apps_draw-guess-default': { id: 'webapp-draw-guess', labelKey: 'catalog.app.drawGuess' },
 };
 
 function resolveKnownWindowLabel(
@@ -633,18 +542,7 @@ export function resolveWindowAppBadge(
     }
   }
 
-  // 0b. Built-in Hi0 browser tab windows (chrome-127.0.0.1__browser_t_t1-Default) must resolve to Chromium,
-  //     never collide with localhost webapps such as webapp-draw-guess (http://127.0.0.1:48081/apps/draw-guess).
-  if (lower.startsWith('chrome-127.0.0.1__browser_t_')) {
-    const chromiumApp = guiApps.find((a) => a.id === 'chromium');
-    return {
-      id: 'chromium',
-      label: chromiumApp ? formatAppTitle(chromiumApp, localeOverride) : 'Chromium',
-      iconUrl: '/api/apps/chromium/icon',
-    };
-  }
-
-  // 1. Chromeless Web App windows (e.g. chrome-www.feishu.cn__-Default, chrome-excalidraw.com__-Default)
+  // 1. Chromium & local-service Chromium windows (e.g. marimo, JupyterLab, browser tabs)
   if (lower.startsWith('chrome-')) {
     const knownChrome = KNOWN_WINDOW_APP_LABELS[lower];
     if (knownChrome) {
@@ -654,49 +552,10 @@ export function resolveWindowAppBadge(
         iconUrl: `/api/apps/${encodeURIComponent(knownChrome.id)}/icon`,
       };
     }
-    const normLower = normalizeChromeAppId(lower);
-    for (const app of guiApps) {
-      if (app.kind !== 'webapp' && !app.url) continue;
-      if (app.url) {
-        try {
-          const parsed = new URL(app.url);
-          const rawHost = parsed.hostname.toLowerCase();
-          const bareHost = rawHost.replace(/^www\./i, '');
-          if (
-            (rawHost && lower.startsWith(`chrome-${rawHost}__`)) ||
-            (bareHost && normLower.startsWith(`chrome-${bareHost}__`)) ||
-            (bareHost && normLower.startsWith(`chrome-${bareHost}-`))
-          ) {
-            return {
-              id: app.id,
-              label: formatAppTitle(app, localeOverride),
-              iconUrl: `/api/apps/${encodeURIComponent(app.id)}/icon`,
-              url: app.url,
-            };
-          }
-        } catch {
-          // Ignore malformed URL
-        }
-      }
-    }
-    const adHocHost = extractChromeWebAppHost(lower);
-    if (adHocHost) {
-      const adHocId = `webapp-${adHocHost.replace(/[^a-z0-9-]+/g, '-')}`;
-      const cleanTitle = (winTitle || '').trim();
-      const label =
-        cleanTitle && !cleanTitle.toLowerCase().startsWith(adHocHost) && !cleanTitle.includes('_/')
-          ? cleanTitle.slice(0, 28)
-          : humanizeAppId(adHocHost.split('.')[0] || adHocHost);
-      return {
-        id: adHocId,
-        label,
-        iconUrl: `/api/browser/favicon?host=${encodeURIComponent(adHocHost)}`,
-        url: `https://${adHocHost}`,
-      };
-    }
+    const chromiumApp = guiApps.find((a) => a.id === 'chromium');
     return {
       id: 'chromium',
-      label: 'Chromium',
+      label: chromiumApp ? formatAppTitle(chromiumApp, localeOverride) : 'Chromium',
       iconUrl: '/api/apps/chromium/icon',
     };
   }

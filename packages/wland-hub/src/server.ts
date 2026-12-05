@@ -153,14 +153,6 @@ export type VmController = McpVmController & {
   setLinkedFolders?: (
     folders: readonly LinkedHostFolder[],
   ) => Promise<{ changed: boolean; recreated: boolean } | void>;
-  createWebApp?: (input: {
-    title: string;
-    url: string;
-    id?: string;
-  }) => Promise<{ ok: boolean; app?: GuestAppInfo; apps?: GuestAppInfo[]; error?: string }>;
-  deleteWebApp?: (
-    id: string,
-  ) => Promise<{ ok: boolean; apps?: GuestAppInfo[]; error?: string }>;
   uninstallApp?: (
     id: string,
   ) => Promise<{ ok: boolean; uninstalled?: string; apps?: GuestAppInfo[]; error?: string }>;
@@ -523,32 +515,6 @@ const CREDENTIAL_FILL_FN = `function(username, secret, usernameSel, passwordSel,
   return { filledUser: filledUser, filledSecret: filledSecret };
 }`;
 
-function validateWebAppInput(body: Record<string, unknown>): {
-  title: string;
-  url: string;
-  id?: string;
-} {
-  const title = typeof body.title === 'string' ? body.title.trim() : '';
-  const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
-  const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined;
-  if (!title) {
-    throw new Error('Web App title is required');
-  }
-  if (!rawUrl || /[\r\n\0]/.test(rawUrl)) {
-    throw new Error('Invalid Web App URL');
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error('Invalid Web App URL');
-  }
-  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.host) {
-    throw new Error('Web App URL must start with http:// or https://');
-  }
-  return { title, url: rawUrl, ...(id ? { id } : {}) };
-}
-
 function inferTakeoverKind(reason: string): TakeoverKind {
   if (/captcha|验证码/i.test(reason)) return 'captcha';
   if (/2fa|otp|totp|mfa|双重/i.test(reason)) return '2fa';
@@ -606,7 +572,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return cachedAppsSnapshot.apps;
     }
     const vmStatus = await options.vm.status();
-    const apps = Array.isArray(vmStatus.apps) ? (vmStatus.apps as GuestAppInfo[]) : [];
+    const apps = Array.isArray(vmStatus.apps)
+      ? (vmStatus.apps as GuestAppInfo[]).filter((a) => (a as { kind?: string }).kind !== 'webapp')
+      : [];
     if (vmStatus.waylandReady && apps.length > 0) {
       cachedAppsSnapshot = { at: Date.now(), apps };
     }
@@ -2404,22 +2372,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
       try {
         const apps = await getAppsSnapshot();
-        let entry = apps.find((a) => a.id === appId);
-        if (!entry) {
-          const storeItem = findStoreItem(appId);
-          if (storeItem?.url) {
-            entry = {
-              id: appId,
-              title: storeItem.title,
-              kind: 'webapp',
-              url: storeItem.url,
-              installed: false,
-              preinstalled: false,
-              running: false,
-              pid: null,
-            };
-          }
-        }
+        const entry = apps.find((a) => a.id === appId);
         if (!entry) {
           res.writeHead(204, { 'Cache-Control': 'no-store' });
           res.end();
@@ -2618,68 +2571,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
       return;
     }
-
-    if (req.method === 'POST' && url.pathname === '/api/apps/webapp') {
-      let input: { title: string; url: string; id?: string };
-      try {
-        const body = await readJsonBody(req);
-        input = validateWebAppInput(body);
-      } catch (err) {
-        sendJson(res, 400, { ok: false, error: (err as Error).message });
-        return;
-      }
-      if (!options.vm) {
-        sendJson(res, 501, { ok: false, error: 'VM driver not configured' });
-        return;
-      }
-      if (!options.vm.createWebApp) {
-        sendJson(res, 501, { ok: false, error: 'Web App management not supported by VM driver' });
-        return;
-      }
-      try {
-        const result = await options.vm.createWebApp(input);
-        if (result.ok) {
-          cachedAppsSnapshot = null;
-          if (result.app?.id) iconStore.invalidate(result.app.id);
-        }
-        sendJson(res, result.ok ? 200 : 400, result);
-      } catch (err) {
-        sendJson(res, 500, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'DELETE' && url.pathname === '/api/apps/webapp') {
-      if (!options.vm) {
-        sendJson(res, 501, { ok: false, error: 'VM driver not configured' });
-        return;
-      }
-      if (!options.vm.deleteWebApp) {
-        sendJson(res, 501, { ok: false, error: 'Web App management not supported by VM driver' });
-        return;
-      }
-      try {
-        let id = url.searchParams.get('id')?.trim() ?? '';
-        if (!id) {
-          const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
-          id = typeof body.id === 'string' ? body.id.trim() : '';
-        }
-        if (!id) {
-          sendJson(res, 400, { ok: false, error: 'Web App id is required' });
-          return;
-        }
-        const result = await options.vm.deleteWebApp(id);
-        if (result.ok) {
-          cachedAppsSnapshot = null;
-          iconStore.invalidate(id);
-        }
-        sendJson(res, result.ok ? 200 : 400, result);
-      } catch (err) {
-        sendJson(res, 500, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
 
     if (req.method === 'POST' && url.pathname === '/api/session/reset') {
       if (demoMode) {
@@ -4067,7 +3958,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         sendJson(res, 404, { ok: false, error: `Unknown store item: ${itemId || '(empty)'}` });
         return;
       }
-      if (demoMode && item.kind !== 'webapp') {
+      if (demoMode) {
         sendDemoModeLocked(res);
         return;
       }
@@ -4111,21 +4002,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
       }
 
-      if (item.kind === 'webapp') {
-        if (!options.vm?.createWebApp || !item.url) {
-          sendJson(res, 501, { ok: false, error: 'Web App registration unavailable' });
-          return;
-        }
-        const addRes = await options.vm.createWebApp({
-          id: item.appId,
-          title: item.title,
-          url: item.url,
-        });
-        if (!addRes.ok) {
-          sendJson(res, 400, { ok: false, error: addRes.error ?? 'Failed to install Web App' });
-          return;
-        }
-      } else if (
+      if (
         item.kind === 'apt' ||
         item.kind === 'deb-url' ||
         item.kind === 'tarball' ||
@@ -4154,14 +4031,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             if (clientAborted) break;
             const subItem = findStoreItem(subId);
             if (!subItem) continue;
-            if (subItem.kind === 'webapp' && subItem.url && options.vm?.createWebApp) {
-              const r = await options.vm.createWebApp({
-                id: subItem.appId,
-                title: subItem.title,
-                url: subItem.url,
-              });
-              if (!r.ok) errors.push(`${subItem.title}: ${r.error ?? 'failed'}`);
-            } else if (
+            if (
               (subItem.kind === 'apt' ||
                 subItem.kind === 'deb-url' ||
                 subItem.kind === 'tarball' ||
@@ -4181,13 +4051,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
               });
               if (!r.ok) errors.push(`${subItem.title}: ${r.error ?? 'failed'}`);
             }
-          }
-        }
-        if (!clientAborted && item.webApps?.length && options.vm?.createWebApp) {
-          for (const wa of item.webApps) {
-            if (clientAborted) break;
-            const r = await options.vm.createWebApp({ id: wa.id, title: wa.title, url: wa.url });
-            if (!r.ok) errors.push(`${wa.title}: ${r.error ?? 'failed'}`);
           }
         }
         if (!clientAborted && item.aptPackages?.length && options.vm) {
@@ -4263,23 +4126,15 @@ export async function createHubServer(options: HubServerOptions = {}) {
         sendJson(res, 400, { ok: false, error: 'Missing app id' });
         return;
       }
-      const resUninstall =
-        item?.kind === 'webapp' && options.vm.deleteWebApp
-          ? await options.vm.deleteWebApp(appId)
-          : options.vm.uninstallApp
-            ? await options.vm.uninstallApp(appId)
-            : options.vm.deleteWebApp
-              ? await options.vm.deleteWebApp(appId)
-              : { ok: false, error: 'App uninstall unavailable' };
+      const resUninstall = options.vm.uninstallApp
+        ? await options.vm.uninstallApp(appId)
+        : { ok: false, error: 'App uninstall unavailable' };
       if (!resUninstall.ok) {
         sendJson(res, 400, { ok: false, error: resUninstall.error ?? 'Failed to uninstall app' });
         return;
       }
       cachedAppsSnapshot = null;
-      // Preserve cached official Store WebApp icons across uninstall so Store cards remain instant & crisp.
-      if (item?.kind !== 'webapp') {
-        iconStore.invalidate(appId);
-      }
+      iconStore.invalidate(appId);
       const [vmStatus, envInfo] = await Promise.all([
         options.vm.status().catch(() => null),
         options.vm.getEnvironment ? options.vm.getEnvironment().catch(() => null) : Promise.resolve(null),
@@ -4303,9 +4158,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
         schema: 'hi0.space-manifest.v1',
         exportedAt: new Date().toISOString(),
         resources: appliedQuota,
-        webApps: apps
-          .filter((a) => a.kind === 'webapp' && a.installed && a.url)
-          .map((a) => ({ id: a.id, title: a.title, url: a.url })),
         linuxApps: apps
           .filter((a) => (a.kind === 'catalog' || a.kind === 'desktop') && a.installed)
           .map((a) => ({ id: a.id, title: a.title })),

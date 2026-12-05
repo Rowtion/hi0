@@ -34,7 +34,6 @@ export type AppStoreMode =
   | 'games'
   | 'installed'
   | 'custom'
-  | 'webapp'
   | 'pkg'
   | 'bundles'
   | 'create'
@@ -79,9 +78,6 @@ function resolveInitialFilter(mode: AppStoreMode): AppsFilterId {
 }
 
 function formatSubline(app: GuestAppInfo): string {
-  if (app.kind === 'webapp' && app.url) {
-    return app.url.replace(/^https?:\/\//i, '').replace(/\/$/, '');
-  }
   const parts: string[] = [app.id];
   if (typeof app.installedSizeMB === 'number' && app.installedSizeMB > 0) {
     parts.push(`${Math.round(app.installedSizeMB)} MB`);
@@ -206,17 +202,14 @@ export function AppStoreModal({
 
   async function handleRemoveApp(app: GuestAppInfo, displayTitle: string) {
     if (app.preinstalled || removingAppId) return;
-    if (demoMode && app.kind !== 'webapp') {
+    if (demoMode) {
       onDemoUnsupported?.(demoCopy.unsupported.storeInstallBody);
       return;
     }
     setRemovingAppId(app.id);
     setError(null);
     try {
-      const endpoint =
-        app.kind === 'webapp'
-          ? `/api/apps/webapp?id=${encodeURIComponent(app.id)}`
-          : `/api/store/app?id=${encodeURIComponent(app.id)}`;
+      const endpoint = `/api/store/app?id=${encodeURIComponent(app.id)}`;
       const res = await fetch(endpoint, { method: 'DELETE' });
       const data = (await res.json().catch(() => ({ ok: false }))) as {
         ok?: boolean;
@@ -374,9 +367,7 @@ export function AppStoreModal({
                               {t('appsManager.badge.running')}
                             </span>
                           ) : null}
-                          {app.kind === 'webapp' ? (
-                            <span className="hi0-apps__badge">Web</span>
-                          ) : !app.preinstalled ? (
+                          {!app.preinstalled ? (
                             <span className="hi0-apps__badge hi0-apps__badge--added">
                               {t('appsManager.badge.added')}
                             </span>

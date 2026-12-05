@@ -111,29 +111,7 @@ class GuestLauncherTests(unittest.TestCase):
         self.assertEqual(cli_map["ripgrep"]["pkg"], "ripgrep")
         self.assertEqual(cli_map["ripgrep"]["bin"], "rg")
         self.assertEqual(cli_map["nodejs"]["bin"], "node")
-
-        preset_urls = {a["title"]: a["url"] for a in catalog["webAppPresets"]}
-        self.assertEqual(
-            preset_urls,
-            {
-                "飞书": "https://www.feishu.cn/messenger/",
-                "Google Workspace": "https://drive.google.com/",
-                "Microsoft 365": "https://m365.cloud.microsoft/apps",
-                "腾讯文档": "https://docs.qq.com/desktop/",
-                "Notion": "https://www.notion.so/login",
-                "Slack": "https://app.slack.com/client",
-                "Linear": "https://linear.app/login",
-                "Airtable": "https://airtable.com/login",
-                "Overleaf": "https://www.overleaf.com/project",
-                "GitHub": "https://github.com/login",
-                "Hoppscotch": "https://hoppscotch.io",
-                "Figma": "https://www.figma.com/files/recents-and-sharing",
-                "Canva": "https://www.canva.com/login",
-                "Excalidraw": "https://excalidraw.com",
-                "Miro": "https://miro.com/app/dashboard/",
-                "你画我猜": "http://127.0.0.1:48081/apps/draw-guess",
-            },
-        )
+        self.assertNotIn("webAppPresets", catalog)
 
     def test_desktop_parsing_filters_and_deduplicates(self) -> None:
         py_bin = sys.executable
@@ -194,8 +172,7 @@ Exec={py_bin}
         self.assertEqual(app["description"], "Edit plain text")
         self.assertEqual(app["execCmd"], [py_bin, "-m", "http.server", "%flag"])
 
-    def test_webapp_crud_url_validation_and_persistence(self) -> None:
-        # Reject dangerous schemes
+    def test_browser_url_validation_rejects_dangerous_schemes(self) -> None:
         for bad_url in (
             "javascript:alert(1)",
             "file:///etc/passwd",
@@ -204,35 +181,17 @@ Exec={py_bin}
             "https://",
             "",
         ):
-            res = guest_launcher.add_webapp("Bad App", bad_url)
-            self.assertFalse(res["ok"], f"Expected rejection for {bad_url}")
+            with self.assertRaises(ValueError, msg=f"Expected rejection for {bad_url}"):
+                guest_launcher.validate_browser_url(bad_url)
 
-        # Create valid Web App -> slugified id & persisted in apps.json
-        res = guest_launcher.add_webapp("My Docs!", "https://docs.example.com/guide")
-        self.assertTrue(res["ok"])
-        self.assertEqual(res["app"]["id"], "webapp-my-docs")
-        self.assertEqual(res["app"]["kind"], "webapp")
-        self.assertEqual(res["app"]["url"], "https://docs.example.com/guide")
-        self.assertTrue(res["app"]["installed"])
-
-        manifest_path = os.path.join(self.workspace, ".hi0", "apps.json")
-        self.assertTrue(os.path.isfile(manifest_path))
-        with open(manifest_path, "r", encoding="utf-8") as f:
-            saved = json.load(f)
-        self.assertEqual(len(saved["webApps"]), 1)
-        self.assertEqual(saved["webApps"][0]["id"], "webapp-my-docs")
-
-        # CJK-only title falls back to deterministic webapp-<hash>
-        cjk_res = guest_launcher.add_webapp("飞书文档", "http://127.0.0.1:8000/app")
-        self.assertTrue(cjk_res["ok"])
-        self.assertTrue(cjk_res["app"]["id"].startswith("webapp-"))
-
-        # Delete first Web App
-        del_res = guest_launcher.delete_webapp("webapp-my-docs")
-        self.assertTrue(del_res["ok"])
-        ids = {a["id"] for a in del_res["apps"]}
-        self.assertNotIn("webapp-my-docs", ids)
-        self.assertIn(cjk_res["app"]["id"], ids)
+        self.assertEqual(
+            guest_launcher.validate_browser_url("https://docs.example.com/guide"),
+            "https://docs.example.com/guide",
+        )
+        self.assertEqual(
+            guest_launcher.validate_browser_url("http://127.0.0.1:8000/app"),
+            "http://127.0.0.1:8000/app",
+        )
 
     def test_apps_json_persistence_and_install_validation(self) -> None:
         # Invalid package names rejected without calling sudo
@@ -263,9 +222,9 @@ Exec={py_bin}
         with open(manifest_path, "w", encoding="utf-8") as f:
             f.write("{broken json")
         recovered = guest_launcher.load_apps_manifest()
-        self.assertEqual(recovered, {"webApps": [], "installedPackages": [], "installedDebs": []})
+        self.assertEqual(recovered, {"installedPackages": [], "installedDebs": []})
 
-    def test_chromium_tuning_preserved_and_webapp_launch_flags(self) -> None:
+    def test_chromium_tuning_preserved_and_builtin_launch_flags(self) -> None:
         # Default HiDPI wayland-0 unless HI0_CHROMIUM_LODPI=1 and lodpi socket exists
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("HI0_CHROMIUM_LODPI", None)
@@ -277,15 +236,12 @@ Exec={py_bin}
         with mock.patch.dict(os.environ, {"HI0_CHROMIUM_LODPI": "1"}):
             self.assertEqual(guest_launcher._chromium_wayland_display(), "wayland-0-lodpi")
 
-        cmd = guest_launcher.build_app_cmd(
-            "webapp-notion",
-            entry={"id": "webapp-notion", "kind": "webapp", "url": "https://www.notion.so"},
-        )
+        cmd = guest_launcher.build_app_cmd("chromium", ["https://www.notion.so"])
         self.assertIn("--ozone-platform=wayland", cmd)
         self.assertIn("--num-raster-threads=4", cmd)
         self.assertIn("--disable-smooth-scrolling", cmd)
         self.assertIn(f"--disk-cache-dir={self.cache_dir}", cmd)
-        self.assertIn("--app=https://www.notion.so", cmd)
+        self.assertIn("https://www.notion.so", cmd)
 
         # All GTK4 builtin system apps must resolve cleanly to executable commands
         self.assertEqual(guest_launcher.build_app_cmd("nautilus"), ["nautilus", "/workspace"])
@@ -322,74 +278,38 @@ Exec={py_bin}
             self.assertTrue(health["firewallActive"])
             self.assertEqual(health["blockedCidrs"], ["10.0.0.0/8", "192.168.0.0/16"])
             self.assertTrue(any(a["id"] == "chromium" and a["pinnedInDock"] for a in health["apps"]))
-            self.assertTrue(any(a["id"] == "webapp-notion" and a["kind"] == "webapp" for a in health["apps"]))
+            self.assertFalse(any(a.get("kind") == "webapp" for a in health["apps"]))
 
-            # POST /apps/webapp
+            # Legacy /apps/webapp endpoints are removed (404)
             req = urllib.request.Request(
                 f"http://127.0.0.1:{port}/apps/webapp",
                 data=json.dumps({"title": "Linear Custom", "url": "https://linear.app/team"}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                self.assertEqual(resp.status, 200)
-                created = json.loads(resp.read().decode("utf-8"))
-            self.assertTrue(created["ok"])
-            self.assertEqual(created["app"]["id"], "webapp-linear-custom")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req, timeout=5)
+            self.assertEqual(ctx.exception.code, 404)
 
-            # POST /apps/webapp with invalid URL -> 400
-            bad_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/apps/webapp",
-                data=json.dumps({"title": "XSS", "url": "javascript:alert(1)"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
+            del_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/apps/webapp?id=webapp-linear-custom",
+                method="DELETE",
             )
             with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(bad_req, timeout=5)
-            self.assertEqual(ctx.exception.code, 400)
+                urllib.request.urlopen(del_req, timeout=5)
+            self.assertEqual(ctx.exception.code, 404)
 
-            # DELETE /apps/webapp with JSON body
-            del_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/apps/webapp",
-                data=json.dumps({"id": "webapp-linear-custom"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="DELETE",
-            )
-            with urllib.request.urlopen(del_req, timeout=5) as resp:
-                self.assertEqual(resp.status, 200)
-                deleted = json.loads(resp.read().decode("utf-8"))
-            self.assertTrue(deleted["ok"])
-            self.assertFalse(any(a["id"] == "webapp-linear-custom" for a in deleted["apps"]))
-
-            # Create and delete via ?id=... query parameter
-            req2 = urllib.request.Request(
-                f"http://127.0.0.1:{port}/apps/webapp",
-                data=json.dumps({"title": "Query App", "url": "https://example.org"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req2, timeout=5) as resp:
-                self.assertEqual(resp.status, 200)
-            del_q = urllib.request.Request(
-                f"http://127.0.0.1:{port}/apps/webapp?id=webapp-query-app",
-                method="DELETE",
-            )
-            with urllib.request.urlopen(del_q, timeout=5) as resp:
-                self.assertEqual(resp.status, 200)
-                deleted_q = json.loads(resp.read().decode("utf-8"))
-            self.assertFalse(any(a["id"] == "webapp-query-app" for a in deleted_q["apps"]))
-
-            # POST /launch for Web App while Chromium is running -> uses --app=<url> & tuned flags
+            # POST /launch with a direct URL opens a Chromium browser tab with tuned flags
             fake_proc = mock.MagicMock()
             fake_proc.pid = 4242
             fake_proc.poll.return_value = None
-            with mock.patch.object(guest_launcher, "is_running", return_value=(True, 1001)), \
+            with mock.patch.object(guest_launcher, "is_running", side_effect=[(False, None), (False, None), (True, 4242)]), \
                  mock.patch.object(guest_launcher, "_is_pid_alive_non_zombie", return_value=True), \
                  mock.patch.object(guest_launcher, "_is_binary_available", return_value=True), \
                  mock.patch("subprocess.Popen", return_value=fake_proc) as popen_mock:
                 launch_req = urllib.request.Request(
                     f"http://127.0.0.1:{port}/launch",
-                    data=json.dumps({"app": "webapp-notion"}).encode("utf-8"),
+                    data=json.dumps({"app": "https://www.notion.so"}).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
@@ -397,12 +317,13 @@ Exec={py_bin}
                     self.assertEqual(resp.status, 200)
                     launched = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(launched["ok"])
-            self.assertEqual(launched["pid"], 4242)
+            self.assertEqual(launched["app"], "chromium")
+            self.assertEqual(launched["openedUrl"], "https://www.notion.so")
             self.assertTrue(launched.get("cdp"))
             spawn_cmd = popen_mock.call_args[0][0]
             cmd_text = " ".join(spawn_cmd)
             self.assertIn("--remote-debugging-pipe", cmd_text)
-            self.assertIn("--app=https://www.notion.so", cmd_text)
+            self.assertIn("/browser/t/", cmd_text)
             self.assertIn("--num-raster-threads=4", cmd_text)
             self.assertIn(f"--disk-cache-dir={self.cache_dir}", cmd_text)
             self.assertEqual(popen_mock.call_args[1]["env"]["WAYLAND_DISPLAY"], "wayland-0")
@@ -410,35 +331,38 @@ Exec={py_bin}
             server.shutdown()
             server.server_close()
 
-    def test_webapp_reuses_live_cdp_chromium_and_surfaces_transient_app(self) -> None:
+    def test_direct_url_launch_opens_chromium_tab_without_spawning_webapp_entry(self) -> None:
         fake_cdp = mock.MagicMock()
         fake_cdp._closed = False
-        fake_cdp.call.return_value = {"result": {"targetId": "T-WEBAPP-1"}}
-        fake_cdp.get_targets.return_value = [{"targetId": "T-WEBAPP-1", "url": "https://httpbin.org/forms/post"}]
+        fake_cdp.get_targets.side_effect = [
+            [],
+            [{"targetId": "T-TAB-1", "type": "page", "url": "https://httpbin.org/forms/post", "title": "httpbin"}],
+            [{"targetId": "T-TAB-1", "type": "page", "url": "https://httpbin.org/forms/post", "title": "httpbin"}],
+        ]
         fake_proc = mock.MagicMock(pid=7001)
         fake_proc.poll.return_value = None
+        os.makedirs(guest_launcher.PROFILE_DIR, exist_ok=True)
+        sock_path = os.path.join(guest_launcher.PROFILE_DIR, "SingletonSocket")
+        with open(sock_path, "w", encoding="utf-8") as f:
+            f.write("")
 
         with mock.patch.object(guest_launcher, "CDP_CLIENT", fake_cdp), \
              mock.patch.object(guest_launcher, "_is_pid_alive_non_zombie", return_value=True), \
              mock.patch.object(guest_launcher, "_is_binary_available", return_value=True), \
-             mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=1, stdout="")), \
+             mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0, stdout="")) as run_mock, \
              mock.patch("subprocess.Popen") as popen_mock:
             guest_launcher.PROCESSES["chromium"] = fake_proc
             res = guest_launcher.launch_app("https://httpbin.org/forms/post")
             self.assertTrue(res["ok"])
-            self.assertEqual(res["targetId"], "T-WEBAPP-1")
+            self.assertEqual(res["app"], "chromium")
+            self.assertEqual(res["targetId"], "T-TAB-1")
             self.assertTrue(res["cdp"])
             # Never spawns a second competing Chromium against PROFILE_DIR
             popen_mock.assert_not_called()
-            fake_cdp.call.assert_any_call(
-                "Target.createTarget",
-                {"url": "https://httpbin.org/forms/post", "newWindow": True},
-            )
+            run_mock.assert_called_once()
+            self.assertIn("/browser/t/", " ".join(run_mock.call_args[0][0]))
             st = guest_launcher.status_payload()
-            transient = [a for a in st["apps"] if a.get("id") == res["app"]]
-            self.assertEqual(len(transient), 1)
-            self.assertTrue(transient[0]["running"])
-            self.assertTrue(transient[0]["transient"])
+            self.assertFalse(any(a.get("kind") == "webapp" for a in st["apps"]))
 
     def test_parse_proc_stat_filters_zombies(self) -> None:
         self.assertEqual(guest_launcher._parse_proc_stat_state("206 (chromium) Z 1 206"), "Z")
@@ -696,7 +620,7 @@ Exec={py_bin}
         self.assertEqual(len(issues), 1)
         self.assertEqual(issues[0]["code"], "WAYLAND_INCOMPATIBLE")
 
-    def test_legacy_webapp_landing_urls_auto_migrated_and_vault_events_ram_only(self) -> None:
+    def test_legacy_webapps_ignored_and_vault_events_ram_only(self) -> None:
         manifest_path = guest_launcher.apps_manifest_path()
         os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
         with open(manifest_path, "w", encoding="utf-8") as f:
@@ -713,13 +637,15 @@ Exec={py_bin}
                             "title": "Custom",
                             "url": "https://example.org/app",
                         },
-                    ]
+                    ],
+                    "installedPackages": ["ripgrep"],
                 },
                 f,
             )
         _, by_id = guest_launcher._resolve_all_apps()
-        self.assertEqual(by_id["webapp-github"]["url"], "https://github.com/login")
-        self.assertEqual(by_id["webapp-custom"]["url"], "https://example.org/app")
+        self.assertNotIn("webapp-github", by_id)
+        self.assertNotIn("webapp-custom", by_id)
+        self.assertIn("ripgrep", by_id)
 
         # Vault events queue pops once and leaves nothing behind
         guest_launcher.pop_vault_events()

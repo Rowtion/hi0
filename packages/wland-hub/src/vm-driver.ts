@@ -23,7 +23,7 @@ const execFileAsync = promisify(execFile);
 export interface GuestAppInfo {
   id: string;
   title?: string;
-  kind?: 'builtin' | 'catalog' | 'webapp' | 'desktop' | 'cli' | 'apt' | 'deb-url' | 'tarball' | 'local-service';
+  kind?: 'builtin' | 'catalog' | 'desktop' | 'cli' | 'apt' | 'deb-url' | 'tarball' | 'local-service';
   category?: string;
   description?: string;
   url?: string;
@@ -589,7 +589,9 @@ export abstract class BaseHttpGuestVmDriver {
               }
             : undefined,
         ...(body.gpu && typeof body.gpu === 'object' ? { gpu: body.gpu } : {}),
-        apps: Array.isArray(body.apps) ? body.apps : DEFAULT_APPS,
+        apps: Array.isArray(body.apps)
+          ? body.apps.filter((a) => (a as { kind?: string }).kind !== 'webapp')
+          : DEFAULT_APPS,
         ...(Array.isArray(body.recentLaunchIssues) && body.recentLaunchIssues.length > 0
           ? { recentLaunchIssues: body.recentLaunchIssues }
           : {}),
@@ -689,19 +691,24 @@ export abstract class BaseHttpGuestVmDriver {
   }
 
   async launchApp(app: string, args?: string[]): Promise<LaunchAppResult> {
-    if (
-      app === 'chromium' &&
-      args &&
-      args.length === 1 &&
-      typeof args[0] === 'string' &&
-      args[0].trim().length > 0 &&
-      !args[0].trim().startsWith('-')
-    ) {
+    const trimmedApp = app.trim();
+    const browserTabUrl =
+      /^https?:\/\//i.test(trimmedApp) && (!args || args.length === 0)
+        ? trimmedApp
+        : trimmedApp === 'chromium' &&
+            args &&
+            args.length === 1 &&
+            typeof args[0] === 'string' &&
+            args[0].trim().length > 0 &&
+            !args[0].trim().startsWith('-')
+          ? args[0].trim()
+          : null;
+    if (browserTabUrl) {
       try {
         const tabRes = await fetch(`http://127.0.0.1:${this.launcherPort}/browser/tabs/new`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: args[0].trim() }),
+          body: JSON.stringify({ url: browserTabUrl }),
           signal: AbortSignal.timeout(10_000),
         });
         if (tabRes.ok) {
@@ -715,7 +722,7 @@ export abstract class BaseHttpGuestVmDriver {
               ok: true,
               app: 'chromium',
               alreadyRunning: (tabBody.tabs?.length ?? 0) > 1,
-              openedUrl: tabBody.tab?.url ?? args[0].trim(),
+              openedUrl: tabBody.tab?.url ?? browserTabUrl,
               ...(tabBody.tab?.targetId ? { targetId: tabBody.tab.targetId } : {}),
               ...(tabBody.tab?.id ? { tabId: tabBody.tab.id } : {}),
               cdp: true,
@@ -827,54 +834,6 @@ export abstract class BaseHttpGuestVmDriver {
       return (await res.json()) as {
         ok: boolean;
         uninstalled?: string;
-        apps?: GuestAppInfo[];
-        error?: string;
-      };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
-    }
-  }
-
-  async createWebApp(input: {
-    title: string;
-    url: string;
-    id?: string;
-  }): Promise<{ ok: boolean; app?: GuestAppInfo; apps?: GuestAppInfo[]; error?: string }> {
-    try {
-      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/apps/webapp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: input.title,
-          url: input.url,
-          ...(input.id ? { id: input.id } : {}),
-        }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      return (await res.json()) as {
-        ok: boolean;
-        app?: GuestAppInfo;
-        apps?: GuestAppInfo[];
-        error?: string;
-      };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
-    }
-  }
-
-  async deleteWebApp(
-    id: string,
-  ): Promise<{ ok: boolean; apps?: GuestAppInfo[]; error?: string }> {
-    try {
-      const res = await fetch(
-        `http://127.0.0.1:${this.launcherPort}/apps/webapp?id=${encodeURIComponent(id)}`,
-        {
-          method: 'DELETE',
-          signal: AbortSignal.timeout(10_000),
-        },
-      );
-      return (await res.json()) as {
-        ok: boolean;
         apps?: GuestAppInfo[];
         error?: string;
       };

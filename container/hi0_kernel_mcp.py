@@ -97,9 +97,9 @@ def main() -> int:
                         },
                         "instructions": (
                             "Hi0 OS runs 100% pure Wayland on Linux ARM64 with XWayland intentionally disabled. "
-                            "Before installing or launching GUI apps, prefer Hi0 Store apps, WebApps, local web services, "
+                            "Before installing or launching GUI apps, prefer Hi0 Store apps, Chromium browser (app_launch with https:// URL), local web services, "
                             "Wayland-native apps (GTK/Qt Wayland/Electron Ozone/Gecko), or headless CLI tools. "
-                            "If an app fails with WAYLAND_INCOMPATIBLE, explain why and recommend a WebApp, Store, or CLI alternative."
+                            "If an app fails with WAYLAND_INCOMPATIBLE, explain why and recommend opening its web version in Chromium, a Store app, or a CLI alternative."
                         ),
                     },
                 }

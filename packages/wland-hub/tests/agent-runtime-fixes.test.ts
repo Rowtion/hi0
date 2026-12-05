@@ -862,10 +862,10 @@ test('Batch 3 universal OS primitives: ui_pointer stroke, app_list control, work
   }
 });
 
-test('Batch 3 Hi0 Store API: catalog, install skill & webapp, and space manifest export', async () => {
+test('Batch 3 Hi0 Store API: catalog, install desktop app, and space manifest export', async () => {
   const { createHubServer } = await import('../src/server.js');
   const tmp = mkdtempSync(join(tmpdir(), 'hi0-b3-store-'));
-  const addedWebApps: Array<{ id?: string; title: string; url: string }> = [];
+  const installedApps: Array<{ id: string; title: string }> = [];
   const baseVm = makeBaseVm({
     async status() {
       return {
@@ -875,12 +875,12 @@ test('Batch 3 Hi0 Store API: catalog, install skill & webapp, and space manifest
         vmRunning: true,
         waylandReady: true,
         workspaceDir: tmp,
-        apps: addedWebApps.map((w) => ({
-          id: w.id ?? 'webapp-custom',
-          title: w.title,
-          kind: 'webapp' as const,
-          url: w.url,
+        apps: installedApps.map((a) => ({
+          id: a.id,
+          title: a.title,
+          kind: 'catalog' as const,
           installed: true,
+          preinstalled: false,
           running: false,
           pid: null,
         })),
@@ -894,8 +894,8 @@ test('Batch 3 Hi0 Store API: catalog, install skill & webapp, and space manifest
     workspaceDir: tmp,
     vm: {
       ...baseVm,
-      async createWebApp(input) {
-        addedWebApps.push(input);
+      async installApp(app) {
+        installedApps.push({ id: app, title: app });
         return { ok: true };
       },
     },
@@ -917,15 +917,16 @@ test('Batch 3 Hi0 Store API: catalog, install skill & webapp, and space manifest
     };
     assert.equal(catJson.ok, true);
     assert.ok(catJson.categories.some((c) => c.id === 'work'));
-    assert.ok(catJson.items.some((i) => i.id === 'webapp-excalidraw' && i.category === 'create'));
+    assert.ok(catJson.items.some((i) => i.id === 'app-gimp' && i.category === 'create'));
     assert.ok(catJson.items.some((i) => i.id === 'bundle-research' && i.category === 'bundles'));
     assert.equal(catJson.items.some((i) => i.kind === 'skill'), false);
+    assert.equal(catJson.items.some((i) => i.kind === 'webapp'), false);
 
-    // Install Excalidraw (registers verified webapp only; does NOT write Agent skills)
+    // Install GIMP (real desktop app; does NOT write Agent skills)
     const instRes = await fetch(`${base}/api/store/install`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ itemId: 'webapp-excalidraw' }),
+      body: JSON.stringify({ itemId: 'app-gimp' }),
     });
     const instJson = (await instRes.json()) as {
       ok: boolean;
@@ -933,8 +934,8 @@ test('Batch 3 Hi0 Store API: catalog, install skill & webapp, and space manifest
       items: Array<{ id: string; installed: boolean }>;
     };
     assert.equal(instJson.ok, true);
-    assert.equal(instJson.appId, 'webapp-excalidraw');
-    assert.equal(instJson.items.find((i) => i.id === 'webapp-excalidraw')?.installed, true);
+    assert.equal(instJson.appId, 'gimp');
+    assert.equal(instJson.items.find((i) => i.id === 'app-gimp')?.installed, true);
 
     // Register agent user first (unregistered external agents are rejected)
     await fetch(`${base}/api/users`, {
@@ -967,7 +968,7 @@ test('Batch 3 Hi0 Store API: catalog, install skill & webapp, and space manifest
         jsonrpc: '2.0',
         id: 2,
         method: 'resources/read',
-        params: { uri: 'hi0://apps/webapp-draw-guess/guide' },
+        params: { uri: 'hi0://apps/draw-guess/guide' },
       }),
     });
     const guideJson = (await guideRes.json()) as {
@@ -988,17 +989,17 @@ test('Batch 3 Hi0 Store API: catalog, install skill & webapp, and space manifest
     const promptJson = (await promptRes.json()) as {
       result: { messages: Array<{ content: { text: string } }> };
     };
-    assert.ok(promptJson.result.messages[0].content.text.includes('webapp-draw-guess'));
+    assert.ok(promptJson.result.messages[0].content.text.includes('draw-guess'));
 
-    // Export space manifest includes newly installed webapp (without Agent skills)
+    // Export space manifest includes newly installed Linux desktop app (without WebApps or Agent skills)
     const expRes = await fetch(`${base}/api/store/export`);
     const expJson = (await expRes.json()) as {
       ok: boolean;
-      manifest: { schema: string; webApps: Array<{ id: string }> };
+      manifest: { schema: string; linuxApps: Array<{ id: string }> };
     };
     assert.equal(expJson.ok, true);
     assert.equal(expJson.manifest.schema, 'hi0.space-manifest.v1');
-    assert.ok(expJson.manifest.webApps.some((w) => w.id === 'webapp-excalidraw'));
+    assert.ok(expJson.manifest.linuxApps.some((a) => a.id === 'gimp'));
   } finally {
     await hub.close();
     rmSync(tmp, { recursive: true, force: true });

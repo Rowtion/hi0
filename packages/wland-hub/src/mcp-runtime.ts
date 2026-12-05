@@ -95,7 +95,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'app_launch',
     description:
-      'Launch any pure-Wayland GUI app: a registered app id (builtin, catalog, .desktop, user/Agent-registered, or webapp), a direct http(s):// URL or /workspace/*.html (opens as chromeless Web App window), or a custom GUI script/binary under /workspace or /opt/hi0-apps/user. Note: Hi0 runs 100% pure Wayland (no XWayland) — X11-only GUI apps fail with WAYLAND_INCOMPATIBLE; prefer verified Store apps (hi0://store/catalog), WebApps, local web services, or Wayland-native toolkits.',
+      'Launch any pure-Wayland GUI app: a registered app id (builtin, catalog, .desktop, or user/Agent-registered), a direct http(s):// URL or /workspace/*.html (opens as a tab in Chromium), or a custom GUI script/binary under /workspace or /opt/hi0-apps/user. Note: Hi0 runs 100% pure Wayland (no XWayland) — X11-only GUI apps fail with WAYLAND_INCOMPATIBLE; prefer verified Store apps (hi0://store/catalog), Chromium browser tabs, local web services, or Wayland-native toolkits.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -356,7 +356,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'shell_exec',
     description:
-      'Run an isolated /bin/bash -lc command as shelluser inside /workspace (physically isolated from guiuser GUI/CDP). Supports long-running background jobs via background=true and jobAction=status|log|cancel|list. Use `hi0-app install <pkg1> [pkg2 ...]` to batch-install APT packages without sudo password (or pass a .deb/.tar.gz/.zip/.AppImage), and `hi0-app register` to add apps to Hi0 Launcher. Pure Wayland ARM64 policy (no XWayland): do NOT install X11-only GUI apps (e.g. Blender GUI, ONLYOFFICE Desktop, WeChat/DingTalk native, Krita, VLC 3, JetBrains Swing, WPS, Bruno, RStudio, Xmind) — prefer WebApps, verified Store apps (hi0://store/catalog), Wayland-native GUI apps, or headless CLI.',
+      'Run an isolated /bin/bash -lc command as shelluser inside /workspace (physically isolated from guiuser GUI/CDP). Supports long-running background jobs via background=true and jobAction=status|log|cancel|list. Use `hi0-app install <pkg1> [pkg2 ...]` to batch-install APT packages without sudo password (or pass a .deb/.tar.gz/.zip/.AppImage), and `hi0-app register` to add apps to Hi0 Launcher. Pure Wayland ARM64 policy (no XWayland): do NOT install X11-only GUI apps (e.g. Blender GUI, ONLYOFFICE Desktop, WeChat/DingTalk native, Krita, VLC 3, JetBrains Swing, WPS, Bruno, RStudio, Xmind) — prefer Chromium browser tabs, verified Store apps (hi0://store/catalog), Wayland-native GUI apps, or headless CLI.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -846,13 +846,15 @@ function buildAppWindowNeedles(app: string, info?: GuestAppInfo): string[] {
     }
   };
   push(app);
-  if (app === 'chromium') {
+  if (
+    app === 'chromium' ||
+    /^(?:https?:|file:)/i.test(app) ||
+    /\.(?:html?)$/i.test(app)
+  ) {
     push('chrome-127.0.0.1__browser_t_');
+    push('chromium');
   }
   if (info?.title) push(info.title);
-  if (app.startsWith('webapp-')) {
-    push(app.slice(7));
-  }
   if (info?.url) {
     try {
       const host = new URL(info.url).hostname.replace(/^www\./i, '');
@@ -957,7 +959,7 @@ export interface CdpRouteResolution {
   useCdp: boolean;
   cdpPort?: number;
   storeApp?: StoreAppSpecV2;
-  isWebApp?: boolean;
+  isBrowserUrl?: boolean;
 }
 
 export function parseValidCdpPort(raw: unknown): number | undefined {
@@ -1026,7 +1028,7 @@ function matchStoreAppForRoute(
     if (appClean.startsWith('http://') || appClean.startsWith('https://')) {
       const targetInfo = extractUrlHostPath(appClean);
       for (const item of STORE_CATALOG) {
-        if (item.kind !== 'webapp' || !item.url) continue;
+        if (!item.url) continue;
         const itemInfo = extractUrlHostPath(item.url);
         if (itemInfo.host && itemInfo.host === targetInfo.host) {
           if (!itemInfo.isLoopback || itemInfo.path === targetInfo.path) {
@@ -1040,7 +1042,6 @@ function matchStoreAppForRoute(
 
   if (win) {
     const winAppLower = (win.appId || '').trim().toLowerCase();
-    const winTitleLower = (win.title || '').trim().toLowerCase();
     const chromeHint = parseChromeAppIdHint(win.appId || '');
 
     for (const item of STORE_CATALOG) {
@@ -1056,7 +1057,7 @@ function matchStoreAppForRoute(
 
     if (chromeHint?.host) {
       for (const item of STORE_CATALOG) {
-        if (item.kind !== 'webapp' || !item.url) continue;
+        if (!item.url) continue;
         const itemInfo = extractUrlHostPath(item.url);
         if (!itemInfo.host) continue;
         const hostMatches =
@@ -1085,11 +1086,6 @@ function matchStoreAppForRoute(
       ) {
         return item;
       }
-      if (item.kind === 'webapp' && winTitleLower && item.title.length >= 3) {
-        if (winTitleLower === item.title.toLowerCase() || winTitleLower.startsWith(`${item.title.toLowerCase()} `)) {
-          return item;
-        }
-      }
     }
   }
 
@@ -1109,28 +1105,27 @@ export function resolveCdpRoute(
       useCdp: true,
       cdpPort: validExplicitPort,
       ...(storeApp ? { storeApp } : {}),
-      isWebApp: storeApp?.kind === 'webapp',
     };
   }
 
   if (storeApp) {
     const storePort = parseValidCdpPort(storeApp.cdpPort);
     if (storePort !== undefined) {
-      return { useCdp: true, cdpPort: storePort, storeApp, isWebApp: false };
+      return { useCdp: true, cdpPort: storePort, storeApp };
     }
-    if (storeApp.kind === 'webapp' || storeApp.channels.includes('cdp')) {
-      return { useCdp: true, storeApp, isWebApp: storeApp.kind === 'webapp' };
+    if (storeApp.channels.includes('cdp')) {
+      return { useCdp: true, storeApp };
     }
     return { useCdp: false, storeApp };
   }
 
   if (app) {
     const l = app.trim().toLowerCase();
-    if (l.startsWith('webapp-') || l.startsWith('http://') || l.startsWith('https://')) {
-      return { useCdp: true, isWebApp: true };
+    if (l.startsWith('http://') || l.startsWith('https://') || l.startsWith('file://')) {
+      return { useCdp: true, isBrowserUrl: true };
     }
     if (l.includes('chrom') || l.includes('browser')) {
-      return { useCdp: true, isWebApp: false };
+      return { useCdp: true };
     }
     return { useCdp: false };
   }
@@ -1138,11 +1133,8 @@ export function resolveCdpRoute(
   if (win) {
     const a = (win.appId || '').toLowerCase();
     const t = (win.title || '').toLowerCase();
-    if (a.startsWith('chrome-')) {
-      return { useCdp: true, isWebApp: true };
-    }
-    if (a.includes('chrom') || t.includes('chromium')) {
-      return { useCdp: true, isWebApp: false };
+    if (a.startsWith('chrome-') || a.includes('chrom') || t.includes('chromium')) {
+      return { useCdp: true };
     }
   }
 
@@ -1170,10 +1162,6 @@ export function selectCdpTargetForApp(
     .trim()
     .toLowerCase();
   const storeTitle = ctx.storeApp?.title?.trim().toLowerCase() ?? '';
-  const slugHint =
-    ctx.app?.trim().toLowerCase().startsWith('webapp-')
-      ? ctx.app.trim().toLowerCase().slice(7)
-      : '';
 
   let best: CdpTarget | undefined;
   let bestScore = 0;
@@ -1241,12 +1229,6 @@ export function selectCdpTargetForApp(
         score += 45;
       } else if (tTitleLower.includes(storeTitle)) {
         score += 25;
-      }
-    }
-
-    if (slugHint && slugHint.length >= 3) {
-      if (tUrlLower.includes(slugHint) || tTitleLower.includes(slugHint)) {
-        score += 30;
       }
     }
 
@@ -1663,12 +1645,17 @@ export function createMcpRuntime(options: {
       };
       pushNeedle(query.app);
       const lowerApp = query.app.trim().toLowerCase();
-      if (lowerApp.startsWith('webapp-')) {
-        pushNeedle(lowerApp.slice(7));
-      }
       // Hi0 launches Chromium tabs via --app=http://127.0.0.1:48081/browser/t/<id>,
       // whose Wayland app_id is chrome-127.0.0.1__browser_t_<id>-Default.
-      if (lowerApp === 'chromium' || lowerApp === 'chromium-browser' || lowerApp === 'chrome' || lowerApp === 'browser') {
+      if (
+        lowerApp === 'chromium' ||
+        lowerApp === 'chromium-browser' ||
+        lowerApp === 'chrome' ||
+        lowerApp === 'browser' ||
+        lowerApp.startsWith('http://') ||
+        lowerApp.startsWith('https://') ||
+        lowerApp.startsWith('file://')
+      ) {
         pushNeedle('chrome-127.0.0.1__browser_');
         pushNeedle('chromium');
         pushNeedle('chrome-');
@@ -1707,7 +1694,7 @@ export function createMcpRuntime(options: {
     if (explicitTargetId) return explicitTargetId;
     if (!vm?.cdpTargets) return undefined;
     const shouldResolve =
-      Boolean(cdpRoute.isWebApp) ||
+      Boolean(cdpRoute.isBrowserUrl) ||
       Boolean(cdpRoute.storeApp) ||
       Boolean(ctx.win?.appId?.toLowerCase().startsWith('chrome-')) ||
       Boolean(ctx.win?.title?.trim());

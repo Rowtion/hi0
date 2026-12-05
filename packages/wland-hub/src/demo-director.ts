@@ -691,7 +691,7 @@ export class DemoDirector {
       (launchRes.data as { window?: { windowId?: string } }).window?.windowId;
     const win = await this.waitForWindow(
       (w) =>
-        /excalidraw|chrom|webapp/i.test(normStr(w.appId)) ||
+        /excalidraw|chrom/i.test(normStr(w.appId)) ||
         /excalidraw/i.test(normStr(w.title)),
       16_000,
       signal,
@@ -1436,7 +1436,7 @@ export class DemoDirector {
     );
     const previewWin = await this.waitForWindow(
       (w) =>
-        /chrom|webapp/i.test(normStr(w.appId)) ||
+        /chrom/i.test(normStr(w.appId)) ||
         /hi0 live app|built from scratch|index\.html/i.test(normStr(w.title)),
       14_000,
       signal,

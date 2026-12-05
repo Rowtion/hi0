@@ -98,9 +98,9 @@ test('MCP stdio server speaks initialize, tools/list (12 tools), and tools/call 
     assert.ok(resourcesRes.result?.resources?.some((r) => r.uri === 'hi0://space/overview'));
 
     const guideRes = (await rpc(6, 'resources/read', {
-      uri: 'hi0://apps/webapp-excalidraw/guide',
+      uri: 'hi0://apps/gimp/guide',
     })) as { result?: { contents?: Array<{ text: string }> } };
-    assert.match(guideRes.result?.contents?.[0]?.text ?? '', /Excalidraw/);
+    assert.match(guideRes.result?.contents?.[0]?.text ?? '', /GIMP/);
 
     const promptsRes = (await rpc(7, 'prompts/list')) as {
       result?: { prompts?: Array<{ name: string }> };
