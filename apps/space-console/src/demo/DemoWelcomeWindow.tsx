@@ -6,15 +6,13 @@ import {
   CheckCircle2,
   Code2,
   Copy,
-  Hand,
+  Globe,
   Image as ImageIcon,
-  Layers,
-  Monitor,
   Palette,
   Play,
   Plug,
 } from 'lucide-react';
-import { useI18n } from '../i18n';
+import { useI18n, type LocaleId } from '../i18n';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from '../onboarding/ai-agents';
 import type { LiveActivityEntry } from '../AgentActivityDrawer';
 import {
@@ -148,8 +146,35 @@ export function DemoWelcomeWindow({
   recentMcpClients,
   onRunReplay,
 }: DemoWelcomeWindowProps) {
-  const { locale } = useI18n();
+  const { locale, setLocale, locales } = useI18n();
   const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
+  const [langOpen, setLangOpen] = useState(false);
+  const langMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const localeBadge = useMemo(() => {
+    if (locale === 'zh-Hans') return '简';
+    if (locale === 'zh-Hant') return '繁';
+    if (locale === 'pt-BR') return 'PT';
+    return locale.toUpperCase().slice(0, 2);
+  }, [locale]);
+
+  useEffect(() => {
+    if (!langOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (langMenuRef.current && !langMenuRef.current.contains(e.target as Node)) {
+        setLangOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLangOpen(false);
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [langOpen]);
   const scenarios = useMemo(() => getDemoLiveScenarios(locale), [locale]);
   const completedSet = useMemo(
     () => new Set<DemoLiveScenarioId>(demoDirectorState?.completedIds ?? []),
@@ -265,7 +290,7 @@ export function DemoWelcomeWindow({
         <header
           className="hi0-dw-titlebar"
           onPointerDown={(e) => {
-            if ((e.target as HTMLElement).closest('button')) return;
+            if ((e.target as HTMLElement).closest('button, .hi0-dw-lang-wrap')) return;
             e.currentTarget.setPointerCapture(e.pointerId);
             dragStateRef.current = {
               pointerId: e.pointerId,
@@ -315,7 +340,7 @@ export function DemoWelcomeWindow({
               onClick={() => onTabChange('replays')}
             >
               <Play size={11.5} aria-hidden="true" />
-              <span>{isZh ? '认识 Hi0 · 实时演示' : 'Overview & Replays'}</span>
+              <span>{isZh ? '实时演示' : 'Live Replays'}</span>
             </button>
             <button
               type="button"
@@ -326,12 +351,48 @@ export function DemoWelcomeWindow({
               onClick={() => onTabChange('connect')}
             >
               <Plug size={11.5} aria-hidden="true" />
-              <span>{isZh ? '接入我的 AI' : 'Connect Your AI'}</span>
+              <span>{isZh ? '接入我的 AI' : 'Connect AI'}</span>
               {connectedExternalAgent ? <span className="hi0-dw-tab__dot" aria-hidden="true" /> : null}
             </button>
           </div>
 
-          <span className="hi0-dw-title-spacer" aria-hidden="true" />
+          <div ref={langMenuRef} className="hi0-dw-lang-wrap">
+            <button
+              type="button"
+              className="hi0-dw-lang-btn"
+              aria-label={isZh ? '切换语言' : 'Switch language'}
+              aria-haspopup="menu"
+              aria-expanded={langOpen}
+              onClick={() => setLangOpen((prev) => !prev)}
+            >
+              <Globe size={13.5} aria-hidden="true" />
+              <span>{localeBadge}</span>
+            </button>
+            {langOpen ? (
+              <div className="hi0-dw-lang-menu" role="menu" aria-label={isZh ? '语言列表' : 'Languages'}>
+                {locales.map((opt) => {
+                  const active = opt.id === locale;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      className="hi0-dw-lang-item"
+                      data-active={active ? 'true' : undefined}
+                      onClick={() => {
+                        setLangOpen(false);
+                        void setLocale(opt.id as LocaleId, { persist: true });
+                      }}
+                    >
+                      <span>{opt.autonym}</span>
+                      {active ? <Check size={12.5} aria-hidden="true" /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
         </header>
 
         {/* Window Body */}
@@ -340,38 +401,22 @@ export function DemoWelcomeWindow({
             <div className="hi0-dw-pane" data-pane="replays">
               <div className="hi0-dw-hero">
                 <h1 className="hi0-dw-title">
-                  {isZh ? '给任意 AI Agent 的真实 Linux 桌面' : 'Real Linux Desktop for Any AI Agent'}
+                  {isZh ? '给任意 AI Agent 的真实桌面' : 'Real Desktop for Any AI Agent'}
                 </h1>
                 <p className="hi0-dw-sub">
                   {isZh
-                    ? '你正在浏览器里直连一台真实容器内的 Wayland 桌面：真实软件、双通道控制、随时人机接管。'
-                    : 'You are connected live to a real Wayland Linux desktop in this container — real apps, semantic control, instant takeover.'}
+                    ? '真实 Linux 应用 · 随时接管操作'
+                    : 'Live Linux apps · Take over anytime'}
                 </p>
-                <div className="hi0-dw-chips">
-                  <span className="hi0-dw-chip">
-                    <Monitor size={12} aria-hidden="true" />
-                    <span>{isZh ? '真 GIMP · LibreOffice · VS Code' : 'Real GIMP · LibreOffice · VS Code'}</span>
-                  </span>
-                  <span className="hi0-dw-chip">
-                    <Layers size={12} aria-hidden="true" />
-                    <span>Wayland + CDP + AT-SPI2</span>
-                  </span>
-                  <span className="hi0-dw-chip">
-                    <Hand size={12} aria-hidden="true" />
-                    <span>{isZh ? '随时点击 Take Over 接管' : 'Instant Human Takeover'}</span>
-                  </span>
-                </div>
               </div>
 
               <div className="hi0-dw-section">
                 <div className="hi0-dw-section-head">
                   <span className="hi0-dw-section-title">
-                    {isZh ? '4 个可观看的实时演示（脚本回放）' : '4 Watchable Live Replays'}
+                    {isZh ? '实时演示' : 'Live Replays'}
                   </span>
-                  <span className="hi0-dw-honest-badge">
-                    {isZh
-                      ? '真软件实时运行 · 非视频 · 可随时接管'
-                      : 'Scripted on real apps · Not a video · Take Over anytime'}
+                  <span className="hi0-dw-section-note">
+                    {isZh ? '真实应用运行 · 非录屏' : 'Real apps · Not a video'}
                   </span>
                 </div>
 
@@ -400,10 +445,7 @@ export function DemoWelcomeWindow({
                           {renderScenarioIcon(sc.icon)}
                         </span>
                         <span className="hi0-dw-card__copy">
-                          <span className="hi0-dw-card__title-row">
-                            <span className="hi0-dw-card__title">{sc.title}</span>
-                            <span className="hi0-dw-card__tag">{sc.tag}</span>
-                          </span>
+                          <span className="hi0-dw-card__title">{sc.title}</span>
                           <span className="hi0-dw-card__sub">{sc.subtitle}</span>
                         </span>
                         <span className="hi0-dw-card__play" aria-hidden="true">
@@ -415,17 +457,10 @@ export function DemoWelcomeWindow({
                 </div>
               </div>
 
-              <div className="hi0-dw-cta-bar">
-                <div className="hi0-dw-cta-copy">
-                  <span className="hi0-dw-cta-title">
-                    {isZh ? '想让自己的 AI 亲手接管这台桌面？' : 'Want your own AI to drive this live desktop?'}
-                  </span>
-                  <span className="hi0-dw-cta-sub">
-                    {isZh
-                      ? '无需安装任何本地软件，复制一段提示词粘贴给你的 AI 即可实时运行。'
-                      : 'No install needed — copy one prompt and paste it to your AI agent.'}
-                  </span>
-                </div>
+              <div className="hi0-dw-footer">
+                <span className="hi0-dw-footer-label">
+                  {isZh ? '想让自己的 AI 亲自操作？' : 'Try with your own AI'}
+                </span>
                 <button
                   type="button"
                   className="hi0-dw-primary-btn"
@@ -440,12 +475,12 @@ export function DemoWelcomeWindow({
             <div className="hi0-dw-pane" data-pane="connect">
               <div className="hi0-dw-connect-head">
                 <h1 className="hi0-dw-title">
-                  {isZh ? '让你的 AI 亲手接管这台桌面' : 'Let Your Own AI Drive This Desktop'}
+                  {isZh ? '接入你的 AI' : 'Connect Your AI'}
                 </h1>
                 <p className="hi0-dw-sub">
                   {isZh
-                    ? '复制提示词发给任意 AI Agent，无需重启，连上即可在桌面实操。'
-                    : 'Copy one prompt to any AI agent — no restart needed, watch it act live.'}
+                    ? '复制提示词发给任意 Agent，无需重启。'
+                    : 'Paste this prompt into any agent — no restart needed.'}
                 </p>
               </div>
 
