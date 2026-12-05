@@ -1,5 +1,11 @@
 import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
-import type { ActionTier, ControlState, ErrorCode } from '@hi0/protocol';
+import type {
+  ActionTier,
+  ActivityHighlightKind,
+  ActivityHighlightPoint,
+  ControlState,
+  ErrorCode,
+} from '@hi0/protocol';
 import {
   Check,
   CheckCircle2,
@@ -37,11 +43,17 @@ import {
 import type { DemoDirectorState, DemoLiveScenarioId } from './demo/demo-helpers';
 
 export interface LiveActivityHighlight {
+  actionId?: string;
   x: number;
   y: number;
   width: number;
   height: number;
   space: 'viewport_logical';
+  kind?: ActivityHighlightKind;
+  from?: ActivityHighlightPoint;
+  to?: ActivityHighlightPoint;
+  points?: ActivityHighlightPoint[];
+  durationMs?: number;
   userId?: string;
   userDisplayName?: string;
   userColor?: string;

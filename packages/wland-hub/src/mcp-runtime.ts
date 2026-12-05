@@ -13,12 +13,46 @@ import {
   formatNodeRef,
   parseNodeRef,
   TakeoverKindSchema,
+  type ActivityHighlightKind,
+  type ActivityHighlightPoint,
   type ErrorCode,
   type McpToolName,
   type TakeoverKind,
   type ToolDelta,
   type ToolResponse,
 } from '@hi0/protocol';
+
+export interface RuntimeHighlightPayload {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  kind?: ActivityHighlightKind;
+  from?: ActivityHighlightPoint;
+  to?: ActivityHighlightPoint;
+  points?: ActivityHighlightPoint[];
+  durationMs?: number;
+}
+
+function sampleStrokeHighlightPoints(
+  strokes: Array<Array<{ x: number; y: number }>>,
+  maxPoints = 36,
+): ActivityHighlightPoint[] {
+  const flat: ActivityHighlightPoint[] = [];
+  for (const s of strokes) {
+    for (const p of s) {
+      flat.push({ x: Math.round(p.x), y: Math.round(p.y) });
+    }
+  }
+  if (flat.length <= maxPoints) return flat;
+  const sampled: ActivityHighlightPoint[] = [];
+  const lastIdx = flat.length - 1;
+  for (let i = 0; i < maxPoints; i += 1) {
+    const idx = Math.round((i / (maxPoints - 1)) * lastIdx);
+    sampled.push(flat[idx]);
+  }
+  return sampled;
+}
 import type { Button } from 'wland/headless';
 import { describeControlContext, type InputArbiter } from './index.js';
 import type { ShadowCompositor } from './shadow-compositor.js';
@@ -1862,7 +1896,7 @@ export function createMcpRuntime(options: {
     input: Record<string, unknown> = {},
     hooks?: {
       onShellChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
-      onHighlight?: (highlight: { x: number; y: number; width: number; height: number }) => void;
+      onHighlight?: (highlight: RuntimeHighlightPayload) => void;
       userId?: string;
     },
   ): Promise<ToolResponse<unknown>> {
@@ -1887,7 +1921,7 @@ export function createMcpRuntime(options: {
     input: Record<string, unknown> = {},
     hooks?: {
       onShellChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
-      onHighlight?: (highlight: { x: number; y: number; width: number; height: number }) => void;
+      onHighlight?: (highlight: RuntimeHighlightPayload) => void;
       userId?: string;
     },
   ): Promise<ToolResponse<unknown>> {
@@ -2924,6 +2958,8 @@ export function createMcpRuntime(options: {
             y: Math.max(0, Math.round(cy - hh / 2)),
             width: Math.round(hw),
             height: Math.round(hh),
+            kind: 'element',
+            to: { x: Math.round(cx), y: Math.round(cy) },
           });
         }
 
@@ -3319,11 +3355,27 @@ export function createMcpRuntime(options: {
             }
           }
           if (Number.isFinite(minX) && Number.isFinite(minY)) {
+            const sampledPoints = sampleStrokeHighlightPoints(strokes, 36);
+            let totalSegSteps = 0;
+            for (const s of strokes) {
+              for (let i = 1; i < s.length; i += 1) {
+                const segDist = Math.hypot(s[i].x - s[i - 1].x, s[i].y - s[i - 1].y);
+                totalSegSteps += Math.max(1, Math.min(10, Math.ceil(segDist / 16)));
+              }
+            }
+            const estDurationMs = Math.max(
+              320,
+              Math.min(1600, totalSegSteps * Math.max(6, stepDelayMs) + 120),
+            );
             hooks?.onHighlight?.({
               x: Math.max(0, Math.round(minX - 6)),
               y: Math.max(0, Math.round(minY - 6)),
               width: Math.max(24, Math.round(maxX - minX + 12)),
               height: Math.max(24, Math.round(maxY - minY + 12)),
+              kind: 'stroke',
+              ...(sampledPoints.length > 0 ? { from: sampledPoints[0], to: sampledPoints[sampledPoints.length - 1] } : {}),
+              ...(sampledPoints.length >= 2 ? { points: sampledPoints } : {}),
+              durationMs: estDurationMs,
             });
           }
 
@@ -3413,12 +3465,34 @@ export function createMcpRuntime(options: {
           });
         }
 
-        if (action !== 'key' && (typeof input.x === 'number' || typeof input.y === 'number')) {
+        if (action === 'drag' && typeof input.x === 'number' && typeof input.y === 'number') {
+          const ex = endX ?? x;
+          const ey = endY ?? y;
+          const minX = Math.min(x, ex);
+          const minY = Math.min(y, ey);
+          const maxX = Math.max(x, ex);
+          const maxY = Math.max(y, ey);
+          const dist = Math.hypot(ex - x, ey - y);
+          const dragSteps = Math.max(4, Math.min(12, Math.ceil(dist / 24)));
+          const dragDurationMs = Math.max(260, Math.min(900, 50 + dragSteps * 20));
+          hooks?.onHighlight?.({
+            x: Math.max(0, Math.round(minX - 6)),
+            y: Math.max(0, Math.round(minY - 6)),
+            width: Math.max(24, Math.round(maxX - minX + 12)),
+            height: Math.max(24, Math.round(maxY - minY + 12)),
+            kind: 'drag',
+            from: { x: Math.round(x), y: Math.round(y) },
+            to: { x: Math.round(ex), y: Math.round(ey) },
+            durationMs: dragDurationMs,
+          });
+        } else if (action !== 'key' && (typeof input.x === 'number' || typeof input.y === 'number')) {
           hooks?.onHighlight?.({
             x: Math.max(0, Math.round(x - 18)),
             y: Math.max(0, Math.round(y - 18)),
             width: 36,
             height: 36,
+            kind: action === 'move' ? 'move' : 'click',
+            to: { x: Math.round(x), y: Math.round(y) },
           });
         }
 

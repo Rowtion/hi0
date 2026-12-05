@@ -18,6 +18,7 @@ import {
 import wasmUrl from 'wland/wland.wasm?url';
 import type { ControlState } from '@hi0/protocol';
 import type { LiveActivityHighlight } from './AgentActivityDrawer';
+import { AgentPointerOverlay } from './components/AgentPointerOverlay';
 import { renderFirstPartyTitlebarIconSvg } from './AppIcon';
 import {
   resolveWindowAppBadge,
@@ -2208,15 +2209,8 @@ export function WlandStage({
                 const isFocused = idx === agentStripLayout.focusedIdx;
                 const cardSize = agentStripLayout.cardSizes[idx];
                 const imgSrc = windowPreviews[win.key];
-                const hlBox =
-                  isFocused && actionHighlight && win.width > 0 && win.height > 0
-                    ? {
-                        left: Math.max(0, Math.min(98, ((actionHighlight.x - win.x) / win.width) * 100)),
-                        top: Math.max(0, Math.min(98, ((actionHighlight.y - win.y) / win.height) * 100)),
-                        width: Math.max(2, Math.min(100, (actionHighlight.width / win.width) * 100)),
-                        height: Math.max(2, Math.min(100, (actionHighlight.height / win.height) * 100)),
-                      }
-                    : null;
+                const showPointerOverlay =
+                  isFocused && Boolean(actionHighlight) && win.width > 0 && win.height > 0;
 
                 const stripBadge = resolveWindowAppBadge(win.appId, apps, win.title, locale);
                 const stripFirstPartySvg = renderFirstPartyTitlebarIconSvg(
@@ -2307,31 +2301,8 @@ export function WlandStage({
                           <span>{win.title}</span>
                         </div>
                       )}
-                      {hlBox ? (
-                        <div
-                          className="hi0-action-highlight"
-                          style={{
-                            left: `${hlBox.left}%`,
-                            top: `${hlBox.top}%`,
-                            width: `${hlBox.width}%`,
-                            height: `${hlBox.height}%`,
-                            ...(actionHighlight?.userColor
-                              ? { borderColor: actionHighlight.userColor }
-                              : {}),
-                          }}
-                        >
-                          <span
-                            className="hi0-action-highlight__tag"
-                            style={
-                              actionHighlight?.userColor
-                                ? { backgroundColor: actionHighlight.userColor }
-                                : undefined
-                            }
-                          >
-                            {actionHighlight?.userDisplayName || 'Agent'}
-                            {actionHighlight?.summary ? ` · ${actionHighlight.summary}` : ''}
-                          </span>
-                        </div>
+                      {showPointerOverlay && actionHighlight ? (
+                        <AgentPointerOverlay highlight={actionHighlight} win={win} />
                       ) : null}
                     </div>
                   </div>

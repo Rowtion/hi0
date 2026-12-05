@@ -1,6 +1,12 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { extname, join, posix } from 'node:path';
-import type { ActionTier, ErrorCode, McpToolName } from '@hi0/protocol';
+import type {
+  ActionTier,
+  ActivityHighlightKind,
+  ActivityHighlightPoint,
+  ErrorCode,
+  McpToolName,
+} from '@hi0/protocol';
 
 export interface ActivityHighlight {
   x: number;
@@ -8,6 +14,11 @@ export interface ActivityHighlight {
   width: number;
   height: number;
   space: 'viewport_logical';
+  kind?: ActivityHighlightKind;
+  from?: ActivityHighlightPoint;
+  to?: ActivityHighlightPoint;
+  points?: ActivityHighlightPoint[];
+  durationMs?: number;
 }
 
 export interface ActivityEntry {

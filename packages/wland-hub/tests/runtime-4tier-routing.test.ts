@@ -1248,3 +1248,97 @@ test('runtime matches chromium chrome-* tabs, prefers focused window, falls back
   assert.equal((fallbackShot.data as { scope?: string; coordinateSpace?: string })?.scope, 'cdp');
   assert.equal((fallbackShot.data as { coordinateSpace?: string })?.coordinateSpace, 'cdp_viewport');
 });
+
+test('ui_pointer emits rich drag, stroke, and click highlights with start/end trajectory', async () => {
+  const arbiter = new InputArbiter();
+  const win = {
+    key: 'c30s1',
+    conn: 30,
+    surface: 1,
+    appId: 'chromium',
+    title: 'Excalidraw',
+    x: 100,
+    y: 40,
+    width: 900,
+    height: 600,
+    z: 1,
+    focused: true,
+    maximized: false,
+    minimized: false,
+    hidden: false,
+  };
+  const fakeShadow = {
+    async ensureConnected() {
+      return {};
+    },
+    windows() {
+      return [win];
+    },
+    findWindow() {
+      return win;
+    },
+    async pointerAction() {},
+    async pointerStroke(strokes: Array<Array<{ x: number; y: number }>>) {
+      return { strokeCount: strokes.length, pointCount: strokes.flat().length, eventCount: 10 };
+    },
+  } as unknown as ShadowCompositor;
+
+  const runtime = createMcpRuntime({ arbiter, vm: makeBaseVm(), shadow: fakeShadow });
+  const highlights: Array<Record<string, unknown>> = [];
+
+  // 1. Drag from window-local (80, 120) -> (260, 240) translates to desktop (180, 160) -> (360, 280)
+  const dragRes = await runtime.executeTool(
+    'ui_pointer',
+    {
+      action: 'drag',
+      coordinateSpace: 'window',
+      windowId: 'c30s1',
+      x: 80,
+      y: 120,
+      endX: 260,
+      endY: 240,
+    },
+    { onHighlight: (h) => highlights.push(h as unknown as Record<string, unknown>) },
+  );
+  assert.equal(dragRes.ok, true);
+  assert.equal(highlights.length, 1);
+  assert.equal(highlights[0].kind, 'drag');
+  assert.deepEqual(highlights[0].from, { x: 180, y: 160 });
+  assert.deepEqual(highlights[0].to, { x: 360, y: 280 });
+  assert.ok(Number(highlights[0].width) >= 180);
+  assert.ok(Number(highlights[0].height) >= 120);
+  assert.ok(Number(highlights[0].durationMs) >= 260);
+
+  // 2. Stroke emits kind='stroke' with sampled points & durationMs
+  const strokeRes = await runtime.executeTool(
+    'ui_pointer',
+    {
+      action: 'stroke',
+      coordinateSpace: 'window',
+      windowId: 'c30s1',
+      points: [
+        { x: 10, y: 20 },
+        { x: 60, y: 30 },
+        { x: 110, y: 25 },
+      ],
+    },
+    { onHighlight: (h) => highlights.push(h as unknown as Record<string, unknown>) },
+  );
+  assert.equal(strokeRes.ok, true);
+  assert.equal(highlights.length, 2);
+  assert.equal(highlights[1].kind, 'stroke');
+  assert.deepEqual(highlights[1].from, { x: 110, y: 60 });
+  assert.deepEqual(highlights[1].to, { x: 210, y: 65 });
+  assert.equal((highlights[1].points as unknown[]).length, 3);
+
+  // 3. Click emits kind='click' with exact target point
+  const clickRes = await runtime.executeTool(
+    'ui_pointer',
+    { action: 'click', x: 420, y: 310 },
+    { onHighlight: (h) => highlights.push(h as unknown as Record<string, unknown>) },
+  );
+  assert.equal(clickRes.ok, true);
+  assert.equal(highlights.length, 3);
+  assert.equal(highlights[2].kind, 'click');
+  assert.deepEqual(highlights[2].to, { x: 420, y: 310 });
+});

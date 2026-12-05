@@ -968,19 +968,26 @@ export function App() {
           } else if (msg.type === 'action.intent') {
             setAgentActivity(msg.summary || `Agent · ${msg.tool}`);
             if (msg.highlight) {
-              setActionHighlight({
+              const incoming: LiveActivityHighlight = {
                 ...msg.highlight,
+                actionId: msg.actionId,
                 tier: msg.tier,
                 tool: msg.tool,
                 summary: msg.summary,
-              });
+              };
+              setActionHighlight((prev) =>
+                prev?.actionId && prev.actionId === incoming.actionId
+                  ? { ...prev, ...incoming }
+                  : incoming,
+              );
               if (highlightTimerRef.current !== null) {
                 window.clearTimeout(highlightTimerRef.current);
               }
+              const holdMs = Math.max(1800, (msg.highlight.durationMs ?? 0) + 1200);
               highlightTimerRef.current = window.setTimeout(() => {
                 setActionHighlight(null);
                 highlightTimerRef.current = null;
-              }, 1800);
+              }, holdMs);
             }
           } else if (msg.type === 'action.result') {
             setAgentActivity(null);
@@ -1131,22 +1138,29 @@ export function App() {
               ),
             );
           } else if (msg.type === 'activity.highlight') {
-            setActionHighlight({
+            const incoming: LiveActivityHighlight = {
               ...msg.highlight,
+              actionId: msg.actionId,
               userId: msg.userId,
               userDisplayName: msg.userDisplayName,
               userColor: msg.userColor,
               tier: msg.tier,
               tool: msg.tool,
               summary: msg.summary,
-            });
+            };
+            setActionHighlight((prev) =>
+              prev?.actionId && prev.actionId === incoming.actionId
+                ? { ...prev, ...incoming }
+                : incoming,
+            );
             if (highlightTimerRef.current !== null) {
               window.clearTimeout(highlightTimerRef.current);
             }
+            const holdMs = Math.max(1800, (msg.highlight.durationMs ?? 0) + 1200);
             highlightTimerRef.current = window.setTimeout(() => {
               setActionHighlight(null);
               highlightTimerRef.current = null;
-            }, 1800);
+            }, holdMs);
           } else if (msg.type === 'activity.done') {
             setActivityEntries((prev) => [
               msg.entry,

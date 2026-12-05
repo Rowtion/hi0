@@ -56,6 +56,28 @@ export const WindowDescriptorSchema = z.object({
 });
 export type WindowDescriptor = z.infer<typeof WindowDescriptorSchema>;
 
+export const ActivityHighlightKindSchema = z.enum(['element', 'click', 'drag', 'stroke', 'move']);
+export type ActivityHighlightKind = z.infer<typeof ActivityHighlightKindSchema>;
+
+export const ActivityHighlightPointSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+});
+export type ActivityHighlightPoint = z.infer<typeof ActivityHighlightPointSchema>;
+
+export const ActivityHighlightSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number().nonnegative(),
+  height: z.number().nonnegative(),
+  space: z.literal('viewport_logical'),
+  kind: ActivityHighlightKindSchema.optional(),
+  from: ActivityHighlightPointSchema.optional(),
+  to: ActivityHighlightPointSchema.optional(),
+  points: z.array(ActivityHighlightPointSchema).optional(),
+  durationMs: z.number().nonnegative().optional(),
+});
+
 export const HubServerEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('session.state'),
@@ -92,15 +114,7 @@ export const HubServerEventSchema = z.discriminatedUnion('type', [
     tool: z.string().min(1),
     windowId: z.string().min(1).optional(),
     summary: z.string(),
-    highlight: z
-      .object({
-        x: z.number(),
-        y: z.number(),
-        width: z.number().nonnegative(),
-        height: z.number().nonnegative(),
-        space: z.literal('viewport_logical'),
-      })
-      .optional(),
+    highlight: ActivityHighlightSchema.optional(),
   }),
   z.object({
     type: z.literal('action.result'),
