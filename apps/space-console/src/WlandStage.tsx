@@ -99,6 +99,7 @@ export interface WlandStageProps {
   onCapsuleAction?: (payload: CapsuleActionPayload) => void;
   onRequestTakeover?: () => void;
   onOpenActivity?: () => void;
+  onRedirectNativeApp?: (nativeId: 'files') => void;
   onAgentStageCountChange?: (count: number) => void;
   onWlandReady?: (wl: Wland | null) => void;
   onWindowsChange?: (windows: WindowEntry[], stats: RendererStats) => void;
@@ -658,6 +659,11 @@ function snapWindowByKey(
   applyWindowRect(wl, viewWin, computeSnapRect(side, viewport));
 }
 
+function isLegacyLinuxFilesAppId(appId: string): boolean {
+  const lower = (appId || '').trim().toLowerCase();
+  return lower === 'nautilus' || lower === 'org.gnome.nautilus';
+}
+
 function syncAllWindows(
   wl: Wland,
   apps: readonly GuestAppInfo[],
@@ -675,8 +681,37 @@ function syncAllWindows(
   onDragSnapChange: (zone: DragSnapZone) => void,
   zCoord: WindowZCoordinator,
   browserBridge?: BrowserSyncBridge,
+  redirectedFilesKeys?: Set<string>,
+  onRedirectNativeApp?: (nativeId: 'files') => void,
 ): WindowEntry[] {
-  const entries = wl.windows();
+  const rawEntries = wl.windows();
+  const rawViewByKey = new Map(wl.view.windows().map((vw) => [vw.key, vw]));
+  const entries: WindowEntry[] = [];
+  const rawActiveKeys = new Set(rawEntries.map((e) => e.key));
+  if (redirectedFilesKeys) {
+    for (const key of redirectedFilesKeys) {
+      if (!rawActiveKeys.has(key)) redirectedFilesKeys.delete(key);
+    }
+  }
+  for (const e of rawEntries) {
+    if (isLegacyLinuxFilesAppId(e.appId)) {
+      const vw = rawViewByKey.get(e.key);
+      if (vw) {
+        vw.element.style.display = 'none';
+      }
+      if (redirectedFilesKeys && !redirectedFilesKeys.has(e.key)) {
+        redirectedFilesKeys.add(e.key);
+        try {
+          e.close();
+        } catch {
+          // Ignore already-closing windows
+        }
+        onRedirectNativeApp?.('files');
+      }
+      continue;
+    }
+    entries.push(e);
+  }
   const activeKeys = new Set(entries.map((e) => e.key));
   for (const key of hiddenKeys) {
     if (!activeKeys.has(key)) hiddenKeys.delete(key);
@@ -814,6 +849,10 @@ function syncAllWindows(
   let anyBrowserFocused = false;
 
   for (const vw of wl.view.windows()) {
+    if (isLegacyLinuxFilesAppId(vw.appId)) {
+      vw.element.style.display = 'none';
+      continue;
+    }
     const raw = entries.find((e) => e.key === vw.key);
     const browserTabId = parseBrowserTabId(vw.appId);
     if (browserTabId) {
@@ -977,6 +1016,7 @@ export function WlandStage({
   onCapsuleAction,
   onRequestTakeover,
   onOpenActivity,
+  onRedirectNativeApp,
   onAgentStageCountChange,
   onWlandReady,
   onWindowsChange,
@@ -991,6 +1031,9 @@ export function WlandStage({
   const wlandRef = useRef<Wland | null>(null);
   const appsRef = useRef<readonly GuestAppInfo[]>(apps);
   const hiddenKeysRef = useRef<Set<string>>(new Set());
+  const redirectedFilesKeysRef = useRef<Set<string>>(new Set());
+  const onRedirectNativeAppRef = useRef(onRedirectNativeApp);
+  onRedirectNativeAppRef.current = onRedirectNativeApp;
   const pinnedKeysRef = useRef<Set<string>>(new Set());
   const knownKeysRef = useRef<Set<string>>(new Set());
   const initializedKnownKeysRef = useRef(false);
@@ -1800,6 +1843,8 @@ export function WlandStage({
         setDragSnapStable,
         buildZCoordinator(),
         buildBrowserBridge(),
+        redirectedFilesKeysRef.current,
+        (nativeId) => onRedirectNativeAppRef.current?.(nativeId),
       );
       onWindowsChangeRef.current?.(list, wl.view.stats);
       reportWindowsToHub(list);

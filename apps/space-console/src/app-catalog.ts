@@ -321,11 +321,18 @@ function splitAppIdSegments(value: string): string[] {
     .filter(Boolean);
 }
 
+function isBuiltInChromiumWindowAppId(winAppId: string): boolean {
+  return (
+    winAppId === 'chromium' ||
+    winAppId === 'chromium-browser' ||
+    winAppId.startsWith('chrome-127.0.0.1__browser_t_')
+  );
+}
+
 function isBrowserFamilyAppId(winAppId: string): boolean {
   return (
     !winAppId ||
-    winAppId === 'chromium' ||
-    winAppId === 'chromium-browser' ||
+    isBuiltInChromiumWindowAppId(winAppId) ||
     winAppId.startsWith('chrome-')
   );
 }
@@ -383,20 +390,25 @@ export function findMatchingWindows(
     }
 
     if (kind === 'webapp') {
+      // Built-in Chromium browser windows (and hosted Hi0 browser tabs) belong solely to Chromium,
+      // never to an installed WebApp even when browsing that WebApp's domain (e.g. github.com).
+      if (isBuiltInChromiumWindowAppId(winAppId)) return false;
       if (!isBrowserFamilyAppId(winAppId)) return false;
       if (winAppId === idNeedle) return true;
       const normWinAppId = normalizeChromeAppId(winAppId);
       if (hostNeedle && (winAppId.startsWith(`chrome-${hostNeedle}`) || normWinAppId.startsWith(`chrome-${hostNeedle}`))) {
         return true;
       }
-      if (hostNeedle.length >= 3 && hasBoundaryToken(winTitle, hostNeedle)) return true;
-      if (titleNeedle.length >= 2 && hasBoundaryToken(winTitle, titleNeedle)) return true;
-      if (slugNeedle.length >= 2 && hasBoundaryToken(winTitle, slugNeedle)) return true;
+      if (!winAppId) {
+        if (hostNeedle.length >= 3 && hasBoundaryToken(winTitle, hostNeedle)) return true;
+        if (titleNeedle.length >= 2 && hasBoundaryToken(winTitle, titleNeedle)) return true;
+        if (slugNeedle.length >= 2 && hasBoundaryToken(winTitle, slugNeedle)) return true;
+      }
       return false;
     }
 
     if (idNeedle === 'chromium') {
-      return winAppId === 'chromium' || winAppId === 'chromium-browser';
+      return isBuiltInChromiumWindowAppId(winAppId);
     }
 
     if (winAppId) {

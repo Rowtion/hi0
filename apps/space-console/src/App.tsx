@@ -1382,11 +1382,22 @@ export function App() {
       openNativeApp('notes', cleanRel);
       return;
     }
-    // Archives, installers, and other binary files open in Files app at their parent folder
+    // Directories, archives, installers, and other binary files open in Hi0's native Files app
     // Note: cls.kind === 'browser' (.html/.htm) falls through to /api/workspace/open -> Chromium
-    if (cls.kind === 'archive' || cls.kind === 'installer' || cls.kind === 'binary') {
-      const parentDir = cleanRel.includes('/') ? cleanRel.slice(0, cleanRel.lastIndexOf('/')) : '';
-      openNativeApp('files', parentDir);
+    if (
+      !cleanRel ||
+      workspacePath.trim().endsWith('/') ||
+      cls.kind === 'archive' ||
+      cls.kind === 'installer' ||
+      cls.kind === 'binary'
+    ) {
+      const targetDir =
+        !cleanRel || workspacePath.trim().endsWith('/')
+          ? cleanRel.replace(/\/+$/, '')
+          : cleanRel.includes('/')
+            ? cleanRel.slice(0, cleanRel.lastIndexOf('/'))
+            : '';
+      openNativeApp('files', targetDir);
       return;
     }
     try {
@@ -2659,6 +2670,7 @@ export function App() {
           }
         }}
         onOpenActivity={() => setActivityDrawerOpen(true)}
+        onRedirectNativeApp={(id) => openNativeApp(id)}
         onAgentStageCountChange={setAgentStageWindowCount}
         onWlandReady={(wl) => {
           wlandRef.current = wl;

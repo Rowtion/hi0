@@ -229,13 +229,31 @@ test('filterLauncherApps excludes CLI tools and footclient across all tabs and s
 
 test('findMatchingWindows prevents git/GitHub and Celluloid/GitHub cross-matching while matching GNOME appIds', () => {
   const chromiumWin = makeWindow({ key: 'w-chr', appId: 'chromium', title: 'Example Domain - Chromium' });
+  const chromiumGithubTab = makeWindow({
+    key: 'w-chr-gh',
+    appId: 'chrome-127.0.0.1__browser_t_t1-Default',
+    title: 'GitHub · Change is constant',
+  });
   const githubWin = makeWindow({
     key: 'w-gh',
     appId: 'chrome-github.com__-Default',
     title: 'GitHub · Change is constant. GitHub keeps you ahead.',
   });
-  const notionWin = makeWindow({ key: 'w-n', appId: 'chromium', title: 'Workspace - Notion' });
-  const linearWin = makeWindow({ key: 'w-l', appId: 'chromium', title: 'linear.app' });
+  const notionPwaWin = makeWindow({
+    key: 'w-n',
+    appId: 'chrome-www.notion.so__-Default',
+    title: 'Workspace - Notion',
+  });
+  const linearPwaWin = makeWindow({
+    key: 'w-l',
+    appId: 'chrome-linear.app__-Default',
+    title: 'linear.app',
+  });
+  const chromiumNotionTab = makeWindow({
+    key: 'w-chr-n',
+    appId: 'chromium',
+    title: 'Workspace - Notion',
+  });
   const footWin = makeWindow({ key: 'w-f', appId: 'foot', title: 'guiuser@hi0: ~/github-bot' });
   const nautilusWin = makeWindow({ key: 'w-files', appId: 'org.gnome.Nautilus', title: 'workspace' });
   const editorWin = makeWindow({ key: 'w-ed', appId: 'org.gnome.TextEditor', title: 'notes.md' });
@@ -247,9 +265,11 @@ test('findMatchingWindows prevents git/GitHub and Celluloid/GitHub cross-matchin
 
   const allWins = [
     chromiumWin,
+    chromiumGithubTab,
     githubWin,
-    notionWin,
-    linearWin,
+    notionPwaWin,
+    linearPwaWin,
+    chromiumNotionTab,
     footWin,
     nautilusWin,
     editorWin,
@@ -259,16 +279,16 @@ test('findMatchingWindows prevents git/GitHub and Celluloid/GitHub cross-matchin
   // CLI git never matches anything (especially not GitHub!)
   assert.deepEqual(findMatchingWindows(allWins, SAMPLE_APPS.find((a) => a.id === 'git')!), []);
 
-  // GitHub Web App matches only the GitHub PWA window, never Terminal or Celluloid
+  // GitHub Web App matches only the GitHub PWA window, never regular Chromium tabs, Terminal, or Celluloid
   assert.deepEqual(
     findMatchingWindows(allWins, SAMPLE_APPS.find((a) => a.id === 'webapp-github')!).map((w) => w.key),
     ['w-gh'],
   );
 
-  // Chromium matches normal Chromium browser windows, not chrome-* PWA windows
+  // Chromium matches normal Chromium browser windows & hosted browser tabs, not standalone PWA windows
   assert.deepEqual(
     findMatchingWindows(allWins, SAMPLE_APPS.find((a) => a.id === 'chromium')!).map((w) => w.key),
-    ['w-chr', 'w-n', 'w-l'],
+    ['w-chr', 'w-chr-gh', 'w-chr-n'],
   );
 
   // GNOME 48 reverse-DNS appIds match even when titles don't mention the app name
@@ -285,7 +305,7 @@ test('findMatchingWindows prevents git/GitHub and Celluloid/GitHub cross-matchin
     ['w-vid'],
   );
 
-  // Notion & Linear still match their tabs cleanly
+  // Notion & Linear match only their dedicated chromeless PWA windows, never plain Chromium tabs
   assert.deepEqual(
     findMatchingWindows(allWins, SAMPLE_APPS.find((a) => a.id === 'webapp-notion')!).map((w) => w.key),
     ['w-n'],
