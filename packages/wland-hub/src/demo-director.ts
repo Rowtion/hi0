@@ -669,8 +669,18 @@ export class DemoDirector {
         };
     const art = buildRocketStrokes(board.x, board.y, board.width, board.height);
 
-    const clickSwatch = async (pattern: RegExp) => {
-      const swatch = findNode(nodes, (n) => pattern.test(normStr(n.name)));
+    let currentNodes = nodes;
+    const clickSwatch = async (pattern: RegExp, refresh = false) => {
+      if (refresh) {
+        const freshObs = await this.callTool(
+          'ui_observe',
+          { app: 'chromium', ...(windowId ? { windowId } : {}), channel: 'cdp', maxNodes: 80 },
+          signal,
+        );
+        const fresh = extractObserveNodes(freshObs);
+        if (fresh.length > 0) currentNodes = fresh;
+      }
+      const swatch = findNode(currentNodes, (n) => pattern.test(normStr(n.name)));
       if (swatch?.ref) {
         await this.callTool('ui_act', { action: 'click', ref: swatch.ref, channel: 'cdp' }, signal);
         await this.delay(150, signal);
@@ -678,7 +688,7 @@ export class DemoDirector {
     };
 
     this.setStep(3, total, 'draw_rocket', 'Sketching a rocket live on the Wayland canvas…', 'cdp');
-    await clickSwatch(/蓝|blue/i);
+    await clickSwatch(/蓝|blue/i, false);
     await this.callTool(
       'ui_pointer',
       { action: 'stroke', channel: 'compositor', strokes: art.blueBody },
@@ -686,7 +696,7 @@ export class DemoDirector {
     );
     await this.delay(250, signal);
 
-    await clickSwatch(/橙|红|orange|red/i);
+    await clickSwatch(/橙|红|orange|red/i, true);
     await this.callTool(
       'ui_pointer',
       { action: 'stroke', channel: 'compositor', strokes: art.orangeFlames },
@@ -694,7 +704,7 @@ export class DemoDirector {
     );
     await this.delay(250, signal);
 
-    await clickSwatch(/黄|yellow|gold/i);
+    await clickSwatch(/黄|yellow|gold/i, true);
     await this.callTool(
       'ui_pointer',
       { action: 'stroke', channel: 'compositor', strokes: art.goldStars },

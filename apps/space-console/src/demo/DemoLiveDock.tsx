@@ -21,6 +21,7 @@ import './demo-overlay.css';
 export interface DemoLiveDockProps {
   state: DemoDirectorState | null;
   starterOpen: boolean;
+  hideTopPills?: boolean;
   onOpenScenarios: () => void;
   onTakeover: () => void;
   onHandback: () => void;
@@ -47,6 +48,7 @@ function formatChannelBadge(ch: DemoLiveChannel | null): string | null {
 export function DemoLiveDock({
   state,
   starterOpen,
+  hideTopPills = false,
   onOpenScenarios,
   onTakeover,
   onHandback,
@@ -75,31 +77,33 @@ export function DemoLiveDock({
 
   return (
     <>
-      {/* Compact top-right pills (max 2 pills so they never collide with center Dynamic Island) */}
-      <div className="hi0-demo-live-dock" role="region" aria-label={isZh ? '在线体验控制' : 'Live demo controls'}>
-        <div className="hi0-demo-live-pills">
-          {!starterOpen && !isRunning ? (
-            <button
-              type="button"
-              className="hi0-demo-live-btn hi0-demo-live-btn--primary"
-              onClick={onOpenScenarios}
-            >
-              <Play size={11.5} aria-hidden="true" />
-              <span>{isZh ? '实景体验' : 'Live Demos'}</span>
-            </button>
-          ) : null}
-          {!isRunning ? (
-            <button
-              type="button"
-              className="hi0-demo-live-btn hi0-demo-live-btn--secondary"
-              onClick={onOpenConnectMcp}
-            >
-              <Plug size={12} aria-hidden="true" />
-              <span>{isZh ? '连我的 AI' : 'Connect AI'}</span>
-            </button>
-          ) : null}
+      {/* Compact top-right pills (hidden when expanded Dynamic Island needs top-center width) */}
+      {!hideTopPills ? (
+        <div className="hi0-demo-live-dock" role="region" aria-label={isZh ? '在线体验控制' : 'Live demo controls'}>
+          <div className="hi0-demo-live-pills">
+            {!starterOpen && !isRunning ? (
+              <button
+                type="button"
+                className="hi0-demo-live-btn hi0-demo-live-btn--primary"
+                onClick={onOpenScenarios}
+              >
+                <Play size={11.5} aria-hidden="true" />
+                <span>{isZh ? '实景体验' : 'Live Demos'}</span>
+              </button>
+            ) : null}
+            {!isRunning ? (
+              <button
+                type="button"
+                className="hi0-demo-live-btn hi0-demo-live-btn--secondary"
+                onClick={onOpenConnectMcp}
+              >
+                <Plug size={12} aria-hidden="true" />
+                <span>{isZh ? '连我的 AI' : 'Connect AI'}</span>
+              </button>
+            ) : null}
+          </div>
         </div>
-      </div>
+      ) : null}
 
       {/* Bottom-centered live execution / takeover / completion bar above Dock */}
       {isRunning ? (

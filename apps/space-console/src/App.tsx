@@ -3500,6 +3500,7 @@ export function App() {
         <DemoLiveDock
           state={demoDirectorState}
           starterOpen={starterActive && firstRunTour.starterStatus === 'open' && starterRevealReady}
+          hideTopPills={activityDrawerOpen}
           onOpenScenarios={() => {
             setActivityDrawerOpen(false);
             setStarterRevealReady(true);
