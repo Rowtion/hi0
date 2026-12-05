@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://demo.hi0.app"><strong>Live Demo</strong></a> ·
   <a href="https://hi0.app">Website</a> ·
   <a href="https://github.com/Rowtion/hi0/releases">Releases</a> ·
   <a href="LICENSE">Apache-2.0</a>
@@ -27,6 +28,8 @@
 </p>
 
 Hi0 gives external AI agents (Claude Code, Codex, Grok Build, Antigravity, OpenClaw, and other MCP clients) their own isolated Linux desktop inside a local micro-VM. Instead of hijacking your host cursor or running blind in headless scripts, agents work inside real Linux GUI apps while you watch live and click once to take over or lock input.
+
+> **Try it in your browser:** [**demo.hi0.app**](https://demo.hi0.app) — watch 4 real task replays running live on real apps, or connect your own MCP agent to an instant cloud sandbox.
 
 ## Architecture
 

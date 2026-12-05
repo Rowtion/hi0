@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://demo.hi0.app"><strong>在线 Demo</strong></a> ·
   <a href="https://hi0.app">官网</a> ·
   <a href="https://github.com/Rowtion/hi0/releases">版本列表</a> ·
   <a href="LICENSE">Apache-2.0</a>
@@ -27,6 +28,8 @@
 </p>
 
 Hi0 在本机微虚拟机中为外部 AI Agent（Claude Code、Codex、Grok Build、Antigravity、OpenClaw 等 MCP 客户端）提供一套独立隔离的 Linux 图形桌面。Agent 不再抢占宿主机鼠标，也不必盲跑在无头脚本里：它直接操作隔离环境中的真实桌面软件，你可以在一旁实时围观，随时一键锁定或接管。
+
+> **免安装在线体验：** [**demo.hi0.app**](https://demo.hi0.app) — 在浏览器里观看 4 个真实应用的任务回放，或接入你自己的 MCP Agent 实测。
 
 ## 架构概览
 
