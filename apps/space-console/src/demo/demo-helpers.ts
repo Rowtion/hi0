@@ -77,7 +77,7 @@ export function getDemoLiveScenarios(locale: LocaleId): DemoLiveScenarioCard[] {
       icon: 'palette',
       accent: '#2474DB',
       title: 'Excalidraw Diagram',
-      subtitle: 'Draw nodes, arrows & freehand live',
+      subtitle: 'Draw nodes, arrows & sketches',
       tag: 'Canvas',
     },
     {

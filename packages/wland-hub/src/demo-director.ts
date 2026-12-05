@@ -700,15 +700,21 @@ export class DemoDirector {
       win?.windowId ||
       win?.id ||
       (typeof launchedId === 'string' ? launchedId : undefined);
-    // Let Excalidraw finish loading its canvas & toolbar
+    // Let Excalidraw finish loading its canvas & toolbar and settle window resize
     await this.delay(3400, signal);
     if (windowId) {
       await this.callTool('app_window', { action: 'focus', windowId }, signal);
       await this.delay(300, signal);
     }
 
-    const ww = Math.max(760, Math.min(1200, win?.bounds?.width ?? 980));
-    const wh = Math.max(500, Math.min(780, win?.bounds?.height ?? 640));
+    // Re-read settled window bounds after space-console finishes initial layout resize
+    const settledList = await this.callTool('app_list', {}, signal);
+    const settledWin =
+      extractWindows(settledList).find((w) => (w.windowId || w.id) === windowId) ?? win;
+    const rawW = settledWin?.bounds?.width ?? 960;
+    const rawH = settledWin?.bounds?.height ?? 640;
+    const ww = Math.max(720, Math.min(960, rawW));
+    const wh = Math.max(480, Math.min(700, rawH));
     const px = (fx: number) => Math.round(ww * fx);
     const py = (fy: number) => Math.round(wh * fy);
     const ptrBase = {
@@ -725,7 +731,7 @@ export class DemoDirector {
     // Dismiss Excalidraw welcome hint cleanly by clicking an empty upper-left canvas point
     await this.callTool('ui_act', { action: 'press', key: 'Escape', ...keyBase }, signal);
     await this.delay(220, signal);
-    await this.callTool('ui_pointer', { action: 'click', x: px(0.1), y: py(0.22), ...ptrBase }, signal);
+    await this.callTool('ui_pointer', { action: 'click', x: px(0.08), y: py(0.22), ...ptrBase }, signal);
     await this.delay(300, signal);
 
     const drawLabeledShape = async (
@@ -753,14 +759,14 @@ export class DemoDirector {
     };
 
     this.setStep(2, total, 'draw_agent_node', 'Drawing "AI Agent" node on Excalidraw canvas…', 'wayland');
-    await drawLabeledShape('2', px(0.11), py(0.36), px(0.29), py(0.51), 'AI Agent');
+    await drawLabeledShape('2', px(0.08), py(0.35), px(0.26), py(0.51), 'AI Agent');
 
     this.setStep(3, total, 'draw_hi0_node', 'Drawing central "Hi0 Space OS" runtime node…', 'wayland');
-    await drawLabeledShape('2', px(0.39), py(0.33), px(0.61), py(0.54), 'Hi0 Space OS');
+    await drawLabeledShape('2', px(0.35), py(0.32), px(0.58), py(0.54), 'Hi0 Space OS');
 
     this.setStep(4, total, 'draw_app_nodes', 'Adding "VS Code" & "Chromium" real app nodes…', 'wayland');
-    await drawLabeledShape('4', px(0.71), py(0.22), px(0.89), py(0.37), 'VS Code');
-    await drawLabeledShape('4', px(0.71), py(0.50), px(0.89), py(0.65), 'Chromium');
+    await drawLabeledShape('4', px(0.67), py(0.22), px(0.86), py(0.38), 'VS Code');
+    await drawLabeledShape('4', px(0.67), py(0.49), px(0.86), py(0.65), 'Chromium');
 
     this.setStep(5, total, 'connect_arrows', 'Connecting architecture arrows between nodes…', 'wayland');
     const drawArrow = async (x1: number, y1: number, x2: number, y2: number) => {
@@ -773,44 +779,35 @@ export class DemoDirector {
       );
       await this.delay(320, signal);
     };
-    await drawArrow(px(0.30), py(0.435), px(0.38), py(0.435));
-    await drawArrow(px(0.62), py(0.40), px(0.70), py(0.305));
-    await drawArrow(px(0.62), py(0.47), px(0.70), py(0.565));
+    await drawArrow(px(0.27), py(0.43), px(0.34), py(0.43));
+    await drawArrow(px(0.59), py(0.39), px(0.66), py(0.31));
+    await drawArrow(px(0.59), py(0.47), px(0.66), py(0.56));
 
-    this.setStep(6, total, 'draw_freehand', 'Adding freehand highlight & rocket sketch in Excalidraw…', 'wayland');
+    this.setStep(6, total, 'draw_freehand', 'Adding freehand highlight under Hi0 Space OS…', 'wayland');
     await this.callTool('ui_act', { action: 'press', key: '7', ...keyBase }, signal);
     await this.delay(220, signal);
-    const waveUnderline = [
-      { x: px(0.40), y: py(0.585) },
-      { x: px(0.45), y: py(0.575) },
-      { x: px(0.50), y: py(0.59) },
-      { x: px(0.55), y: py(0.575) },
-      { x: px(0.60), y: py(0.585) },
+    const waveUnderline1 = [
+      { x: px(0.36), y: py(0.59) },
+      { x: px(0.42), y: py(0.58) },
+      { x: px(0.47), y: py(0.595) },
+      { x: px(0.52), y: py(0.58) },
+      { x: px(0.57), y: py(0.59) },
     ];
-    const starCx = px(0.50);
-    const starCy = py(0.73);
-    const sr = Math.round(Math.min(ww, wh) * 0.045);
-    const freehandStar = [
-      { x: starCx, y: starCy - sr },
-      { x: starCx + Math.round(sr * 0.3), y: starCy - Math.round(sr * 0.3) },
-      { x: starCx + sr, y: starCy },
-      { x: starCx + Math.round(sr * 0.3), y: starCy + Math.round(sr * 0.3) },
-      { x: starCx, y: starCy + sr },
-      { x: starCx - Math.round(sr * 0.3), y: starCy + Math.round(sr * 0.3) },
-      { x: starCx - sr, y: starCy },
-      { x: starCx - Math.round(sr * 0.3), y: starCy - Math.round(sr * 0.3) },
-      { x: starCx, y: starCy - sr },
+    const waveUnderline2 = [
+      { x: px(0.39), y: py(0.625) },
+      { x: px(0.46), y: py(0.615) },
+      { x: px(0.54), y: py(0.622) },
     ];
     await this.callTool(
       'ui_pointer',
-      { action: 'stroke', strokes: [waveUnderline, freehandStar], ...ptrBase },
+      { action: 'stroke', strokes: [waveUnderline1, waveUnderline2], ...ptrBase },
       signal,
     );
     await this.delay(350, signal);
     // Switch back to Selection and click empty corner so no selection box obscures the diagram
     await this.callTool('ui_act', { action: 'press', key: '1', ...keyBase }, signal);
     await this.delay(150, signal);
-    await this.callTool('ui_pointer', { action: 'click', x: px(0.08), y: py(0.22), ...ptrBase }, signal);
+    await this.callTool('ui_pointer', { action: 'click', x: px(0.06), y: py(0.22), ...ptrBase }, signal);
     await this.delay(400, signal);
   }
 
