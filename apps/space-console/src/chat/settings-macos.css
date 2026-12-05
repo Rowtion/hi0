@@ -34,6 +34,26 @@
   border: 1px solid var(--hi0-border);
   box-shadow: var(--hi0-shadow-float);
   color: var(--hi0-ink);
+  /* Bridge shared onboarding flow-step tokens (--ob-*) inside Settings (Cloud & Abyss) */
+  --ob-surface: var(--hi0-sunken);
+  --ob-card-bg: var(--hi0-card);
+  --ob-btn-bg: var(--hi0-control);
+  --ob-btn-hover: var(--hi0-control-hover);
+  --ob-btn-border: var(--hi0-border);
+  --ob-text: var(--hi0-ink);
+  --ob-text-strong: var(--hi0-ink-strong);
+  --ob-text-dim: var(--hi0-ink-secondary);
+  --ob-text-muted: var(--hi0-ink-tertiary);
+  --ob-blue: var(--hi0-accent);
+  --ob-blue-hover: var(--hi0-accent-hover);
+  --ob-blue-soft: var(--hi0-accent-soft);
+  --ob-green: var(--hi0-success);
+  --ob-danger: var(--hi0-danger);
+  --ob-iridescent: var(
+    --hi0-iridescent,
+    linear-gradient(120deg, #42b9ff 0%, #7f9cff 28%, #d78bf9 56%, #f89ec4 80%, #66d2ff 100%)
+  );
+  --ob-ease: var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 @media (prefers-color-scheme: dark) {
@@ -606,6 +626,24 @@
   border: 1px solid var(--hi0-border-subtle);
   box-shadow: var(--hi0-shadow-resting);
   overflow: hidden;
+}
+
+.hi0-macset-shell .hi0-ob-flow-steps {
+  gap: 10px;
+}
+
+.hi0-macset-shell .hi0-ob-flow-step {
+  padding: 11px 12px;
+  border-radius: var(--radius-md, 12px);
+}
+
+.hi0-macset-shell .hi0-ob-flow-step:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.hi0-macset-shell .hi0-ob-flow-step:disabled::before {
+  opacity: 0;
 }
 
 .hi0-macset__row {

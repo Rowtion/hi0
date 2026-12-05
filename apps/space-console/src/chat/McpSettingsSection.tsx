@@ -22,6 +22,7 @@ import {
   type BuiltinClientId,
   type HostMcpClientStatus,
 } from '../onboarding/ai-agents';
+import '../onboarding/onboarding.css';
 
 export interface McpSettingsSectionProps {
   settingsOpen: boolean;
