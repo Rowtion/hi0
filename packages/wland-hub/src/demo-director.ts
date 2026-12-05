@@ -1161,12 +1161,12 @@ export class DemoDirector {
     await this.delay(300, signal);
   }
 
-  // ==================== Scenario 4: VS Code <-> Live Chromium Full-Stack Workflow ====================
+  // ==================== Scenario 4: VS Code -> Live Chromium Full-Stack Workflow ====================
   private async runVscodeTakeover(signal: AbortSignal): Promise<void> {
-    const total = 7;
+    const total = 6;
     await this.closeExistingDemoWindows(signal);
 
-    this.setStep(1, total, 'open_preview', 'Launching live Draft App preview in Chromium…', 'cdp');
+    this.setStep(1, total, 'open_vscode', 'Opening index.html in real VS Code (Wayland)…', 'dual');
     await this.callTool(
       'shell_exec',
       {
@@ -1176,31 +1176,6 @@ export class DemoDirector {
       },
       signal,
     );
-    const previewLaunch = await this.callTool(
-      'app_launch',
-      { app: 'file:///workspace/input/hi0-demo-app/index.html' },
-      signal,
-    );
-    const launchedPreviewId =
-      previewLaunch.ok &&
-      previewLaunch.data &&
-      typeof previewLaunch.data === 'object' &&
-      (previewLaunch.data as { window?: { windowId?: string } }).window?.windowId;
-    const previewWin = await this.waitForWindow(
-      (w) =>
-        /chrom|webapp/i.test(normStr(w.appId)) ||
-        /draft app|live preview|hi0 live os|index\.html/i.test(normStr(w.title)),
-      14_000,
-      signal,
-    );
-    const previewWinId =
-      previewWin?.windowId ||
-      previewWin?.id ||
-      (typeof launchedPreviewId === 'string' ? launchedPreviewId : undefined);
-    // Pause briefly so viewers clearly see the muted slate-gray Draft App before refactoring
-    await this.delay(1700, signal);
-
-    this.setStep(2, total, 'open_vscode', 'Opening index.html in real VS Code (multi-window stage)…', 'dual');
     await this.callTool(
       'app_launch',
       {
@@ -1221,14 +1196,15 @@ export class DemoDirector {
       signal,
     );
     const codeWinId = codeWin?.windowId || codeWin?.id;
-    await this.delay(2800, signal);
+    // Let viewers clearly see the initial slate-gray Draft App code (#64748b) in VS Code
+    await this.delay(2600, signal);
 
     if (codeWinId) {
       await this.callTool('app_window', { action: 'focus', windowId: codeWinId }, signal);
-      await this.delay(450, signal);
+      await this.delay(350, signal);
     }
 
-    this.setStep(3, total, 'refactor_theme', 'Refactoring theme accent (#64748b → #2474db) & brand in index.html…', 'dual');
+    this.setStep(2, total, 'refactor_theme', 'Refactoring theme accent (#64748b → #2474db) & brand in VS Code…', 'dual');
     await this.callTool(
       'shell_exec',
       {
@@ -1237,10 +1213,8 @@ export class DemoDirector {
       },
       signal,
     );
-    // Let VS Code's live file watcher refresh index.html on screen, then highlight the new title
-    await this.delay(900, signal);
+    await this.delay(950, signal);
 
-    this.setStep(4, total, 'highlight_diff', 'Inspecting updated Hi0 Live OS markup live in VS Code…', 'dual');
     await this.callTool(
       'ui_act',
       { action: 'press', key: 'Control+f', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
@@ -1260,57 +1234,17 @@ export class DemoDirector {
     );
     await this.delay(250, signal);
 
-    const reloadPreviewAndCheck = async () => {
-      if (previewWinId) {
-        await this.callTool('app_window', { action: 'focus', windowId: previewWinId }, signal);
-        await this.delay(450, signal);
-      }
-      // Use CDP Page.navigate directly so chromeless --app= Chromium windows reload reliably
-      await this.callTool(
-        'ui_act',
-        {
-          action: 'navigate',
-          url: 'file:///workspace/input/hi0-demo-app/index.html',
-          app: 'chromium',
-          ...(previewWinId ? { windowId: previewWinId } : {}),
-          channel: 'cdp',
-        },
-        signal,
-      );
-      await this.delay(950, signal);
-      const previewObs = await this.callTool(
-        'ui_observe',
-        { app: 'chromium', ...(previewWinId ? { windowId: previewWinId } : {}), channel: 'cdp', maxNodes: 60 },
-        signal,
-      );
-      const checkBtn = findNode(
-        extractObserveNodes(previewObs),
-        (n) => /run live check/i.test(normStr(n.name)) && /button/i.test(normStr(n.role)),
-      );
-      if (checkBtn?.ref) {
-        await this.callTool('ui_act', { action: 'click', ref: checkBtn.ref, channel: 'cdp' }, signal);
-        await this.delay(950, signal);
-      }
-    };
-
-    this.setStep(5, total, 'reload_preview', 'Switching to Chromium, reloading Hi0 Live OS & running CDP check…', 'cdp');
-    await reloadPreviewAndCheck();
-
-    this.setStep(6, total, 'takeover_prompt', 'Switching to VS Code — edit index.html live & watch Chromium update!', 'wayland');
-    if (codeWinId) {
-      await this.callTool('app_window', { action: 'focus', windowId: codeWinId }, signal);
-      await this.delay(450, signal);
-    }
+    this.setStep(3, total, 'takeover_prompt', 'Your turn! Edit index.html in VS Code before launching Chromium preview…', 'wayland');
     await this.awaitTakeoverCheckpoint(
-      'Edit index.html in VS Code (or click Take Over) — AI will save & reload Chromium!',
-      7500,
+      'Edit index.html live in VS Code (or click Continue) — AI will save & open Chromium preview!',
+      6500,
       signal,
     );
 
-    this.setStep(7, total, 'sync_final_preview', 'Saving VS Code edits, reloading Chromium & exporting output…', 'dual');
+    this.setStep(4, total, 'launch_preview', 'Saving VS Code edits & launching live Chromium preview…', 'cdp');
     if (codeWinId) {
       await this.callTool('app_window', { action: 'focus', windowId: codeWinId }, signal);
-      await this.delay(250, signal);
+      await this.delay(200, signal);
     }
     await this.callTool(
       'ui_act',
@@ -1318,7 +1252,37 @@ export class DemoDirector {
       signal,
     );
     await this.delay(450, signal);
-    await reloadPreviewAndCheck();
+    await this.callTool(
+      'app_launch',
+      { app: 'file:///workspace/input/hi0-demo-app/index.html' },
+      signal,
+    );
+    const previewWin = await this.waitForWindow(
+      (w) =>
+        /chrom|webapp/i.test(normStr(w.appId)) ||
+        /hi0 live os|draft app|live preview|index\.html/i.test(normStr(w.title)),
+      14_000,
+      signal,
+    );
+    const previewWinId = previewWin?.windowId || previewWin?.id;
+    await this.delay(1300, signal);
+
+    this.setStep(5, total, 'verify_preview_cdp', 'Inspecting live Hi0 Blue UI & clicking Run Live Check via CDP…', 'cdp');
+    const previewObs = await this.callTool(
+      'ui_observe',
+      { app: 'chromium', ...(previewWinId ? { windowId: previewWinId } : {}), channel: 'cdp', maxNodes: 60 },
+      signal,
+    );
+    const checkBtn = findNode(
+      extractObserveNodes(previewObs),
+      (n) => /run live check/i.test(normStr(n.name)) && /button/i.test(normStr(n.role)),
+    );
+    if (checkBtn?.ref) {
+      await this.callTool('ui_act', { action: 'click', ref: checkBtn.ref, channel: 'cdp' }, signal);
+      await this.delay(950, signal);
+    }
+
+    this.setStep(6, total, 'export_live_app', 'Exporting live Hi0 OS preview page to Outputs…', 'dual');
     await this.callTool(
       'shell_exec',
       {
