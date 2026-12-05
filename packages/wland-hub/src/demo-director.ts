@@ -1176,17 +1176,27 @@ export class DemoDirector {
       },
       signal,
     );
-    await this.callTool(
+    const previewLaunch = await this.callTool(
       'app_launch',
       { app: 'file:///workspace/input/hi0-demo-app/index.html' },
       signal,
     );
+    const launchedPreviewId =
+      previewLaunch.ok &&
+      previewLaunch.data &&
+      typeof previewLaunch.data === 'object' &&
+      (previewLaunch.data as { window?: { windowId?: string } }).window?.windowId;
     const previewWin = await this.waitForWindow(
-      (w) => /chrom/i.test(normStr(w.appId)) || /draft app|live preview/i.test(normStr(w.title)),
+      (w) =>
+        /chrom|webapp/i.test(normStr(w.appId)) ||
+        /draft app|live preview|hi0 live os|index\.html/i.test(normStr(w.title)),
       14_000,
       signal,
     );
-    const previewWinId = previewWin?.windowId || previewWin?.id;
+    const previewWinId =
+      previewWin?.windowId ||
+      previewWin?.id ||
+      (typeof launchedPreviewId === 'string' ? launchedPreviewId : undefined);
     // Pause briefly so viewers clearly see the muted slate-gray Draft App before refactoring
     await this.delay(1700, signal);
 
@@ -1250,30 +1260,41 @@ export class DemoDirector {
     );
     await this.delay(250, signal);
 
-    this.setStep(5, total, 'reload_preview', 'Switching to Chromium, reloading live UI & running CDP check…', 'cdp');
-    if (previewWinId) {
-      await this.callTool('app_window', { action: 'focus', windowId: previewWinId }, signal);
-      await this.delay(550, signal);
-    }
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+r', app: 'chromium', ...(previewWinId ? { windowId: previewWinId } : {}) },
-      signal,
-    );
-    await this.delay(900, signal);
-    const previewObs = await this.callTool(
-      'ui_observe',
-      { app: 'chromium', ...(previewWinId ? { windowId: previewWinId } : {}), channel: 'cdp', maxNodes: 60 },
-      signal,
-    );
-    const checkBtn = findNode(
-      extractObserveNodes(previewObs),
-      (n) => /run live check/i.test(normStr(n.name)) && /button/i.test(normStr(n.role)),
-    );
-    if (checkBtn?.ref) {
-      await this.callTool('ui_act', { action: 'click', ref: checkBtn.ref, channel: 'cdp' }, signal);
-      await this.delay(1100, signal);
-    }
+    const reloadPreviewAndCheck = async () => {
+      if (previewWinId) {
+        await this.callTool('app_window', { action: 'focus', windowId: previewWinId }, signal);
+        await this.delay(450, signal);
+      }
+      // Use CDP Page.navigate directly so chromeless --app= Chromium windows reload reliably
+      await this.callTool(
+        'ui_act',
+        {
+          action: 'navigate',
+          url: 'file:///workspace/input/hi0-demo-app/index.html',
+          app: 'chromium',
+          ...(previewWinId ? { windowId: previewWinId } : {}),
+          channel: 'cdp',
+        },
+        signal,
+      );
+      await this.delay(950, signal);
+      const previewObs = await this.callTool(
+        'ui_observe',
+        { app: 'chromium', ...(previewWinId ? { windowId: previewWinId } : {}), channel: 'cdp', maxNodes: 60 },
+        signal,
+      );
+      const checkBtn = findNode(
+        extractObserveNodes(previewObs),
+        (n) => /run live check/i.test(normStr(n.name)) && /button/i.test(normStr(n.role)),
+      );
+      if (checkBtn?.ref) {
+        await this.callTool('ui_act', { action: 'click', ref: checkBtn.ref, channel: 'cdp' }, signal);
+        await this.delay(950, signal);
+      }
+    };
+
+    this.setStep(5, total, 'reload_preview', 'Switching to Chromium, reloading Hi0 Live OS & running CDP check…', 'cdp');
+    await reloadPreviewAndCheck();
 
     this.setStep(6, total, 'takeover_prompt', 'Switching to VS Code — edit index.html live & watch Chromium update!', 'wayland');
     if (codeWinId) {
@@ -1297,16 +1318,7 @@ export class DemoDirector {
       signal,
     );
     await this.delay(450, signal);
-    if (previewWinId) {
-      await this.callTool('app_window', { action: 'focus', windowId: previewWinId }, signal);
-      await this.delay(450, signal);
-      await this.callTool(
-        'ui_act',
-        { action: 'press', key: 'Control+r', app: 'chromium', windowId: previewWinId },
-        signal,
-      );
-      await this.delay(800, signal);
-    }
+    await reloadPreviewAndCheck();
     await this.callTool(
       'shell_exec',
       {
