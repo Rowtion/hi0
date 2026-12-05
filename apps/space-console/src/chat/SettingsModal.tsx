@@ -45,7 +45,9 @@ import {
 import { AppIcon } from '../AppIcon';
 import { Hi0Wordmark } from '../components/Hi0BootLogo';
 import {
+  formatUpdateSpeed,
   openUpdateExternalUrl,
+  useInAppUpdater,
   type Hi0UpdateInfo,
 } from '../components/UpdateAvailableModal';
 import { useI18n, type LocaleId, type MessageKey } from '../i18n';
@@ -485,6 +487,12 @@ export function SettingsModal({
   const [linkedPathDraft, setLinkedPathDraft] = useState('');
   const [updateInfo, setUpdateInfo] = useState<Hi0UpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const {
+    updater: inAppUpdater,
+    canSelfUpdate: hubSelfUpdate,
+    startDownload: startInAppUpdate,
+    applyAndRestart: applyInAppUpdate,
+  } = useInAppUpdater(open && !demoMode && route === 'general');
 
   const handleCheckUpdate = useCallback(async (force = false) => {
     if (demoMode) return;
@@ -1497,55 +1505,111 @@ export function SettingsModal({
                         </span>
                       </button>
 
-                      {!demoMode ? (
-                        <div className="hi0-macset__row">
-                          <span className="hi0-macset__row-left">
-                            <span className="hi0-macset__cat-icon hi0-macset__cat-icon--blue">
-                              <RefreshCw size={13} aria-hidden="true" />
+                      {!demoMode ? (() => {
+                        const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
+                        const canSelf = Boolean(updateInfo?.canSelfUpdate || hubSelfUpdate);
+                        const upPhase = inAppUpdater?.phase ?? 'idle';
+                        const upBusy =
+                          upPhase === 'downloading' ||
+                          upPhase === 'verifying' ||
+                          upPhase === 'applying';
+                        const upSpeed = inAppUpdater ? formatUpdateSpeed(inAppUpdater.speedBps) : '';
+                        const statusText = checkingUpdate
+                          ? isZh
+                            ? '检查中…'
+                            : 'Checking…'
+                          : upPhase === 'downloading'
+                            ? isZh
+                              ? `下载中 ${inAppUpdater?.percent ?? 0}%${upSpeed ? ` · ${upSpeed}` : ''}`
+                              : `Downloading ${inAppUpdater?.percent ?? 0}%${upSpeed ? ` · ${upSpeed}` : ''}`
+                            : upPhase === 'verifying'
+                              ? isZh
+                                ? '正在校验 Apple 签名…'
+                                : 'Verifying Apple signature…'
+                              : upPhase === 'ready_to_restart'
+                                ? isZh
+                                  ? `v${inAppUpdater?.targetVersion ?? updateInfo?.latestVersion ?? ''} 已就绪`
+                                  : `v${inAppUpdater?.targetVersion ?? updateInfo?.latestVersion ?? ''} ready`
+                                : upPhase === 'applying'
+                                  ? isZh
+                                    ? '正在重启安装…'
+                                    : 'Restarting…'
+                                  : upPhase === 'error'
+                                    ? isZh
+                                      ? '更新失败，请重试'
+                                      : 'Update failed'
+                                    : updateInfo?.updateAvailable && updateInfo.latestVersion
+                                      ? isZh
+                                        ? `新版本 v${updateInfo.latestVersion}`
+                                        : `v${updateInfo.latestVersion} available`
+                                      : updateInfo?.ok
+                                        ? isZh
+                                          ? `已是最新 v${updateInfo.currentVersion}`
+                                          : `Up to date · v${updateInfo.currentVersion}`
+                                        : `v${updateInfo?.currentVersion ?? '0.1.2'}`;
+                        return (
+                          <div className="hi0-macset__row">
+                            <span className="hi0-macset__row-left">
+                              <span className="hi0-macset__cat-icon hi0-macset__cat-icon--blue">
+                                <RefreshCw size={13} aria-hidden="true" />
+                              </span>
+                              <span className="hi0-macset__row-title">
+                                {isZh ? '软件更新' : 'Software Update'}
+                              </span>
                             </span>
-                            <span className="hi0-macset__row-title">
-                              {locale === 'zh-Hans' || locale === 'zh-Hant' ? '软件更新' : 'Software Update'}
+                            <span className="hi0-macset__row-right" style={{ gap: 10 }}>
+                              <span className="hi0-macset__mono" style={{ fontSize: 12 }}>
+                                {statusText}
+                              </span>
+                              {canSelf && upPhase === 'ready_to_restart' ? (
+                                <ArcButton
+                                  size="sm"
+                                  variant="primary"
+                                  onClick={() => void applyInAppUpdate()}
+                                >
+                                  {isZh ? '重启并更新' : 'Restart to Update'}
+                                </ArcButton>
+                              ) : updateInfo?.updateAvailable && updateInfo.latestVersion ? (
+                                canSelf ? (
+                                  <ArcButton
+                                    size="sm"
+                                    variant="primary"
+                                    disabled={upBusy}
+                                    onClick={() => void startInAppUpdate(updateInfo)}
+                                  >
+                                    {upBusy
+                                      ? isZh
+                                        ? '更新中…'
+                                        : 'Updating…'
+                                      : isZh
+                                        ? '立即更新'
+                                        : 'Update Now'}
+                                  </ArcButton>
+                                ) : (
+                                  <ArcButton
+                                    size="sm"
+                                    variant="primary"
+                                    onClick={() =>
+                                      void openUpdateExternalUrl(updateInfo.downloadUrl || updateInfo.releaseUrl)
+                                    }
+                                  >
+                                    {isZh ? '下载更新' : 'Download'}
+                                  </ArcButton>
+                                )
+                              ) : (
+                                <ArcButton
+                                  size="sm"
+                                  variant="secondary"
+                                  disabled={checkingUpdate}
+                                  onClick={() => void handleCheckUpdate(true)}
+                                >
+                                  {isZh ? '检查更新' : 'Check'}
+                                </ArcButton>
+                              )}
                             </span>
-                          </span>
-                          <span className="hi0-macset__row-right" style={{ gap: 10 }}>
-                            <span className="hi0-macset__mono" style={{ fontSize: 12 }}>
-                              {checkingUpdate
-                                ? locale === 'zh-Hans' || locale === 'zh-Hant'
-                                  ? '检查中…'
-                                  : 'Checking…'
-                                : updateInfo?.updateAvailable && updateInfo.latestVersion
-                                  ? locale === 'zh-Hans' || locale === 'zh-Hant'
-                                    ? `新版本 v${updateInfo.latestVersion}`
-                                    : `v${updateInfo.latestVersion} available`
-                                  : updateInfo?.ok
-                                    ? locale === 'zh-Hans' || locale === 'zh-Hant'
-                                      ? `已是最新 v${updateInfo.currentVersion}`
-                                      : `Up to date · v${updateInfo.currentVersion}`
-                                    : `v${updateInfo?.currentVersion ?? '0.1.2'}`}
-                            </span>
-                            {updateInfo?.updateAvailable && updateInfo.latestVersion ? (
-                              <ArcButton
-                                size="sm"
-                                variant="primary"
-                                onClick={() =>
-                                  void openUpdateExternalUrl(updateInfo.downloadUrl || updateInfo.releaseUrl)
-                                }
-                              >
-                                {locale === 'zh-Hans' || locale === 'zh-Hant' ? '下载更新' : 'Download'}
-                              </ArcButton>
-                            ) : (
-                              <ArcButton
-                                size="sm"
-                                variant="secondary"
-                                disabled={checkingUpdate}
-                                onClick={() => void handleCheckUpdate(true)}
-                              >
-                                {locale === 'zh-Hans' || locale === 'zh-Hant' ? '检查更新' : 'Check'}
-                              </ArcButton>
-                            )}
-                          </span>
-                        </div>
-                      ) : null}
+                          </div>
+                        );
+                      })() : null}
 
                       <button
                         type="button"

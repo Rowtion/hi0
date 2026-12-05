@@ -332,6 +332,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                   window.webkit.messageHandlers.hi0SetLocale.postMessage(locale);
                 }
               } catch (_) {}
+            },
+            quitForUpdate: function() {
+              try { window.webkit.messageHandlers.hi0QuitForUpdate.postMessage('apply'); } catch (_) {}
             }
           };
           var markShell = function() {
@@ -348,6 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         userContent.add(self, name: "hi0PickFolder")
         userContent.add(self, name: "hi0WindowDrag")
         userContent.add(self, name: "hi0SetLocale")
+        userContent.add(self, name: "hi0QuitForUpdate")
         userContent.add(self, name: "hi0Retry")
         userContent.addUserScript(
             WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
@@ -442,6 +446,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if message.name == "hi0Log" {
             logShell("js \(message.body)")
+            return
+        }
+        if message.name == "hi0QuitForUpdate" {
+            guard message.frameInfo.isMainFrame else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.logShell("quitForUpdate requested — terminating cleanly for atomic app swap")
+                self.isTerminating = true
+                NSApp.terminate(nil)
+            }
             return
         }
         if message.name == "hi0SetLocale" {
@@ -1024,6 +1038,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + basePath
         env["HI0_HUB_PORT"] = String(hubPort)
         env["HI0_PARENT_STDIN_WATCH"] = "1"
+        env["HI0_APP_BUNDLE_PATH"] = Bundle.main.bundlePath
+        env["HI0_SHELL_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        if let appVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+           !appVer.isEmpty {
+            env["HI0_APP_VERSION"] = appVer
+        }
         if let staticDir = runtime.staticDir {
             env["HI0_CONSOLE_DIST"] = staticDir
         }

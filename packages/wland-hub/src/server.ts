@@ -133,6 +133,7 @@ import {
   type RuntimeBootstrapSnapshot,
 } from './runtime-bootstrap.js';
 import { AppleContainerInstaller } from './apple-container-installer.js';
+import { MacAppUpdater } from './app-updater.js';
 import { AppIconStore, isValidAppIconId } from './app-icons.js';
 import {
   diffWorkspaceTree,
@@ -230,6 +231,7 @@ export interface HubServerOptions {
   vm?: VmController;
   bootstrap?: RuntimeBootstrapManager;
   appleContainerInstaller?: AppleContainerInstaller;
+  appUpdater?: MacAppUpdater;
   openInFinder?: (args: string[]) => Promise<void>;
   /**
    * Online private preview mode (`HI0_DEMO_MODE=1`): locks resource quotas,
@@ -779,6 +781,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const appleContainerInstaller =
     options.appleContainerInstaller ??
     new AppleContainerInstaller({
+      cacheDir: options.baseDataDir
+        ? join(resolve(options.baseDataDir), 'downloads')
+        : join(osTmpdir(), 'hi0-downloads'),
+    });
+  const appUpdater =
+    options.appUpdater ??
+    new MacAppUpdater({
       cacheDir: options.baseDataDir
         ? join(resolve(options.baseDataDir), 'downloads')
         : join(osTmpdir(), 'hi0-downloads'),
@@ -4381,10 +4390,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
           currentVersion: CURRENT_HI0_VERSION,
           latestVersion: CURRENT_HI0_VERSION,
           updateAvailable: false,
+          canSelfUpdate: false,
           prerelease: false,
           releaseName: null,
           releaseUrl: DEFAULT_RELEASES_PAGE_URL,
           downloadUrl: DEFAULT_RELEASES_PAGE_URL,
+          sha256: null,
+          sizeBytes: null,
           publishedAt: null,
           notes: null,
           checkedAt: Date.now(),
@@ -4393,7 +4405,79 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
       const force = url.searchParams.get('force') === '1';
       const result = await checkForHi0Update({ force });
-      sendJson(res, 200, result);
+      sendJson(res, 200, {
+        ...result,
+        canSelfUpdate: appUpdater.canSelfUpdate(),
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/system/update-status') {
+      sendJson(res, 200, {
+        ok: true,
+        canSelfUpdate: demoMode ? false : appUpdater.canSelfUpdate(),
+        updater: appUpdater.getSnapshot(),
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/system/update-download') {
+      if (demoMode || !appUpdater.canSelfUpdate()) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'In-app self-update is only supported in the installed macOS Hi0.app',
+        });
+        return;
+      }
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      let version = typeof body.version === 'string' ? body.version.trim() : '';
+      let downloadUrl = typeof body.url === 'string' ? body.url.trim() : '';
+      let sha256 = typeof body.sha256 === 'string' ? body.sha256.trim() : null;
+      let sizeBytes =
+        typeof body.sizeBytes === 'number' && Number.isFinite(body.sizeBytes) ? body.sizeBytes : null;
+
+      if (!version || !downloadUrl) {
+        const latest = await checkForHi0Update({ force: true });
+        if (!latest.ok || !latest.updateAvailable || !latest.latestVersion || !latest.downloadUrl) {
+          sendJson(res, 400, {
+            ok: false,
+            error: latest.error || 'No newer version available',
+          });
+          return;
+        }
+        version = latest.latestVersion;
+        downloadUrl = latest.downloadUrl;
+        sha256 = latest.sha256 ?? null;
+        sizeBytes = latest.sizeBytes ?? null;
+      }
+
+      const updater = appUpdater.startDownload({
+        version,
+        url: downloadUrl,
+        sha256,
+        sizeBytes,
+      });
+      sendJson(res, 200, { ok: true, updater });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/system/update-apply') {
+      if (demoMode || !appUpdater.canSelfUpdate()) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'In-app self-update is only supported in the installed macOS Hi0.app',
+        });
+        return;
+      }
+      try {
+        const updater = appUpdater.applyUpdateAndRestart();
+        sendJson(res, 200, { ok: true, updater });
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
       return;
     }
 

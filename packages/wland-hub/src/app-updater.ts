@@ -1,0 +1,576 @@
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+export const EXPECTED_APPLE_TEAM_ID = 'DCPB7FM7QK';
+export const EXPECTED_BUNDLE_IDENTIFIER = 'app.hi0.space';
+
+const ALLOWED_UPDATE_DOWNLOAD_HOSTS = new Set([
+  'dl.hi0.app',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+
+export type AppUpdatePhase =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'ready_to_restart'
+  | 'applying'
+  | 'error';
+
+export interface AppUpdateSnapshot {
+  phase: AppUpdatePhase;
+  targetVersion: string | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedBps: number;
+  stagedAppPath: string | null;
+  error: string | null;
+  updatedAt: number;
+}
+
+export interface StartAppUpdateOptions {
+  version: string;
+  url: string;
+  sha256?: string | null;
+  sizeBytes?: number | null;
+}
+
+export interface MacAppUpdaterOptions {
+  cacheDir: string;
+  targetAppPath?: string | null;
+  shellPid?: number | null;
+  platform?: NodeJS.Platform;
+  expectedTeamId?: string;
+  expectedBundleId?: string;
+  fetchFn?: typeof fetch;
+  execFileFn?: (
+    file: string,
+    args: string[],
+    opts?: { timeout?: number },
+  ) => Promise<{ stdout: string; stderr: string }>;
+  spawnDetachedFn?: (scriptPath: string) => void;
+  stallTimeoutMs?: number;
+}
+
+export function isAllowedUpdateDownloadUrl(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  if (ALLOWED_UPDATE_DOWNLOAD_HOSTS.has(host)) return true;
+  if (host === 'github.com' && /^\/rowtion\/hi0\/releases\/download\//i.test(parsed.pathname)) {
+    return true;
+  }
+  return false;
+}
+
+export function isValidSelfUpdateTargetApp(
+  targetPath: string | null | undefined,
+  platform: NodeJS.Platform = process.platform,
+): targetPath is string {
+  if (platform !== 'darwin' || !targetPath) return false;
+  const normalized = resolve(targetPath);
+  if (!normalized.endsWith('.app')) return false;
+  // Never try to overwrite a read-only DMG mount or macOS App Translocation mount
+  if (normalized.startsWith('/Volumes/') || normalized.includes('/AppTranslocation/')) {
+    return false;
+  }
+  return existsSync(join(normalized, 'Contents', 'Info.plist'));
+}
+
+export function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+export function buildMacAtomicSwapScript(params: {
+  stagedAppPath: string;
+  targetAppPath: string;
+  stagingRootDir: string;
+  shellPid: number | null;
+}): string {
+  const staged = shellQuote(params.stagedAppPath);
+  const target = shellQuote(params.targetAppPath);
+  const backup = shellQuote(`${params.targetAppPath}.hi0-prev`);
+  const targetDir = shellQuote(dirname(params.targetAppPath));
+  const stagingRoot = shellQuote(params.stagingRootDir);
+  const pid =
+    typeof params.shellPid === 'number' && Number.isInteger(params.shellPid) && params.shellPid > 1
+      ? String(params.shellPid)
+      : '';
+
+  return `#!/bin/sh
+set -u
+SHELL_PID=${shellQuote(pid)}
+STAGED=${staged}
+TARGET=${target}
+BACKUP=${backup}
+TARGET_DIR=${targetDir}
+STAGING_ROOT=${stagingRoot}
+
+# Wait up to 15 seconds for the running Hi0 app to exit cleanly
+if [ -n "$SHELL_PID" ]; then
+  i=0
+  while [ "$i" -lt 150 ]; do
+    if ! kill -0 "$SHELL_PID" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+fi
+
+if [ ! -d "$STAGED" ]; then
+  exit 1
+fi
+
+if [ -w "$TARGET_DIR" ] && [ -w "$TARGET" ]; then
+  rm -rf "$BACKUP"
+  if mv "$TARGET" "$BACKUP"; then
+    if mv "$STAGED" "$TARGET"; then
+      rm -rf "$BACKUP"
+    else
+      mv "$BACKUP" "$TARGET" 2>/dev/null || true
+      exit 1
+    fi
+  else
+    exit 1
+  fi
+else
+  /usr/bin/osascript - "$STAGED" "$TARGET" "$BACKUP" <<'APPLESCRIPT' || exit 1
+on run argv
+  set qStaged to quoted form of (item 1 of argv)
+  set qTarget to quoted form of (item 2 of argv)
+  set qBackup to quoted form of (item 3 of argv)
+  do shell script "rm -rf " & qBackup & " && mv " & qTarget & " " & qBackup & " && (mv " & qStaged & " " & qTarget & " && rm -rf " & qBackup & " || (mv " & qBackup & " " & qTarget & "; exit 1))" with administrator privileges
+end run
+APPLESCRIPT
+fi
+
+rm -rf "$STAGING_ROOT" 2>/dev/null || true
+/usr/bin/open -n "$TARGET" >/dev/null 2>&1 || true
+rm -f "$0" 2>/dev/null || true
+`;
+}
+
+async function computeFileSha256(filePath: string): Promise<string> {
+  const hash = createHash('sha256');
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    const stream = createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolvePromise());
+    stream.on('error', rejectPromise);
+  });
+  return hash.digest('hex').toLowerCase();
+}
+
+async function defaultExecFile(
+  file: string,
+  args: string[],
+  opts?: { timeout?: number },
+): Promise<{ stdout: string; stderr: string }> {
+  const res = await execFileAsync(file, args, {
+    timeout: opts?.timeout ?? 60_000,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
+}
+
+function defaultSpawnDetached(scriptPath: string): void {
+  const child = spawn('/bin/sh', [scriptPath], {
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+}
+
+export class MacAppUpdater {
+  private readonly cacheDir: string;
+  private readonly targetAppPath: string | null;
+  private readonly shellPid: number | null;
+  private readonly platform: NodeJS.Platform;
+  private readonly expectedTeamId: string;
+  private readonly expectedBundleId: string;
+  private readonly fetchFn: typeof fetch;
+  private readonly execFileFn: NonNullable<MacAppUpdaterOptions['execFileFn']>;
+  private readonly spawnDetachedFn: NonNullable<MacAppUpdaterOptions['spawnDetachedFn']>;
+  private readonly stallTimeoutMs: number;
+  private inFlight: Promise<AppUpdateSnapshot> | null = null;
+  private stagingRootDir: string | null = null;
+  private snapshot: AppUpdateSnapshot;
+
+  constructor(options: MacAppUpdaterOptions) {
+    this.cacheDir = options.cacheDir;
+    this.targetAppPath =
+      options.targetAppPath !== undefined
+        ? options.targetAppPath
+        : process.env.HI0_APP_BUNDLE_PATH?.trim() || null;
+    const rawPid =
+      options.shellPid !== undefined
+        ? options.shellPid
+        : process.env.HI0_SHELL_PID
+          ? Number(process.env.HI0_SHELL_PID)
+          : null;
+    this.shellPid =
+      typeof rawPid === 'number' && Number.isInteger(rawPid) && rawPid > 1 ? rawPid : null;
+    this.platform = options.platform ?? process.platform;
+    this.expectedTeamId = options.expectedTeamId ?? EXPECTED_APPLE_TEAM_ID;
+    this.expectedBundleId = options.expectedBundleId ?? EXPECTED_BUNDLE_IDENTIFIER;
+    this.fetchFn = options.fetchFn ?? fetch;
+    this.execFileFn = options.execFileFn ?? defaultExecFile;
+    this.spawnDetachedFn = options.spawnDetachedFn ?? defaultSpawnDetached;
+    this.stallTimeoutMs = options.stallTimeoutMs ?? 30_000;
+    this.snapshot = {
+      phase: 'idle',
+      targetVersion: null,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      percent: 0,
+      speedBps: 0,
+      stagedAppPath: null,
+      error: null,
+      updatedAt: Date.now(),
+    };
+  }
+
+  canSelfUpdate(): boolean {
+    return isValidSelfUpdateTargetApp(this.targetAppPath, this.platform);
+  }
+
+  getSnapshot(): AppUpdateSnapshot {
+    return { ...this.snapshot };
+  }
+
+  private update(patch: Partial<AppUpdateSnapshot>): void {
+    this.snapshot = {
+      ...this.snapshot,
+      ...patch,
+      updatedAt: Date.now(),
+    };
+  }
+
+  startDownload(opts: StartAppUpdateOptions): AppUpdateSnapshot {
+    if (this.inFlight) {
+      return this.getSnapshot();
+    }
+    if (
+      this.snapshot.phase === 'ready_to_restart' &&
+      this.snapshot.targetVersion === opts.version &&
+      this.snapshot.stagedAppPath &&
+      existsSync(this.snapshot.stagedAppPath)
+    ) {
+      return this.getSnapshot();
+    }
+    this.update({
+      phase: 'downloading',
+      targetVersion: opts.version,
+      downloadedBytes: 0,
+      totalBytes: opts.sizeBytes ?? 0,
+      percent: 0,
+      speedBps: 0,
+      stagedAppPath: null,
+      error: null,
+    });
+    this.inFlight = this.runDownloadAndVerify(opts).finally(() => {
+      this.inFlight = null;
+    });
+    return this.getSnapshot();
+  }
+
+  async downloadAndStage(opts: StartAppUpdateOptions): Promise<AppUpdateSnapshot> {
+    if (!this.inFlight) {
+      this.startDownload(opts);
+    }
+    return this.inFlight ?? this.getSnapshot();
+  }
+
+  private async downloadFile(url: string, destPath: string, expectedSize: number): Promise<void> {
+    const controller = new AbortController();
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    const resetTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        controller.abort(new Error(`Update download stalled after ${this.stallTimeoutMs}ms`));
+      }, this.stallTimeoutMs);
+    };
+
+    resetTimer();
+    let res: Response;
+    try {
+      res = await this.fetchFn(url, { redirect: 'follow', signal: controller.signal });
+    } catch (err) {
+      if (stallTimer) clearTimeout(stallTimer);
+      throw err;
+    }
+
+    if (!res.ok || !res.body) {
+      if (stallTimer) clearTimeout(stallTimer);
+      throw new Error(`HTTP ${res.status} while downloading update`);
+    }
+
+    const headerLen = Number(res.headers.get('content-length') || 0);
+    const totalBytes = Number.isFinite(headerLen) && headerLen > 0 ? headerLen : expectedSize;
+    const writer = createWriteStream(destPath);
+    const reader = res.body.getReader();
+    const startedAt = Date.now();
+    let downloadedBytes = 0;
+    let lastReportAt = 0;
+
+    try {
+      for (;;) {
+        resetTimer();
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        downloadedBytes += value.byteLength;
+        if (!writer.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength))) {
+          await new Promise<void>((resolveDrain, rejectDrain) => {
+            writer.once('drain', resolveDrain);
+            writer.once('error', rejectDrain);
+          });
+        }
+        const now = Date.now();
+        if (now - lastReportAt >= 120 || (totalBytes > 0 && downloadedBytes >= totalBytes)) {
+          const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
+          const percent = totalBytes > 0 ? Math.min(99, Math.floor((downloadedBytes / totalBytes) * 100)) : 0;
+          this.update({
+            phase: 'downloading',
+            downloadedBytes,
+            totalBytes,
+            percent,
+            speedBps: Math.round(downloadedBytes / elapsedSec),
+          });
+          lastReportAt = now;
+        }
+      }
+      await new Promise<void>((resolveEnd, rejectEnd) => {
+        writer.end(() => resolveEnd());
+        writer.once('error', rejectEnd);
+      });
+    } catch (err) {
+      writer.destroy();
+      rmSync(destPath, { force: true });
+      throw err;
+    } finally {
+      if (stallTimer) clearTimeout(stallTimer);
+      reader.releaseLock();
+    }
+  }
+
+  private async verifyStagedBundle(stagedAppPath: string): Promise<void> {
+    if (!existsSync(join(stagedAppPath, 'Contents', 'Info.plist'))) {
+      throw new Error('Staged update is missing Contents/Info.plist');
+    }
+
+    // 1. Strict deep Apple code signature verification
+    await this.execFileFn('codesign', ['--verify', '--deep', '--strict', stagedAppPath], {
+      timeout: 60_000,
+    });
+
+    // 2. Pin exact Bundle Identifier and Apple Developer Team Identifier
+    const { stdout, stderr } = await this.execFileFn('codesign', ['-dvv', stagedAppPath], {
+      timeout: 20_000,
+    });
+    const combined = `${stdout}\n${stderr}`;
+    if (!combined.includes(`Identifier=${this.expectedBundleId}`)) {
+      throw new Error(`Unexpected update bundle identifier (expected ${this.expectedBundleId})`);
+    }
+    if (!combined.includes(`TeamIdentifier=${this.expectedTeamId}`)) {
+      throw new Error(`Unexpected update Apple Team ID (expected ${this.expectedTeamId})`);
+    }
+
+    // 3. Verify Apple Gatekeeper / Notarization acceptance
+    await this.execFileFn('spctl', ['-a', '-vvv', '-t', 'exec', stagedAppPath], {
+      timeout: 30_000,
+    });
+  }
+
+  private async runDownloadAndVerify(opts: StartAppUpdateOptions): Promise<AppUpdateSnapshot> {
+    if (!this.canSelfUpdate()) {
+      this.update({
+        phase: 'error',
+        error: 'In-app self-update is only available from an installed macOS Hi0.app bundle.',
+      });
+      return this.getSnapshot();
+    }
+    if (!isAllowedUpdateDownloadUrl(opts.url)) {
+      this.update({
+        phase: 'error',
+        error: 'Update download URL is not on an allowed Hi0 release host.',
+      });
+      return this.getSnapshot();
+    }
+
+    const updatesDir = join(this.cacheDir, 'updates');
+    mkdirSync(updatesDir, { recursive: true });
+    const safeVersion = opts.version.replace(/[^a-zA-Z0-9._-]+/g, '_') || 'latest';
+    const dmgPath = join(updatesDir, `Hi0-${safeVersion}.dmg`);
+    const partPath = `${dmgPath}.part`;
+
+    let mountDir: string | null = null;
+    let stagingDir: string | null = null;
+
+    try {
+      // Reuse cached DMG if exact expected SHA-256 already matches
+      let needDownload = true;
+      if (opts.sha256 && existsSync(dmgPath)) {
+        const existingSha = await computeFileSha256(dmgPath);
+        if (existingSha === opts.sha256.toLowerCase()) {
+          needDownload = false;
+          const size = statSync(dmgPath).size;
+          this.update({
+            phase: 'verifying',
+            downloadedBytes: size,
+            totalBytes: size,
+            percent: 100,
+            speedBps: 0,
+          });
+        } else {
+          rmSync(dmgPath, { force: true });
+        }
+      }
+
+      if (needDownload) {
+        rmSync(partPath, { force: true });
+        await this.downloadFile(opts.url, partPath, opts.sizeBytes ?? 0);
+        const finalSize = statSync(partPath).size;
+        this.update({
+          phase: 'verifying',
+          downloadedBytes: finalSize,
+          totalBytes: finalSize,
+          percent: 100,
+          speedBps: 0,
+        });
+
+        if (opts.sha256) {
+          const actualSha = await computeFileSha256(partPath);
+          if (actualSha !== opts.sha256.toLowerCase()) {
+            rmSync(partPath, { force: true });
+            throw new Error(
+              `Update checksum mismatch (expected ${opts.sha256.slice(0, 12)}, got ${actualSha.slice(0, 12)})`,
+            );
+          }
+        }
+        renameSync(partPath, dmgPath);
+      }
+
+      // Mount DMG read-only and copy Hi0.app to clean staging directory
+      mountDir = mkdtempSync(join(tmpdir(), 'hi0-dmg-mount-'));
+      stagingDir = mkdtempSync(join(tmpdir(), 'hi0-app-stage-'));
+      const stagedAppPath = join(stagingDir, 'Hi0.app');
+
+      await this.execFileFn(
+        'hdiutil',
+        ['attach', '-nobrowse', '-readonly', '-mountpoint', mountDir, dmgPath],
+        { timeout: 60_000 },
+      );
+
+      try {
+        const mountedAppPath = join(mountDir, 'Hi0.app');
+        if (!existsSync(mountedAppPath)) {
+          throw new Error('Downloaded DMG does not contain Hi0.app');
+        }
+        await this.execFileFn('ditto', [mountedAppPath, stagedAppPath], { timeout: 60_000 });
+      } finally {
+        await this.execFileFn('hdiutil', ['detach', mountDir, '-force'], { timeout: 20_000 }).catch(
+          () => null,
+        );
+        rmSync(mountDir, { recursive: true, force: true });
+        mountDir = null;
+      }
+
+      // Verify Apple Developer ID signature, Team ID, Bundle ID, and Notarization
+      await this.verifyStagedBundle(stagedAppPath);
+
+      // Clean any previous unused staging folder
+      if (this.stagingRootDir && this.stagingRootDir !== stagingDir) {
+        rmSync(this.stagingRootDir, { recursive: true, force: true });
+      }
+      this.stagingRootDir = stagingDir;
+      // Remove downloaded DMG archive once app bundle is verified and staged
+      rmSync(dmgPath, { force: true });
+
+      this.update({
+        phase: 'ready_to_restart',
+        stagedAppPath,
+        percent: 100,
+        speedBps: 0,
+        error: null,
+      });
+      return this.getSnapshot();
+    } catch (err) {
+      rmSync(partPath, { force: true });
+      if (mountDir) {
+        await this.execFileFn('hdiutil', ['detach', mountDir, '-force'], { timeout: 15_000 }).catch(
+          () => null,
+        );
+        rmSync(mountDir, { recursive: true, force: true });
+      }
+      if (stagingDir) {
+        rmSync(stagingDir, { recursive: true, force: true });
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      this.update({
+        phase: 'error',
+        speedBps: 0,
+        stagedAppPath: null,
+        error: message,
+      });
+      return this.getSnapshot();
+    }
+  }
+
+  applyUpdateAndRestart(): AppUpdateSnapshot {
+    if (!this.canSelfUpdate() || !this.targetAppPath) {
+      throw new Error('In-app self-update is not available for this runtime');
+    }
+    if (
+      this.snapshot.phase !== 'ready_to_restart' ||
+      !this.snapshot.stagedAppPath ||
+      !existsSync(this.snapshot.stagedAppPath) ||
+      !this.stagingRootDir
+    ) {
+      throw new Error('No verified staged update is ready to apply');
+    }
+
+    const scriptDir = mkdtempSync(join(tmpdir(), 'hi0-apply-'));
+    const scriptPath = join(scriptDir, 'apply-update.sh');
+    const script = buildMacAtomicSwapScript({
+      stagedAppPath: this.snapshot.stagedAppPath,
+      targetAppPath: this.targetAppPath,
+      stagingRootDir: this.stagingRootDir,
+      shellPid: this.shellPid,
+    });
+    writeFileSync(scriptPath, script, 'utf8');
+    chmodSync(scriptPath, 0o700);
+
+    this.spawnDetachedFn(scriptPath);
+    this.update({
+      phase: 'applying',
+      error: null,
+    });
+    return this.getSnapshot();
+  }
+}

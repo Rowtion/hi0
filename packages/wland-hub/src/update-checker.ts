@@ -5,6 +5,8 @@ const pkg = require('../package.json') as { version?: string };
 
 export const CURRENT_HI0_VERSION =
   (process.env.HI0_APP_VERSION ?? pkg.version ?? '0.1.2').trim();
+export const DEFAULT_UPDATE_MANIFEST_URL =
+  'https://dl.hi0.app/releases/latest.json';
 export const DEFAULT_RELEASES_API_URL =
   'https://api.github.com/repos/Rowtion/hi0/releases?per_page=8';
 export const DEFAULT_RELEASES_PAGE_URL =
@@ -102,10 +104,29 @@ export interface UpdateCheckResult {
   releaseName: string | null;
   releaseUrl: string;
   downloadUrl: string;
+  sha256?: string | null;
+  sizeBytes?: number | null;
+  canSelfUpdate?: boolean;
   publishedAt: string | null;
   notes: string | null;
   checkedAt: number;
   error?: string;
+}
+
+export interface Hi0ReleasePlatformArtifact {
+  url?: string;
+  sha256?: string;
+  sizeBytes?: number;
+}
+
+export interface Hi0ReleaseManifest {
+  version?: string;
+  releaseName?: string;
+  prerelease?: boolean;
+  releaseUrl?: string;
+  publishedAt?: string;
+  notes?: string;
+  platforms?: Record<string, Hi0ReleasePlatformArtifact>;
 }
 
 interface GithubReleaseAsset {
@@ -162,18 +183,76 @@ export function selectReleaseDownloadAsset(
   return valid.find((a) => /\.(appimage|deb|tar\.gz)$/i.test(a.name));
 }
 
+function parseManifestUpdateResult(
+  manifest: Hi0ReleaseManifest,
+  currentVersion: string,
+  now: number,
+  platform: NodeJS.Platform,
+  arch: string,
+): UpdateCheckResult | null {
+  if (!manifest || typeof manifest.version !== 'string' || !parseSemver(manifest.version)) {
+    return null;
+  }
+  const latestVersion = manifest.version.trim().replace(/^v/i, '');
+  const updateAvailable = compareSemver(latestVersion, currentVersion) > 0;
+  const releaseUrl =
+    typeof manifest.releaseUrl === 'string' && manifest.releaseUrl.trim()
+      ? manifest.releaseUrl.trim()
+      : DEFAULT_RELEASES_PAGE_URL;
+  const platformKey = `${platform}-${arch}`;
+  const artifact =
+    manifest.platforms?.[platformKey] ??
+    (platform === 'darwin' ? manifest.platforms?.['darwin-arm64'] : undefined);
+  const downloadUrl =
+    typeof artifact?.url === 'string' && artifact.url.startsWith('https://')
+      ? artifact.url.trim()
+      : releaseUrl;
+  const sha256 =
+    typeof artifact?.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(artifact.sha256.trim())
+      ? artifact.sha256.trim().toLowerCase()
+      : null;
+  const sizeBytes =
+    typeof artifact?.sizeBytes === 'number' && Number.isFinite(artifact.sizeBytes) && artifact.sizeBytes > 0
+      ? Math.round(artifact.sizeBytes)
+      : null;
+  const notesRaw = typeof manifest.notes === 'string' ? manifest.notes.trim() : '';
+  const notes = notesRaw ? (notesRaw.length > 600 ? `${notesRaw.slice(0, 597)}...` : notesRaw) : null;
+  return {
+    ok: true,
+    currentVersion,
+    latestVersion,
+    updateAvailable,
+    prerelease: Boolean(manifest.prerelease),
+    releaseName:
+      typeof manifest.releaseName === 'string' && manifest.releaseName.trim()
+        ? manifest.releaseName.trim()
+        : `v${latestVersion}`,
+    releaseUrl,
+    downloadUrl,
+    sha256,
+    sizeBytes,
+    publishedAt: typeof manifest.publishedAt === 'string' ? manifest.publishedAt : null,
+    notes,
+    checkedAt: now,
+  };
+}
+
 export async function checkForHi0Update(options: {
   currentVersion?: string;
   force?: boolean;
+  manifestUrl?: string;
   apiUrl?: string;
   fetchImpl?: typeof fetch;
   platform?: NodeJS.Platform;
   arch?: string;
 } = {}): Promise<UpdateCheckResult> {
   const currentVersion = (options.currentVersion ?? CURRENT_HI0_VERSION).trim().replace(/^v/i, '');
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
   const now = Date.now();
   if (
     !options.force &&
+    !options.manifestUrl &&
     !options.apiUrl &&
     !options.fetchImpl &&
     cachedResult &&
@@ -185,36 +264,80 @@ export async function checkForHi0Update(options: {
   }
 
   const fetchFn = options.fetchImpl ?? fetch;
+  const manifestUrl = options.manifestUrl ?? (options.apiUrl ? null : DEFAULT_UPDATE_MANIFEST_URL);
   const apiUrl = options.apiUrl ?? DEFAULT_RELEASES_API_URL;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 6000);
 
   try {
-    const res = await fetchFn(apiUrl, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `Hi0-OS/${currentVersion}`,
-      },
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      return {
-        ok: false,
-        currentVersion,
-        latestVersion: null,
-        updateAvailable: false,
-        prerelease: false,
-        releaseName: null,
-        releaseUrl: DEFAULT_RELEASES_PAGE_URL,
-        downloadUrl: DEFAULT_RELEASES_PAGE_URL,
-        publishedAt: null,
-        notes: null,
-        checkedAt: now,
-        error: `GitHub API HTTP ${res.status}`,
-      };
+    let raw: unknown = null;
+    let lastHttpStatus: number | null = null;
+
+    if (manifestUrl) {
+      try {
+        const mRes = await fetchFn(manifestUrl, {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': `Hi0-OS/${currentVersion}`,
+          },
+          signal: controller.signal,
+        });
+        if (mRes.ok) {
+          const mJson = (await mRes.json()) as unknown;
+          if (mJson && typeof mJson === 'object' && !Array.isArray(mJson)) {
+            const parsed = parseManifestUpdateResult(
+              mJson as Hi0ReleaseManifest,
+              currentVersion,
+              now,
+              platform,
+              arch,
+            );
+            if (parsed) {
+              if (!options.manifestUrl && !options.apiUrl && !options.fetchImpl) {
+                cachedResult = parsed;
+              }
+              return parsed;
+            }
+          } else if (Array.isArray(mJson)) {
+            raw = mJson;
+          }
+        } else {
+          lastHttpStatus = mRes.status;
+        }
+      } catch {
+        // Fall through to GitHub Releases API fallback
+      }
     }
 
-    const raw = (await res.json()) as unknown;
+    if (raw === null) {
+      const res = await fetchFn(apiUrl, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `Hi0-OS/${currentVersion}`,
+        },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          currentVersion,
+          latestVersion: null,
+          updateAvailable: false,
+          prerelease: false,
+          releaseName: null,
+          releaseUrl: DEFAULT_RELEASES_PAGE_URL,
+          downloadUrl: DEFAULT_RELEASES_PAGE_URL,
+          sha256: null,
+          sizeBytes: null,
+          publishedAt: null,
+          notes: null,
+          checkedAt: now,
+          error: `GitHub API HTTP ${res.status}${lastHttpStatus ? ` (manifest HTTP ${lastHttpStatus})` : ''}`,
+        };
+      }
+      raw = (await res.json()) as unknown;
+    }
+
     const list: GithubReleaseItem[] = Array.isArray(raw) ? raw : [];
     const candidates = list
       .filter((item) => item && !item.draft && typeof item.tag_name === 'string' && parseSemver(item.tag_name))
@@ -231,11 +354,13 @@ export async function checkForHi0Update(options: {
         releaseName: null,
         releaseUrl: DEFAULT_RELEASES_PAGE_URL,
         downloadUrl: DEFAULT_RELEASES_PAGE_URL,
+        sha256: null,
+        sizeBytes: null,
         publishedAt: null,
         notes: null,
         checkedAt: now,
       };
-      if (!options.apiUrl && !options.fetchImpl) cachedResult = result;
+      if (!options.manifestUrl && !options.apiUrl && !options.fetchImpl) cachedResult = result;
       return result;
     }
 
@@ -245,7 +370,7 @@ export async function checkForHi0Update(options: {
       typeof latest.html_url === 'string' && latest.html_url.trim()
         ? latest.html_url.trim()
         : DEFAULT_RELEASES_PAGE_URL;
-    const matchedAsset = selectReleaseDownloadAsset(latest.assets, options.platform, options.arch);
+    const matchedAsset = selectReleaseDownloadAsset(latest.assets, platform, arch);
     const downloadUrl = matchedAsset?.browser_download_url ?? releaseUrl;
     const notesRaw = typeof latest.body === 'string' ? latest.body.trim() : '';
     const notes = notesRaw ? (notesRaw.length > 600 ? `${notesRaw.slice(0, 597)}...` : notesRaw) : null;
@@ -259,11 +384,13 @@ export async function checkForHi0Update(options: {
       releaseName: typeof latest.name === 'string' && latest.name.trim() ? latest.name.trim() : `v${latestVersion}`,
       releaseUrl,
       downloadUrl,
+      sha256: null,
+      sizeBytes: null,
       publishedAt: typeof latest.published_at === 'string' ? latest.published_at : null,
       notes,
       checkedAt: now,
     };
-    if (!options.apiUrl && !options.fetchImpl) cachedResult = result;
+    if (!options.manifestUrl && !options.apiUrl && !options.fetchImpl) cachedResult = result;
     return result;
   } catch (err) {
     return {
@@ -275,6 +402,8 @@ export async function checkForHi0Update(options: {
       releaseName: null,
       releaseUrl: DEFAULT_RELEASES_PAGE_URL,
       downloadUrl: DEFAULT_RELEASES_PAGE_URL,
+      sha256: null,
+      sizeBytes: null,
       publishedAt: null,
       notes: null,
       checkedAt: now,
