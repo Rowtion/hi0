@@ -267,7 +267,10 @@ export function App() {
 
   const [demoMode, setDemoMode] = useState<boolean>(() => {
     try {
-      return new URLSearchParams(window.location.search).get('demo') === '1';
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('demo') === '1') return true;
+      const host = window.location.hostname.toLowerCase();
+      return host === 'demo.hi0.app' || host.startsWith('demo.');
     } catch {
       return false;
     }
@@ -297,7 +300,8 @@ export function App() {
   const [osOnboardingOpen, setOsOnboardingOpen] = useState<boolean>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('demo') === '1') {
+      const host = window.location.hostname.toLowerCase();
+      if (params.get('demo') === '1' || host === 'demo.hi0.app' || host.startsWith('demo.')) {
         return false;
       }
       if (params.get('onboarding') === '1') return true;
@@ -733,6 +737,7 @@ export function App() {
       if (!data.ok) return;
       if (data.demoMode) {
         setDemoMode(true);
+        setOsOnboardingOpen(false);
         if (typeof data.demoMcpUrl === 'string' && data.demoMcpUrl.trim()) {
           setDemoMcpUrl(data.demoMcpUrl.trim());
         }
@@ -2228,7 +2233,12 @@ export function App() {
       } else if (action === 'open-activity') {
         setActivityDrawerOpen(true);
       } else if (action === 'open-onboarding') {
-        setOsOnboardingOpen(true);
+        if (demoMode) {
+          setDemoWelcomeTab('connect');
+          setDemoWelcomeOpen(true);
+        } else {
+          setOsOnboardingOpen(true);
+        }
       } else if (action === 'restart-desktop-tour') {
         const latestActionId = activityEntries[0]?.actionId ?? null;
         closeNativeApp('guide');
@@ -3449,7 +3459,7 @@ export function App() {
         </Suspense>
       ) : null}
 
-      {osOnboardingOpen ? (
+      {!demoMode && osOnboardingOpen ? (
         <Suspense fallback={null}>
           <Hi0Onboarding
             open={osOnboardingOpen}
