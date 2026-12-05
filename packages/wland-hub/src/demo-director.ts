@@ -728,10 +728,10 @@ export class DemoDirector {
       ...(windowId ? { windowId } : {}),
     };
 
-    // Dismiss Excalidraw welcome hint cleanly by clicking an empty upper-left canvas point
+    // Dismiss Excalidraw welcome hint cleanly by clicking empty lower-center canvas
     await this.callTool('ui_act', { action: 'press', key: 'Escape', ...keyBase }, signal);
     await this.delay(220, signal);
-    await this.callTool('ui_pointer', { action: 'click', x: px(0.08), y: py(0.22), ...ptrBase }, signal);
+    await this.callTool('ui_pointer', { action: 'click', x: px(0.50), y: py(0.74), ...ptrBase }, signal);
     await this.delay(300, signal);
 
     const drawLabeledShape = async (
@@ -758,8 +758,9 @@ export class DemoDirector {
       await this.delay(260, signal);
     };
 
+    // Drag right-to-left so pointerDown starts cleanly outside Excalidraw's left properties panel
     this.setStep(2, total, 'draw_agent_node', 'Drawing "AI Agent" node on Excalidraw canvas…', 'wayland');
-    await drawLabeledShape('2', px(0.07), py(0.35), px(0.28), py(0.51), 'AI Agent');
+    await drawLabeledShape('2', px(0.295), py(0.51), px(0.085), py(0.35), 'AI Agent');
 
     this.setStep(3, total, 'draw_hi0_node', 'Drawing central "Hi0 Space OS" runtime node…', 'wayland');
     await drawLabeledShape('2', px(0.37), py(0.32), px(0.62), py(0.54), 'Hi0 Space OS');
@@ -779,7 +780,7 @@ export class DemoDirector {
       );
       await this.delay(320, signal);
     };
-    await drawArrow(px(0.29), py(0.43), px(0.36), py(0.43));
+    await drawArrow(px(0.305), py(0.43), px(0.36), py(0.43));
     await drawArrow(px(0.63), py(0.39), px(0.70), py(0.31));
     await drawArrow(px(0.63), py(0.47), px(0.70), py(0.56));
 
@@ -804,10 +805,10 @@ export class DemoDirector {
       signal,
     );
     await this.delay(350, signal);
-    // Switch back to Selection and click empty corner so no selection box obscures the diagram
+    // Switch back to Selection and click empty canvas so no selection box obscures the diagram
     await this.callTool('ui_act', { action: 'press', key: '1', ...keyBase }, signal);
     await this.delay(150, signal);
-    await this.callTool('ui_pointer', { action: 'click', x: px(0.06), y: py(0.22), ...ptrBase }, signal);
+    await this.callTool('ui_pointer', { action: 'click', x: px(0.50), y: py(0.74), ...ptrBase }, signal);
     await this.delay(400, signal);
   }
 
