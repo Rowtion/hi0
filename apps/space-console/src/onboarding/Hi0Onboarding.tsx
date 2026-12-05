@@ -1806,7 +1806,7 @@ export function Hi0Onboarding({
                       </div>
                       <a
                         href={HI0_MACOS_DOWNLOAD_URL}
-                        download="Hi0-0.1.1.dmg"
+                        download="Hi0-0.1.2.dmg"
                         className="hi0-ob-demo-dl-primary"
                       >
                         <Download size={14} aria-hidden="true" />
