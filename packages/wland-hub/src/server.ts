@@ -1712,9 +1712,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
     } finally {
       if (autoYieldOnAgentTask && !isBuiltinToolCall) {
         activeExternalAgentTools = Math.max(0, activeExternalAgentTools - 1);
+        const demoDirectorActive = demoDirector?.getSnapshot().status === 'running';
         if (
           activeExternalAgentTools === 0 &&
           !builtinAgentHoldingControl &&
+          !demoDirectorActive &&
           arbiter.getSnapshot().state === 'AGENT_CONTROL'
         ) {
           const isQuickReadOnly = tool === 'app_list';

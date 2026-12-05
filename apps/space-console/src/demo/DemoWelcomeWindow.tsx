@@ -330,7 +330,7 @@ export function DemoWelcomeWindow({
               onClick={() => onTabChange('replays')}
             >
               <Play size={11.5} aria-hidden="true" />
-              <span>{isZh ? '实时演示' : 'Live Replays'}</span>
+              <span>{isZh ? '运行回放' : 'Agent Replays'}</span>
             </button>
             <button
               type="button"
@@ -425,10 +425,10 @@ export function DemoWelcomeWindow({
               <div className="hi0-dw-section">
                 <div className="hi0-dw-section-head">
                   <span className="hi0-dw-section-title">
-                    {isZh ? '实时演示' : 'Live Replays'}
+                    {isZh ? 'Agent 真实运行回放' : 'Recorded Agent Replays'}
                   </span>
                   <span className="hi0-dw-section-note">
-                    {isZh ? '真实应用运行 · 非录屏' : 'Real apps · Not a video'}
+                    {isZh ? '真实应用实时重演' : 'Replayed live on real apps'}
                   </span>
                 </div>
 

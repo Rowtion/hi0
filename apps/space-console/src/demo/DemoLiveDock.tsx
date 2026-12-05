@@ -168,7 +168,7 @@ export function DemoLiveDock({
                 onClick={onOpenScenarios}
               >
                 <Play size={11.5} aria-hidden="true" />
-                <span>{isZh ? '实时演示' : 'Live Replays'}</span>
+                <span>{isZh ? '运行回放' : 'Agent Replays'}</span>
               </button>
               <button
                 type="button"
