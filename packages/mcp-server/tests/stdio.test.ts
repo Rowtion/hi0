@@ -65,6 +65,7 @@ test('MCP stdio server speaks initialize, tools/list (12 tools), and tools/call 
     assert.equal(init.result?.serverInfo?.name, 'hi0-runtime');
     assert.match(init.result?.instructions ?? '', /pure Wayland/i);
     assert.match(init.result?.instructions ?? '', /XWayland/i);
+    assert.match(init.result?.instructions ?? '', /First-connection tip/i);
 
     const listed = (await rpc(2, 'tools/list')) as {
       result?: { tools?: Array<{ name: string; description?: string }> };

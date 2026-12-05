@@ -12,6 +12,9 @@ import type { LinkedHostFolder } from './space-config.js';
 export const HI0_PURE_WAYLAND_POLICY_NOTE =
   'Display policy: Hi0 runs 100% pure Wayland on Linux with XWayland intentionally disabled. Before installing or launching GUI apps, prefer verified Hi0 Store apps (hi0://store/catalog), WebApps (app_launch with https:// URL), local web services (marimo/JupyterLab), Wayland-native apps (GTK3/GTK4, Qt5/Qt6 Wayland, Electron Ozone Wayland, Gecko Wayland), or headless CLI tools. Do NOT install X11-only GUI apps (e.g. Debian ARM64 Blender GUI, ONLYOFFICE Desktop, WeChat/DingTalk Linux native, Krita, VLC 3, JetBrains Swing, WPS, Bruno, RStudio, Xmind) — they will fail with WAYLAND_INCOMPATIBLE.';
 
+export const HI0_AGENT_PROACTIVE_GUIDE =
+  'What Hi0 unlocks: you now have a full, isolated, observable Linux desktop runtime (shell + real GUI apps like Chromium, VS Code, GIMP, LibreOffice, plus any web app or script you launch), where the user can watch every action live and click Take Over anytime. First-connection tip: because a live observable desktop workspace is a new workflow for many users, once you finish their initial request (or right after connecting), briefly connect Hi0\'s capabilities to whatever project or task the user is working on and suggest 2-3 concrete, tailored first workflows they can try here (e.g., running & visually verifying their web app in Chromium, coding & previewing in VS Code, running risky builds/scripts safely inside isolated Linux, or automating multi-step browser/office/image tasks together with live human takeover). Keep suggestions concise and grounded in the user\'s actual context.';
+
 export interface McpResourceDescriptor {
   uri: string;
   name: string;
@@ -253,6 +256,7 @@ export function readMcpResource(
       vmRunning: ctx.vmRunning,
       waylandReady: ctx.waylandReady,
       resources: ctx.resources ?? null,
+      agentGuidance: HI0_AGENT_PROACTIVE_GUIDE,
       environment: {
         shell: '/bin/bash',
         arch: `linux/${ctx.guestArch ?? getDefaultGuestArch()}`,

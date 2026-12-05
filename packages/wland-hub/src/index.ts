@@ -277,7 +277,7 @@ export class InputArbiter {
 
 export * from './capability-packs.js';
 export * from './docker-vm-driver.js';
-export { HI0_PURE_WAYLAND_POLICY_NOTE } from './mcp-extensions.js';
+export { HI0_AGENT_PROACTIVE_GUIDE, HI0_PURE_WAYLAND_POLICY_NOTE } from './mcp-extensions.js';
 export * from './mcp-runtime.js';
 export * from './platform.js';
 export * from './runtime-bootstrap.js';

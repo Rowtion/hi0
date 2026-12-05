@@ -342,6 +342,7 @@ test('Hub /mcp?user= auto-registers OS user, defaults shell cwd to user home, an
     const sessionId = initRes.headers.get('mcp-session-id')!;
     const initJson = (await initRes.json()) as { result: { instructions: string } };
     assert.ok(initJson.result.instructions.includes('/workspace/users/claude-code'));
+    assert.ok(initJson.result.instructions.includes('First-connection tip'));
 
     const callRes = await fetch(`${hub.url}/mcp?user=claude-code`, {
       method: 'POST',

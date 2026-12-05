@@ -93,6 +93,7 @@ import {
 } from './capability-packs.js';
 import {
   getMcpPrompt,
+  HI0_AGENT_PROACTIVE_GUIDE,
   HI0_PURE_WAYLAND_POLICY_NOTE,
   listMcpResources,
   MCP_PROMPTS,
@@ -3347,6 +3348,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
           const resourceSummary = resInfo
             ? ` Runtime resources: ${resInfo.cpuCores} vCPU, ${resInfo.memoryTotalMb} MB RAM (${resInfo.memoryAvailableMb} MB available), ${resInfo.diskFreeGb} GB free in /workspace.`
             : '';
+          const demoContextNote = demoMode
+            ? ' Note: this is a temporary Hi0 Online Demo cloud sandbox (resets when idle); great for trying live workflows right now, and for persistent local workspaces & full speed the user can run Hi0 locally on macOS (https://hi0.app).'
+            : '';
           const payload = JSON.stringify({
             jsonrpc: '2.0',
             id,
@@ -3354,7 +3358,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
               protocolVersion: clientVersion,
               capabilities: { tools: {}, resources: {}, prompts: {} },
               serverInfo: { name: 'hi0-runtime', version: '0.1.1' },
-              instructions: `Connected to Hi0 Space OS as user "${resolvedUser.id}" (${resolvedUser.displayName}). Your private home directory is ${osUsers.containerHomePath(resolvedUser)}; shared cross-agent directory is /workspace/global.${resourceSummary} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret saved logins usable via ui_act fill_credential), and hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE}`,
+              instructions: `Connected to Hi0 Space OS as user "${resolvedUser.id}" (${resolvedUser.displayName}). Your private home directory is ${osUsers.containerHomePath(resolvedUser)}; shared cross-agent directory is /workspace/global.${resourceSummary} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret saved logins usable via ui_act fill_credential), and hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`,
             },
           });
           res.writeHead(200, {
