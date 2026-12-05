@@ -1161,18 +1161,18 @@ export class DemoDirector {
     await this.delay(300, signal);
   }
 
-  // ==================== Scenario 4: VS Code -> Live Chromium Full-Stack Workflow ====================
+  // ==================== Scenario 4: VS Code Build Frontend From Scratch -> Live Chromium ====================
   private async runVscodeTakeover(signal: AbortSignal): Promise<void> {
-    const total = 6;
+    const total = 7;
     await this.closeExistingDemoWindows(signal);
 
-    this.setStep(1, total, 'open_vscode', 'Opening index.html in real VS Code (Wayland)…', 'dual');
+    this.setStep(1, total, 'open_empty_project', 'Creating blank index.html & opening real VS Code…', 'dual');
     await this.callTool(
       'shell_exec',
       {
         command:
-          'mkdir -p /workspace/input /workspace/out && ' +
-          'if [ -d /usr/local/lib/hi0/demo-assets/hi0-demo-app ]; then rm -rf /workspace/input/hi0-demo-app && cp -r /usr/local/lib/hi0/demo-assets/hi0-demo-app /workspace/input/hi0-demo-app && chmod -R g+rwX /workspace/input/hi0-demo-app 2>/dev/null || true; fi',
+          'rm -rf /workspace/input/hi0-demo-app && mkdir -p /workspace/input/hi0-demo-app /workspace/out && ' +
+          ': > /workspace/input/hi0-demo-app/index.html && chmod -R g+rwX /workspace/input/hi0-demo-app 2>/dev/null || true',
       },
       signal,
     );
@@ -1196,52 +1196,135 @@ export class DemoDirector {
       signal,
     );
     const codeWinId = codeWin?.windowId || codeWin?.id;
-    // Let viewers clearly see the initial slate-gray Draft App code (#64748b) in VS Code
-    await this.delay(2600, signal);
+    // Pause briefly so viewers clearly see the brand-new empty index.html in VS Code
+    await this.delay(2400, signal);
 
     if (codeWinId) {
       await this.callTool('app_window', { action: 'focus', windowId: codeWinId }, signal);
-      await this.delay(350, signal);
+      await this.delay(300, signal);
     }
 
-    this.setStep(2, total, 'refactor_theme', 'Refactoring theme accent (#64748b → #2474db) & brand in VS Code…', 'dual');
-    await this.callTool(
-      'shell_exec',
-      {
-        command:
-          'python3 -c \'p="/workspace/input/hi0-demo-app/index.html"; s=open(p,"r",encoding="utf-8").read(); s=s.replace("#64748b","#2474db").replace("Draft App","Hi0 Live OS"); open(p,"w",encoding="utf-8").write(s)\' && chmod 0664 /workspace/input/hi0-demo-app/index.html 2>/dev/null || true',
-      },
-      signal,
-    );
-    await this.delay(950, signal);
+    const writeScratchStage = async (html: string) => {
+      const b64 = Buffer.from(html, 'utf8').toString('base64');
+      await this.callTool(
+        'shell_exec',
+        {
+          command: `printf '%s' '${b64}' | base64 -d > /workspace/input/hi0-demo-app/index.html && chmod 0664 /workspace/input/hi0-demo-app/index.html 2>/dev/null || true`,
+        },
+        signal,
+      );
+    };
 
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+f', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
-      signal,
+    // Stage 1: HTML markup from scratch
+    this.setStep(2, total, 'write_html', 'Writing HTML structure from scratch in VS Code…', 'dual');
+    await writeScratchStage(
+      [
+        '<!DOCTYPE html>',
+        '<html lang="en">',
+        '<head>',
+        '  <meta charset="UTF-8" />',
+        '  <title>Hi0 Live App — Built from Scratch</title>',
+        '</head>',
+        '<body>',
+        '  <main class="card">',
+        '    <span class="badge">BUILT FROM SCRATCH · Hi0 OS</span>',
+        '    <h1>Hi0 Live App</h1>',
+        '    <p>Written live from an empty file in VS Code, then previewed &amp; verified in Chromium.</p>',
+        '    <div class="metrics">',
+        '      <div class="metric"><b>120 FPS</b><span>Wayland Stream</span></div>',
+        '      <div class="metric"><b>CDP</b><span>Live DOM Control</span></div>',
+        '      <div class="metric"><b>#2474db</b><span>Theme Accent</span></div>',
+        '    </div>',
+        '    <div class="actions">',
+        '      <button id="checkBtn" type="button">Run Live Check</button>',
+        '      <span id="statusText" class="status">Ready to verify</span>',
+        '    </div>',
+        '  </main>',
+        '</body>',
+        '</html>',
+        '',
+      ].join('\n'),
     );
-    await this.delay(400, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'type', text: 'Hi0 Live OS', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
-      signal,
-    );
-    await this.delay(850, signal);
-    await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Escape', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
-      signal,
-    );
-    await this.delay(250, signal);
+    await this.delay(1100, signal);
 
-    this.setStep(3, total, 'takeover_prompt', 'Your turn! Edit index.html in VS Code before launching Chromium preview…', 'wayland');
+    // Stage 2: CSS styling + interactive JS
+    this.setStep(3, total, 'write_css_js', 'Adding Hi0 Blue styles & interactive JS counter…', 'dual');
+    await writeScratchStage(
+      [
+        '<!DOCTYPE html>',
+        '<html lang="en">',
+        '<head>',
+        '  <meta charset="UTF-8" />',
+        '  <title>Hi0 Live App — Built from Scratch</title>',
+        '  <style>',
+        '    :root { --accent: #2474db; --bg: #f4f6f9; --card: #ffffff; --ink: #0f172a; }',
+        '    * { box-sizing: border-box; margin: 0; padding: 0; }',
+        '    body {',
+        '      min-height: 100vh; display: grid; place-items: center; padding: 28px;',
+        '      font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;',
+        '      background: radial-gradient(circle at 20% 0%, color-mix(in srgb, var(--accent) 16%, var(--bg)), var(--bg) 60%);',
+        '      color: var(--ink);',
+        '    }',
+        '    .card {',
+        '      width: min(560px, 100%); background: var(--card); border-radius: 22px;',
+        '      padding: 32px; border: 2px solid color-mix(in srgb, var(--accent) 34%, transparent);',
+        '      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.1);',
+        '    }',
+        '    .badge {',
+        '      display: inline-flex; padding: 5px 12px; border-radius: 999px; margin-bottom: 16px;',
+        '      font-size: 12px; font-weight: 700; letter-spacing: 0.04em; color: #fff; background: var(--accent);',
+        '    }',
+        '    h1 { font-size: 32px; letter-spacing: -0.03em; margin-bottom: 10px; }',
+        '    p { font-size: 15px; line-height: 1.6; color: #475569; margin-bottom: 22px; }',
+        '    .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 22px; }',
+        '    .metric { padding: 12px; border-radius: 12px; background: #f8fafc; border: 1px solid #e2e8f0; }',
+        '    .metric b { display: block; font-size: 20px; color: var(--accent); }',
+        '    .metric span { font-size: 11.5px; color: #64748b; }',
+        '    .actions { display: flex; align-items: center; gap: 12px; }',
+        '    button {',
+        '      height: 40px; padding: 0 18px; border-radius: 11px; border: 0;',
+        '      background: var(--accent); color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;',
+        '    }',
+        '    .status { font-size: 13px; font-weight: 600; color: var(--accent); }',
+        '  </style>',
+        '</head>',
+        '<body>',
+        '  <main class="card">',
+        '    <span class="badge">BUILT FROM SCRATCH · Hi0 OS</span>',
+        '    <h1>Hi0 Live App</h1>',
+        '    <p>Written live from an empty file in VS Code, then previewed &amp; verified in Chromium.</p>',
+        '    <div class="metrics">',
+        '      <div class="metric"><b>120 FPS</b><span>Wayland Stream</span></div>',
+        '      <div class="metric"><b>CDP</b><span>Live DOM Control</span></div>',
+        '      <div class="metric"><b>#2474db</b><span>Theme Accent</span></div>',
+        '    </div>',
+        '    <div class="actions">',
+        '      <button id="checkBtn" type="button">Run Live Check</button>',
+        '      <span id="statusText" class="status">Ready to verify</span>',
+        '    </div>',
+        '  </main>',
+        '  <script>',
+        '    let checks = 0;',
+        '    document.getElementById("checkBtn").addEventListener("click", () => {',
+        '      checks += 1;',
+        '      document.getElementById("statusText").textContent = "✓ Live check #" + checks + " passed in Chromium";',
+        '    });',
+        '  </script>',
+        '</body>',
+        '</html>',
+        '',
+      ].join('\n'),
+    );
+    await this.delay(1100, signal);
+
+    this.setStep(4, total, 'takeover_prompt', 'Your turn! Edit index.html in VS Code before live Chromium preview…', 'wayland');
     await this.awaitTakeoverCheckpoint(
-      'Edit index.html live in VS Code (or click Continue) — AI will save & open Chromium preview!',
-      6500,
+      'Edit the code live in VS Code (or click Continue) — AI will save & launch Chromium preview!',
+      6000,
       signal,
     );
 
-    this.setStep(4, total, 'launch_preview', 'Saving VS Code edits & launching live Chromium preview…', 'cdp');
+    this.setStep(5, total, 'launch_preview', 'Saving index.html & launching live Chromium preview…', 'cdp');
     if (codeWinId) {
       await this.callTool('app_window', { action: 'focus', windowId: codeWinId }, signal);
       await this.delay(200, signal);
@@ -1260,14 +1343,14 @@ export class DemoDirector {
     const previewWin = await this.waitForWindow(
       (w) =>
         /chrom|webapp/i.test(normStr(w.appId)) ||
-        /hi0 live os|draft app|live preview|index\.html/i.test(normStr(w.title)),
+        /hi0 live app|built from scratch|index\.html/i.test(normStr(w.title)),
       14_000,
       signal,
     );
     const previewWinId = previewWin?.windowId || previewWin?.id;
     await this.delay(1300, signal);
 
-    this.setStep(5, total, 'verify_preview_cdp', 'Inspecting live Hi0 Blue UI & clicking Run Live Check via CDP…', 'cdp');
+    this.setStep(6, total, 'verify_preview_cdp', 'Inspecting live preview & clicking Run Live Check via CDP…', 'cdp');
     const previewObs = await this.callTool(
       'ui_observe',
       { app: 'chromium', ...(previewWinId ? { windowId: previewWinId } : {}), channel: 'cdp', maxNodes: 60 },
@@ -1282,7 +1365,7 @@ export class DemoDirector {
       await this.delay(950, signal);
     }
 
-    this.setStep(6, total, 'export_live_app', 'Exporting live Hi0 OS preview page to Outputs…', 'dual');
+    this.setStep(7, total, 'export_live_app', 'Exporting built index.html to Outputs…', 'dual');
     await this.callTool(
       'shell_exec',
       {

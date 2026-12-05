@@ -8,9 +8,11 @@ import {
   Copy,
   Globe,
   Image as ImageIcon,
+  Minus,
   Palette,
   Play,
   Plug,
+  X,
 } from 'lucide-react';
 import { useI18n, type LocaleId } from '../i18n';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from '../onboarding/ai-agents';
@@ -313,21 +315,9 @@ export function DemoWelcomeWindow({
             }
           }}
         >
-          <div className="hi0-dw-lights">
-            <button
-              type="button"
-              className="hi0-dw-light hi0-dw-light--close"
-              aria-label={isZh ? '关闭窗口' : 'Close window'}
-              title={isZh ? '关闭窗口' : 'Close'}
-              onClick={onClose}
-            />
-            <button
-              type="button"
-              className="hi0-dw-light hi0-dw-light--min"
-              aria-label={isZh ? '收起窗口' : 'Minimize window'}
-              title={isZh ? '收起' : 'Minimize'}
-              onClick={onClose}
-            />
+          <div className="hi0-dw-brand">
+            <span className="hi0-dw-brand-dot" aria-hidden="true" />
+            <span className="hi0-dw-brand-name">Hi0</span>
           </div>
 
           <div className="hi0-dw-tabs" role="tablist" aria-label={isZh ? '演示模式切换' : 'Demo guide tabs'}>
@@ -356,42 +346,64 @@ export function DemoWelcomeWindow({
             </button>
           </div>
 
-          <div ref={langMenuRef} className="hi0-dw-lang-wrap">
-            <button
-              type="button"
-              className="hi0-dw-lang-btn"
-              aria-label={isZh ? '切换语言' : 'Switch language'}
-              aria-haspopup="menu"
-              aria-expanded={langOpen}
-              onClick={() => setLangOpen((prev) => !prev)}
-            >
-              <Globe size={13.5} aria-hidden="true" />
-              <span>{localeBadge}</span>
-            </button>
-            {langOpen ? (
-              <div className="hi0-dw-lang-menu" role="menu" aria-label={isZh ? '语言列表' : 'Languages'}>
-                {locales.map((opt) => {
-                  const active = opt.id === locale;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={active}
-                      className="hi0-dw-lang-item"
-                      data-active={active ? 'true' : undefined}
-                      onClick={() => {
-                        setLangOpen(false);
-                        void setLocale(opt.id as LocaleId, { persist: true });
-                      }}
-                    >
-                      <span>{opt.autonym}</span>
-                      {active ? <Check size={12.5} aria-hidden="true" /> : null}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
+          <div className="hi0-dw-win-right">
+            <div ref={langMenuRef} className="hi0-dw-lang-wrap">
+              <button
+                type="button"
+                className="hi0-dw-lang-btn"
+                aria-label={isZh ? '切换语言' : 'Switch language'}
+                aria-haspopup="menu"
+                aria-expanded={langOpen}
+                onClick={() => setLangOpen((prev) => !prev)}
+              >
+                <Globe size={13.5} aria-hidden="true" />
+                <span>{localeBadge}</span>
+              </button>
+              {langOpen ? (
+                <div className="hi0-dw-lang-menu" role="menu" aria-label={isZh ? '语言列表' : 'Languages'}>
+                  {locales.map((opt) => {
+                    const active = opt.id === locale;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        className="hi0-dw-lang-item"
+                        data-active={active ? 'true' : undefined}
+                        onClick={() => {
+                          setLangOpen(false);
+                          void setLocale(opt.id as LocaleId, { persist: true });
+                        }}
+                      >
+                        <span>{opt.autonym}</span>
+                        {active ? <Check size={12.5} aria-hidden="true" /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+            <div className="hi0-dw-win-controls">
+              <button
+                type="button"
+                className="hi0-dw-win-btn"
+                aria-label={isZh ? '收起窗口' : 'Minimize'}
+                title={isZh ? '收起' : 'Minimize'}
+                onClick={onClose}
+              >
+                <Minus size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="hi0-dw-win-btn hi0-dw-win-btn--close"
+                aria-label={isZh ? '关闭窗口' : 'Close'}
+                title={isZh ? '关闭' : 'Close'}
+                onClick={onClose}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
           </div>
         </header>
 

@@ -66,7 +66,7 @@ export function getDemoLiveScenarios(locale: LocaleId): DemoLiveScenarioCard[] {
         icon: 'code',
         accent: '#7C5CFF',
         title: 'VS Code → 预览',
-        subtitle: '改代码实时预览 + CDP 验证',
+        subtitle: '从零写前端代码，保存实时预览',
         tag: '开发',
       },
     ];
@@ -77,7 +77,7 @@ export function getDemoLiveScenarios(locale: LocaleId): DemoLiveScenarioCard[] {
       icon: 'palette',
       accent: '#2474DB',
       title: 'Draw & Guess',
-      subtitle: 'AI sketches live — guess or doodle',
+      subtitle: 'AI sketches live — guess or draw',
       tag: 'Play',
     },
     {
@@ -101,7 +101,7 @@ export function getDemoLiveScenarios(locale: LocaleId): DemoLiveScenarioCard[] {
       icon: 'code',
       accent: '#7C5CFF',
       title: 'VS Code → Web',
-      subtitle: 'Edit code live & verify in Chrome',
+      subtitle: 'Build a web app from scratch live',
       tag: 'Dev',
     },
   ];
@@ -202,23 +202,17 @@ export function buildDemoUnifiedPrompt(
   const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
   if (isZh) {
     return [
-      `连接我的 Hi0 OS 云端桌面 MCP（Streamable HTTP）：${endpoint}`,
-      '（支持 HTTP MCP 请直连；否则 POST JSON-RPC 2.0，带 `Accept: application/json, text/event-stream`，先 `initialize` 取 `Mcp-Session-Id` 再调工具。）',
+      '连接我的 Hi0 OS 云端桌面 MCP（Streamable HTTP，无法挂载时可直接 POST JSON-RPC 2.0）：',
+      endpoint,
       '',
-      '任务：',
-      '1. `app_launch`：`{"app": "http://127.0.0.1:48081/apps/draw-guess?agent=1&guess=rocket"}`',
-      '2. `ui_observe`（`{"app": "chromium", "channel": "cdp"}`）取画布与色板 ref',
-      '3. `ui_act` 切蓝/橙/黄色板，用 `ui_pointer`（`action: "stroke"`, `channel: "compositor"`, `coordinateSpace: "window"`, `windowId`）在画布中上方画火箭和星星',
+      '连上后自行探索可用工具，打开画板 http://127.0.0.1:48081/apps/draw-guess?agent=1，随便画点什么给我看！',
     ].join('\n');
   }
   return [
-    `Connect to my Hi0 OS desktop MCP (Streamable HTTP): ${endpoint}`,
-    '(Use native HTTP MCP, or POST JSON-RPC 2.0 with `Accept: application/json, text/event-stream` — `initialize` first, then send `Mcp-Session-Id` on `tools/call`.)',
+    'Connect to my Hi0 OS desktop via Streamable HTTP MCP (or POST JSON-RPC 2.0 directly):',
+    endpoint,
     '',
-    'Task:',
-    '1. `app_launch`: `{"app": "http://127.0.0.1:48081/apps/draw-guess?agent=1&guess=rocket"}`',
-    '2. `ui_observe` (`{"app": "chromium", "channel": "cdp"}`) for canvas bounds & color swatches.',
-    '3. Click Blue/Orange/Yellow via `ui_act`, then draw a rocket + stars in the upper-center canvas with `ui_pointer` (`action: "stroke"`, `channel: "compositor"`, `coordinateSpace: "window"`, `windowId`).',
+    'Explore the available tools, open the drawing board at http://127.0.0.1:48081/apps/draw-guess?agent=1, and draw anything you like for me!',
   ].join('\n');
 }
 
