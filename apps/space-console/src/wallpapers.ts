@@ -929,6 +929,26 @@ async function rollFromCachedPool(seq: number, excludeIds: Array<string | null |
   return ok;
 }
 
+async function prefetchNextRandomPhoto(excludeIds: Array<string | null | undefined>): Promise<void> {
+  if (!isNavigatorOnline() || typeof window === 'undefined') return;
+  try {
+    const cached = state.cachedPhotos.length > 0 ? state.cachedPhotos : await refreshCachedPhotosList();
+    const cachedIds = new Set(cached.map((p) => p.id));
+    const unseen = CURATED_PHOTOS.filter((p) => !cachedIds.has(p.id) && !excludeIds.includes(p.id));
+    const pool = unseen.length > 0 ? unseen : CURATED_PHOTOS;
+    const picked = pickRandomPhoto(pool, excludeIds);
+    if (!picked) return;
+    const blob = await fetchRemotePhoto(picked, true);
+    const decoded = await decodePhotoBlob(picked, blob);
+    const w = decoded.img.naturalWidth;
+    const h = decoded.img.naturalHeight;
+    URL.revokeObjectURL(decoded.url);
+    await putCachedPhoto(picked, blob, w, h);
+  } catch {
+    // Silent background prefetch — never disrupts the active desktop wallpaper
+  }
+}
+
 async function rollRandom(quiet = false): Promise<void> {
   const seq = ++loadSeq;
   const exclude = [state.prefs.lastPhotoId, state.shown?.photo?.id];
@@ -1156,8 +1176,8 @@ export function startWallpaperEngine(initialTheme: 'light' | 'dark' = 'dark'): v
     window.addEventListener('online', () => {
       patchState({ online: true, error: null });
       const sel = state.prefs.selection;
-      if (sel.kind === 'random' && state.shown?.isFallback) {
-        void rollRandom(true);
+      if (sel.kind === 'random') {
+        void prefetchNextRandomPhoto([state.prefs.lastPhotoId, state.shown?.photo?.id]);
       } else if (sel.kind === 'photo' && state.shown?.isFallback) {
         const seq = ++loadSeq;
         void loadPhoto(sel.photo, seq, { lowPriority: true }).catch(() => {});
@@ -1224,38 +1244,24 @@ export function startWallpaperEngine(initialTheme: 'light' | 'dark' = 'dark'): v
     return;
   }
 
-  // Random mode: offline-first boot!
-  // 1) Immediately show most recent cached photo (if available) or theme-matched CSS preset.
-  // 2) If online, silently fetch & crossfade a fresh curated photo at low priority.
+  // Random mode: zero mid-session swap!
+  // 1) Immediately show a single stable wallpaper (cached photo for returning users,
+  //    or zero-network built-in studio preset for first-time visitors).
+  // 2) Never yank or crossfade to a second wallpaper right in front of the user;
+  //    silently prefetch a fresh photo into Cache API for the NEXT visit or Next Wallpaper click.
   void (async () => {
     const cachedList = await refreshCachedPhotosList();
-    if (!isNavigatorOnline()) {
+    if (cachedList.length > 0 && !state.shown) {
       const seq = ++loadSeq;
       const ok = await rollFromCachedPool(seq, [state.prefs.lastPhotoId]);
       if (!ok && seq === loadSeq && !state.shown) {
         showOfflineFallbackPreset();
       }
-      return;
-    }
-
-    if (cachedList.length > 0 && !state.shown) {
-      const firstCached = await getCachedPhotoBlob(cachedList[0].id);
-      if (firstCached && !state.shown) {
-        try {
-          const decoded = await decodePhotoBlob(firstCached.photo, firstCached.blob);
-          if (!state.shown) {
-            await showDecodedImage(decoded);
-          } else {
-            URL.revokeObjectURL(decoded.url);
-          }
-        } catch {
-          // Ignore corrupt cache
-        }
-      }
-    }
-    if (!state.shown) {
+    } else if (!state.shown) {
       showOfflineFallbackPreset();
     }
-    await rollRandom(true);
+    if (isNavigatorOnline()) {
+      void prefetchNextRandomPhoto([state.prefs.lastPhotoId, state.shown?.photo?.id]);
+    }
   })();
 }
