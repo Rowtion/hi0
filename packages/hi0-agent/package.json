@@ -1,6 +1,6 @@
 {
   "name": "@hi0/hi0-agent",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "exports": {
