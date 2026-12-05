@@ -167,7 +167,7 @@ if [[ -n "${HI0_CODESIGN_IDENTITY:-}" ]]; then
   if [[ -x "$RESOURCES_DIR/runtime/node" ]]; then
     codesign --force --options runtime --timestamp "${ENTITLEMENTS_ARGS[@]}" --sign "$HI0_CODESIGN_IDENTITY" "$RESOURCES_DIR/runtime/node"
   fi
-  codesign --force --deep --options runtime --timestamp "${ENTITLEMENTS_ARGS[@]}" --sign "$HI0_CODESIGN_IDENTITY" "$APP_DIR"
+  codesign --force --options runtime --timestamp "${ENTITLEMENTS_ARGS[@]}" --sign "$HI0_CODESIGN_IDENTITY" "$APP_DIR"
   if [[ -n "${HI0_NOTARY_PROFILE:-}" ]]; then
     NOTARY_ZIP="$ROOT_DIR/dist/Hi0-notary.zip"
     rm -f "$NOTARY_ZIP"

@@ -70,7 +70,7 @@ import {
 import thirdPartyNoticesRaw from '../../../../THIRD_PARTY_NOTICES.md?raw';
 import './settings-macos.css';
 
-const HI0_OS_VERSION = '0.1.0-alpha.2';
+const HI0_OS_VERSION = '0.1.1';
 
 function formatCapSize(sizeMB: number): string {
   if (sizeMB >= 1024) {
@@ -1521,7 +1521,7 @@ export function SettingsModal({
                                     ? locale === 'zh-Hans' || locale === 'zh-Hant'
                                       ? `已是最新 v${updateInfo.currentVersion}`
                                       : `Up to date · v${updateInfo.currentVersion}`
-                                    : `v${updateInfo?.currentVersion ?? '0.1.0-alpha.2'}`}
+                                    : `v${updateInfo?.currentVersion ?? '0.1.1'}`}
                             </span>
                             {updateInfo?.updateAvailable && updateInfo.latestVersion ? (
                               <ArcButton

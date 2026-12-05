@@ -4,7 +4,7 @@ Unicode True
 !include "FileFunc.nsh"
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "0.1.0-alpha.2"
+  !define PRODUCT_VERSION "0.1.1"
 !endif
 !ifndef PRODUCT_ARCH
   !define PRODUCT_ARCH "x64"
