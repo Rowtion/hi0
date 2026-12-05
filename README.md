@@ -70,18 +70,10 @@ Hi0 exposes 12 tools over Streamable HTTP (`http://127.0.0.1:17700/mcp`) and std
 
 ## Install (macOS)
 
-Requires an Apple Silicon Mac (macOS 15+) and [Apple `container`](https://github.com/apple/container):
+Requires **Apple Silicon · macOS 15+** and [Apple `container`](https://github.com/apple/container):
 
-```bash
-brew install --cask container
-```
-
-1. Download [`Hi0-0.1.0-alpha.2-arm64.dmg`](https://github.com/Rowtion/hi0/releases/download/v0.1.0-alpha.2/Hi0-0.1.0-alpha.2-arm64.dmg) from [Releases](https://github.com/Rowtion/hi0/releases) and drag `Hi0.app` to `/Applications`.
-2. Since early alpha builds are not yet Apple-notarized, clear the quarantine attribute before first launch (or allow it in **System Settings → Privacy & Security**):
-   ```bash
-   xattr -cr /Applications/Hi0.app
-   ```
-3. Launch Hi0. First run pulls the ARM64 Linux runtime image, initializes your workspace folder, and boots the desktop.
+1. Download the Apple-notarized [`Hi0-0.1.1.dmg`](https://dl.hi0.app/Hi0-0.1.1.dmg) (also on [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.1)) and drag `Hi0.app` to `/Applications`.
+2. Launch Hi0. If Apple `container` is not installed yet, Hi0 guides you through installing the official Apple-signed `.pkg` (or `brew install --cask container`), pulls the ARM64 Linux runtime image, initializes your workspace folder, and boots the desktop.
 
 ## Connect an agent
 
@@ -99,11 +91,10 @@ Open **Settings → AI Users & Connections** in Hi0 to detect installed clients 
 
 ## Current status and limitations
 
-Hi0 is an early alpha (`v0.1.0-alpha.2`). Expect breaking changes and do not keep sensitive production data in it yet.
+Hi0 is an early release (`v0.1.1`). Expect rapid changes and do not keep sensitive production data in it yet.
 
 - **No hardware GPU on macOS yet.** Apple `container` does not currently expose VirtIO-GPU, so Chromium WebGL and heavy 3D canvases run on software rasterization on macOS.
 - **Pure Wayland, no XWayland.** X11-only Linux GUI apps will not launch; stick to Wayland-native apps (Chromium, VS Code, Obsidian, LibreOffice, Foot, Nautilus, marimo, JupyterLab) or WebApps.
-- **macOS notarization pending.** First launch requires `xattr -cr /Applications/Hi0.app` or Gatekeeper approval.
 - **Windows support in progress.** The WSL2 (with `/dev/dxg` DirectX 12 GPU) and WebView2 shell implementation is in `main` and currently undergoing hardware verification before release installers are published.
 
 ## Build from source

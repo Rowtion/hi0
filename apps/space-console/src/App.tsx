@@ -201,6 +201,7 @@ interface StatusResponse {
   bootstrap?: {
     phase: string;
     ready: boolean;
+    runtimeEngine?: 'apple-container' | 'wsl2' | 'docker' | 'podman';
     error: string | null;
     errorCode: string | null;
     containerDownloadUrl?: string;
@@ -758,6 +759,7 @@ export function App() {
       ) {
         setBootstrapIssue({
           phase: data.bootstrap.phase,
+          runtimeEngine: data.bootstrap.runtimeEngine,
           error: data.bootstrap.error ?? null,
           errorCode: data.bootstrap.errorCode ?? null,
           containerDownloadUrl: data.bootstrap.containerDownloadUrl,

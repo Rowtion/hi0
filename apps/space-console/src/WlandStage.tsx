@@ -71,6 +71,7 @@ export interface AgentStageStepSummary {
 
 export interface StageBootstrapIssue {
   phase: 'error' | 'need_container_cli';
+  runtimeEngine?: 'apple-container' | 'wsl2' | 'docker' | 'podman';
   error: string | null;
   errorCode: string | null;
   containerDownloadUrl?: string;
@@ -981,6 +982,10 @@ export function WlandStage({
   onWindowsChange,
 }: WlandStageProps) {
   const { t, locale } = useI18n();
+  const [stageAppleInst, setStageAppleInst] = useState<{
+    phase: 'idle' | 'downloading' | 'verifying' | 'opened' | 'error';
+    percent: number;
+  } | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const wlandRef = useRef<Wland | null>(null);
@@ -1015,6 +1020,48 @@ export function WlandStage({
   allocateWindowZRef.current = allocateWindowZ;
   getTopWindowZRef.current = getTopWindowZ;
   onWaylandWindowFocusRef.current = onWaylandWindowFocus;
+
+  useEffect(() => {
+    if (
+      bootstrapIssue?.phase !== 'need_container_cli' ||
+      (stageAppleInst?.phase !== 'downloading' && stageAppleInst?.phase !== 'verifying')
+    ) {
+      return;
+    }
+    let cancelled = false;
+    let timer: number | null = null;
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/system/bootstrap/apple-container');
+        if (res.ok && !cancelled) {
+          const data = (await res.json()) as {
+            ok?: boolean;
+            installer?: {
+              phase: 'idle' | 'downloading' | 'verifying' | 'opened' | 'error';
+              percent: number;
+            };
+          };
+          if (data.ok && data.installer) {
+            setStageAppleInst(data.installer);
+            if (data.installer.phase === 'downloading' || data.installer.phase === 'verifying') {
+              timer = window.setTimeout(() => void poll(), 350);
+            }
+            return;
+          }
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+      if (!cancelled) {
+        timer = window.setTimeout(() => void poll(), 600);
+      }
+    };
+    timer = window.setTimeout(() => void poll(), 250);
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [bootstrapIssue?.phase, stageAppleInst?.phase]);
 
   const allocZ = (): number => {
     if (allocateWindowZRef.current) return allocateWindowZRef.current();
@@ -2576,7 +2623,53 @@ export function WlandStage({
                   {t('stage.status.chooseFolder')}
                 </button>
               ) : null}
-              {isMissingCli && bootstrapIssue.containerDownloadUrl && onOpenExternalUrl ? (
+              {isMissingCli && bootstrapIssue.runtimeEngine === 'apple-container' ? (() => {
+                const busy =
+                  stageAppleInst?.phase === 'downloading' || stageAppleInst?.phase === 'verifying';
+                const label =
+                  stageAppleInst?.phase === 'downloading'
+                    ? locale.startsWith('zh')
+                      ? `下载中 ${stageAppleInst.percent}%`
+                      : `Downloading ${stageAppleInst.percent}%`
+                    : stageAppleInst?.phase === 'verifying'
+                      ? locale.startsWith('zh')
+                        ? '校验签名…'
+                        : 'Verifying…'
+                      : stageAppleInst?.phase === 'opened'
+                        ? locale.startsWith('zh')
+                          ? '已打开安装器'
+                          : 'Installer Opened'
+                        : t('stage.status.downloadContainer');
+                return (
+                  <button
+                    type="button"
+                    className="hi0-pill-retry hi0-pill-retry--primary"
+                    disabled={busy}
+                    onClick={() => {
+                      void fetch('/api/system/bootstrap/install-apple-container', { method: 'POST' })
+                        .then((r) =>
+                          r.json() as Promise<{
+                            ok?: boolean;
+                            installer?: {
+                              phase: 'idle' | 'downloading' | 'verifying' | 'opened' | 'error';
+                              percent: number;
+                            };
+                          }>,
+                        )
+                        .then((data) => {
+                          if (data.ok && data.installer) setStageAppleInst(data.installer);
+                        })
+                        .catch(() => {
+                          if (bootstrapIssue.containerDownloadUrl && onOpenExternalUrl) {
+                            onOpenExternalUrl(bootstrapIssue.containerDownloadUrl);
+                          }
+                        });
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })() : isMissingCli && bootstrapIssue.containerDownloadUrl && onOpenExternalUrl ? (
                 <button
                   type="button"
                   className="hi0-pill-retry hi0-pill-retry--primary"

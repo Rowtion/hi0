@@ -16,6 +16,7 @@ import {
   isSafeNewOrExistingSpaceDir,
   type LinkedHostFolder,
 } from './space-config.js';
+import { ensureAppleContainerKernelFromMirror } from './apple-container-installer.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1443,10 +1444,21 @@ export class AppleContainerVmDriver extends BaseHttpGuestVmDriver {
     if (this.localMode) return;
     try {
       await this.runContainer(['system', 'status'], 10_000);
+      return;
     } catch {
-      // Allow Apple container to automatically download its default Linux kernel on brand-new Macs
-      await this.runContainer(['system', 'start', '--enable-kernel-install'], 180_000);
+      // System service is not running yet
     }
+    let kernelPreinstalled = false;
+    try {
+      await ensureAppleContainerKernelFromMirror({
+        runContainer: (args, timeoutMs) => this.runContainer(args, timeoutMs),
+      });
+      kernelPreinstalled = true;
+    } catch {
+      // Fall back to Apple container's built-in upstream kernel download below
+    }
+    const startFlag = kernelPreinstalled ? '--disable-kernel-install' : '--enable-kernel-install';
+    await this.runContainer(['system', 'start', startFlag], 180_000);
   }
 
   async hasImage(imageRef = this.image): Promise<boolean> {

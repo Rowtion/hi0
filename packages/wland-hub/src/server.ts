@@ -132,6 +132,7 @@ import {
   type RuntimeBootstrapManager,
   type RuntimeBootstrapSnapshot,
 } from './runtime-bootstrap.js';
+import { AppleContainerInstaller } from './apple-container-installer.js';
 import { AppIconStore, isValidAppIconId } from './app-icons.js';
 import {
   diffWorkspaceTree,
@@ -228,6 +229,7 @@ export interface HubServerOptions {
   externalAgentIdleYieldMs?: number;
   vm?: VmController;
   bootstrap?: RuntimeBootstrapManager;
+  appleContainerInstaller?: AppleContainerInstaller;
   openInFinder?: (args: string[]) => Promise<void>;
   /**
    * Online private preview mode (`HI0_DEMO_MODE=1`): locks resource quotas,
@@ -774,6 +776,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const preferencesStorePath = options.baseDataDir
     ? join(resolve(options.baseDataDir), 'preferences.json')
     : null;
+  const appleContainerInstaller =
+    options.appleContainerInstaller ??
+    new AppleContainerInstaller({
+      cacheDir: options.baseDataDir
+        ? join(resolve(options.baseDataDir), 'downloads')
+        : join(osTmpdir(), 'hi0-downloads'),
+    });
 
   const CANONICAL_LANGUAGES = new Set([
     'zh-Hans',
@@ -2313,6 +2322,24 @@ export async function createHubServer(options: HubServerOptions = {}) {
       } catch (err) {
         sendJson(res, 500, { ok: false, needsReboot: false, output: (err as Error).message });
       }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/system/bootstrap/apple-container') {
+      sendJson(res, 200, { ok: true, installer: appleContainerInstaller.getSnapshot() });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/system/bootstrap/install-apple-container') {
+      if (process.platform !== 'darwin' && !options.appleContainerInstaller) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'Apple Container installation is only supported on macOS',
+        });
+        return;
+      }
+      const installer = appleContainerInstaller.startInstall();
+      sendJson(res, 200, { ok: true, installer });
       return;
     }
 

@@ -1661,6 +1661,17 @@ html[data-os="windows"] .hi0-ob-heading--hero {
   cursor: default;
 }
 
+.hi0-ob-pill-btn--primary {
+  background: var(--ob-blue);
+  border-color: transparent;
+  color: var(--hi0-accent-on, #ffffff);
+}
+
+.hi0-ob-pill-btn--primary:hover:not(:disabled) {
+  background: var(--ob-blue-hover);
+  border-color: transparent;
+}
+
 /* Appearance Preferences */
 .hi0-ob-mode-cards {
   display: grid;
@@ -2454,6 +2465,39 @@ html[data-os="windows"] .hi0-ob-heading--hero {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.hi0-ob-bootstrap-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ob-text-dim);
+}
+
+.hi0-ob-bootstrap-footnote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ob-text-muted);
+}
+
+.hi0-ob-bootstrap-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ob-text-dim);
+  font-family: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.hi0-ob-bootstrap-link:hover {
+  color: var(--ob-blue);
 }
 
 .hi0-ob-bg-pill {

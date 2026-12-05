@@ -74,18 +74,10 @@ Hi0 在本机微虚拟机中为外部 AI Agent（Claude Code、Codex、Grok Buil
 
 ## 安装（macOS）
 
-需要 Apple Silicon Mac（macOS 15+）以及 [Apple `container`](https://github.com/apple/container)：
+需要 **Apple Silicon · macOS 15+** 以及 [Apple `container`](https://github.com/apple/container)：
 
-```bash
-brew install --cask container
-```
-
-1. 前往 [Releases](https://github.com/Rowtion/hi0/releases) 下载 [`Hi0-0.1.0-alpha.2-arm64.dmg`](https://github.com/Rowtion/hi0/releases/download/v0.1.0-alpha.2/Hi0-0.1.0-alpha.2-arm64.dmg)，将 `Hi0.app` 拖入 `/Applications`。
-2. 早期 Alpha 版本暂未接入 Apple 公证，首次打开前请清除隔离属性（或在**系统设置 → 隐私与安全性**中允许打开）：
-   ```bash
-   xattr -cr /Applications/Hi0.app
-   ```
-3. 打开 Hi0，首次启动会自动拉取 ARM64 运行时镜像、初始化工作目录并拉起桌面。
+1. 下载已通过 Apple 公证的 [`Hi0-0.1.1.dmg`](https://dl.hi0.app/Hi0-0.1.1.dmg)（亦见 [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.1)），将 `Hi0.app` 拖入 `/Applications`。
+2. 打开 Hi0：若尚未安装 Apple `container`，引导页会直接引导安装 Apple 官方签名 `.pkg`（或执行 `brew install --cask container`），随后自动拉取 ARM64 运行时镜像、初始化工作目录并拉起桌面。
 
 ## 接入外部 Agent
 
@@ -103,11 +95,10 @@ brew install --cask container
 
 ## 当前状态与已知局限
 
-Hi0 仍处于早期 Alpha 阶段（`v0.1.0-alpha.2`），接口和行为可能快速变动，请勿存放重要生产数据。
+Hi0 仍处于早期发布阶段（`v0.1.1`），接口和行为可能快速变动，请勿存放重要生产数据。
 
 - **macOS 暂不支持硬件 GPU 直通。** Apple `container` 目前尚未开放 VirtIO-GPU，macOS 下 Chromium 的 WebGL 与重度 3D 渲染走软件光栅化。
 - **纯 Wayland，不含 XWayland。** 仅支持 X11 的旧 Linux GUI 应用无法运行，请优先使用 Wayland 原生应用（Chromium、VS Code、Obsidian、LibreOffice、Foot、Nautilus、marimo、JupyterLab）或 WebApp。
-- **macOS 公证待接入。** 首次启动需执行 `xattr -cr /Applications/Hi0.app` 或在系统设置中手动放行。
 - **Windows 版本验证中。** WSL2（支持 `/dev/dxg` DirectX 12 GPU）与 WebView2 壳体代码已合入 `main`，待真机实测收口后发布安装包。
 
 ## 从源码构建
