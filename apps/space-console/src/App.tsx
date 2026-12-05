@@ -115,6 +115,7 @@ import {
   type Hi0UpdateInfo,
 } from './components/UpdateAvailableModal';
 import { DemoLiveDock } from './demo/DemoLiveDock';
+import { DemoWelcomeWindow, type DemoWelcomeTab } from './demo/DemoWelcomeWindow';
 import { DemoUnsupportedModal } from './demo/DemoUnsupportedModal';
 import type { DemoDirectorState, DemoLiveScenarioId } from './demo/demo-helpers';
 import { getDemoCopy } from './demo/demo-helpers';
@@ -284,6 +285,8 @@ export function App() {
     reason: null,
   });
   const [demoDirectorState, setDemoDirectorState] = useState<DemoDirectorState | null>(null);
+  const [demoWelcomeOpen, setDemoWelcomeOpen] = useState(false);
+  const [demoWelcomeTab, setDemoWelcomeTab] = useState<DemoWelcomeTab>('replays');
   const showDemoUnsupported = useCallback((reason?: string) => {
     setDemoUnsupported({ open: true, reason: reason ?? null });
   }, []);
@@ -2274,10 +2277,7 @@ export function App() {
   const hasNewAgentEntry =
     latestEntryActionId !== null && latestEntryActionId !== firstRunTour.baselineEntryId;
   const starterActive = demoMode
-    ? desktopTourReady &&
-      !agentActive &&
-      (firstRunTour.starterStatus === 'open' ||
-        (firstRunTour.starterStatus === 'collapsed' && activityEntries.length === 0))
+    ? false
     : desktopTourReady &&
       (firstRunTour.starterStatus === 'open' || firstRunTour.starterStatus === 'collapsed') &&
       !hasNewAgentEntry &&
@@ -2356,27 +2356,27 @@ export function App() {
     }
   }, [demoMode]);
 
-  // Auto-open the 2x2 live demo showcase once per fresh demoMode session so visitors
-  // immediately see all 4 interactive Linux app demos without an extra click.
-  const demoStarterAutoOpenedRef = useRef(false);
+  // Auto-open the dedicated in-system Online Demo Welcome window once per fresh session
+  // (never a fullscreen onboarding wall, and leaves Dynamic Island 100% pure for real activity).
+  const demoWelcomeAutoOpenedRef = useRef(false);
   useEffect(() => {
     if (!demoMode || !desktopTourReady || !waylandReady || agentActive) return;
-    if (demoStarterAutoOpenedRef.current) return;
+    if (demoWelcomeAutoOpenedRef.current) return;
     const sid = demoSessionId || 'active';
-    const key = `hi0.demo.starter.auto.${sid}`;
+    const key = `hi0.demo.welcome.auto.${sid}`;
     try {
       if (sessionStorage.getItem(key) === '1') {
-        demoStarterAutoOpenedRef.current = true;
+        demoWelcomeAutoOpenedRef.current = true;
         return;
       }
       sessionStorage.setItem(key, '1');
     } catch {
       // Ignore storage errors
     }
-    demoStarterAutoOpenedRef.current = true;
-    setStarterRevealReady(true);
-    updateFirstRunTour((prev) => ({ ...prev, starterStatus: 'open' }));
-  }, [demoMode, desktopTourReady, waylandReady, agentActive, demoSessionId, updateFirstRunTour]);
+    demoWelcomeAutoOpenedRef.current = true;
+    setDemoWelcomeTab('replays');
+    setDemoWelcomeOpen(true);
+  }, [demoMode, desktopTourReady, waylandReady, agentActive, demoSessionId]);
 
   // Gently unfurl the L1 starter card beneath Dynamic Island shortly after entering or replaying
   useEffect(() => {
@@ -2905,7 +2905,9 @@ export function App() {
             }}
             onOpenConnectAgents={() => {
               if (demoMode) {
-                setOsOnboardingOpen(true);
+                setActivityDrawerOpen(false);
+                setDemoWelcomeTab('connect');
+                setDemoWelcomeOpen(true);
               } else {
                 openSettingsAt('mcp');
               }
@@ -3496,15 +3498,28 @@ export function App() {
         </Suspense>
       ) : null}
 
+      {demoMode ? (
+        <DemoWelcomeWindow
+          open={demoWelcomeOpen}
+          activeTab={demoWelcomeTab}
+          onTabChange={setDemoWelcomeTab}
+          onClose={() => setDemoWelcomeOpen(false)}
+          demoMcpUrl={demoMcpUrl}
+          demoDirectorState={demoDirectorState}
+          activityEntries={activityEntries}
+          recentMcpClients={recentMcpClients}
+          onRunReplay={(id) => void handleRunDemoScenario(id)}
+        />
+      ) : null}
       {demoMode && !osOnboardingOpen ? (
         <DemoLiveDock
           state={demoDirectorState}
-          starterOpen={starterActive && firstRunTour.starterStatus === 'open' && starterRevealReady}
-          hideTopPills={activityDrawerOpen}
+          starterOpen={demoWelcomeOpen}
+          hideTopPills={activityDrawerOpen || demoWelcomeOpen}
           onOpenScenarios={() => {
             setActivityDrawerOpen(false);
-            setStarterRevealReady(true);
-            updateFirstRunTour((prev) => ({ ...prev, starterStatus: 'open' }));
+            setDemoWelcomeTab('replays');
+            setDemoWelcomeOpen(true);
           }}
           onTakeover={() => handleTakeover()}
           onHandback={() => {
@@ -3513,7 +3528,11 @@ export function App() {
           }}
           onContinue={() => void handleContinueDemoScenario()}
           onStop={() => void handleStopDemoScenario()}
-          onOpenConnectMcp={() => setOsOnboardingOpen(true)}
+          onOpenConnectMcp={() => {
+            setActivityDrawerOpen(false);
+            setDemoWelcomeTab('connect');
+            setDemoWelcomeOpen(true);
+          }}
         />
       ) : null}
       {demoMode ? (

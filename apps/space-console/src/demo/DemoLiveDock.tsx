@@ -88,7 +88,7 @@ export function DemoLiveDock({
                 onClick={onOpenScenarios}
               >
                 <Play size={11.5} aria-hidden="true" />
-                <span>{isZh ? '实景体验' : 'Live Demos'}</span>
+                <span>{isZh ? '实时演示' : 'Live Replays'}</span>
               </button>
             ) : null}
             {!isRunning ? (
@@ -98,7 +98,7 @@ export function DemoLiveDock({
                 onClick={onOpenConnectMcp}
               >
                 <Plug size={12} aria-hidden="true" />
-                <span>{isZh ? '连我的 AI' : 'Connect AI'}</span>
+                <span>{isZh ? '接入我的 AI' : 'Connect AI'}</span>
               </button>
             ) : null}
           </div>

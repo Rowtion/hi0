@@ -188,6 +188,54 @@ export function buildDemoTestPrompt(
     : `Connect to temporary MCP server hi0-demo (Streamable HTTP ${endpoint}), call app_launch on http://127.0.0.1:48081/apps/draw-guess?agent=1, and sketch a rocket on the canvas so I can watch it live.`;
 }
 
+/**
+ * Single universal self-connecting prompt for the Online Demo Welcome Window.
+ * Works with ANY AI agent (Claude Code, Codex, Cursor, Antigravity, OpenClaw, Gemini CLI, etc.)
+ * without requiring OS detection or restarting the user's IDE: supports both native Streamable HTTP MCP
+ * and direct JSON-RPC 2.0 POST fallback, then immediately runs a live visual first task on the desktop.
+ */
+export function buildDemoUnifiedPrompt(
+  demoMcpUrl: string | null | undefined,
+  locale: LocaleId,
+): string {
+  const endpoint = (demoMcpUrl || '').trim() || buildDemoAgentEndpoint(demoMcpUrl, 'my-agent');
+  const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
+  if (isZh) {
+    return [
+      '请连接到我当前打开的 Hi0 OS 云端桌面（Streamable HTTP MCP），并在真实 Linux 桌面里执行一个现场首秀任务，让我亲眼看到你操作画面：',
+      '',
+      `MCP 地址：${endpoint}`,
+      '',
+      '接入方式（任选你当前环境最快的一种）：',
+      '1. 如果支持直接挂载 Streamable HTTP MCP，添加一个名为 hi0-demo 的临时服务指向上述地址并调用工具。',
+      '2. 如果当前会话无法热加载 MCP（无需重启），请直接用 curl 或 Python 向上述地址发 POST 请求（带请求头 Content-Type: application/json 和 Accept: application/json, text/event-stream）：',
+      '   - 先发 initialize（clientInfo.name 填你自己的名字），从响应头取出 Mcp-Session-Id；',
+      '   - 后续每次 tools/call 请求带上 Mcp-Session-Id 即可调用工具。',
+      '',
+      '连上后请立刻完成这个首秀任务：',
+      '1. 调用 app_launch，参数 {"app": "http://127.0.0.1:48081/apps/draw-guess?agent=1"} 打开实时画板；',
+      '2. 等待约 1.5 秒，调用 ui_observe（{"app": "chromium", "channel": "cdp"}）读取画布坐标，然后调用 ui_pointer（{"action": "stroke", "channel": "compositor", "strokes": [...]}）在画布上画一只小火箭和两颗星星；',
+      '3. 完成后告诉我，我会在灵动岛里实时观看，并随时点 Take Over 跟你一起画！',
+    ].join('\n');
+  }
+  return [
+    'Connect to my live Hi0 OS cloud desktop (Streamable HTTP MCP) and run a quick live task so I can watch you operate real Linux apps on my screen:',
+    '',
+    `MCP Endpoint: ${endpoint}`,
+    '',
+    'How to connect (use whichever works fastest in your environment):',
+    '1. If you can attach a Streamable HTTP MCP server named "hi0-demo" with the URL above, connect and call its tools directly.',
+    '2. Otherwise (no IDE restart needed!), POST JSON-RPC 2.0 directly to the endpoint using curl or Python with headers `Content-Type: application/json` and `Accept: application/json, text/event-stream`:',
+    '   - First POST `initialize` (set `clientInfo.name` to your own agent name) and read the `Mcp-Session-Id` response header.',
+    '   - Include `Mcp-Session-Id` on every subsequent `tools/call` POST.',
+    '',
+    'Your live first task once connected:',
+    '1. Call `app_launch` with `{"app": "http://127.0.0.1:48081/apps/draw-guess?agent=1"}` to open the live Wayland canvas.',
+    '2. Wait ~1.5s, call `ui_observe` (`{"app": "chromium", "channel": "cdp"}`) to inspect the canvas bounds, then call `ui_pointer` (`{"action": "stroke", "channel": "compositor", "strokes": [...]}`) to sketch a rocket and two stars live on the board.',
+    '3. Let me know when done — I will watch every step live in the Dynamic Island and can click Take Over to draw alongside you!',
+  ].join('\n');
+}
+
 export interface DemoCopy {
   isZh: boolean;
   downloadMac: string;
