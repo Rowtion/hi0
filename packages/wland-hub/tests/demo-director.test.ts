@@ -156,7 +156,8 @@ test('DemoDirector executes all 4 flagship scenarios cleanly and yields control 
   }
   assert.equal(director.getSnapshot().completedIds.length, 4);
   assert.ok(getYielded() >= 4);
-  assert.ok(calls.some((c) => c.tool === 'app_launch' && String(c.input.app).includes('guess=rocket')));
+  assert.ok(calls.some((c) => c.tool === 'app_launch' && String(c.input.app).includes('excalidraw.com')));
+  assert.ok(calls.some((c) => c.tool === 'ui_pointer' && c.input.action === 'drag'));
   assert.ok(calls.some((c) => c.tool === 'ui_pointer' && c.input.action === 'stroke'));
   assert.ok(calls.some((c) => c.tool === 'app_launch' && c.input.app === 'gimp'));
   assert.ok(calls.some((c) => c.tool === 'app_launch' && c.input.app === 'libreoffice-calc'));
@@ -164,13 +165,50 @@ test('DemoDirector executes all 4 flagship scenarios cleanly and yields control 
   assert.ok(calls.some((c) => c.tool === 'app_launch' && String(c.input.app).includes('hi0-demo-app/index.html')));
 });
 
-test('DemoDirector pauses cleanly on Human Takeover and resumes on Hand Back', async () => {
-  const { director, seenStatuses } = createMockDirector({ triggerTakeoverOnPrompt: true });
+test('DemoDirector.stop() cancels an in-flight tool immediately and never resumes', async () => {
+  let control: { state: ControlState; epoch: number; locked: boolean } = {
+    state: 'HUMAN_TAKEOVER',
+    epoch: 1,
+    locked: false,
+  };
+  let yielded = 0;
+  const callsAfterStop: McpToolName[] = [];
+  let stopped = false;
+  let resolveSlowTool: (() => void) | null = null;
+
+  const director = new DemoDirector({
+    fastMode: true,
+    getControlSnapshot: () => control,
+    handbackToAgent: () => {
+      control = { ...control, state: 'AGENT_CONTROL', locked: false, epoch: control.epoch + 1 };
+    },
+    yieldToHumanIdle: () => {
+      yielded += 1;
+      control = { ...control, state: 'HUMAN_TAKEOVER', locked: false, epoch: control.epoch + 1 };
+    },
+    runTool: async (tool): Promise<ToolResponse<unknown>> => {
+      if (stopped) callsAfterStop.push(tool);
+      if (tool === 'app_launch') {
+        await new Promise<void>((r) => {
+          resolveSlowTool = r;
+        });
+      }
+      return { ok: true, epoch: control.epoch, controlState: control.state, data: { windows: [] } };
+    },
+  });
+
   await director.start('draw-relay');
-  const done = await waitForCompletion(director);
-  assert.equal(done.status, 'completed');
-  assert.ok(seenStatuses.has('takeover_prompt'));
-  assert.ok(seenStatuses.has('human_takeover'));
+  await new Promise((r) => setTimeout(r, 30));
+  stopped = true;
+  const stoppedSnap = director.stop();
+  assert.equal(stoppedSnap.status, 'idle');
+  assert.ok(yielded >= 1);
+
+  // Even when the previously in-flight tool resolves later, the stopped replay must NEVER resume!
+  (resolveSlowTool as (() => void) | null)?.();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(director.getSnapshot().status, 'idle');
+  assert.deepEqual(callsAfterStop, []);
 });
 
 test('Hub HTTP endpoints expose /api/demo/scenarios strictly in demoMode', async () => {

@@ -2342,16 +2342,32 @@ export function App() {
 
   const handleStopDemoScenario = useCallback(async () => {
     if (!demoMode) return;
+    // Optimistically clear running UI immediately so Stop feels instantaneous.
+    setDemoDirectorState((prev) =>
+      prev
+        ? {
+            ...prev,
+            status: 'idle',
+            activeScenarioId: null,
+            stepIndex: 0,
+            totalSteps: 0,
+            stepKey: null,
+            stepText: '',
+            takeoverRemainingMs: null,
+          }
+        : prev,
+    );
     try {
       const res = await fetch('/api/demo/scenarios/stop', { method: 'POST' });
       if (res.ok) {
         const data = (await res.json()) as DemoDirectorState & { ok?: boolean };
         if (data.ok) setDemoDirectorState(data);
       }
+      void refreshStatus();
     } catch {
       // Ignore network errors
     }
-  }, [demoMode]);
+  }, [demoMode, refreshStatus]);
 
   const handleContinueDemoScenario = useCallback(async () => {
     if (!demoMode) return;

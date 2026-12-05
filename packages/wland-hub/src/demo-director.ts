@@ -50,10 +50,10 @@ export const DEMO_SCENARIOS: readonly DemoScenarioMeta[] = [
   {
     id: 'draw-relay',
     category: 'fun',
-    channel: 'cdp',
-    estimatedSec: 16,
+    channel: 'wayland',
+    estimatedSec: 20,
     apps: ['chromium'],
-    hasTakeoverCheckpoint: true,
+    hasTakeoverCheckpoint: false,
   },
   {
     id: 'gimp-to-writer',
@@ -322,6 +322,9 @@ export class DemoDirector {
     text: string,
     channel?: DemoChannelTag,
   ): void {
+    if (!this.currentAbort || this.currentAbort.signal.aborted) {
+      throw new Error('ABORTED');
+    }
     this.stepIndex = index;
     this.totalSteps = total;
     this.stepKey = key;
@@ -333,22 +336,28 @@ export class DemoDirector {
   }
 
   stop(): DemoDirectorSnapshot {
+    // Bump runSeq first so any in-flight async continuation can never mutate state or resume.
+    this.runSeq += 1;
     if (this.currentAbort) {
       this.currentAbort.abort();
       this.currentAbort = null;
     }
     this.continueResolver?.();
     this.continueResolver = null;
-    if (this.status === 'running' || this.status === 'takeover_prompt' || this.status === 'human_takeover') {
-      this.status = 'idle';
-      this.activeScenarioId = null;
-      this.stepIndex = 0;
-      this.totalSteps = 0;
-      this.stepKey = null;
-      this.stepText = '';
-      this.takeoverRemainingMs = null;
-      this.error = null;
-      this.deps.yieldToHumanIdle();
+    const wasActive =
+      this.status === 'running' ||
+      this.status === 'takeover_prompt' ||
+      this.status === 'human_takeover';
+    this.status = 'idle';
+    this.activeScenarioId = null;
+    this.stepIndex = 0;
+    this.totalSteps = 0;
+    this.stepKey = null;
+    this.stepText = '';
+    this.takeoverRemainingMs = null;
+    this.error = null;
+    this.deps.yieldToHumanIdle();
+    if (wasActive) {
       this.emit();
     }
     return this.getSnapshot();
@@ -517,30 +526,64 @@ export class DemoDirector {
   ): Promise<ToolResponse<unknown>> {
     if (signal.aborted) throw new Error('ABORTED');
     await this.waitWhileHumanControls(signal);
+    if (signal.aborted) throw new Error('ABORTED');
     const snap = this.deps.getControlSnapshot();
     if (snap.state !== 'AGENT_CONTROL') {
       this.deps.handbackToAgent();
     }
-    const invoke = () =>
-      Promise.race<ToolResponse<unknown>>([
-        this.deps.runTool(tool, input, DEMO_ACTOR_META),
-        new Promise<ToolResponse<unknown>>((resolve) => {
-          const t = setTimeout(() => {
-            resolve({
-              ok: false,
-              epoch: snap.epoch ?? 0,
-              controlState: 'AGENT_CONTROL',
-              error: { code: 'TIMEOUT', message: `${tool} timed out after ${timeoutMs}ms` },
-              disposition: { delivery: 'not_delivered', retry: 'safe' },
-            });
-          }, this.deps.fastMode ? 2000 : timeoutMs);
-          t.unref?.();
-        }),
-      ]);
+    const invoke = (): Promise<ToolResponse<unknown>> =>
+      new Promise<ToolResponse<unknown>>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(new Error('ABORTED'));
+          return;
+        }
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error('ABORTED'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          resolve({
+            ok: false,
+            epoch: snap.epoch ?? 0,
+            controlState: 'AGENT_CONTROL',
+            error: { code: 'TIMEOUT', message: `${tool} timed out after ${timeoutMs}ms` },
+            disposition: { delivery: 'not_delivered', retry: 'safe' },
+          });
+        }, this.deps.fastMode ? 2000 : timeoutMs);
+        timer.unref?.();
+
+        this.deps.runTool(tool, input, DEMO_ACTOR_META).then(
+          (res) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            signal.removeEventListener('abort', onAbort);
+            resolve(res);
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            signal.removeEventListener('abort', onAbort);
+            reject(err);
+          },
+        );
+      });
     const res = await invoke();
+    if (signal.aborted) throw new Error('ABORTED');
     if (!res.ok && res.error?.code === 'HUMAN_IN_CONTROL') {
       await this.waitWhileHumanControls(signal);
-      return invoke();
+      if (signal.aborted) throw new Error('ABORTED');
+      const retryRes = await invoke();
+      if (signal.aborted) throw new Error('ABORTED');
+      return retryRes;
     }
     return res;
   }
@@ -630,124 +673,145 @@ export class DemoDirector {
     }
   }
 
-  // ==================== Scenario 1: Draw & Guess Human-AI Relay ====================
+  // ==================== Scenario 1: Excalidraw Live Diagram & Freehand Sketch ====================
   private async runDrawRelay(signal: AbortSignal): Promise<void> {
     const total = 6;
     await this.closeExistingDemoWindows(signal);
 
-    this.setStep(1, total, 'launch_canvas', 'Launching interactive Draw & Guess in Chromium…', 'cdp');
-    await this.callTool(
+    this.setStep(1, total, 'launch_excalidraw', 'Opening Excalidraw whiteboard in Chromium…', 'wayland');
+    const launchRes = await this.callTool(
       'app_launch',
-      { app: 'http://127.0.0.1:48081/apps/draw-guess?agent=1&guess=rocket' },
+      { app: 'https://excalidraw.com' },
       signal,
     );
+    const launchedId =
+      launchRes.ok &&
+      launchRes.data &&
+      typeof launchRes.data === 'object' &&
+      (launchRes.data as { window?: { windowId?: string } }).window?.windowId;
     const win = await this.waitForWindow(
-      (w) => /chrom/i.test(normStr(w.appId)) || /draw|画/i.test(normStr(w.title)),
-      12_000,
+      (w) =>
+        /excalidraw|chrom|webapp/i.test(normStr(w.appId)) ||
+        /excalidraw/i.test(normStr(w.title)),
+      16_000,
       signal,
     );
-    const windowId = win?.windowId || win?.id;
-    await this.delay(1100, signal);
+    const windowId =
+      win?.windowId ||
+      win?.id ||
+      (typeof launchedId === 'string' ? launchedId : undefined);
+    // Let Excalidraw finish loading its canvas & toolbar
+    await this.delay(3400, signal);
+    if (windowId) {
+      await this.callTool('app_window', { action: 'focus', windowId }, signal);
+      await this.delay(300, signal);
+    }
 
-    this.setStep(2, total, 'observe_canvas', 'Inspecting canvas geometry & palette via CDP…', 'cdp');
-    const obs = await this.callTool(
-      'ui_observe',
-      { app: 'chromium', ...(windowId ? { windowId } : {}), channel: 'cdp', maxNodes: 80 },
-      signal,
-    );
-    const nodes = extractObserveNodes(obs);
-    const canvasNode = findNode(
-      nodes,
-      (n) => normStr(n.role) === 'canvas' || /canvas|画布|board/i.test(normStr(n.name)),
-    );
-
-    const wb = win?.bounds ?? { x: 100, y: 60, width: 1020, height: 660 };
-    const board = canvasNode?.bounds && canvasNode.bounds.width > 120
-      ? canvasNode.bounds
-      : {
-          x: Math.round(wb.x + wb.width * 0.08),
-          y: Math.round(wb.y + wb.height * 0.16),
-          width: Math.round(wb.width * 0.84),
-          height: Math.round(wb.height * 0.64),
-        };
-    const art = buildRocketStrokes(board.x, board.y, board.width, board.height);
-
-    let currentNodes = nodes;
-    const clickSwatch = async (pattern: RegExp, refresh = false) => {
-      if (refresh) {
-        const freshObs = await this.callTool(
-          'ui_observe',
-          { app: 'chromium', ...(windowId ? { windowId } : {}), channel: 'cdp', maxNodes: 80 },
-          signal,
-        );
-        const fresh = extractObserveNodes(freshObs);
-        if (fresh.length > 0) currentNodes = fresh;
-      }
-      const swatch = findNode(currentNodes, (n) => pattern.test(normStr(n.name)));
-      if (swatch?.ref) {
-        await this.callTool('ui_act', { action: 'click', ref: swatch.ref, channel: 'cdp' }, signal);
-        await this.delay(150, signal);
-      }
+    const ww = Math.max(760, Math.min(1200, win?.bounds?.width ?? 980));
+    const wh = Math.max(500, Math.min(780, win?.bounds?.height ?? 640));
+    const px = (fx: number) => Math.round(ww * fx);
+    const py = (fy: number) => Math.round(wh * fy);
+    const ptrBase = {
+      channel: 'compositor',
+      coordinateSpace: 'window',
+      ...(windowId ? { windowId } : {}),
+    };
+    const keyBase = {
+      channel: 'compositor',
+      app: 'chromium',
+      ...(windowId ? { windowId } : {}),
     };
 
-    this.setStep(3, total, 'draw_rocket', 'Sketching a secret drawing live on the Wayland canvas…', 'cdp');
-    await clickSwatch(/蓝|blue/i, false);
-    await this.callTool(
-      'ui_pointer',
-      { action: 'stroke', channel: 'compositor', strokes: art.blueBody },
-      signal,
-    );
-    await this.delay(250, signal);
-
-    await clickSwatch(/橙|红|orange|red/i, true);
-    await this.callTool(
-      'ui_pointer',
-      { action: 'stroke', channel: 'compositor', strokes: art.orangeFlames },
-      signal,
-    );
-    await this.delay(250, signal);
-
-    await clickSwatch(/黄|yellow|gold/i, true);
-    await this.callTool(
-      'ui_pointer',
-      { action: 'stroke', channel: 'compositor', strokes: art.goldStars },
-      signal,
-    );
-
-    this.setStep(4, total, 'takeover_prompt', 'Your turn! Guess the drawing above or doodle directly on the canvas…', 'wayland');
-    await this.awaitTakeoverCheckpoint(
-      'Pick your guess at the top of the board — or draw your own strokes!',
-      9500,
-      signal,
-    );
-
-    this.setStep(5, total, 'draw_planet', 'Adding a ringed planet to complete the space scene…', 'cdp');
-    const obsAfter = await this.callTool(
-      'ui_observe',
-      { app: 'chromium', ...(windowId ? { windowId } : {}), channel: 'cdp', maxNodes: 80 },
-      signal,
-    );
-    const nodesAfter = extractObserveNodes(obsAfter);
-    const purpleSwatch = findNode(nodesAfter, (n) => /紫|purple|violet/i.test(normStr(n.name)));
-    if (purpleSwatch?.ref) {
-      await this.callTool('ui_act', { action: 'click', ref: purpleSwatch.ref, channel: 'cdp' }, signal);
-      await this.delay(150, signal);
-    }
-    await this.callTool(
-      'ui_pointer',
-      { action: 'stroke', channel: 'compositor', strokes: art.purplePlanet },
-      signal,
-    );
-
-    this.setStep(6, total, 'score_point', 'Updating round score on the board…', 'cdp');
-    const plusAi = findNode(
-      nodesAfter,
-      (n) => /ai.*加|add 1 to ai|increase ai|ai.*\+/i.test(normStr(n.name)),
-    );
-    if (plusAi?.ref) {
-      await this.callTool('ui_act', { action: 'click', ref: plusAi.ref, channel: 'cdp' }, signal);
-    }
+    // Dismiss Excalidraw welcome hint cleanly by clicking an empty upper-left canvas point
+    await this.callTool('ui_act', { action: 'press', key: 'Escape', ...keyBase }, signal);
+    await this.delay(220, signal);
+    await this.callTool('ui_pointer', { action: 'click', x: px(0.1), y: py(0.22), ...ptrBase }, signal);
     await this.delay(300, signal);
+
+    const drawLabeledShape = async (
+      toolKey: '2' | '4',
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      label: string,
+    ) => {
+      await this.callTool('ui_act', { action: 'press', key: toolKey, ...keyBase }, signal);
+      await this.delay(200, signal);
+      await this.callTool(
+        'ui_pointer',
+        { action: 'drag', x: x1, y: y1, endX: x2, endY: y2, ...ptrBase },
+        signal,
+      );
+      await this.delay(320, signal);
+      await this.callTool('ui_act', { action: 'press', key: 'Return', ...keyBase }, signal);
+      await this.delay(240, signal);
+      await this.callTool('ui_act', { action: 'type', text: label, ...keyBase }, signal);
+      await this.delay(280, signal);
+      await this.callTool('ui_act', { action: 'press', key: 'Escape', ...keyBase }, signal);
+      await this.delay(260, signal);
+    };
+
+    this.setStep(2, total, 'draw_agent_node', 'Drawing "AI Agent" node on Excalidraw canvas…', 'wayland');
+    await drawLabeledShape('2', px(0.11), py(0.36), px(0.29), py(0.51), 'AI Agent');
+
+    this.setStep(3, total, 'draw_hi0_node', 'Drawing central "Hi0 Space OS" runtime node…', 'wayland');
+    await drawLabeledShape('2', px(0.39), py(0.33), px(0.61), py(0.54), 'Hi0 Space OS');
+
+    this.setStep(4, total, 'draw_app_nodes', 'Adding "VS Code" & "Chromium" real app nodes…', 'wayland');
+    await drawLabeledShape('4', px(0.71), py(0.22), px(0.89), py(0.37), 'VS Code');
+    await drawLabeledShape('4', px(0.71), py(0.50), px(0.89), py(0.65), 'Chromium');
+
+    this.setStep(5, total, 'connect_arrows', 'Connecting architecture arrows between nodes…', 'wayland');
+    const drawArrow = async (x1: number, y1: number, x2: number, y2: number) => {
+      await this.callTool('ui_act', { action: 'press', key: '5', ...keyBase }, signal);
+      await this.delay(180, signal);
+      await this.callTool(
+        'ui_pointer',
+        { action: 'drag', x: x1, y: y1, endX: x2, endY: y2, ...ptrBase },
+        signal,
+      );
+      await this.delay(320, signal);
+    };
+    await drawArrow(px(0.30), py(0.435), px(0.38), py(0.435));
+    await drawArrow(px(0.62), py(0.40), px(0.70), py(0.305));
+    await drawArrow(px(0.62), py(0.47), px(0.70), py(0.565));
+
+    this.setStep(6, total, 'draw_freehand', 'Adding freehand highlight & rocket sketch in Excalidraw…', 'wayland');
+    await this.callTool('ui_act', { action: 'press', key: '7', ...keyBase }, signal);
+    await this.delay(220, signal);
+    const waveUnderline = [
+      { x: px(0.40), y: py(0.585) },
+      { x: px(0.45), y: py(0.575) },
+      { x: px(0.50), y: py(0.59) },
+      { x: px(0.55), y: py(0.575) },
+      { x: px(0.60), y: py(0.585) },
+    ];
+    const starCx = px(0.50);
+    const starCy = py(0.73);
+    const sr = Math.round(Math.min(ww, wh) * 0.045);
+    const freehandStar = [
+      { x: starCx, y: starCy - sr },
+      { x: starCx + Math.round(sr * 0.3), y: starCy - Math.round(sr * 0.3) },
+      { x: starCx + sr, y: starCy },
+      { x: starCx + Math.round(sr * 0.3), y: starCy + Math.round(sr * 0.3) },
+      { x: starCx, y: starCy + sr },
+      { x: starCx - Math.round(sr * 0.3), y: starCy + Math.round(sr * 0.3) },
+      { x: starCx - sr, y: starCy },
+      { x: starCx - Math.round(sr * 0.3), y: starCy - Math.round(sr * 0.3) },
+      { x: starCx, y: starCy - sr },
+    ];
+    await this.callTool(
+      'ui_pointer',
+      { action: 'stroke', strokes: [waveUnderline, freehandStar], ...ptrBase },
+      signal,
+    );
+    await this.delay(350, signal);
+    // Switch back to Selection and click empty corner so no selection box obscures the diagram
+    await this.callTool('ui_act', { action: 'press', key: '1', ...keyBase }, signal);
+    await this.delay(150, signal);
+    await this.callTool('ui_pointer', { action: 'click', x: px(0.08), y: py(0.22), ...ptrBase }, signal);
+    await this.delay(400, signal);
   }
 
   // ==================== Scenario 2: GIMP 3.0 Multi-Step Edit <-> LibreOffice Writer ====================
