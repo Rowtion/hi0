@@ -700,8 +700,8 @@ export class DemoDirector {
       win?.windowId ||
       win?.id ||
       (typeof launchedId === 'string' ? launchedId : undefined);
-    // Let Excalidraw finish loading its canvas & toolbar and settle window resize
-    await this.delay(3400, signal);
+    // Let Excalidraw finish hydrating its canvas, welcome overlay & toolbar and settle window resize
+    await this.delay(4200, signal);
     if (windowId) {
       await this.callTool('app_window', { action: 'focus', windowId }, signal);
       await this.delay(300, signal);
@@ -712,8 +712,8 @@ export class DemoDirector {
     const settledWin =
       extractWindows(settledList).find((w) => (w.windowId || w.id) === windowId) ?? win;
     const rawW = settledWin?.bounds?.width ?? 780;
-    const rawH = settledWin?.bounds?.height ?? 620;
-    const ww = Math.max(640, Math.min(780, rawW));
+    const rawH = settledWin?.bounds?.height ?? 640;
+    const ww = Math.max(680, Math.min(780, rawW));
     const wh = Math.max(480, Math.min(640, rawH));
     const px = (fx: number) => Math.round(ww * fx);
     const py = (fy: number) => Math.round(wh * fy);
@@ -728,11 +728,12 @@ export class DemoDirector {
       ...(windowId ? { windowId } : {}),
     };
 
-    // Dismiss Excalidraw welcome hint cleanly by clicking empty lower-center canvas
+    // Dismiss Excalidraw welcome overlay by clicking wide-open upper-left canvas
+    // (clear of the left 56px style pill, top toolbar, and center welcome menu)
     await this.callTool('ui_act', { action: 'press', key: 'Escape', ...keyBase }, signal);
     await this.delay(220, signal);
-    await this.callTool('ui_pointer', { action: 'click', x: px(0.50), y: py(0.74), ...ptrBase }, signal);
-    await this.delay(300, signal);
+    await this.callTool('ui_pointer', { action: 'click', x: px(0.18), y: py(0.24), ...ptrBase }, signal);
+    await this.delay(350, signal);
 
     const drawLabeledShape = async (
       toolKey: '2' | '4',
@@ -758,12 +759,12 @@ export class DemoDirector {
       await this.delay(260, signal);
     };
 
-    // Drag right-to-left so pointerDown starts cleanly outside Excalidraw's left properties panel
+    // Keep all shapes strictly within x=[86..718] (clear of the 56px left pill and right edge)
     this.setStep(2, total, 'draw_agent_node', 'Drawing "AI Agent" node on Excalidraw canvas…', 'wayland');
-    await drawLabeledShape('2', px(0.295), py(0.51), px(0.085), py(0.35), 'AI Agent');
+    await drawLabeledShape('2', px(0.11), py(0.36), px(0.30), py(0.51), 'AI Agent');
 
     this.setStep(3, total, 'draw_hi0_node', 'Drawing central "Hi0 Space OS" runtime node…', 'wayland');
-    await drawLabeledShape('2', px(0.37), py(0.32), px(0.62), py(0.54), 'Hi0 Space OS');
+    await drawLabeledShape('2', px(0.38), py(0.33), px(0.62), py(0.54), 'Hi0 Space OS');
 
     this.setStep(4, total, 'draw_app_nodes', 'Adding "VS Code" & "Chromium" real app nodes…', 'wayland');
     await drawLabeledShape('4', px(0.71), py(0.22), px(0.92), py(0.38), 'VS Code');
@@ -780,7 +781,7 @@ export class DemoDirector {
       );
       await this.delay(320, signal);
     };
-    await drawArrow(px(0.305), py(0.43), px(0.36), py(0.43));
+    await drawArrow(px(0.31), py(0.435), px(0.37), py(0.435));
     await drawArrow(px(0.63), py(0.39), px(0.70), py(0.31));
     await drawArrow(px(0.63), py(0.47), px(0.70), py(0.56));
 
@@ -788,14 +789,14 @@ export class DemoDirector {
     await this.callTool('ui_act', { action: 'press', key: '7', ...keyBase }, signal);
     await this.delay(220, signal);
     const waveUnderline1 = [
-      { x: px(0.38), y: py(0.59) },
-      { x: px(0.44), y: py(0.58) },
+      { x: px(0.39), y: py(0.59) },
+      { x: px(0.45), y: py(0.58) },
       { x: px(0.50), y: py(0.595) },
       { x: px(0.55), y: py(0.58) },
       { x: px(0.61), y: py(0.59) },
     ];
     const waveUnderline2 = [
-      { x: px(0.41), y: py(0.625) },
+      { x: px(0.42), y: py(0.625) },
       { x: px(0.50), y: py(0.615) },
       { x: px(0.58), y: py(0.622) },
     ];
@@ -808,7 +809,7 @@ export class DemoDirector {
     // Switch back to Selection and click empty canvas so no selection box obscures the diagram
     await this.callTool('ui_act', { action: 'press', key: '1', ...keyBase }, signal);
     await this.delay(150, signal);
-    await this.callTool('ui_pointer', { action: 'click', x: px(0.50), y: py(0.74), ...ptrBase }, signal);
+    await this.callTool('ui_pointer', { action: 'click', x: px(0.18), y: py(0.24), ...ptrBase }, signal);
     await this.delay(400, signal);
   }
 
