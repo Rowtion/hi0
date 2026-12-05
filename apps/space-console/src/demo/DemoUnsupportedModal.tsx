@@ -36,8 +36,7 @@ export function DemoUnsupportedModal({ open, reason, onClose }: DemoUnsupportedM
         <div className="hi0-demo-modal-actions">
           <a
             href={HI0_MACOS_DOWNLOAD_URL}
-            target="_blank"
-            rel="noopener noreferrer"
+            download="Hi0-0.1.1.dmg"
             className="hi0-demo-btn hi0-demo-btn--primary"
           >
             <Download size={14} aria-hidden="true" />

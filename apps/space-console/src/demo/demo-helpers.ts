@@ -1,7 +1,7 @@
 import type { LocaleId } from '../i18n';
 import type { StarterScenarioId } from '../onboarding/first-run-tour';
 
-export const HI0_MACOS_DOWNLOAD_URL = 'https://github.com/Rowtion/hi0/releases/latest';
+export const HI0_MACOS_DOWNLOAD_URL = 'https://dl.hi0.app/Hi0-0.1.1.dmg';
 
 export type DemoLiveScenarioId =
   | 'draw-relay'

@@ -240,8 +240,7 @@ export function StarterPlaybookSheet({
             {completedSet.size > 0 ? (
               <a
                 href={HI0_MACOS_DOWNLOAD_URL}
-                target="_blank"
-                rel="noopener noreferrer"
+                download="Hi0-0.1.1.dmg"
                 className="hi0-starter-client-btn"
               >
                 <Download size={11.5} aria-hidden="true" />
