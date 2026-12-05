@@ -1,7 +1,7 @@
-import { AlertTriangle, Clock, Download, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Clock, Download, RotateCcw, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
-import { getDemoCopy, HI0_MACOS_DOWNLOAD_URL } from './demo-helpers';
+import { getDemoCopy, HI0_LANDING_PAGE_URL } from './demo-helpers';
 import './demo-overlay.css';
 
 export interface DemoCountdownHudProps {
@@ -155,12 +155,14 @@ export function DemoCountdownHud({ expiresAt }: DemoCountdownHudProps) {
             <p className="hi0-demo-modal-body">{copy.countdown.modal5mBody}</p>
             <div className="hi0-demo-modal-actions">
               <a
-                href={HI0_MACOS_DOWNLOAD_URL}
-                download="Hi0-0.1.1.dmg"
+                href={HI0_LANDING_PAGE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="hi0-demo-btn hi0-demo-btn--primary"
               >
                 <Download size={14} aria-hidden="true" />
-                <span>{copy.downloadMac}</span>
+                <span>{copy.promo.cta}</span>
+                <ArrowUpRight size={14} aria-hidden="true" />
               </a>
               <button
                 type="button"
@@ -191,12 +193,14 @@ export function DemoCountdownHud({ expiresAt }: DemoCountdownHudProps) {
             <p className="hi0-demo-modal-body">{copy.countdown.modalExpiredBody}</p>
             <div className="hi0-demo-modal-actions">
               <a
-                href={HI0_MACOS_DOWNLOAD_URL}
-                download="Hi0-0.1.1.dmg"
+                href={HI0_LANDING_PAGE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="hi0-demo-btn hi0-demo-btn--primary"
               >
                 <Download size={14} aria-hidden="true" />
-                <span>{copy.downloadMac}</span>
+                <span>{copy.promo.cta}</span>
+                <ArrowUpRight size={14} aria-hidden="true" />
               </a>
               <button
                 type="button"

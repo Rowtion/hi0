@@ -1,6 +1,6 @@
-import { AlertTriangle, Download } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Download } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { getDemoCopy, HI0_MACOS_DOWNLOAD_URL } from './demo-helpers';
+import { getDemoCopy, HI0_LANDING_PAGE_URL } from './demo-helpers';
 import './demo-overlay.css';
 
 export interface DemoUnsupportedModalProps {
@@ -35,12 +35,14 @@ export function DemoUnsupportedModal({ open, reason, onClose }: DemoUnsupportedM
         <p className="hi0-demo-modal-body">{reason || copy.unsupported.defaultBody}</p>
         <div className="hi0-demo-modal-actions">
           <a
-            href={HI0_MACOS_DOWNLOAD_URL}
-            download="Hi0-0.1.1.dmg"
+            href={HI0_LANDING_PAGE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
             className="hi0-demo-btn hi0-demo-btn--primary"
           >
             <Download size={14} aria-hidden="true" />
-            <span>{copy.downloadMac}</span>
+            <span>{copy.promo.cta}</span>
+            <ArrowUpRight size={14} aria-hidden="true" />
           </a>
           <button
             type="button"

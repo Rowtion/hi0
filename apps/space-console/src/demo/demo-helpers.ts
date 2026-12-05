@@ -1,6 +1,9 @@
 import type { LocaleId } from '../i18n';
 import type { StarterScenarioId } from '../onboarding/first-run-tour';
 
+export const HI0_LANDING_PAGE_URL = 'https://hi0.app';
+export const HI0_GITHUB_URL = 'https://github.com/Rowtion/hi0';
+export const HI0_X_URL = 'https://x.com/rowtion1108';
 export const HI0_MACOS_DOWNLOAD_URL = 'https://dl.hi0.app/Hi0-0.1.1.dmg';
 
 export type DemoLiveScenarioId =
@@ -259,6 +262,18 @@ export interface DemoCopy {
     storeInstallBody: string;
     badge: string;
   };
+  promo: {
+    regionLabel: string;
+    badge: string;
+    headline: string;
+    body: string;
+    cta: string;
+    ctaCompact: string;
+    collapseLabel: string;
+    expandLabel: string;
+    githubLabel: string;
+    xLabel: string;
+  };
 }
 
 export function getDemoCopy(locale: LocaleId): DemoCopy {
@@ -302,10 +317,22 @@ export function getDemoCopy(locale: LocaleId): DemoCopy {
       },
       unsupported: {
         title: '在线试用 Demo 暂不支持',
-        defaultBody: '该功能在临时在线 Demo 中不可用，建议下载 Hi0 macOS 本地版体验完整能力。',
-        heavyTaskBody: '重型渲染与本地部署任务在在线试用 Demo 中暂不支持，建议下载 Hi0 macOS 本地版运行。',
-        storeInstallBody: '在线试用 Demo 暂不支持安装大型本地软件或扩展包，建议下载 Hi0 macOS 本地版。',
+        defaultBody: '该功能在临时在线 Demo 中不可用，建议前往官网下载本地版体验完整能力。',
+        heavyTaskBody: '重型渲染与本地部署任务在在线试用 Demo 中暂不支持，建议前往官网下载本地版运行。',
+        storeInstallBody: '在线试用 Demo 暂不支持安装大型本地软件或扩展包，建议前往官网下载本地版。',
         badge: '仅本地版',
+      },
+      promo: {
+        regionLabel: '下载 Hi0 本地版与官方链接',
+        badge: '云端预览',
+        headline: '本地运行，体验最佳',
+        body: '在线 Demo 性能有限，主要用于功能预览。前往官网下载本地版，畅享完整速度与持久桌面。',
+        cta: '前往官网下载',
+        ctaCompact: '下载本地版',
+        collapseLabel: '收起卡片',
+        expandLabel: '展开下载引导卡片',
+        githubLabel: '在 GitHub 查看 Hi0',
+        xLabel: '在 X 关注 @rowtion1108',
       },
     };
   }
@@ -348,10 +375,22 @@ export function getDemoCopy(locale: LocaleId): DemoCopy {
     },
     unsupported: {
       title: 'Not Supported in Online Demo',
-      defaultBody: 'This action is unavailable in the temporary online demo. Download Hi0 for macOS for the full local runtime.',
-      heavyTaskBody: 'Heavy rendering and deployment tasks are not supported in the online demo. Download Hi0 for macOS to run locally.',
-      storeInstallBody: 'Installing heavy native desktop apps or packs is disabled in the online demo. Download Hi0 for macOS to unlock.',
+      defaultBody: 'This action is unavailable in the temporary online demo. Visit hi0.app to download the full local runtime.',
+      heavyTaskBody: 'Heavy rendering and deployment tasks are not supported in the online demo. Visit hi0.app to run locally.',
+      storeInstallBody: 'Installing heavy native desktop apps or packs is disabled in the online demo. Visit hi0.app to unlock.',
       badge: 'Local Only',
+    },
+    promo: {
+      regionLabel: 'Get Hi0 locally and official links',
+      badge: 'Cloud Preview',
+      headline: 'Best experienced locally',
+      body: 'This online demo has limited resources and is for preview only. Visit hi0.app to download the local app for full speed.',
+      cta: 'Get Hi0 on hi0.app',
+      ctaCompact: 'Get Hi0',
+      collapseLabel: 'Collapse card',
+      expandLabel: 'Expand download card',
+      githubLabel: 'Hi0 on GitHub',
+      xLabel: 'Follow @rowtion1108 on X',
     },
   };
 }

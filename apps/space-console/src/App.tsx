@@ -115,6 +115,7 @@ import {
   type Hi0UpdateInfo,
 } from './components/UpdateAvailableModal';
 import { DemoLiveDock } from './demo/DemoLiveDock';
+import { DemoPromoCard } from './demo/DemoPromoCard';
 import { DemoWelcomeWindow, type DemoWelcomeTab } from './demo/DemoWelcomeWindow';
 import { DemoUnsupportedModal } from './demo/DemoUnsupportedModal';
 import type { DemoDirectorState, DemoLiveScenarioId } from './demo/demo-helpers';
@@ -2012,7 +2013,7 @@ export function App() {
       const target = ev.target instanceof HTMLElement ? ev.target : null;
       if (
         target?.closest(
-          '.hi0-window, .hi0-nwin, .hi0-menubar, .hi0-dock, .hi0-dock-stack-popover, .hi0-launcher, .hi0-ctx-menu, .hi0-chat-shell, .hi0-chat-fab, .hi0-wallpaper-credit, [role="dialog"]',
+          '.hi0-window, .hi0-nwin, .hi0-menubar, .hi0-dock, .hi0-dock-stack-popover, .hi0-launcher, .hi0-ctx-menu, .hi0-chat-shell, .hi0-chat-fab, .hi0-wallpaper-credit, .hi0-demo-promo, .hi0-demo-live-dock, [role="dialog"]',
         )
       ) {
         return;
@@ -3575,6 +3576,7 @@ export function App() {
           }}
         />
       ) : null}
+      {demoMode && !osOnboardingOpen ? <DemoPromoCard /> : null}
       {demoMode ? (
         <DemoUnsupportedModal
           open={demoUnsupported.open}
