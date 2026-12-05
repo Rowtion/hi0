@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Globe,
   WifiOff,
+  X,
   Zap,
 } from 'lucide-react';
 import { selectSpaceDir } from '../chat/space-types';
@@ -117,6 +118,7 @@ export interface Hi0OnboardingProps {
   spaceInitialized: boolean;
   onSpaceInitialized: (spaceDir: string) => void;
   onComplete: () => void;
+  onClose?: () => void;
 }
 
 const TOTAL_STEPS = 7;
@@ -201,6 +203,7 @@ export function Hi0Onboarding({
   spaceInitialized,
   onSpaceInitialized,
   onComplete,
+  onClose,
 }: Hi0OnboardingProps) {
   const { locale: language, setLocale } = useI18n();
   const [step, setStep] = useState(() => (demoMode ? STEP_AGENTS : 0));
@@ -250,14 +253,24 @@ export function Hi0Onboarding({
   const visibleSteps = useMemo(
     () =>
       demoMode
-        ? [STEP_AGENTS, STEP_READY]
+        ? [STEP_AGENTS]
         : [0, STEP_LANGUAGE, STEP_WORKSPACE, STEP_NETWORK, STEP_AGENTS, STEP_DOWNLOAD, STEP_READY],
     [demoMode],
   );
 
+  const handleDemoClose = useCallback(() => {
+    setSelectedId(null);
+    if (onClose) {
+      onClose();
+    } else {
+      onComplete();
+    }
+  }, [onClose, onComplete]);
+
   useEffect(() => {
     if (open && demoMode) {
       setStep(STEP_AGENTS);
+      setSelectedId(null);
     }
   }, [open, demoMode]);
 
@@ -716,6 +729,15 @@ export function Hi0Onboarding({
         void goStep(getNextStep(step));
       } else if (e.key === 'Escape') {
         e.preventDefault();
+        if (demoMode) {
+          if (selectedId) {
+            playSfx('back');
+            setSelectedId(null);
+          } else {
+            handleDemoClose();
+          }
+          return;
+        }
         if (step === STEP_AGENTS && selectedId) {
           playSfx('back');
           setSelectedId(null);
@@ -726,7 +748,7 @@ export function Hi0Onboarding({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, demoMode, demoConfirmedUser, step, selectedId, bootstrap, goStep, getNextStep, getPrevStep]);
+  }, [open, demoMode, demoConfirmedUser, step, selectedId, bootstrap, goStep, getNextStep, getPrevStep, handleDemoClose]);
 
   const isBuiltinSelected = isBuiltinClientId(selectedId);
   const isNewCustomSelected = selectedId === '__custom__';
@@ -1516,33 +1538,42 @@ export function Hi0Onboarding({
       data-leaving={leavingToBoot ? 'true' : undefined}
     >
       <main className="hi0-ob-canvas">
-        <nav className="hi0-ob-rail" aria-label={copy.railLabel}>
-          {visibleSteps.map((stepNum) => {
-            const label =
-              demoMode && stepNum === STEP_WORKSPACE
-                ? demoCopy.onboarding.stepWarningLabel
-                : copy.stepNames[stepNum] ?? '';
-            const curVisIdx = visibleSteps.indexOf(step);
-            const itemVisIdx = visibleSteps.indexOf(stepNum);
-            const canJumpBack = itemVisIdx < curVisIdx;
-            return (
-              <button
-                key={stepNum}
-                type="button"
-                className="hi0-ob-rail-seg"
-                data-state={stepNum === step ? 'active' : canJumpBack ? 'done' : 'future'}
-                aria-label={label}
-                title={canJumpBack ? label : undefined}
-                disabled={!canJumpBack}
-                onClick={() => {
-                  if (!canJumpBack) return;
-                  setSelectedId(null);
-                  void goStep(stepNum);
-                }}
-              />
-            );
-          })}
-        </nav>
+        {demoMode ? (
+          <button
+            type="button"
+            className="hi0-ob-demo-close"
+            aria-label={language === 'zh-Hans' || language === 'zh-Hant' ? '关闭' : 'Close'}
+            title={language === 'zh-Hans' || language === 'zh-Hant' ? '返回桌面' : 'Back to Desktop'}
+            onClick={handleDemoClose}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        ) : (
+          <nav className="hi0-ob-rail" aria-label={copy.railLabel}>
+            {visibleSteps.map((stepNum) => {
+              const label = copy.stepNames[stepNum] ?? '';
+              const curVisIdx = visibleSteps.indexOf(step);
+              const itemVisIdx = visibleSteps.indexOf(stepNum);
+              const canJumpBack = itemVisIdx < curVisIdx;
+              return (
+                <button
+                  key={stepNum}
+                  type="button"
+                  className="hi0-ob-rail-seg"
+                  data-state={stepNum === step ? 'active' : canJumpBack ? 'done' : 'future'}
+                  aria-label={label}
+                  title={canJumpBack ? label : undefined}
+                  disabled={!canJumpBack}
+                  onClick={() => {
+                    if (!canJumpBack) return;
+                    setSelectedId(null);
+                    void goStep(stepNum);
+                  }}
+                />
+              );
+            })}
+          </nav>
+        )}
 
         <div className="hi0-ob-stage">
           {/* STEP 0: Welcome */}
@@ -1982,23 +2013,39 @@ export function Hi0Onboarding({
             </div>
 
             <div className="hi0-ob-actions">
-              <button
-                type="button"
-                className="hi0-ob-btn hi0-ob-btn--primary"
-                disabled={demoMode && !demoConfirmedUser}
-                title={demoMode && !demoConfirmedUser ? demoCopy.onboarding.selectAgentHint : undefined}
-                onClick={() => void goStep(getNextStep(STEP_AGENTS))}
-              >
-                {copy.common.continue}
-              </button>
-              <div className="hi0-ob-sub-actions">
-                <button type="button" className="hi0-ob-link" onClick={() => void goStep(getPrevStep(STEP_AGENTS))}>
-                  {copy.common.back}
+              {demoMode ? (
+                <button
+                  type="button"
+                  className="hi0-ob-btn hi0-ob-btn--primary"
+                  onClick={handleDemoClose}
+                >
+                  {demoConfirmedUser
+                    ? language === 'zh-Hans' || language === 'zh-Hant'
+                      ? '完成并返回桌面'
+                      : 'Done · Back to Desktop'
+                    : language === 'zh-Hans' || language === 'zh-Hant'
+                      ? '返回桌面'
+                      : 'Back to Desktop'}
                 </button>
-                <button type="button" className="hi0-ob-link" onClick={() => void goStep(getNextStep(STEP_AGENTS))}>
-                  {copy.common.skipLater}
-                </button>
-              </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="hi0-ob-btn hi0-ob-btn--primary"
+                    onClick={() => void goStep(getNextStep(STEP_AGENTS))}
+                  >
+                    {copy.common.continue}
+                  </button>
+                  <div className="hi0-ob-sub-actions">
+                    <button type="button" className="hi0-ob-link" onClick={() => void goStep(getPrevStep(STEP_AGENTS))}>
+                      {copy.common.back}
+                    </button>
+                    <button type="button" className="hi0-ob-link" onClick={() => void goStep(getNextStep(STEP_AGENTS))}>
+                      {copy.common.skipLater}
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </section>
 

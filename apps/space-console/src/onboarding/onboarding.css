@@ -2592,3 +2592,43 @@ html[data-os="windows"] .hi0-ob-heading--hero {
   font-size: 11.5px;
   line-height: 1.25;
 }
+
+.hi0-ob-demo-close {
+  position: fixed;
+  top: 18px;
+  right: 20px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.78);
+  color: rgba(15, 23, 42, 0.72);
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition: background 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.hi0-ob-demo-close:hover {
+  background: rgba(255, 255, 255, 0.96);
+  color: #0f172a;
+}
+
+.hi0-ob-demo-close:active {
+  transform: scale(0.95);
+}
+
+.hi0-ob-root[data-ob-theme='dark'] .hi0-ob-demo-close {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(24, 29, 38, 0.76);
+  color: rgba(248, 250, 252, 0.78);
+}
+
+.hi0-ob-root[data-ob-theme='dark'] .hi0-ob-demo-close:hover {
+  background: rgba(34, 41, 54, 0.94);
+  color: #f8fafc;
+}

@@ -114,7 +114,6 @@ import {
   UPDATE_DISMISSED_VERSION_KEY,
   type Hi0UpdateInfo,
 } from './components/UpdateAvailableModal';
-import { DemoCountdownHud } from './demo/DemoCountdownHud';
 import { DemoLiveDock } from './demo/DemoLiveDock';
 import { DemoUnsupportedModal } from './demo/DemoUnsupportedModal';
 import type { DemoDirectorState, DemoLiveScenarioId } from './demo/demo-helpers';
@@ -272,7 +271,6 @@ export function App() {
       return false;
     }
   });
-  const [demoExpiresAt, setDemoExpiresAt] = useState<number | null>(null);
   const [demoMcpUrl, setDemoMcpUrl] = useState<string | null>(null);
   const [demoSessionId, setDemoSessionId] = useState<string | null>(() => {
     try {
@@ -732,9 +730,6 @@ export function App() {
       if (!data.ok) return;
       if (data.demoMode) {
         setDemoMode(true);
-        if (typeof data.demoExpiresAt === 'number' && Number.isFinite(data.demoExpiresAt)) {
-          setDemoExpiresAt(data.demoExpiresAt);
-        }
         if (typeof data.demoMcpUrl === 'string' && data.demoMcpUrl.trim()) {
           setDemoMcpUrl(data.demoMcpUrl.trim());
         }
@@ -2280,8 +2275,9 @@ export function App() {
     latestEntryActionId !== null && latestEntryActionId !== firstRunTour.baselineEntryId;
   const starterActive = demoMode
     ? desktopTourReady &&
-      (firstRunTour.starterStatus === 'open' || firstRunTour.starterStatus === 'collapsed') &&
-      !agentActive
+      !agentActive &&
+      (firstRunTour.starterStatus === 'open' ||
+        (firstRunTour.starterStatus === 'collapsed' && activityEntries.length === 0))
     : desktopTourReady &&
       (firstRunTour.starterStatus === 'open' || firstRunTour.starterStatus === 'collapsed') &&
       !hasNewAgentEntry &&
@@ -3471,13 +3467,13 @@ export function App() {
               void refreshStatus();
             }}
             onComplete={() => {
+              if (demoMode) {
+                setOsOnboardingOpen(false);
+                void refreshStatus();
+                return;
+              }
               try {
-                if (demoMode) {
-                  const sid = demoSessionId || 'active';
-                  sessionStorage.setItem(`hi0.demo.onboarding.done.${sid}`, 'true');
-                } else {
-                  localStorage.setItem('hi0.onboarding.v1.done', 'true');
-                }
+                localStorage.setItem('hi0.onboarding.v1.done', 'true');
               } catch {
                 // Ignore
               }
@@ -3492,16 +3488,20 @@ export function App() {
               setPostOnboardingBootOpen(true);
               void refreshStatus();
             }}
+            onClose={() => {
+              setOsOnboardingOpen(false);
+              void refreshStatus();
+            }}
           />
         </Suspense>
       ) : null}
 
-      {demoMode ? <DemoCountdownHud expiresAt={demoExpiresAt} /> : null}
       {demoMode && !osOnboardingOpen ? (
         <DemoLiveDock
           state={demoDirectorState}
           starterOpen={starterActive && firstRunTour.starterStatus === 'open' && starterRevealReady}
           onOpenScenarios={() => {
+            setActivityDrawerOpen(false);
             setStarterRevealReady(true);
             updateFirstRunTour((prev) => ({ ...prev, starterStatus: 'open' }));
           }}
