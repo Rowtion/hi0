@@ -307,11 +307,48 @@ export function App() {
         return false;
       }
       if (params.get('onboarding') === '1') return true;
+      if (params.get('onboarding') === '0') return false;
       return localStorage.getItem('hi0.onboarding.v1.done') !== 'true';
     } catch {
       return false;
     }
   });
+  const onboardingAutoSkipCheckedRef = useRef(false);
+
+  // If opened from an external browser or IDE side-pane (fresh localStorage) while Hi0 Space
+  // is already initialized and running, skip onboarding automatically instead of re-prompting.
+  useEffect(() => {
+    if (demoMode || !osOnboardingOpen || onboardingAutoSkipCheckedRef.current) return;
+    onboardingAutoSkipCheckedRef.current = true;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('onboarding') === '1') return;
+    } catch {
+      // Ignore URL errors
+    }
+    let cancelled = false;
+    void Promise.all([
+      fetch('/api/space').then((r) => (r.ok ? (r.json() as Promise<{ ok?: boolean; initialized?: boolean }>) : null)),
+      fetch('/api/status').then((r) =>
+        r.ok ? (r.json() as Promise<{ ok?: boolean; vm?: { waylandReady?: boolean } }>) : null,
+      ),
+    ])
+      .then(([space, status]) => {
+        if (cancelled) return;
+        if (space?.ok && space.initialized && status?.ok && status.vm?.waylandReady) {
+          try {
+            localStorage.setItem('hi0.onboarding.v1.done', 'true');
+          } catch {
+            // Ignore storage errors
+          }
+          setOsOnboardingOpen(false);
+        }
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [demoMode, osOnboardingOpen]);
 
   const [postOnboardingBootOpen, setPostOnboardingBootOpen] = useState<boolean>(false);
 
