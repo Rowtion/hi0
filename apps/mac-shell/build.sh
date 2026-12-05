@@ -164,8 +164,17 @@ if [[ -n "${HI0_CODESIGN_IDENTITY:-}" ]]; then
   if [[ -f "$ROOT_DIR/apps/mac-shell/entitlements.plist" ]]; then
     ENTITLEMENTS_ARGS=(--entitlements "$ROOT_DIR/apps/mac-shell/entitlements.plist")
   fi
-  if [[ -x "$RESOURCES_DIR/runtime/node" ]]; then
-    codesign --force --options runtime --timestamp "${ENTITLEMENTS_ARGS[@]}" --sign "$HI0_CODESIGN_IDENTITY" "$RESOURCES_DIR/runtime/node"
+  # Sign every nested Mach-O binary (.node/.dylib/.so and standalone node) before signing the outer .app bundle
+  if [[ -d "$RESOURCES_DIR/runtime" ]]; then
+    while IFS= read -r -d '' bin; do
+      if file -b "$bin" | grep -q "Mach-O"; then
+        if [[ "$bin" == "$RESOURCES_DIR/runtime/node" ]]; then
+          codesign --force --options runtime --timestamp "${ENTITLEMENTS_ARGS[@]}" --sign "$HI0_CODESIGN_IDENTITY" "$bin"
+        else
+          codesign --force --timestamp --sign "$HI0_CODESIGN_IDENTITY" "$bin"
+        fi
+      fi
+    done < <(find "$RESOURCES_DIR/runtime" -type f \( -name "*.node" -o -name "*.dylib" -o -name "*.so" -o -path "$RESOURCES_DIR/runtime/node" \) -print0)
   fi
   codesign --force --options runtime --timestamp "${ENTITLEMENTS_ARGS[@]}" --sign "$HI0_CODESIGN_IDENTITY" "$APP_DIR"
   if [[ -n "${HI0_NOTARY_PROFILE:-}" ]]; then
