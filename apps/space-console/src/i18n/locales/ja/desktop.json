@@ -184,7 +184,7 @@
   "stage.status.disconnected": "画面の接続が切れました",
   "stage.status.reconnect": "画面を再接続",
   "stage.status.reconnecting": "画面を再接続しています…",
-  "desktop.boot.welcomeAria": "Hi0 OS へようこそ",
+  "desktop.boot.welcomeAria": "Hi0 へようこそ",
   "desktop.control.human": "手動操作中",
   "desktop.control.agent": "Agent 操作中",
   "desktop.control.paused": "一時停止中",

@@ -192,7 +192,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: '官方 ARM64 tarball 静态解压至 /opt/obsidian，实测 770ms 冷启动，T1 CDP(9231) 与中文输入通过。',
     },
     agentGuide: [
-      '# Obsidian in Hi0 Space',
+      '# Obsidian in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "obsidian" })`',
       '- **Primary Channel**: Tier 1 CDP (`cdpPort: 9231`) for GUI + Tier 0 `workspace_files` for direct Markdown reads/writes in `/workspace`.',
@@ -236,7 +236,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: '官方 ARM64 v3.8.12 deb 实测 368ms 冷启动，T1 CDP(9233) 7 节点 + 动作通过 + 现代亮色 UI 清晰。',
     },
     agentGuide: [
-      '# SiYuan Note in Hi0 Space',
+      '# SiYuan Note in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "siyuan" })`',
       '- **Primary Channel**: Tier 1 CDP (`cdpPort: 9233`) for GUI + Tier 0 local kernel HTTP/SQL API (`http://127.0.0.1:6806/api/...`) once a workspace is opened.',
@@ -272,7 +272,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: '官方 ARM64 tarball 静态解压至 /opt/zotero，实测 961ms 冷启动，T2(60 节点) + T2.5 菜单点击与单顶栏视觉全通过。',
     },
     agentGuide: [
-      '# Zotero in Hi0 Space',
+      '# Zotero in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "zotero" })`',
       '- **Primary Channel**: Tier 2 / Tier 2.5 AT-SPI2 for library tree, search, PDF reader, and BibTeX exports to `/workspace`.',
@@ -301,7 +301,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: '实测 762ms 冷启动，T0 无头 PDF 导出 + T2(60 节点) + T2.5 + T3 中文排版通过；自动联动 office-fonts 能力包保障版式兼容。',
     },
     agentGuide: [
-      '# LibreOffice Writer in Hi0 Space',
+      '# LibreOffice Writer in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "libreoffice-writer", args: ["/workspace/report.docx"] })`',
       '- **Primary Channel**: Tier 0 `shell_exec` (`libreoffice --headless --convert-to pdf`) for batch export; Tier 2 / Tier 2.5 AT-SPI2 + `ui_type` for interactive editing.',
@@ -330,7 +330,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: '实测 600ms 冷启动，T0 CSV 转 PDF + T2 + T2.5 + T3 中文单元格输入通过。',
     },
     agentGuide: [
-      '# LibreOffice Calc in Hi0 Space',
+      '# LibreOffice Calc in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "libreoffice-calc", args: ["/workspace/sheet.xlsx"] })`',
       '- **Dual Mode**: GUI via Tier 2 / Tier 2.5 AT-SPI2 + `ui_type`, or headless CSV/XLSX conversion via `shell_exec`.',
@@ -358,7 +358,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: '实测 454ms 启动，T0 中文 PDF 渲染 + T2(60 节点) + T2.5 精准命中菜单；已联动 office-fonts 能力包补齐 breeze 图标主题。',
     },
     agentGuide: [
-      '# Okular in Hi0 Space',
+      '# Okular in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "okular", args: ["/workspace/paper.pdf"] })`',
       '- **Primary Channel**: Tier 2 / Tier 2.5 AT-SPI2 for menu bar, annotations (`F6`), and full-text search (`Ctrl+F`).',
@@ -411,7 +411,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: '官方 ARM64 deb，实测 T0 /workspace 读写 + T1 CDP(9230) 51 节点 + 中文输入 + 单顶栏视觉全通过。',
     },
     agentGuide: [
-      '# VS Code in Hi0 Space',
+      '# VS Code in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "vscode", args: ["/workspace"] })`',
       '- **Primary Channel**: Tier 0 (`shell_exec` / `workspace_files`) for code edits & tests + Tier 1 CDP (`cdpPort: 9230`) for live Diff review and editor actions.',
@@ -439,7 +439,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: 'SOP v2.0 实测通过：marimo 0.26.0 本地 127.0.0.1:2718 + Chromium 独立窗，T1 CDP 19 节点 + 动作 + 现代 UI 零缺陷。',
     },
     agentGuide: [
-      '# marimo in Hi0 Space',
+      '# marimo in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "marimo" })` (auto-starts local `127.0.0.1:2718` server on `/workspace`)',
       '- **Primary Channel**: Tier 0 (`workspace_files` writing pure `.py` marimo notebooks) + Tier 1 CDP (`ui_observe` / `ui_act`) for interactive UI widgets and live reactive plots.',
@@ -465,7 +465,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: 'SOP v2.0 实测通过：JupyterLab 4.6.6 本地 127.0.0.1:8888/lab + Chromium 独立窗，T1 CDP 34 节点 + 动作 + /workspace 目录就绪。',
     },
     agentGuide: [
-      '# JupyterLab in Hi0 Space',
+      '# JupyterLab in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "jupyterlab" })` (auto-starts local `127.0.0.1:8888/lab` on `/workspace`)',
       '- **Primary Channel**: Tier 1 CDP (`ui_observe` + `ui_act`) for notebooks + Tier 0 `shell_exec` for headless `jupyter execute` / Python scripts.',
@@ -501,7 +501,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: '官方 ARM64 deb，内置 JRE；首次启动需确认 Product Configuration 向导后进入主工作区。',
     },
     agentGuide: [
-      '# DBeaver CE in Hi0 Space',
+      '# DBeaver CE in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "dbeaver" })`',
       '- **Startup Wizard**: First launch shows `Product Configuration`; dismiss or finish via AT-SPI2 to open the main database navigator.',
@@ -547,7 +547,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
         'ARM64 静态发行版 Blender 5.1.0（glibc 2.28）静态解压至 /opt/hi0-apps/opt/blender，实测纯 Wayland 2x HiDPI + --no-window-frame 单标题栏零双关闭键，EEVEE 与 Cycles CPU（关闭 OIDN）无头渲染均通过。',
     },
     agentGuide: [
-      '# Blender 5.1 in Hi0 Space',
+      '# Blender 5.1 in Hi0',
       '',
       '- **Launch GUI**: `app_launch({ app: "blender", args: ["/workspace/scene.blend"] })` (pure Wayland via `graphics-3d` Mesa llvmpipe, single titlebar via `--no-window-frame`).',
       '- **Preferred Agent Workflow (Tier 0 Python CLI)**: Generate/modify scenes and render directly via `shell_exec`:',
@@ -592,7 +592,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: '官方 ARM64 v3.70.2 静态解压至 /opt/losslesscut，实测 1008ms 冷启动，T1 CDP(9234) 15 节点 + 动作 + 现代深色 UI 零缺陷。',
     },
     agentGuide: [
-      '# LosslessCut in Hi0 Space',
+      '# LosslessCut in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "losslesscut", args: ["/workspace/input/video.mp4"] })`',
       '- **Primary Channel**: Tier 0 (`ffmpeg` / `.llc` segment list) + Tier 1 CDP (`cdpPort: 9234`) for fast stream-copy cuts into `/workspace/out/`.',
@@ -618,7 +618,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: '实测 1126ms 启动，T0 CLI 导出 PNG + T2(60 节点，支持 query 下推) + 中文 SVG 清晰零留白通过。',
     },
     agentGuide: [
-      '# Inkscape in Hi0 Space',
+      '# Inkscape in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "inkscape", args: ["/workspace/figure.svg"] })`',
       '- **Best Workflow**: Generate clean SVG via `workspace_files` (T0), convert via `inkscape --export-type=png` (T0), and inspect/refine live in GUI.',
@@ -644,7 +644,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: 'GIMP 3.0 原生纯 Wayland，实测 T0 + T2 + T2.5 菜单 + T3 画布笔触全通过，单顶栏视觉清晰。',
     },
     agentGuide: [
-      '# GIMP 3.0 in Hi0 Space',
+      '# GIMP 3.0 in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "gimp", args: ["/workspace/image.png"] })`',
       '- **Primary Channel**: Tier 2 / Tier 2.5 AT-SPI2 for menus & dialogs + Tier 3 `ui_pointer` for canvas strokes; prefer Python Pillow in `shell_exec` for batch resizing.',
@@ -673,7 +673,7 @@ export const STORE_CATALOG: readonly StoreAppSpecV2[] = [
       notes: '实测 782ms 冷启动，T2 + T2.5 菜单点击通过；联动 office-fonts 保障中英文幻灯片字体兼容。',
     },
     agentGuide: [
-      '# LibreOffice Impress in Hi0 Space',
+      '# LibreOffice Impress in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "libreoffice-impress", args: ["/workspace/deck.pptx"] })`',
       '- **Batch Export**: Use `libreoffice --headless --convert-to pdf` in `shell_exec` for zero-token PDF export.',

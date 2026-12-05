@@ -162,7 +162,7 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
           protocolVersion: clientVersion,
           capabilities: { tools: {}, resources: {}, prompts: {} },
           serverInfo: SERVER_INFO,
-          instructions: `Connected to Hi0 Space OS (isolated Linux ARM64 desktop). Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret saved logins usable via ui_act fill_credential), and hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}`,
+          instructions: `Connected to Hi0 (isolated Linux ARM64 desktop). Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret saved logins usable via ui_act fill_credential), and hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}`,
         });
         return;
       }

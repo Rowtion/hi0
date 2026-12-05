@@ -453,7 +453,7 @@ function GuideIllustration({ kind, accent }: { kind: IllustrationId; accent: str
         <div className="hi0-guide-art hi0-guide-art--dir" aria-hidden="true">
           <div className="hi0-guide-dir-pill">
             <FolderOpen size={20} />
-            <span>~/Hi0 Space/out</span>
+            <span>~/Hi0/out</span>
           </div>
         </div>
       );

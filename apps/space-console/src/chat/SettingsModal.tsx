@@ -1495,7 +1495,7 @@ export function SettingsModal({
                           </span>
                         </span>
                         <span className="hi0-macset__row-right">
-                          <span>Hi0 OS</span>
+                          <span>Hi0</span>
                           <ChevronRight size={14} aria-hidden="true" />
                         </span>
                       </button>
@@ -1692,7 +1692,7 @@ export function SettingsModal({
                   <>
                     <div className="hi0-macset__about-hero">
                       <Hi0Wordmark style={{ height: 34, width: 'auto' }} />
-                      <div className="hi0-macset__about-name">Hi0 OS</div>
+                      <div className="hi0-macset__about-name">Hi0</div>
                       <div className="hi0-macset__about-ver">
                         <span className="hi0-macset__mono">v{HI0_OS_VERSION}</span>
                         <ArcBadge size="sm" tone="info">

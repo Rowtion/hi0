@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Install App (Hi0)
-Comment=Install Linux .deb, .AppImage, or app archive into Hi0 Space
+Comment=Install Linux .deb, .AppImage, or app archive into Hi0
 Exec=foot --title "Hi0 App Installer" /usr/local/bin/hi0-app install --interactive --launch %f
 Icon=system-software-install
 Terminal=false

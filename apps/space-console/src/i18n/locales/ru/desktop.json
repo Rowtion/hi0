@@ -202,7 +202,7 @@
   "stage.status.disconnected": "Подключение к экрану прервано",
   "stage.status.reconnect": "Переподключить экран",
   "stage.status.reconnecting": "Переподключение экрана…",
-  "desktop.boot.welcomeAria": "Добро пожаловать в Hi0 OS",
+  "desktop.boot.welcomeAria": "Добро пожаловать в Hi0",
   "desktop.control.human": "Ручной режим",
   "desktop.control.agent": "Агент активен",
   "desktop.control.paused": "Пауза",

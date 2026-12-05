@@ -958,7 +958,7 @@ export function ZeroOnboardingFlow({
                   <AppWindow size={24} strokeWidth={1.75} />
                 </span>
                 <div className="zob-sys-copy">
-                  <div className="zob-sys-name">系统级掌控 Hi0 OS</div>
+                  <div className="zob-sys-name">系统级掌控 Hi0</div>
                   <div className="zob-sys-desc">
                     原生直驱窗口、应用、文件、终端与系统能力，在 Hi0 空间内无所不能，且随时由你接管。
                   </div>

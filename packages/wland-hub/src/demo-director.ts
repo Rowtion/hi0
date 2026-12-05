@@ -763,8 +763,8 @@ export class DemoDirector {
     this.setStep(2, total, 'draw_agent_node', 'Drawing "AI Agent" node on Excalidraw canvas…', 'wayland');
     await drawLabeledShape('2', px(0.11), py(0.36), px(0.30), py(0.51), 'AI Agent');
 
-    this.setStep(3, total, 'draw_hi0_node', 'Drawing central "Hi0 Space OS" runtime node…', 'wayland');
-    await drawLabeledShape('2', px(0.38), py(0.33), px(0.62), py(0.54), 'Hi0 Space OS');
+    this.setStep(3, total, 'draw_hi0_node', 'Drawing central "Hi0" runtime node…', 'wayland');
+    await drawLabeledShape('2', px(0.38), py(0.33), px(0.62), py(0.54), 'Hi0');
 
     this.setStep(4, total, 'draw_app_nodes', 'Adding "VS Code" & "Chromium" real app nodes…', 'wayland');
     await drawLabeledShape('4', px(0.71), py(0.22), px(0.92), py(0.38), 'VS Code');
@@ -785,7 +785,7 @@ export class DemoDirector {
     await drawArrow(px(0.63), py(0.39), px(0.70), py(0.31));
     await drawArrow(px(0.63), py(0.47), px(0.70), py(0.56));
 
-    this.setStep(6, total, 'draw_freehand', 'Adding freehand highlight under Hi0 Space OS…', 'wayland');
+    this.setStep(6, total, 'draw_freehand', 'Adding freehand highlight under Hi0…', 'wayland');
     await this.callTool('ui_act', { action: 'press', key: '7', ...keyBase }, signal);
     await this.delay(220, signal);
     const waveUnderline1 = [
@@ -961,7 +961,7 @@ export class DemoDirector {
       await this.delay(250, signal);
     }
     const writerLines = [
-      'Hi0 OS Design Review - Rainbow Cat Asset',
+      'Hi0 Design Review - Rainbow Cat Asset',
       '1. GIMP 3.0: Brightness +0.28, Contrast +0.22 (AT-SPI2)',
       '2. GIMP 3.0: Flipped horizontally & copied via Wayland binary clipboard',
     ];
@@ -1274,7 +1274,7 @@ export class DemoDirector {
     const htmlBodyLines = [
       '<body>',
       '  <main class="card">',
-      '    <span class="badge">BUILT FROM SCRATCH · Hi0 OS</span>',
+      '    <span class="badge">BUILT FROM SCRATCH · Hi0</span>',
       '    <h1>Hi0 Live App</h1>',
       '    <p>Written live from an empty file in VS Code, then previewed &amp; verified in Chromium.</p>',
       '    <div class="metrics">',

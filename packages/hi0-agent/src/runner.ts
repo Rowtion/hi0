@@ -335,7 +335,7 @@ const INTERNAL_SPACE_TOOLS: readonly InternalToolSpec[] = [
   {
     name: 'system_inspect',
     description:
-      'Inspect live Hi0 Space VM telemetry (uptime, CPU load, memory, workspace disk usage, top processes, firewall status) silently without GUI control.',
+      'Inspect live Hi0 VM telemetry (uptime, CPU load, memory, workspace disk usage, top processes, firewall status) silently without GUI control.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -345,7 +345,7 @@ const INTERNAL_SPACE_TOOLS: readonly InternalToolSpec[] = [
   {
     name: 'clipboard_access',
     description:
-      'Read or write text directly to the Hi0 Space Wayland clipboard without stealing mouse/keyboard focus.',
+      'Read or write text directly to the Hi0 Wayland clipboard without stealing mouse/keyboard focus.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -372,7 +372,7 @@ const INTERNAL_SPACE_TOOLS: readonly InternalToolSpec[] = [
   {
     name: 'window_manage',
     description:
-      'Orchestrate live desktop windows natively via the Hi0 Space compositor (list, focus, snap left/right/center, maximize, unmaximize, fullscreen, minimize, pin on top, or close).',
+      'Orchestrate live desktop windows natively via the Hi0 compositor (list, focus, snap left/right/center, maximize, unmaximize, fullscreen, minimize, pin on top, or close).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -390,7 +390,7 @@ const INTERNAL_SPACE_TOOLS: readonly InternalToolSpec[] = [
   {
     name: 'desktop_notify',
     description:
-      'Show a quiet, non-intrusive desktop toast notification on the Hi0 Space screen when a task or check completes.',
+      'Show a quiet, non-intrusive desktop toast notification on the Hi0 screen when a task or check completes.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1502,7 +1502,7 @@ export class Hi0AgentRunner {
                 controlState: currentState,
                 error: {
                   code: 'HUMAN_IN_CONTROL',
-                  message: 'Hi0 Space is currently paused by the human user.',
+                  message: 'Hi0 is currently paused by the human user.',
                 },
                 disposition: { delivery: 'not_delivered', retry: 'reobserve_first' },
               };

@@ -77,10 +77,10 @@ export function isDirectoryEmpty(dirPath: string): boolean {
 export function isExistingHi0SpaceDir(dirPath: string): boolean {
   const root = resolve(dirPath);
   if (!existsSync(root)) return false;
-  // Never treat a git repository as an already-initialized Hi0 Space
+  // Never treat a git repository as an already-initialized Hi0
   if (existsSync(join(root, '.git'))) return false;
   if (existsSync(join(root, SPACE_MARKER_REL))) return true;
-  // Also recognize pre-marker Hi0 Space directories seeded by earlier builds
+  // Also recognize pre-marker Hi0 directories seeded by earlier builds
   return (
     existsSync(join(root, '.hi0', 'IDENTITY.md')) &&
     existsSync(join(root, 'input')) &&
@@ -105,7 +105,7 @@ export function isSafeNewOrExistingSpaceDir(dirPath: string): boolean {
  * Visible user-facing default Space directory (`~/Hi0`), analogous to iCloud Drive / Dropbox,
  * with automatic collision detection (including macOS case-insensitive APFS collisions such as `~/hi0`).
  * Never auto-selects a pre-existing non-empty directory on fresh setup; users who wish to reconnect
- * an existing Hi0 Space can still choose it explicitly via Change Folder.
+ * an existing Hi0 can still choose it explicitly via Change Folder.
  */
 export function defaultVisibleSpaceDir(): string {
   const home = homedir();
@@ -463,7 +463,7 @@ export function validateAndPrepareSpaceDir(
   }
   const resolved = resolve(expanded);
   if (isSensitiveHostRoot(resolved)) {
-    throw new Error('SPACE_DIR_FORBIDDEN: Cannot use a system or home root directory as Hi0 Space');
+    throw new Error('SPACE_DIR_FORBIDDEN: Cannot use a system or home root directory as a Hi0 workspace');
   }
   if (existsSync(resolved)) {
     const st = statSync(resolved);
@@ -472,7 +472,7 @@ export function validateAndPrepareSpaceDir(
     }
     const realPath = realpathSync(resolved);
     if (isSensitiveHostRoot(realPath)) {
-      throw new Error('SPACE_DIR_FORBIDDEN: Cannot use a system or home root directory as Hi0 Space');
+      throw new Error('SPACE_DIR_FORBIDDEN: Cannot use a system or home root directory as a Hi0 workspace');
     }
     const allowExisting = options?.allowExistingSpace !== false;
     if (!isDirectoryEmpty(resolved) && !(allowExisting && isExistingHi0SpaceDir(resolved))) {

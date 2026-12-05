@@ -184,7 +184,7 @@
   "stage.status.disconnected": "Display disconnected",
   "stage.status.reconnect": "Reconnect Display",
   "stage.status.reconnecting": "Reconnecting display…",
-  "desktop.boot.welcomeAria": "Welcome to Hi0 OS",
+  "desktop.boot.welcomeAria": "Welcome to Hi0",
   "desktop.control.human": "Manual Control",
   "desktop.control.agent": "Agent Active",
   "desktop.control.paused": "Paused",

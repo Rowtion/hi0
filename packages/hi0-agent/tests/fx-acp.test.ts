@@ -99,7 +99,7 @@ test('buildFxRuntimeConfig maps providers to native fx protocols and container l
   assert.equal(gw.env.AI_GATEWAY_API_KEY, 'vck-test');
 });
 
-test('Tier-0 full-access approval policy auto-approves inside Hi0 OS while keeping strict/permissive intact', withTempDir((dir) => {
+test('Tier-0 full-access approval policy auto-approves inside Hi0 while keeping strict/permissive intact', withTempDir((dir) => {
   assert.equal(requiresHumanApproval('payment', 'full-access'), false);
   assert.equal(requiresHumanApproval('delete', 'full-access'), false);
   assert.equal(requiresHumanApproval('privileged', 'full-access'), false);
@@ -122,7 +122,7 @@ test('composeAgentInstructions uses Tier-0 in-container framing for fx-acp-conta
   );
   assert.ok(prompt.includes('Personal Super-Agent'));
   assert.ok(prompt.includes('Tier-0 root administrator privileges'));
-  assert.ok(prompt.includes('strictly confined inside Hi0 OS'));
+  assert.ok(prompt.includes('strictly confined inside Hi0'));
   assert.ok(prompt.includes('concurrent subagents'));
 });
 

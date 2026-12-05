@@ -184,7 +184,7 @@
   "stage.status.disconnected": "화면 연결이 끊어졌어요",
   "stage.status.reconnect": "화면 다시 연결",
   "stage.status.reconnecting": "화면 다시 연결 중…",
-  "desktop.boot.welcomeAria": "Hi0 OS 시작",
+  "desktop.boot.welcomeAria": "Hi0 시작",
   "desktop.control.human": "로컬 제어 중",
   "desktop.control.agent": "Agent 작업 중",
   "desktop.control.paused": "일시 정지됨",

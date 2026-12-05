@@ -1478,7 +1478,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         ok: false,
         error: {
           code: 'ACTION_BLOCKED',
-          message: `Agent user "${rawIdentity}" is not registered in Hi0 OS. Complete human-confirmed connection setup in Hi0 OS first.`,
+          message: `Agent user "${rawIdentity}" is not registered in Hi0. Complete human-confirmed connection setup in Hi0 first.`,
         },
         epoch: intentEpoch,
         controlState: snap.state,
@@ -3234,7 +3234,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
               id,
               error: {
                 code: -32001,
-                message: `Agent user "${rawIdentity}" is not registered in Hi0 OS. Complete human-confirmed connection setup in Hi0 OS first.`,
+                message: `Agent user "${rawIdentity}" is not registered in Hi0. Complete human-confirmed connection setup in Hi0 first.`,
               },
             });
             return;
@@ -3245,7 +3245,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
               id,
               error: {
                 code: -32001,
-                message: `Agent user "${resolvedUser.displayName}" is disabled in Hi0 OS.`,
+                message: `Agent user "${resolvedUser.displayName}" is disabled in Hi0.`,
               },
             });
             return;
@@ -3285,7 +3285,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
               protocolVersion: clientVersion,
               capabilities: { tools: {}, resources: {}, prompts: {} },
               serverInfo: { name: 'hi0-runtime', version: '0.1.4' },
-              instructions: `Connected to Hi0 Space OS as user "${resolvedUser.id}" (${resolvedUser.displayName}). Your private home directory is ${osUsers.containerHomePath(resolvedUser)}; shared cross-agent directory is /workspace/global.${resourceSummary} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret saved logins usable via ui_act fill_credential), and hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`,
+              instructions: `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Your private home directory is ${osUsers.containerHomePath(resolvedUser)}; shared cross-agent directory is /workspace/global.${resourceSummary} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret saved logins usable via ui_act fill_credential), and hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`,
             },
           });
           res.writeHead(200, {
@@ -3322,8 +3322,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
               error: {
                 code: -32001,
                 message: callerUser
-                  ? `Agent user "${callerUser.displayName}" is disabled in Hi0 OS.`
-                  : `Agent user "${callerIdentity || 'unknown'}" is not registered in Hi0 OS. Complete human-confirmed connection setup in Hi0 OS first.`,
+                  ? `Agent user "${callerUser.displayName}" is disabled in Hi0.`
+                  : `Agent user "${callerIdentity || 'unknown'}" is not registered in Hi0. Complete human-confirmed connection setup in Hi0 first.`,
               },
             });
             return;

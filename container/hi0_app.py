@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Hi0 Space Universal App Manager CLI (`hi0-app`).
+"""Hi0 Universal App Manager CLI (`hi0-app`).
 
-Unifies two core Hi0 Space OS workflows for both human users and AI Agents:
+Unifies two core Hi0 workflows for both human users and AI Agents:
   1. Freely install Linux apps (.deb, .tar.gz/.tar.xz/.tar.bz2/.tar.zst/.zip, .AppImage, apt)
   2. Register & open Agent-built apps (local Web apps/HTML, Python/GTK/Qt/Electron/native GUI)
 
@@ -964,7 +964,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hi0-app",
         description=(
-            "Install Linux apps (.deb, .tar.gz/.zip, .AppImage, apt) or register & open Agent-built apps in Hi0 Space. "
+            "Install Linux apps (.deb, .tar.gz/.zip, .AppImage, apt) or register & open Agent-built apps in Hi0. "
             "Note: Hi0 runs 100% pure Wayland (no XWayland) on Linux ARM64 — GUI apps must support native Wayland "
             "(GTK3/GTK4, Qt5/Qt6 Wayland, Electron Ozone Wayland, Gecko Wayland) or run as WebApp / local web service. "
             "X11-only GUI apps cannot open windows; prefer their Web version, Hi0 Store alternatives, or headless CLI."

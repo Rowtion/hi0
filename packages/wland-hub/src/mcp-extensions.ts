@@ -98,7 +98,7 @@ export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
   {
     name: 'hi0-desktop-workflow',
     description:
-      'Core 4-tier Computer Use routing (Shell -> CDP -> AT-SPI -> Vision) and human handoff rules for Hi0 Space OS.',
+      'Core 4-tier Computer Use routing (Shell -> CDP -> AT-SPI -> Vision) and human handoff rules for Hi0.',
   },
   {
     name: 'hi0-data-analysis',
@@ -127,7 +127,7 @@ export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
   {
     name: 'hi0-draw-guess',
     description:
-      'Play Draw & Guess (你画我猜) or draw on any HTML5 canvas in Hi0 Space using standard ui_observe + ui_pointer primitives.',
+      'Play Draw & Guess (你画我猜) or draw on any HTML5 canvas in Hi0 using standard ui_observe + ui_pointer primitives.',
   },
 ];
 
@@ -136,7 +136,7 @@ export function listMcpResources(apps: readonly GuestAppInfo[] = []): McpResourc
   const resources: McpResourceDescriptor[] = [
     {
       uri: 'hi0://space/overview',
-      name: 'Hi0 Space Live Overview',
+      name: 'Hi0 Live Overview',
       description:
         'Live control state, epoch, container resources, workspace paths, and installed desktop/web applications.',
       mimeType: 'application/json',
@@ -170,7 +170,7 @@ const BUILTIN_APP_GUIDES: ReadonlyArray<{
     subtitle: '内置互动绘画与竞猜演示工作台',
     channels: ['cdp', 'canvas', 'wayland'],
     agentGuide: [
-      '# Draw & Guess in Hi0 Space',
+      '# Draw & Guess in Hi0',
       '',
       '- **Agent-Only Start**: Launch/unlock the board in Chromium via `app_launch({ app: "draw-guess" })`. Manual human launch shows only the Copy Prompt gate until an Agent starts the session.',
       '- **Roles & Guessing in Chat**: Confirm who draws and who guesses, pick secret words, and submit guesses directly in your Agent chat — the canvas UI intentionally has no in-page mode switch, word box, guess feed, or win banners.',
@@ -183,7 +183,7 @@ const BUILTIN_APP_GUIDES: ReadonlyArray<{
     subtitle: '系统内置压缩包浏览与多格式解压工具',
     channels: ['atspi', 'wayland', 'shell'],
     agentGuide: [
-      '# Archive Manager in Hi0 Space',
+      '# Archive Manager in Hi0',
       '',
       '- **Launch**: `app_launch({ app: "file-roller", args: ["/workspace/archive.zip"] })`',
       '- **Batch Extraction**: Prefer `unzip` / `tar` in `shell_exec` for headless extraction.',
@@ -382,7 +382,7 @@ export function readMcpResource(
         ? {
             channels: ['cdp', 'canvas', 'wayland'],
             agentGuide: [
-              '# Draw & Guess in Hi0 Space',
+              '# Draw & Guess in Hi0',
               '',
               '- **Agent-Only Start**: Launch/unlock the board in Chromium via `app_launch({ app: "draw-guess" })`. Manual human launch shows only the Copy Prompt gate until an Agent starts the session.',
               '- **Roles & Guessing in Chat**: Confirm who draws and who guesses, pick secret words, and submit guesses directly in your Agent chat — the canvas UI intentionally has no in-page mode switch, word box, guess feed, or win banners.',
@@ -393,7 +393,7 @@ export function readMcpResource(
           ? {
               channels: ['atspi', 'wayland', 'shell'],
               agentGuide: [
-                '# Archive Manager in Hi0 Space',
+                '# Archive Manager in Hi0',
                 '',
                 '- **Launch**: `app_launch({ app: "file-roller", args: ["/workspace/archive.zip"] })`',
                 '- **Batch Extraction**: Prefer `unzip` / `tar` in `shell_exec` for headless extraction.',
@@ -425,14 +425,14 @@ export function getMcpPrompt(
   switch (name) {
     case 'hi0-desktop-workflow':
       return {
-        description: 'Hi0 Space OS 4-tier Computer Use routing and non-blocking workflow patterns.',
+        description: 'Hi0 4-tier Computer Use routing and non-blocking workflow patterns.',
         messages: [
           {
             role: 'user',
             content: {
               type: 'text',
               text: [
-                '# Hi0 Space OS Desktop Workflow',
+                '# Hi0 Desktop Workflow',
                 '',
                 '1. **Prefer Shell & Files (`shell_exec`, `workspace_files`)** for code, data, and downloads — these keep running cleanly even during casual human desktop touches.',
                 '2. **Tiered GUI Routing**: Use `ui_observe` + `ui_act` (T1 CDP / T2 AT-SPI2) first; reserve `ui_pointer` and `ui_screenshot` for visual canvases or visual QA.',
@@ -456,7 +456,7 @@ export function getMcpPrompt(
             content: {
               type: 'text',
               text: [
-                '# Data Analysis & Reporting in Hi0 Space OS',
+                '# Data Analysis & Reporting in Hi0',
                 ...(goal ? ['', `Target objective: ${goal}`] : []),
                 '',
                 '1. Inspect available inputs and Python libraries with `workspace_files` and `shell_exec`.',
@@ -478,7 +478,7 @@ export function getMcpPrompt(
             content: {
               type: 'text',
               text: [
-                '# Web Research & Report Workflow in Hi0 Space OS',
+                '# Web Research & Report Workflow in Hi0',
                 ...(topic ? ['', `Research topic: ${topic}`] : []),
                 '',
                 '1. Check session state via `hi0://space/overview` or `app_list()`.',
@@ -493,7 +493,7 @@ export function getMcpPrompt(
 
     case 'hi0-draw-guess':
       return {
-        description: 'Universal canvas & Draw & Guess interaction pattern in Hi0 Space OS.',
+        description: 'Universal canvas & Draw & Guess interaction pattern in Hi0.',
         messages: [
           {
             role: 'user',

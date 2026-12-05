@@ -136,7 +136,7 @@ test('runtime setLocale dynamically loads all 11 locales and switches translatio
 
     await setLocale('en', { persist: false });
     assert.equal(t('common.save'), 'Save');
-    assert.equal(t('onboarding.step.welcome'), 'Welcome to Hi0 OS');
+    assert.equal(t('onboarding.step.welcome'), 'Welcome to Hi0');
 
     await setLocale('ja', { persist: false });
     assert.equal(t('common.save'), '保存');

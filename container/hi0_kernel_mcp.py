@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Hi0 OS Kernel MCP stdio server (runs inside the isolated Hi0 Linux container).
+Hi0 Kernel MCP stdio server (runs inside the isolated Hi0 Linux container).
 
 Spawned by `fx acp` via `session/new` `mcpServers`.
 Forwards MCP JSON-RPC 2.0 requests (newline-delimited stdio) over a local
@@ -96,7 +96,7 @@ def main() -> int:
                             "version": "2.0.0",
                         },
                         "instructions": (
-                            "Hi0 OS runs 100% pure Wayland on Linux ARM64 with XWayland intentionally disabled. "
+                            "Hi0 runs 100% pure Wayland on Linux ARM64 with XWayland intentionally disabled. "
                             "Before installing or launching GUI apps, prefer Hi0 Store apps, Chromium browser (app_launch with https:// URL), local web services, "
                             "Wayland-native apps (GTK/Qt Wayland/Electron Ozone/Gecko), or headless CLI tools. "
                             "If an app fails with WAYLAND_INCOMPATIBLE, explain why and recommend opening its web version in Chromium, a Store app, or a CLI alternative."

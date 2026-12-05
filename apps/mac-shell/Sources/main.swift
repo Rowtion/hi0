@@ -23,7 +23,7 @@ private struct ShellStrings {
         switch locale {
         case "zh-Hans":
             return ShellStrings(
-                openSpace: "打开 Hi0 Space",
+                openSpace: "打开 Hi0",
                 hideWindow: "隐藏窗口",
                 runtimeRunning: "Runtime 运行中",
                 runtimeRunningPort: "Runtime 运行中 · :17700",
@@ -41,7 +41,7 @@ private struct ShellStrings {
             )
         case "zh-Hant":
             return ShellStrings(
-                openSpace: "開啟 Hi0 Space",
+                openSpace: "開啟 Hi0",
                 hideWindow: "隱藏視窗",
                 runtimeRunning: "Runtime 執行中",
                 runtimeRunningPort: "Runtime 執行中 · :17700",
@@ -59,7 +59,7 @@ private struct ShellStrings {
             )
         case "ja":
             return ShellStrings(
-                openSpace: "Hi0 Space を開く",
+                openSpace: "Hi0 を開く",
                 hideWindow: "ウインドウを隠す",
                 runtimeRunning: "Runtime 実行中",
                 runtimeRunningPort: "Runtime 実行中 · :17700",
@@ -77,7 +77,7 @@ private struct ShellStrings {
             )
         case "ko":
             return ShellStrings(
-                openSpace: "Hi0 Space 열기",
+                openSpace: "Hi0 열기",
                 hideWindow: "윈도우 가리기",
                 runtimeRunning: "Runtime 실행 중",
                 runtimeRunningPort: "Runtime 실행 중 · :17700",
@@ -95,7 +95,7 @@ private struct ShellStrings {
             )
         case "fr":
             return ShellStrings(
-                openSpace: "Ouvrir Hi0 Space",
+                openSpace: "Ouvrir Hi0",
                 hideWindow: "Masquer la fenêtre",
                 runtimeRunning: "Runtime actif",
                 runtimeRunningPort: "Runtime actif · :17700",
@@ -113,7 +113,7 @@ private struct ShellStrings {
             )
         case "de":
             return ShellStrings(
-                openSpace: "Hi0 Space öffnen",
+                openSpace: "Hi0 öffnen",
                 hideWindow: "Fenster ausblenden",
                 runtimeRunning: "Runtime aktiv",
                 runtimeRunningPort: "Runtime aktiv · :17700",
@@ -131,7 +131,7 @@ private struct ShellStrings {
             )
         case "es":
             return ShellStrings(
-                openSpace: "Abrir Hi0 Space",
+                openSpace: "Abrir Hi0",
                 hideWindow: "Ocultar ventana",
                 runtimeRunning: "Runtime en ejecución",
                 runtimeRunningPort: "Runtime en ejecución · :17700",
@@ -149,7 +149,7 @@ private struct ShellStrings {
             )
         case "it":
             return ShellStrings(
-                openSpace: "Apri Hi0 Space",
+                openSpace: "Apri Hi0",
                 hideWindow: "Nascondi finestra",
                 runtimeRunning: "Runtime in esecuzione",
                 runtimeRunningPort: "Runtime in esecuzione · :17700",
@@ -167,7 +167,7 @@ private struct ShellStrings {
             )
         case "pt-BR":
             return ShellStrings(
-                openSpace: "Abrir Hi0 Space",
+                openSpace: "Abrir Hi0",
                 hideWindow: "Ocultar janela",
                 runtimeRunning: "Runtime em execução",
                 runtimeRunningPort: "Runtime em execução · :17700",
@@ -185,7 +185,7 @@ private struct ShellStrings {
             )
         case "ru":
             return ShellStrings(
-                openSpace: "Открыть Hi0 Space",
+                openSpace: "Открыть Hi0",
                 hideWindow: "Скрыть окно",
                 runtimeRunning: "Runtime запущен",
                 runtimeRunningPort: "Runtime запущен · :17700",
@@ -203,7 +203,7 @@ private struct ShellStrings {
             )
         default:
             return ShellStrings(
-                openSpace: "Open Hi0 Space",
+                openSpace: "Open Hi0",
                 hideWindow: "Hide Window",
                 runtimeRunning: "Runtime Running",
                 runtimeRunningPort: "Runtime Running · :17700",
@@ -378,7 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.backgroundColor = NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .black : .white
         }
-        window.title = "Hi0 Space"
+        window.title = "Hi0"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
@@ -619,7 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let button = item.button {
             button.image = makeHi0MenuBarImage()
             button.imagePosition = .imageOnly
-            button.toolTip = "Hi0 Space"
+            button.toolTip = "Hi0"
         }
 
         let menu = NSMenu()

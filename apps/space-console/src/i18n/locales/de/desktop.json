@@ -184,7 +184,7 @@
   "stage.status.disconnected": "Anzeigeverbindung getrennt",
   "stage.status.reconnect": "Anzeige neu verbinden",
   "stage.status.reconnecting": "Verbindung wird wiederhergestellt…",
-  "desktop.boot.welcomeAria": "Willkommen bei Hi0 OS",
+  "desktop.boot.welcomeAria": "Willkommen bei Hi0",
   "desktop.control.human": "Manuelle Steuerung",
   "desktop.control.agent": "Agent aktiv",
   "desktop.control.paused": "Pausiert",
