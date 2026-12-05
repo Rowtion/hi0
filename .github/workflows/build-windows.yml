@@ -70,16 +70,18 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Install NSIS
-        shell: pwsh
-        run: choco install nsis -y --no-progress
-
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Test Rust win-shell unit tests
-        working-directory: apps/win-shell
-        run: cargo test --target x86_64-pc-windows-msvc
+      - name: Test Rust win-shell and win-installer unit tests
+        shell: pwsh
+        run: |
+          Push-Location apps/win-shell
+          cargo test --target x86_64-pc-windows-msvc
+          Pop-Location
+          Push-Location apps/win-installer
+          cargo test --target x86_64-pc-windows-msvc
+          Pop-Location
 
       - name: Build self-contained Hi0 Windows x64 installer & portable ZIP
         shell: pwsh

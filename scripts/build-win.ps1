@@ -159,31 +159,56 @@ if ($TarExe -and $TarExe.Source) {
 }
 Write-Host "Built portable archive: $PortableZip"
 
-# 7. Build NSIS per-user single-file Setup installer
+# 7. Build native Rust frameless Cloud/Abyss self-extracting installer (Hi0-<ver>-win-<arch>-setup.exe)
+#    Format: [Hi0Setup.exe stub] + [portable.zip payload] + [offset:u64LE][len:u64LE]["HI0SFX01"]
 if (-not $SkipInstaller) {
-  $MakeNsisPath = $null
-  $MakeNsisCmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
-  if ($MakeNsisCmd -and $MakeNsisCmd.Source) {
-    $MakeNsisPath = $MakeNsisCmd.Source
-  } elseif (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe') {
-    $MakeNsisPath = 'C:\Program Files (x86)\NSIS\makensis.exe'
+  $WinInstallerDir = Join-Path $RootDir 'apps\win-installer'
+  Push-Location $WinInstallerDir
+  try {
+    cargo build --release --target $RustTarget
+  } finally {
+    Pop-Location
   }
-  if (-not $MakeNsisPath) {
-    Write-Warning 'makensis.exe not found; skipping NSIS installer build (install NSIS or pass -SkipInstaller).'
-  } else {
-    $SetupOut = Join-Path $RootDir "dist\Hi0-$Version-win-$Arch-setup.exe"
-    $NsiScript = Join-Path $RootDir 'scripts\hi0-installer.nsi'
-    $IconPath = Join-Path $RootDir 'apps\win-shell\resources\AppIcon.ico'
-    & $MakeNsisPath `
-      "/DPRODUCT_VERSION=$Version" `
-      "/DPRODUCT_ARCH=$Arch" `
-      "/DSTAGE_DIR=$StageDir" `
-      "/DOUT_FILE=$SetupOut" `
-      "/DICON_FILE=$IconPath" `
-      $NsiScript
-    if ($LASTEXITCODE -ne 0) {
-      throw "NSIS build failed with exit code $LASTEXITCODE"
+
+  $StubExe = Join-Path $WinInstallerDir "target\$RustTarget\release\Hi0Setup.exe"
+  if (-not (Test-Path $StubExe)) {
+    throw "Expected built installer stub not found at $StubExe"
+  }
+
+  $SetupOut = Join-Path $RootDir "dist\Hi0-$Version-win-$Arch-setup.exe"
+  if (Test-Path $SetupOut) {
+    Remove-Item -Force $SetupOut
+  }
+
+  $stubLen = [uint64](Get-Item $StubExe).Length
+  $payloadLen = [uint64](Get-Item $PortableZip).Length
+
+  $outStream = [System.IO.File]::Create($SetupOut)
+  try {
+    $stubStream = [System.IO.File]::OpenRead($StubExe)
+    try {
+      $stubStream.CopyTo($outStream)
+    } finally {
+      $stubStream.Dispose()
     }
-    Write-Host "Built NSIS installer: $SetupOut"
+
+    $zipStream = [System.IO.File]::OpenRead($PortableZip)
+    try {
+      $zipStream.CopyTo($outStream)
+    } finally {
+      $zipStream.Dispose()
+    }
+
+    $offsetBytes = [System.BitConverter]::GetBytes($stubLen)
+    $lenBytes = [System.BitConverter]::GetBytes($payloadLen)
+    $magicBytes = [System.Text.Encoding]::ASCII.GetBytes('HI0SFX01')
+    $outStream.Write($offsetBytes, 0, 8)
+    $outStream.Write($lenBytes, 0, 8)
+    $outStream.Write($magicBytes, 0, 8)
+  } finally {
+    $outStream.Dispose()
   }
+
+  $setupMb = [math]::Round((Get-Item $SetupOut).Length / 1MB, 1)
+  Write-Host "Built native Hi0 SFX installer: $SetupOut (${setupMb} MB, stub=$([math]::Round($stubLen/1MB,2)) MB)"
 }

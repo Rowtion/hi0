@@ -65,6 +65,7 @@ __pycache__/
 /legacy/
 /opensource/
 /apps/win-shell/target/
+/apps/win-installer/target/
 /scripts/*
 !/scripts/build-dmg.sh
 !/scripts/build-win.ps1
