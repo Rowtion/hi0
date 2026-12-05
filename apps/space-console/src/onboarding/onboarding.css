@@ -329,12 +329,12 @@ html[data-os="windows"] .hi0-ob-heading--hero {
   transition: transform 140ms ease, background-color 160ms ease, border-color 160ms ease;
 }
 
-.hi0-ob-btn:hover {
+.hi0-ob-btn:hover:not(:disabled) {
   background: var(--ob-btn-hover);
   border-color: transparent;
 }
 
-.hi0-ob-btn:active {
+.hi0-ob-btn:active:not(:disabled) {
   transform: scale(0.985);
 }
 
@@ -343,13 +343,19 @@ html[data-os="windows"] .hi0-ob-heading--hero {
   border-color: transparent;
 }
 
+.hi0-ob-btn:disabled {
+  opacity: 0.62;
+  cursor: default;
+  transform: none;
+}
+
 .hi0-ob-btn--primary {
   background: var(--ob-blue);
   border-color: transparent;
   color: var(--hi0-accent-on, #ffffff);
 }
 
-.hi0-ob-btn--primary:hover {
+.hi0-ob-btn--primary:hover:not(:disabled) {
   background: var(--ob-blue-hover);
 }
 
@@ -380,13 +386,13 @@ html[data-os="windows"] .hi0-ob-heading--hero {
   pointer-events: none;
 }
 
-.hi0-ob-btn:hover::before,
-.hi0-ob-btn:focus-visible::before {
+.hi0-ob-btn:hover:not(:disabled)::before,
+.hi0-ob-btn:focus-visible:not(:disabled)::before {
   opacity: 1;
 }
 
-.hi0-ob-btn:hover::after,
-.hi0-ob-btn:focus-visible::after {
+.hi0-ob-btn:hover:not(:disabled)::after,
+.hi0-ob-btn:focus-visible:not(:disabled)::after {
   opacity: 1;
 }
 
@@ -2456,6 +2462,9 @@ html[data-os="windows"] .hi0-ob-heading--hero {
 .hi0-ob-brew-cmd__icon {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
+  font-family: var(--font-ui);
+  font-size: 11px;
   color: var(--ob-text-dim);
   flex-shrink: 0;
 }
@@ -2467,24 +2476,20 @@ html[data-os="windows"] .hi0-ob-heading--hero {
   flex-wrap: wrap;
 }
 
-.hi0-ob-bootstrap-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--ob-text-dim);
-}
-
 .hi0-ob-bootstrap-footnote {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  font-size: 11px;
+  font-size: 11.5px;
   line-height: 1.4;
   color: var(--ob-text-muted);
 }
 
 .hi0-ob-bootstrap-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -2498,6 +2503,156 @@ html[data-os="windows"] .hi0-ob-heading--hero {
 
 .hi0-ob-bootstrap-link:hover {
   color: var(--ob-blue);
+}
+
+/* Dedicated Apple Container Setup Card */
+.hi0-ob-apple-card {
+  width: min(460px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  margin-bottom: 28px;
+  border-radius: 16px;
+  background: var(--ob-card-surface);
+  border: var(--ob-card-border-w) solid var(--ob-card-border);
+  box-shadow: var(--ob-card-shadow);
+  text-align: left;
+}
+
+.hi0-ob-apple-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.hi0-ob-apple-ident {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.hi0-ob-apple-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: var(--ob-blue-soft);
+  color: var(--ob-blue);
+}
+
+.hi0-ob-apple-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hi0-ob-apple-name {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ob-text-strong);
+}
+
+.hi0-ob-apple-spec {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ob-text-muted);
+}
+
+.hi0-ob-apple-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--ob-text-dim);
+}
+
+.hi0-ob-apple-status[data-state='verified'] {
+  color: var(--ob-green);
+}
+
+.hi0-ob-apple-status[data-state='active'],
+.hi0-ob-apple-status[data-state='waiting'] {
+  color: var(--ob-blue);
+}
+
+.hi0-ob-apple-status[data-state='error'] {
+  color: var(--ob-danger);
+}
+
+.hi0-ob-apple-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ob-blue);
+  animation: hi0-ob-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes hi0-ob-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.82); }
+}
+
+.hi0-ob-apple-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: var(--ob-surface);
+}
+
+.hi0-ob-apple-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ob-text);
+}
+
+.hi0-ob-apple-step-num {
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--ob-card-bg);
+  color: var(--ob-blue);
+  border: 1px solid var(--ob-divider);
+}
+
+.hi0-ob-apple-alt {
+  width: min(460px, calc(100vw - 48px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: var(--ob-card-surface);
+  border: var(--ob-card-border-w) solid var(--ob-card-border);
+  box-shadow: var(--ob-card-shadow);
+  text-align: left;
+}
+
+.hi0-ob-apple-alt-label {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ob-text-dim);
 }
 
 .hi0-ob-bg-pill {

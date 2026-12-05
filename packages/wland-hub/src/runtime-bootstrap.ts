@@ -342,15 +342,17 @@ export class RuntimeBootstrapManager {
     gen: number,
   ): Promise<RuntimeBootstrapSnapshot> {
     const isStale = () => signal.aborted || gen !== this.runGeneration;
-    this.patch({
-      phase: 'checking',
-      ready: false,
-      error: null,
-      errorCode: null,
-      canRetry: false,
-      speedBps: 0,
-      etaSec: null,
-    });
+    if (this.state.phase !== 'need_container_cli') {
+      this.patch({
+        phase: 'checking',
+        ready: false,
+        error: null,
+        errorCode: null,
+        canRetry: false,
+        speedBps: 0,
+        etaSec: null,
+      });
+    }
 
     // 1. Check container/VM engine availability
     const diag: EngineDiagnostics = this.driver.getEngineDiagnostics

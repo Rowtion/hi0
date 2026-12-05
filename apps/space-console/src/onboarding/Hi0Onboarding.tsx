@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   AlertTriangle,
   ArrowLeftRight,
+  Box,
   Check,
   Copy,
   Download,
+  ExternalLink,
   FolderOpen,
   Globe,
+  ShieldCheck,
   WifiOff,
   X,
   Zap,
@@ -250,6 +253,7 @@ export function Hi0Onboarding({
   const [installingWsl, setInstallingWsl] = useState(false);
   const [wslInstallNotice, setWslInstallNotice] = useState<string | null>(null);
   const [appleInstaller, setAppleInstaller] = useState<AppleContainerInstallSnapshot | null>(null);
+  const [showAppleAltInstall, setShowAppleAltInstall] = useState(false);
   const prevLiveSeenRef = useRef<Record<string, boolean>>({});
   const lastClientsJsonRef = useRef<string>('');
   const lastUsersJsonRef = useRef<string>('');
@@ -339,15 +343,32 @@ export function Hi0Onboarding({
     }
   }, [networkPrefs.cnMirror]);
 
-  // Auto-recheck when the user finishes installing Apple container and focuses Hi0 again
+  // Auto-detect Apple container installation silently (both on window focus and background interval)
   useEffect(() => {
     if (!open || demoMode || bootstrap?.phase !== 'need_container_cli') return;
-    const onFocus = () => {
-      void triggerBootstrapStart();
+    const isAppleEngine =
+      bootstrap.runtimeEngine !== 'wsl2' &&
+      bootstrap.runtimeEngine !== 'docker' &&
+      bootstrap.runtimeEngine !== 'podman';
+    const checkSilently = () => {
+      void fetch('/api/system/bootstrap/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cnMirror: networkPrefs.cnMirror, forceRetry: true }),
+      })
+        .then((res) => (res.ok ? (res.json() as Promise<{ ok?: boolean; bootstrap?: RuntimeBootstrapSnapshot }>) : null))
+        .then((data) => {
+          if (data?.ok && data.bootstrap) setBootstrap(data.bootstrap);
+        })
+        .catch(() => null);
     };
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [open, demoMode, bootstrap?.phase, triggerBootstrapStart]);
+    window.addEventListener('focus', checkSilently);
+    const intervalId = isAppleEngine ? window.setInterval(checkSilently, 2500) : null;
+    return () => {
+      window.removeEventListener('focus', checkSilently);
+      if (intervalId !== null) window.clearInterval(intervalId);
+    };
+  }, [open, demoMode, bootstrap?.phase, bootstrap?.runtimeEngine, networkPrefs.cnMirror]);
 
   const startAppleContainerInstall = useCallback(async () => {
     try {
@@ -2154,342 +2175,273 @@ export function Hi0Onboarding({
             data-pos={step === STEP_DOWNLOAD ? 'active' : step > STEP_DOWNLOAD ? 'prev' : 'next'}
             aria-hidden={step !== STEP_DOWNLOAD}
           >
-            <h1 className="hi0-ob-heading">{copy.download.heading}</h1>
+            {(() => {
+              const isReady = Boolean(bootstrap?.ready);
+              const phase = bootstrap?.phase ?? 'checking';
+              const isWslEngine = bootstrap?.runtimeEngine === 'wsl2';
+              const isDockerEngine =
+                bootstrap?.runtimeEngine === 'docker' || bootstrap?.runtimeEngine === 'podman';
+              const isMacNeedAppleContainer =
+                !isReady && phase === 'need_container_cli' && !isWslEngine && !isDockerEngine;
+              const isZh = language.startsWith('zh');
 
-            <div className="hi0-ob-dl-stack">
-              {/* Card 1: Isolated Desktop Runtime Image (always shown, even when already ready) */}
-              {(() => {
-                const isReady = Boolean(bootstrap?.ready);
-                const phase = bootstrap?.phase ?? 'checking';
-                const isWslEngine = bootstrap?.runtimeEngine === 'wsl2';
-                const isDockerEngine =
-                  bootstrap?.runtimeEngine === 'docker' || bootstrap?.runtimeEngine === 'podman';
-                const needEngineLabel = isWslEngine
-                  ? bootstrap?.needsReboot
-                    ? language.startsWith('zh')
-                      ? '请重启电脑以完成启用'
-                      : 'Restart Windows to finish setup'
-                    : language.startsWith('zh')
-                      ? '需要开启 Windows 隔离沙盒'
-                      : 'Windows sandbox required'
-                  : isDockerEngine
-                    ? language.startsWith('zh')
-                      ? `需要启动 ${bootstrap?.runtimeEngine === 'podman' ? 'Podman' : 'Docker'} 引擎`
-                      : `${bootstrap?.runtimeEngine === 'podman' ? 'Podman' : 'Docker'} engine required`
-                    : copy.bootstrap.needContainerCli;
-                const phaseLabel = isReady
-                  ? copy.download.runtimeReady
-                  : phase === 'need_container_cli'
-                    ? needEngineLabel
-                    : phase === 'downloading'
-                      ? copy.bootstrap.downloading
-                      : phase === 'verifying'
-                        ? copy.bootstrap.verifying
-                        : phase === 'importing'
-                          ? copy.bootstrap.importing
-                          : phase === 'starting_engine'
-                            ? copy.bootstrap.startingEngine
-                            : phase === 'starting_vm'
-                              ? copy.bootstrap.startingVm
-                              : phase === 'error'
-                                ? copy.bootstrap.interrupted
-                                : copy.bootstrap.checking;
+              if (isMacNeedAppleContainer && bootstrap) {
+                const inst = appleInstaller;
+                const instBusy = inst?.phase === 'downloading' || inst?.phase === 'verifying';
+                const instOpened = inst?.phase === 'opened';
+                const instError = inst?.phase === 'error' ? inst.error : null;
+                const instSpeed = inst ? formatSpeed(inst.speedBps) : '';
 
-                const speedText = bootstrap ? formatSpeed(bootstrap.speedBps) : '';
-                const detailText = isReady
-                  ? '100%'
-                  : bootstrap && phase === 'downloading'
-                    ? [
-                        bootstrap.totalBytes > 0
-                          ? `${formatBytesMb(bootstrap.downloadedBytes)} / ${formatBytesMb(bootstrap.totalBytes)}`
-                          : formatBytesMb(bootstrap.downloadedBytes),
-                        speedText,
-                        bootstrap.etaSec !== null && bootstrap.etaSec > 0
-                          ? copy.bootstrap.etaSec(bootstrap.etaSec)
-                          : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')
-                    : bootstrap && (phase === 'importing' || phase === 'verifying')
-                      ? `${bootstrap.percent}%`
-                      : '';
-
-                const isProgressPhase =
-                  !isReady &&
-                  (phase === 'checking' ||
-                    phase === 'starting_engine' ||
-                    phase === 'downloading' ||
-                    phase === 'verifying' ||
-                    phase === 'importing' ||
-                    phase === 'starting_vm');
+                const primaryBtnLabel =
+                  inst?.phase === 'downloading'
+                    ? isZh
+                      ? `正在下载 ${inst.percent}%…`
+                      : `Downloading ${inst.percent}%…`
+                    : inst?.phase === 'verifying'
+                      ? isZh
+                        ? '正在校验 Apple 官方签名…'
+                        : 'Verifying Apple signature…'
+                      : instOpened
+                        ? isZh
+                          ? '重新打开安装器'
+                          : 'Reopen Installer'
+                        : isZh
+                          ? '安装 Apple Container'
+                          : 'Install Apple Container';
 
                 return (
-                  <div
-                    className="hi0-ob-bootstrap-card"
-                    data-tone={
-                      isReady
-                        ? 'ready'
-                        : phase === 'error'
-                          ? 'error'
-                          : phase === 'need_container_cli'
-                            ? 'warn'
-                            : 'active'
-                    }
-                  >
-                    <div className="hi0-ob-bootstrap-head">
-                      <span className="hi0-ob-bootstrap-title">
-                        {isReady ? (
-                          <span className="hi0-ob-dl-check" aria-hidden="true">
-                            <Check size={12} strokeWidth={2.5} />
+                  <>
+                    <h1 className="hi0-ob-heading">
+                      {isZh ? '安装 Apple Container' : 'Install Apple Container'}
+                    </h1>
+                    <p className="hi0-ob-lead">
+                      {isZh
+                        ? 'Hi0 借助 Apple 官方虚拟化技术，为 AI 创建完全隔离的独立桌面。只需安装一次。'
+                        : "Hi0 uses Apple's official virtualization to give your AI an isolated desktop. Install once to continue."}
+                    </p>
+
+                    <div className="hi0-ob-apple-card">
+                      <div className="hi0-ob-apple-head">
+                        <div className="hi0-ob-apple-ident">
+                          <span className="hi0-ob-apple-icon" aria-hidden="true">
+                            <Box size={20} strokeWidth={1.8} />
                           </span>
-                        ) : null}
-                        <span>{copy.download.runtimeTitle}</span>
-                      </span>
-                      <span className="hi0-ob-bootstrap-meta" data-ready={isReady ? 'true' : undefined}>
-                        {isReady ? copy.download.runtimeReady : detailText || phaseLabel}
-                      </span>
+                          <div className="hi0-ob-apple-meta">
+                            <div className="hi0-ob-apple-name">Apple Container</div>
+                            <div className="hi0-ob-apple-spec">
+                              v1.7.1 · 162 MB · Apple Silicon · macOS 15+
+                            </div>
+                          </div>
+                        </div>
+
+                        <div
+                          className="hi0-ob-apple-status"
+                          data-state={
+                            instOpened
+                              ? 'waiting'
+                              : instBusy
+                                ? 'active'
+                                : instError
+                                  ? 'error'
+                                  : 'verified'
+                          }
+                        >
+                          {inst?.phase === 'downloading' ? (
+                            <span>
+                              {inst.percent}%{instSpeed ? ` · ${instSpeed}` : ''}
+                            </span>
+                          ) : inst?.phase === 'verifying' ? (
+                            <span>{isZh ? '校验签名…' : 'Verifying…'}</span>
+                          ) : instOpened ? (
+                            <>
+                              <span className="hi0-ob-apple-pulse" aria-hidden="true" />
+                              <span>{isZh ? '等待安装完成' : 'Waiting…'}</span>
+                            </>
+                          ) : instError ? (
+                            <span>{isZh ? '下载中断' : 'Failed'}</span>
+                          ) : (
+                            <>
+                              <ShieldCheck size={14} strokeWidth={2} aria-hidden="true" />
+                              <span>{isZh ? 'Apple 官方签名' : 'Signed by Apple'}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {instBusy ? (
+                        <div
+                          className="hi0-ob-bootstrap-track"
+                          role="progressbar"
+                          aria-valuenow={inst?.percent ?? 0}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                        >
+                          <div
+                            className="hi0-ob-bootstrap-fill"
+                            style={{ width: `${Math.max(4, inst?.percent ?? 0)}%` }}
+                          />
+                        </div>
+                      ) : null}
+
+                      {instOpened ? (
+                        <div className="hi0-ob-apple-guide" role="status">
+                          <div className="hi0-ob-apple-step">
+                            <span className="hi0-ob-apple-step-num">1</span>
+                            <span>
+                              {isZh
+                                ? '在弹出的 macOS 安装器中点击「继续」完成安装'
+                                : 'Follow the macOS Installer window to finish setup'}
+                            </span>
+                          </div>
+                          <div className="hi0-ob-apple-step">
+                            <span className="hi0-ob-apple-step-num">2</span>
+                            <span>
+                              {isZh
+                                ? '装完后无需手动操作，Hi0 会自动检测并继续启动桌面'
+                                : 'Hi0 will automatically detect completion and continue'}
+                            </span>
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {instError ? <p className="hi0-ob-bootstrap-err">{instError}</p> : null}
                     </div>
 
-                    {!isReady && detailText ? (
-                      <div className="hi0-ob-dl-sub">{phaseLabel}</div>
-                    ) : null}
-
-                    {isProgressPhase ? (
-                      <div
-                        className="hi0-ob-bootstrap-track"
-                        role="progressbar"
-                        aria-valuenow={bootstrap?.percent ?? 0}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
+                    <div className="hi0-ob-actions">
+                      <button
+                        type="button"
+                        className={instOpened ? 'hi0-ob-btn' : 'hi0-ob-btn hi0-ob-btn--primary'}
+                        disabled={instBusy}
+                        onClick={() => void startAppleContainerInstall()}
                       >
-                        <div
-                          className="hi0-ob-bootstrap-fill"
-                          data-indeterminate={
-                            phase !== 'downloading' && (bootstrap?.percent ?? 0) === 0 ? 'true' : undefined
-                          }
-                          style={{
-                            width: `${
-                              phase === 'downloading'
-                                ? Math.max(3, bootstrap?.percent ?? 0)
-                                : Math.max(18, bootstrap?.percent ?? 0)
-                            }%`,
-                          }}
-                        />
-                      </div>
-                    ) : isReady ? (
-                      <div className="hi0-ob-bootstrap-track" aria-hidden="true">
-                        <div className="hi0-ob-bootstrap-fill hi0-ob-bootstrap-fill--done" style={{ width: '100%' }} />
-                      </div>
-                    ) : null}
+                        {primaryBtnLabel}
+                      </button>
 
-                    {bootstrap && phase === 'need_container_cli' ? (
-                      <div className="hi0-ob-bootstrap-cli">
-                        {!isWslEngine && !isDockerEngine ? (() => {
-                          const inst = appleInstaller;
-                          const instBusy =
-                            inst?.phase === 'downloading' || inst?.phase === 'verifying';
-                          const instSpeed = inst ? formatSpeed(inst.speedBps) : '';
-                          const instLabel =
-                            inst?.phase === 'downloading'
-                              ? language.startsWith('zh')
-                                ? `正在下载 ${inst.percent}%${instSpeed ? ` · ${instSpeed}` : ''}`
-                                : `Downloading ${inst.percent}%${instSpeed ? ` · ${instSpeed}` : ''}`
-                              : inst?.phase === 'verifying'
-                                ? language.startsWith('zh')
-                                  ? '正在校验 Apple 官方签名…'
-                                  : 'Verifying Apple signature…'
-                                : inst?.phase === 'opened'
-                                  ? language.startsWith('zh')
-                                    ? '重新打开安装器'
-                                    : 'Reopen Installer'
-                                  : language.startsWith('zh')
-                                    ? '一键安装 Apple Container (162 MB)'
-                                    : 'Install Apple Container (162 MB)';
-                          return (
-                            <>
-                              {instBusy ? (
-                                <div
-                                  className="hi0-ob-bootstrap-track"
-                                  role="progressbar"
-                                  aria-valuenow={inst?.percent ?? 0}
-                                  aria-valuemin={0}
-                                  aria-valuemax={100}
-                                >
-                                  <div
-                                    className="hi0-ob-bootstrap-fill"
-                                    style={{ width: `${Math.max(4, inst?.percent ?? 0)}%` }}
-                                  />
-                                </div>
-                              ) : null}
-                              {inst?.phase === 'opened' ? (
-                                <p className="hi0-ob-bootstrap-hint">
-                                  {language.startsWith('zh')
-                                    ? '已打开系统安装器，装完切回 Hi0 自动继续'
-                                    : 'Installer opened — return to Hi0 after setup to continue'}
-                                </p>
-                              ) : null}
-                              {inst?.phase === 'error' && inst.error ? (
-                                <p className="hi0-ob-bootstrap-err">{inst.error}</p>
-                              ) : null}
-                              <div className="hi0-ob-bootstrap-actions">
-                                <button
-                                  type="button"
-                                  className="hi0-ob-pill-btn hi0-ob-pill-btn--primary"
-                                  disabled={instBusy}
-                                  onClick={() => void startAppleContainerInstall()}
-                                >
-                                  {instLabel}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="hi0-ob-pill-btn"
-                                  disabled={retryingBootstrap}
-                                  onClick={() => void triggerBootstrapStart()}
-                                >
-                                  {copy.bootstrap.checkAgainBtn}
-                                </button>
-                              </div>
-                              <button
-                                type="button"
-                                className="hi0-ob-brew-cmd"
-                                onClick={() => {
-                                  const cmd = 'brew install --cask container';
-                                  void navigator.clipboard?.writeText(cmd).catch(() => null);
-                                  setBrewCopied(true);
-                                  window.setTimeout(() => setBrewCopied(false), 1800);
-                                }}
-                              >
-                                <code>brew install --cask container</code>
-                                <span className="hi0-ob-brew-cmd__icon" aria-hidden="true">
-                                  {brewCopied ? <Check size={12} /> : <Copy size={12} />}
-                                </span>
-                              </button>
-                              <div className="hi0-ob-bootstrap-footnote">
-                                <span>Apple Silicon · macOS 15+</span>
-                                <span aria-hidden="true">·</span>
-                                <button
-                                  type="button"
-                                  className="hi0-ob-bootstrap-link"
-                                  onClick={() => void openExternalLink(bootstrap.containerDownloadUrl)}
-                                >
-                                  Apple container v1.7.1 (Apache-2.0)
-                                </button>
-                              </div>
-                            </>
-                          );
-                        })() : (
-                          <>
-                            {wslInstallNotice ? (
-                              <p className="hi0-ob-bootstrap-err">{wslInstallNotice}</p>
-                            ) : null}
-                            <div className="hi0-ob-bootstrap-actions">
-                              {isWslEngine && !bootstrap.needsReboot ? (
-                                <button
-                                  type="button"
-                                  className="hi0-ob-pill-btn"
-                                  disabled={installingWsl}
-                                  onClick={() => {
-                                    setInstallingWsl(true);
-                                    setWslInstallNotice(null);
-                                    void fetch('/api/system/bootstrap/install-wsl', { method: 'POST' })
-                                      .then((r) => r.json() as Promise<{ ok?: boolean; needsReboot?: boolean; output?: string }>)
-                                      .then((res) => {
-                                        if (res.needsReboot) {
-                                          setWslInstallNotice(
-                                            language.startsWith('zh')
-                                              ? '已开启 Windows 隔离沙盒，请重启电脑后重新打开 Hi0。'
-                                              : 'Windows sandbox enabled. Restart your PC and reopen Hi0.',
-                                          );
-                                          void triggerBootstrapStart();
-                                        } else if (res.ok) {
-                                          void triggerBootstrapStart();
-                                        } else {
-                                          setWslInstallNotice(
-                                            res.output ||
-                                              (language.startsWith('zh')
-                                                ? '未能完成自动配置，请重新运行 Hi0 安装程序。'
-                                                : 'Automatic setup did not complete. Please rerun the Hi0 installer.'),
-                                          );
-                                        }
-                                      })
-                                      .catch(() => {
-                                        setWslInstallNotice(
-                                          language.startsWith('zh')
-                                            ? '未能完成自动配置，请重新运行 Hi0 安装程序。'
-                                            : 'Automatic setup did not complete. Please rerun the Hi0 installer.',
-                                        );
-                                      })
-                                      .finally(() => setInstallingWsl(false));
-                                  }}
-                                >
-                                  {installingWsl
-                                    ? language.startsWith('zh')
-                                      ? '正在自动配置，请稍候…'
-                                      : 'Configuring…'
-                                    : language.startsWith('zh')
-                                      ? '自动开启'
-                                      : 'Enable Automatically'}
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="hi0-ob-pill-btn"
-                                  onClick={() => void openExternalLink(bootstrap.containerDownloadUrl)}
-                                >
-                                  {isWslEngine
-                                    ? language.startsWith('zh')
-                                      ? '查看帮助'
-                                      : 'Help'
-                                    : isDockerEngine
-                                      ? language.startsWith('zh')
-                                        ? `下载 ${bootstrap.runtimeEngine === 'podman' ? 'Podman' : 'Docker'}`
-                                        : `Download ${bootstrap.runtimeEngine === 'podman' ? 'Podman' : 'Docker'}`
-                                      : copy.bootstrap.downloadContainerBtn}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className="hi0-ob-pill-btn"
-                                disabled={retryingBootstrap}
-                                onClick={() => void triggerBootstrapStart()}
-                              >
-                                {isWslEngine
-                                  ? language.startsWith('zh')
-                                    ? '重新检测'
-                                    : 'Check Again'
-                                  : copy.bootstrap.checkAgainBtn}
-                              </button>
-                            </div>
-                          </>
-                        )}
+                      <div className="hi0-ob-sub-actions">
+                        <button
+                          type="button"
+                          className="hi0-ob-link"
+                          onClick={() => void goStep(STEP_AGENTS)}
+                        >
+                          {copy.common.back}
+                        </button>
+                        <button
+                          type="button"
+                          className="hi0-ob-link"
+                          aria-expanded={showAppleAltInstall}
+                          onClick={() => setShowAppleAltInstall((v) => !v)}
+                        >
+                          {isZh ? '其他安装方式' : 'Other options'}
+                        </button>
                       </div>
-                    ) : null}
 
-                    {bootstrap && phase === 'error' ? (
-                      <>
-                        <p className="hi0-ob-bootstrap-err">
-                          {copy.bootstrap.errorByCode(bootstrap.errorCode)}
-                        </p>
-                        <div className="hi0-ob-bootstrap-actions">
+                      {showAppleAltInstall ? (
+                        <div className="hi0-ob-apple-alt">
+                          <div className="hi0-ob-apple-alt-label">
+                            {isZh
+                              ? '开发者也可在终端通过 Homebrew 安装：'
+                              : 'Developers can also install via Homebrew in Terminal:'}
+                          </div>
                           <button
                             type="button"
-                            className="hi0-ob-pill-btn"
-                            disabled={retryingBootstrap}
-                            onClick={() => void triggerBootstrapStart()}
+                            className="hi0-ob-brew-cmd"
+                            onClick={() => {
+                              const cmd = 'brew install --cask container';
+                              void navigator.clipboard?.writeText(cmd).catch(() => null);
+                              setBrewCopied(true);
+                              window.setTimeout(() => setBrewCopied(false), 1800);
+                            }}
                           >
-                            {copy.bootstrap.retryBtn}
+                            <code>brew install --cask container</code>
+                            <span className="hi0-ob-brew-cmd__icon">
+                              {brewCopied ? (
+                                <>
+                                  <Check size={12} />
+                                  <span>{isZh ? '已复制' : 'Copied'}</span>
+                                </>
+                              ) : (
+                                <Copy size={12} />
+                              )}
+                            </span>
                           </button>
+                          <div className="hi0-ob-bootstrap-footnote">
+                            <span>{isZh ? '开源项目 (Apache-2.0)' : 'Open source (Apache-2.0)'}</span>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              className="hi0-ob-bootstrap-link"
+                              onClick={() => void openExternalLink(bootstrap.containerDownloadUrl)}
+                            >
+                              <span>{isZh ? '前往 GitHub 手动下载' : 'Download on GitHub'}</span>
+                              <ExternalLink size={11} aria-hidden="true" />
+                            </button>
+                          </div>
                         </div>
-                      </>
-                    ) : null}
-                  </div>
+                      ) : null}
+                    </div>
+                  </>
                 );
-              })()}
+              }
 
-            </div>
+              const needEngineLabel = isWslEngine
+                ? bootstrap?.needsReboot
+                  ? isZh
+                    ? '请重启电脑以完成启用'
+                    : 'Restart Windows to finish setup'
+                  : isZh
+                    ? '需要开启 Windows 隔离沙盒'
+                    : 'Windows sandbox required'
+                : isDockerEngine
+                  ? isZh
+                    ? `需要启动 ${bootstrap?.runtimeEngine === 'podman' ? 'Podman' : 'Docker'} 引擎`
+                    : `${bootstrap?.runtimeEngine === 'podman' ? 'Podman' : 'Docker'} engine required`
+                  : copy.bootstrap.needContainerCli;
+              const phaseLabel = isReady
+                ? copy.download.runtimeReady
+                : phase === 'need_container_cli'
+                  ? needEngineLabel
+                  : phase === 'downloading'
+                    ? copy.bootstrap.downloading
+                    : phase === 'verifying'
+                      ? copy.bootstrap.verifying
+                      : phase === 'importing'
+                        ? copy.bootstrap.importing
+                        : phase === 'starting_engine'
+                          ? copy.bootstrap.startingEngine
+                          : phase === 'starting_vm'
+                            ? copy.bootstrap.startingVm
+                            : phase === 'error'
+                              ? copy.bootstrap.interrupted
+                              : copy.bootstrap.checking;
 
-            {(() => {
-              const runtimeReady = Boolean(bootstrap?.ready);
+              const speedText = bootstrap ? formatSpeed(bootstrap.speedBps) : '';
+              const detailText = isReady
+                ? '100%'
+                : bootstrap && phase === 'downloading'
+                  ? [
+                      bootstrap.totalBytes > 0
+                        ? `${formatBytesMb(bootstrap.downloadedBytes)} / ${formatBytesMb(bootstrap.totalBytes)}`
+                        : formatBytesMb(bootstrap.downloadedBytes),
+                      speedText,
+                      bootstrap.etaSec !== null && bootstrap.etaSec > 0
+                        ? copy.bootstrap.etaSec(bootstrap.etaSec)
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : bootstrap && (phase === 'importing' || phase === 'verifying')
+                    ? `${bootstrap.percent}%`
+                    : '';
+
+              const isProgressPhase =
+                !isReady &&
+                (phase === 'checking' ||
+                  phase === 'starting_engine' ||
+                  phase === 'downloading' ||
+                  phase === 'verifying' ||
+                  phase === 'importing' ||
+                  phase === 'starting_vm');
+
               const runtimeDownloading = Boolean(
                 bootstrap &&
                   !bootstrap.ready &&
@@ -2497,37 +2449,206 @@ export function Hi0Onboarding({
                     bootstrap.phase === 'verifying' ||
                     bootstrap.phase === 'importing'),
               );
-              const isWslEngine = bootstrap?.runtimeEngine === 'wsl2';
+
               return (
-                <div className="hi0-ob-actions">
-                  <button
-                    type="button"
-                    className="hi0-ob-btn hi0-ob-btn--primary"
-                    disabled={!runtimeReady}
-                    onClick={() => void goStep(STEP_READY)}
-                  >
-                    {runtimeDownloading && bootstrap
-                      ? copy.bootstrap.preparingBtn(bootstrap.percent)
-                      : !runtimeReady
-                        ? bootstrap?.phase === 'need_container_cli'
-                          ? bootstrap.needsReboot
-                            ? language.startsWith('zh')
-                              ? '请重启电脑后继续'
-                              : 'Restart Windows to continue'
-                            : isWslEngine
-                              ? language.startsWith('zh')
-                                ? '请先开启 Windows 隔离沙盒'
-                                : 'Enable Windows sandbox first'
-                              : copy.bootstrap.needContainerCli
-                          : copy.bootstrap.bgPreparing
-                        : copy.common.continue}
-                  </button>
-                  <div className="hi0-ob-sub-actions">
-                    <button type="button" className="hi0-ob-link" onClick={() => void goStep(STEP_AGENTS)}>
-                      {copy.common.back}
-                    </button>
+                <>
+                  <h1 className="hi0-ob-heading">{copy.download.heading}</h1>
+
+                  <div className="hi0-ob-dl-stack">
+                    <div
+                      className="hi0-ob-bootstrap-card"
+                      data-tone={
+                        isReady
+                          ? 'ready'
+                          : phase === 'error'
+                            ? 'error'
+                            : phase === 'need_container_cli'
+                              ? 'warn'
+                              : 'active'
+                      }
+                    >
+                      <div className="hi0-ob-bootstrap-head">
+                        <span className="hi0-ob-bootstrap-title">
+                          {isReady ? (
+                            <span className="hi0-ob-dl-check" aria-hidden="true">
+                              <Check size={12} strokeWidth={2.5} />
+                            </span>
+                          ) : null}
+                          <span>{copy.download.runtimeTitle}</span>
+                        </span>
+                        <span className="hi0-ob-bootstrap-meta" data-ready={isReady ? 'true' : undefined}>
+                          {isReady ? copy.download.runtimeReady : detailText || phaseLabel}
+                        </span>
+                      </div>
+
+                      {!isReady && detailText ? (
+                        <div className="hi0-ob-dl-sub">{phaseLabel}</div>
+                      ) : null}
+
+                      {isProgressPhase ? (
+                        <div
+                          className="hi0-ob-bootstrap-track"
+                          role="progressbar"
+                          aria-valuenow={bootstrap?.percent ?? 0}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                        >
+                          <div
+                            className="hi0-ob-bootstrap-fill"
+                            data-indeterminate={
+                              phase !== 'downloading' && (bootstrap?.percent ?? 0) === 0 ? 'true' : undefined
+                            }
+                            style={{
+                              width: `${
+                                phase === 'downloading'
+                                  ? Math.max(3, bootstrap?.percent ?? 0)
+                                  : Math.max(18, bootstrap?.percent ?? 0)
+                              }%`,
+                            }}
+                          />
+                        </div>
+                      ) : isReady ? (
+                        <div className="hi0-ob-bootstrap-track" aria-hidden="true">
+                          <div className="hi0-ob-bootstrap-fill hi0-ob-bootstrap-fill--done" style={{ width: '100%' }} />
+                        </div>
+                      ) : null}
+
+                      {bootstrap && phase === 'need_container_cli' ? (
+                        <div className="hi0-ob-bootstrap-cli">
+                          {wslInstallNotice ? (
+                            <p className="hi0-ob-bootstrap-err">{wslInstallNotice}</p>
+                          ) : null}
+                          <div className="hi0-ob-bootstrap-actions">
+                            {isWslEngine && !bootstrap.needsReboot ? (
+                              <button
+                                type="button"
+                                className="hi0-ob-pill-btn"
+                                disabled={installingWsl}
+                                onClick={() => {
+                                  setInstallingWsl(true);
+                                  setWslInstallNotice(null);
+                                  void fetch('/api/system/bootstrap/install-wsl', { method: 'POST' })
+                                    .then((r) => r.json() as Promise<{ ok?: boolean; needsReboot?: boolean; output?: string }>)
+                                    .then((res) => {
+                                      if (res.needsReboot) {
+                                        setWslInstallNotice(
+                                          isZh
+                                            ? '已开启 Windows 隔离沙盒，请重启电脑后重新打开 Hi0。'
+                                            : 'Windows sandbox enabled. Restart your PC and reopen Hi0.',
+                                        );
+                                        void triggerBootstrapStart();
+                                      } else if (res.ok) {
+                                        void triggerBootstrapStart();
+                                      } else {
+                                        setWslInstallNotice(
+                                          res.output ||
+                                            (isZh
+                                              ? '未能完成自动配置，请重新运行 Hi0 安装程序。'
+                                              : 'Automatic setup did not complete. Please rerun the Hi0 installer.'),
+                                        );
+                                      }
+                                    })
+                                    .catch(() => {
+                                      setWslInstallNotice(
+                                        isZh
+                                          ? '未能完成自动配置，请重新运行 Hi0 安装程序。'
+                                          : 'Automatic setup did not complete. Please rerun the Hi0 installer.',
+                                      );
+                                    })
+                                    .finally(() => setInstallingWsl(false));
+                                }}
+                              >
+                                {installingWsl
+                                  ? isZh
+                                    ? '正在自动配置，请稍候…'
+                                    : 'Configuring…'
+                                  : isZh
+                                    ? '自动开启'
+                                    : 'Enable Automatically'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="hi0-ob-pill-btn"
+                                onClick={() => void openExternalLink(bootstrap.containerDownloadUrl)}
+                              >
+                                {isWslEngine
+                                  ? isZh
+                                    ? '查看帮助'
+                                    : 'Help'
+                                  : isDockerEngine
+                                    ? isZh
+                                      ? `下载 ${bootstrap.runtimeEngine === 'podman' ? 'Podman' : 'Docker'}`
+                                      : `Download ${bootstrap.runtimeEngine === 'podman' ? 'Podman' : 'Docker'}`
+                                    : copy.bootstrap.downloadContainerBtn}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="hi0-ob-pill-btn"
+                              disabled={retryingBootstrap}
+                              onClick={() => void triggerBootstrapStart()}
+                            >
+                              {isWslEngine
+                                ? isZh
+                                  ? '重新检测'
+                                  : 'Check Again'
+                                : copy.bootstrap.checkAgainBtn}
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {bootstrap && phase === 'error' ? (
+                        <>
+                          <p className="hi0-ob-bootstrap-err">
+                            {copy.bootstrap.errorByCode(bootstrap.errorCode)}
+                          </p>
+                          <div className="hi0-ob-bootstrap-actions">
+                            <button
+                              type="button"
+                              className="hi0-ob-pill-btn"
+                              disabled={retryingBootstrap}
+                              onClick={() => void triggerBootstrapStart()}
+                            >
+                              {copy.bootstrap.retryBtn}
+                            </button>
+                          </div>
+                        </>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
+
+                  <div className="hi0-ob-actions">
+                    <button
+                      type="button"
+                      className="hi0-ob-btn hi0-ob-btn--primary"
+                      disabled={!isReady}
+                      onClick={() => void goStep(STEP_READY)}
+                    >
+                      {runtimeDownloading && bootstrap
+                        ? copy.bootstrap.preparingBtn(bootstrap.percent)
+                        : !isReady
+                          ? bootstrap?.phase === 'need_container_cli'
+                            ? bootstrap.needsReboot
+                              ? isZh
+                                ? '请重启电脑后继续'
+                                : 'Restart Windows to continue'
+                              : isWslEngine
+                                ? isZh
+                                  ? '请先开启 Windows 隔离沙盒'
+                                  : 'Enable Windows sandbox first'
+                                : copy.bootstrap.needContainerCli
+                            : copy.bootstrap.bgPreparing
+                          : copy.common.continue}
+                    </button>
+                    <div className="hi0-ob-sub-actions">
+                      <button type="button" className="hi0-ob-link" onClick={() => void goStep(STEP_AGENTS)}>
+                        {copy.common.back}
+                      </button>
+                    </div>
+                  </div>
+                </>
               );
             })()}
           </section>
