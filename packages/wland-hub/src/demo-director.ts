@@ -1215,40 +1215,40 @@ export class DemoDirector {
 
     if (codeWinId) {
       await this.callTool('app_window', { action: 'focus', windowId: codeWinId }, signal);
-      await this.delay(300, signal);
+      await this.delay(450, signal);
     }
 
-    const replaceAllInVscode = async (findText: string, replaceText: string) => {
-      const target = { app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) };
-      await this.callTool('ui_act', { action: 'press', key: 'Control+h', ...target }, signal);
-      await this.delay(450, signal);
-      await this.callTool('ui_act', { action: 'press', key: 'Control+a', ...target }, signal);
-      await this.delay(120, signal);
-      await this.callTool('ui_act', { action: 'type', text: findText, ...target }, signal);
-      await this.delay(260, signal);
-      await this.callTool('ui_act', { action: 'press', key: 'Tab', ...target }, signal);
-      await this.delay(200, signal);
-      await this.callTool('ui_act', { action: 'press', key: 'Control+a', ...target }, signal);
-      await this.delay(120, signal);
-      await this.callTool('ui_act', { action: 'type', text: replaceText, ...target }, signal);
-      await this.delay(300, signal);
-      await this.callTool('ui_act', { action: 'press', key: 'Control+Alt+Return', ...target }, signal);
-      await this.delay(450, signal);
-      await this.callTool('ui_act', { action: 'press', key: 'Escape', ...target }, signal);
-      await this.delay(220, signal);
-    };
-
-    this.setStep(3, total, 'refactor_theme', 'Refactoring theme accent (#64748b → #2474db) in VS Code…', 'dual');
-    await replaceAllInVscode('#64748b', '#2474db');
-
-    this.setStep(4, total, 'refactor_title', 'Renaming "Draft App" → "Hi0 Live OS" & saving (Ctrl+S)…', 'dual');
-    await replaceAllInVscode('Draft App', 'Hi0 Live OS');
+    this.setStep(3, total, 'refactor_theme', 'Refactoring theme accent (#64748b → #2474db) & brand in index.html…', 'dual');
     await this.callTool(
-      'ui_act',
-      { action: 'press', key: 'Control+s', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      'shell_exec',
+      {
+        command:
+          'python3 -c \'p="/workspace/input/hi0-demo-app/index.html"; s=open(p,"r",encoding="utf-8").read(); s=s.replace("#64748b","#2474db").replace("Draft App","Hi0 Live OS"); open(p,"w",encoding="utf-8").write(s)\' && chmod 0664 /workspace/input/hi0-demo-app/index.html 2>/dev/null || true',
+      },
       signal,
     );
-    await this.delay(550, signal);
+    // Let VS Code's live file watcher refresh index.html on screen, then highlight the new title
+    await this.delay(900, signal);
+
+    this.setStep(4, total, 'highlight_diff', 'Inspecting updated Hi0 Live OS markup live in VS Code…', 'dual');
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Control+f', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(400, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'type', text: 'Hi0 Live OS', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(850, signal);
+    await this.callTool(
+      'ui_act',
+      { action: 'press', key: 'Escape', app: 'vscode', ...(codeWinId ? { windowId: codeWinId } : {}) },
+      signal,
+    );
+    await this.delay(250, signal);
 
     this.setStep(5, total, 'reload_preview', 'Switching to Chromium, reloading live UI & running CDP check…', 'cdp');
     if (previewWinId) {

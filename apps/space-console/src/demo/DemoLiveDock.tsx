@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
-  Download,
   Hand,
   Play,
   Plug,
@@ -10,10 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
-import {
-  HI0_MACOS_DOWNLOAD_URL,
-  type DemoDirectorState,
-} from './demo-helpers';
+import type { DemoDirectorState } from './demo-helpers';
 import './demo-overlay.css';
 
 export interface DemoLiveDockProps {
@@ -86,9 +82,6 @@ export function DemoLiveDock({
             </>
           ) : status === 'takeover_prompt' ? (
             <>
-              <span className="hi0-demo-top-pill__hint">
-                {isZh ? '可直接操作窗口' : 'Interact directly'}
-              </span>
               <button
                 type="button"
                 className="hi0-demo-live-btn hi0-demo-live-btn--primary"
@@ -124,10 +117,6 @@ export function DemoLiveDock({
             </>
           ) : (
             <>
-              <Hand size={13} className="hi0-demo-live-bar__ico hi0-demo-live-bar__ico--ok" aria-hidden="true" />
-              <span className="hi0-demo-top-pill__hint">
-                {isZh ? '你已接管' : 'In Control'}
-              </span>
               <button
                 type="button"
                 className="hi0-demo-live-btn hi0-demo-live-btn--primary"
@@ -153,9 +142,6 @@ export function DemoLiveDock({
           {showDoneBanner ? (
             <div className="hi0-demo-top-pill" data-status="completed" role="status" aria-live="polite">
               <CheckCircle2 size={13} className="hi0-demo-live-bar__ico hi0-demo-live-bar__ico--ok" aria-hidden="true" />
-              <span className="hi0-demo-top-pill__hint">
-                {isZh ? '演示完成' : 'Done'}
-              </span>
               <button
                 type="button"
                 className="hi0-demo-live-btn hi0-demo-live-btn--primary"
@@ -164,15 +150,6 @@ export function DemoLiveDock({
                 <Play size={11.5} aria-hidden="true" />
                 <span>{isZh ? '换下一个' : 'Next Replay'}</span>
               </button>
-              <a
-                href={HI0_MACOS_DOWNLOAD_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hi0-demo-live-btn hi0-demo-live-btn--secondary"
-              >
-                <Download size={12} aria-hidden="true" />
-                <span>{isZh ? '下载版' : 'Download'}</span>
-              </a>
               <button
                 type="button"
                 className="hi0-demo-live-btn hi0-demo-live-btn--icon"
