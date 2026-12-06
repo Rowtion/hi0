@@ -31,23 +31,33 @@ Hi0 gives external AI agents (Claude Code, Codex, Grok Build, Antigravity, OpenC
 
 > **Try it in your browser:** [**demo.hi0.app**](https://demo.hi0.app) — connect your own MCP agent to an instant cloud sandbox, or watch real zero-script desktop runs at [**hi0.app/#real-runs**](https://hi0.app/#real-runs).
 
-## Real Agent Runs (Zero Shell Shortcuts)
+## Real Agent Runs (Zero Script Shortcuts)
 
-Both runs below were executed end-to-end inside real Linux desktop apps by a clean external MCP agent (`Antigravity`) from a single natural prompt — **0 `shell_exec` calls, 0 `curl` or Python shortcuts**, only idle model thinking pauses trimmed. Copy either prompt to test with your own agent.
+All 4 runs below were executed end-to-end inside real Linux desktop apps by a clean external MCP agent (`Antigravity`) from a single natural prompt — **real GUI interaction, zero Python/curl shortcuts**, only idle thinking pauses trimmed. Watch full videos & copy prompts at [**hi0.app/#real-runs**](https://hi0.app/#real-runs).
 
-| Live Browser Research (`Chromium`) | Live Spreadsheet Modeling (`LibreOffice Calc`) |
+| VS Code + Browser Debug Loop (`VS Code` + `Chromium`) | Live Browser Research (`Chromium`) |
 | :---: | :---: |
-| <a href="https://hi0.app/#real-runs"><img src="assets/demo-web-research.jpg" alt="Chromium browsing GitHub Trending and rendering an interactive Top 3 comparison dashboard" width="100%" /></a> | <a href="https://hi0.app/#real-runs"><img src="assets/demo-calc-modeling.jpg" alt="LibreOffice Calc SaaS revenue model with formulas, formatting, and live grouped column chart" width="100%" /></a> |
-| **57 MCP steps · 0 shell calls** (`8m 38s` → `34s` highlight) | **101 MCP steps · 45 visible pointer ops · 0 shell** (`26m 06s` → `39s` highlight) |
-| Filtered GitHub Trending (`TypeScript · This week`) live in Chromium, inspected the Top 3 repos & READMEs, and opened an interactive comparison dashboard in a new tab. | Typed Q1–Q4 SaaS revenue live in Calc, drag-filled `SUM` / growth / share formulas, styled via toolbar, drag-selected to insert a chart, and edited Q4 live to watch the chart jump. |
+| <a href="https://hi0.app/#real-runs"><img src="assets/demo-vscode-ide-loop.jpg" alt="Side-by-side VS Code editor and terminal fixing bugs live in Chromium" width="100%" /></a> | <a href="https://hi0.app/#real-runs"><img src="assets/demo-web-research.jpg" alt="Chromium browsing GitHub Trending and rendering an interactive Top 3 comparison dashboard" width="100%" /></a> |
+| **92 MCP steps · Side-by-side IDE + Browser** (`8m 19s` → `35s`) | **57 MCP steps · 0 shell calls** (`8m 38s` → `34s`) |
+| Reproduced broken region filters, P95 bug, and CSS overlap in Chromium + failing tests in VS Code terminal, edited code directly in VS Code, verified live reload, and ran tests green. | Filtered GitHub Trending (`TypeScript · This week`) live in Chromium, inspected the Top 3 repos & READMEs, and opened an interactive comparison dashboard in a new tab. |
+
+| Live Spreadsheet Modeling (`LibreOffice Calc`) | Live Vector Architecture Design (`Inkscape 1.4`) |
+| :---: | :---: |
+| <a href="https://hi0.app/#real-runs"><img src="assets/demo-calc-modeling.jpg" alt="LibreOffice Calc SaaS revenue model with formulas, formatting, and live grouped column chart" width="100%" /></a> | <a href="https://hi0.app/#real-runs"><img src="assets/demo-inkscape-diagram.jpg" alt="Inkscape vector architecture diagram drawn directly with visible mouse pointer tools" width="100%" /></a> |
+| **101 MCP steps · 45 visible pointer ops · 0 shell** (`26m 06s` → `39s`) | **423 MCP steps · 241 visible pointer ops · 0 shell** (`22m 59s` → `39s`) |
+| Typed Q1–Q4 SaaS revenue live in Calc, drag-filled `SUM` / growth / share formulas, styled via toolbar, drag-selected to insert a chart, and edited Q4 live to watch the chart jump. | Drew 4 color-coded rounded cards, aligned with Align & Distribute, routed Bezier arrows + dashed feedback loop, and exported a 2480×920 192 DPI PNG directly in Inkscape GUI. |
 
 <details>
-<summary><strong>Copy exact single-sentence prompts</strong></summary>
+<summary><strong>Copy all 4 exact single-sentence prompts</strong></summary>
 
-1. **Live Browser Research**:
+1. **VS Code + Browser Debug Loop**:
+   > `Open /workspace/pulse-metrics in Hi0's VS Code on the left half of the desktop and run its local server (server.py on port 4173) so you can open http://127.0.0.1:4173 in Chromium on the right half side by side. First click the region filter buttons in Chromium to reproduce the broken filtering, wrong P95 latency, and overlapping KPI cards, and run the unit tests in VS Code's integrated terminal to confirm the failures. Then edit metrics.py and static/styles.css directly inside VS Code's editor to fix all bugs, save, reload Chromium to verify the clean layout and region filters live, and re-run the unit tests in VS Code's integrated terminal so all tests pass green.`
+2. **Live Browser Research**:
    > `Use Hi0's Chromium browser directly (no curl or API calls) to browse GitHub Trending, filter by TypeScript for this week, click into the top 3 repositories to inspect their stars, licenses, recent activity, and READMEs in the browser, then open a polished interactive comparison page of those 3 projects in a new Chromium tab for me to review.`
-2. **Live Calc Modeling**:
+3. **Live Calc Modeling**:
    > `Use Hi0's LibreOffice Calc directly (no Python or script generation) to build a polished Q1–Q4 SaaS channel revenue model: type the 4 channels and quarterly figures into the sheet, enter real SUM, growth-rate, and share formulas and drag/fill them across rows, format headers and currency/percentage cells via the toolbar, drag-select the data range to insert a clean chart positioned neatly beside or below the table, and finish by editing one Q4 figure so I can watch the formulas and chart update live.`
+4. **Live Inkscape Vector Design**:
+   > `Use Hi0's Inkscape GUI directly (no Python, shell, or manual SVG file editing) to design a clean, publication-grade "Local AI Agent Runtime" architecture diagram on the canvas: draw a bold header title, create 4 crisp color-coded rounded cards (MCP Client, Hub & Input Lock, Wayland Compositor, Isolated GUI Apps) with clear labels, connect them with neat arrows using Inkscape's drawing tools, drag-select and align the layout cleanly with balanced spacing, and export the finished diagram as a PNG.`
 
 </details>
 

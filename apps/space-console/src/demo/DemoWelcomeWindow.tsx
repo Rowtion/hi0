@@ -22,7 +22,7 @@ import './demo-welcome.css';
 export type DemoWelcomeTab = 'connect' | 'runs';
 
 interface DemoShowcaseRun {
-  id: 'web-research' | 'calc-modeling';
+  id: 'vscode-ide-loop' | 'web-research' | 'calc-modeling' | 'inkscape-diagram';
   titleEn: string;
   titleZh: string;
   badgeEn: string;
@@ -35,9 +35,21 @@ interface DemoShowcaseRun {
 
 const DEMO_SHOWCASE_RUNS: readonly DemoShowcaseRun[] = [
   {
+    id: 'vscode-ide-loop',
+    titleEn: 'VS Code + Browser',
+    titleZh: 'VS Code 联调',
+    badgeEn: '92 MCP steps · IDE + Browser · 35s',
+    badgeZh: '92 步 MCP · IDE + 浏览器 · 35s',
+    apps: 'VS Code · Terminal · Chromium',
+    prompt:
+      "Open /workspace/pulse-metrics in Hi0's VS Code on the left half of the desktop and run its local server (server.py on port 4173) so you can open http://127.0.0.1:4173 in Chromium on the right half side by side. First click the region filter buttons in Chromium to reproduce the broken filtering, wrong P95 latency, and overlapping KPI cards, and run the unit tests in VS Code's integrated terminal to confirm the failures. Then edit metrics.py and static/styles.css directly inside VS Code's editor to fix all bugs, save, reload Chromium to verify the clean layout and region filters live, and re-run the unit tests in VS Code's integrated terminal so all tests pass green.",
+    videoUrl: 'https://hi0.app/media/demo-vscode-ide-loop.mp4',
+    posterUrl: 'https://hi0.app/media/demo-vscode-ide-loop-poster.jpg',
+  },
+  {
     id: 'web-research',
-    titleEn: 'Live Browser Research',
-    titleZh: '浏览器实操调研',
+    titleEn: 'Browser Research',
+    titleZh: '浏览器调研',
     badgeEn: '57 MCP steps · 0 shell · 34s',
     badgeZh: '57 步 MCP · 0 Shell · 34s',
     apps: 'Chromium · GitHub Trending',
@@ -48,8 +60,8 @@ const DEMO_SHOWCASE_RUNS: readonly DemoShowcaseRun[] = [
   },
   {
     id: 'calc-modeling',
-    titleEn: 'Live Calc Pointer Modeling',
-    titleZh: 'Calc 指针建模与图表',
+    titleEn: 'Calc Pointer',
+    titleZh: 'Calc 指针建模',
     badgeEn: '101 MCP steps · 45 pointer ops · 39s',
     badgeZh: '101 步 MCP · 45 次指针 · 39s',
     apps: 'LibreOffice Calc · Direct Pointer',
@@ -57,6 +69,18 @@ const DEMO_SHOWCASE_RUNS: readonly DemoShowcaseRun[] = [
       "Use Hi0's LibreOffice Calc directly (no Python or script generation) to build a polished Q1–Q4 SaaS channel revenue model: type the 4 channels and quarterly figures into the sheet, enter real SUM, growth-rate, and share formulas and drag/fill them across rows, format headers and currency/percentage cells via the toolbar, drag-select the data range to insert a clean chart positioned neatly beside or below the table, and finish by editing one Q4 figure so I can watch the formulas and chart update live.",
     videoUrl: 'https://hi0.app/media/demo-calc-modeling.mp4',
     posterUrl: 'https://hi0.app/media/demo-calc-modeling-poster.jpg',
+  },
+  {
+    id: 'inkscape-diagram',
+    titleEn: 'Inkscape Vector',
+    titleZh: 'Inkscape 架构图',
+    badgeEn: '423 MCP steps · 241 pointer ops · 39s',
+    badgeZh: '423 步 MCP · 241 次指针 · 39s',
+    apps: 'Inkscape 1.4 · Pure GUI Canvas',
+    prompt:
+      'Use Hi0\'s Inkscape GUI directly (no Python, shell, or manual SVG file editing) to design a clean, publication-grade "Local AI Agent Runtime" architecture diagram on the canvas: draw a bold header title, create 4 crisp color-coded rounded cards (MCP Client, Hub & Input Lock, Wayland Compositor, Isolated GUI Apps) with clear labels, connect them with neat arrows using Inkscape\'s drawing tools, drag-select and align the layout cleanly with balanced spacing, and export the finished diagram as a PNG.',
+    videoUrl: 'https://hi0.app/media/demo-inkscape-diagram.mp4',
+    posterUrl: 'https://hi0.app/media/demo-inkscape-diagram-poster.jpg',
   },
 ] as const;
 
@@ -168,7 +192,7 @@ export function DemoWelcomeWindow({
   const { locale, setLocale, locales } = useI18n();
   const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
   const [langOpen, setLangOpen] = useState(false);
-  const [selectedRunId, setSelectedRunId] = useState<DemoShowcaseRun['id']>('web-research');
+  const [selectedRunId, setSelectedRunId] = useState<DemoShowcaseRun['id']>('vscode-ide-loop');
   const [copiedRunPrompt, setCopiedRunPrompt] = useState(false);
   const langMenuRef = useRef<HTMLDivElement | null>(null);
   const activeRun =

@@ -33,21 +33,31 @@ Hi0 在本机微虚拟机中为外部 AI Agent（Claude Code、Codex、Grok Buil
 
 ## 真实 Agent 桌面实操（零脚本偷懒）
 
-以下两个案例均由干净的外部 MCP Agent（`Antigravity`）接到一句自然语言提示词后，全程在 Hi0 真实桌面软件内操作完成——**0 次 `shell_exec`、0 次 `curl` 或 Python 偷懒**，成片仅剪除模型思考停顿。复制下方原话即可用你自己的 AI 亲自复现：
+以下 4 个案例均由干净的外部 MCP Agent（`Antigravity`）接到一句自然语言提示词后，全程在 Hi0 真实桌面软件内操作完成——**真实 GUI 交互、零 Python/curl 偷懒**，成片仅剪除模型思考停顿。前往 [**hi0.app/#real-runs**](https://hi0.app/#real-runs) 观看完整视频并复制原话：
 
-| 浏览器实操调研（`Chromium`） | 电子表格可见指针建模（`LibreOffice Calc`） |
+| VS Code + 浏览器工程联调（`VS Code` + `Chromium`） | 浏览器实操调研（`Chromium`） |
 | :---: | :---: |
-| <a href="https://hi0.app/#real-runs"><img src="assets/demo-web-research.jpg" alt="Chromium 实时操作 GitHub Trending 筛选并生成交互对比页" width="100%" /></a> | <a href="https://hi0.app/#real-runs"><img src="assets/demo-calc-modeling.jpg" alt="LibreOffice Calc 可见指针建模、拖拽填充公式、插入图表并现场改数联动" width="100%" /></a> |
-| **57 步真实 MCP · 0 次 Shell**（真实 `8m 38s` → `34s` 精华） | **101 步真实 MCP · 45 次可见指针 · 0 次 Shell**（真实 `26m 06s` → `39s` 精华） |
-| 直接在 Chromium 打开 GitHub Trending，下拉筛选 `TypeScript · This week`，逐个点进 Top 3 仓库翻阅星标/提交/README，并在新标签页输出交互对比仪表盘。 | 直接在 Calc 录入 Q1–Q4 SaaS 渠道营收、拖填充柄拉满真实公式、点工具栏配色格式化、框选数据插柱状图并拖到表旁，最后现场改数验证公式与柱状图实时跳动。 |
+| <a href="https://hi0.app/#real-runs"><img src="assets/demo-vscode-ide-loop.jpg" alt="左侧 VS Code 与集成终端联动右侧 Chromium 现场排查并修复前后端 Bug" width="100%" /></a> | <a href="https://hi0.app/#real-runs"><img src="assets/demo-web-research.jpg" alt="Chromium 实时操作 GitHub Trending 筛选并生成交互对比页" width="100%" /></a> |
+| **92 步真实 MCP · IDE + 浏览器同屏闭环**（`8m 19s` → `35s`） | **57 步真实 MCP · 0 次 Shell**（`8m 38s` → `34s`） |
+| 左右同屏在 Chromium 点出筛选失效、P95 错算和卡片重叠 + 终端跑出 3 个失败单测 → 在 VS Code 编辑器里直改源码保存 → 浏览器刷新复测正常 + 集成终端全绿 `OK`。 | 直接在 Chromium 打开 GitHub Trending，下拉筛选 `TypeScript · This week`，逐个点进 Top 3 仓库翻阅星标/提交/README，并在新标签页输出交互对比仪表盘。 |
+
+| 电子表格可见指针建模（`LibreOffice Calc`） | 矢量架构图纯 GUI 绘制（`Inkscape 1.4`） |
+| :---: | :---: |
+| <a href="https://hi0.app/#real-runs"><img src="assets/demo-calc-modeling.jpg" alt="LibreOffice Calc 可见指针建模、拖拽填充公式、插入图表并现场改数联动" width="100%" /></a> | <a href="https://hi0.app/#real-runs"><img src="assets/demo-inkscape-diagram.jpg" alt="Inkscape 纯 GUI 鼠标拖拽绘制四层架构图并导出 2480x920 PNG" width="100%" /></a> |
+| **101 步真实 MCP · 45 次可见指针 · 0 次 Shell**（`26m 06s` → `39s`） | **423 步真实 MCP · 241 次可见指针 · 0 次 Shell**（`22m 59s` → `39s`） |
+| 直接在 Calc 录入 Q1–Q4 SaaS 渠道营收、拖填充柄拉满真实公式、点工具栏配色格式化、框选数据插柱状图并拖到表旁，最后现场改数验证公式与柱状图实时跳动。 | 全程在 Inkscape 画布手绘 4 张配色圆角卡片、用 Align & Distribute 居中对齐、画贝塞尔箭头与虚线观测反馈环，最后经 Export 面板导出 2480×920 高分 PNG。 |
 
 <details>
-<summary><strong>展开复制完整单句提示词</strong></summary>
+<summary><strong>展开复制全部 4 条完整提示词</strong></summary>
 
-1. **浏览器实操调研**：
+1. **VS Code + 浏览器工程联调**：
+   > `Open /workspace/pulse-metrics in Hi0's VS Code on the left half of the desktop and run its local server (server.py on port 4173) so you can open http://127.0.0.1:4173 in Chromium on the right half side by side. First click the region filter buttons in Chromium to reproduce the broken filtering, wrong P95 latency, and overlapping KPI cards, and run the unit tests in VS Code's integrated terminal to confirm the failures. Then edit metrics.py and static/styles.css directly inside VS Code's editor to fix all bugs, save, reload Chromium to verify the clean layout and region filters live, and re-run the unit tests in VS Code's integrated terminal so all tests pass green.`
+2. **浏览器实操调研**：
    > `Use Hi0's Chromium browser directly (no curl or API calls) to browse GitHub Trending, filter by TypeScript for this week, click into the top 3 repositories to inspect their stars, licenses, recent activity, and READMEs in the browser, then open a polished interactive comparison page of those 3 projects in a new Chromium tab for me to review.`
-2. **Calc 可见指针建模**：
+3. **Calc 可见指针建模**：
    > `Use Hi0's LibreOffice Calc directly (no Python or script generation) to build a polished Q1–Q4 SaaS channel revenue model: type the 4 channels and quarterly figures into the sheet, enter real SUM, growth-rate, and share formulas and drag/fill them across rows, format headers and currency/percentage cells via the toolbar, drag-select the data range to insert a clean chart positioned neatly beside or below the table, and finish by editing one Q4 figure so I can watch the formulas and chart update live.`
+4. **Inkscape 纯 GUI 矢量架构图**：
+   > `Use Hi0's Inkscape GUI directly (no Python, shell, or manual SVG file editing) to design a clean, publication-grade "Local AI Agent Runtime" architecture diagram on the canvas: draw a bold header title, create 4 crisp color-coded rounded cards (MCP Client, Hub & Input Lock, Wayland Compositor, Isolated GUI Apps) with clear labels, connect them with neat arrows using Inkscape's drawing tools, drag-select and align the layout cleanly with balanced spacing, and export the finished diagram as a PNG.`
 
 </details>
 
