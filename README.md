@@ -72,7 +72,7 @@ Hi0 exposes 12 tools over Streamable HTTP (`http://127.0.0.1:17700/mcp`) and std
 
 Requires **Apple Silicon · macOS 15+** and [Apple `container`](https://github.com/apple/container):
 
-1. Download the Apple-notarized [`Hi0-0.1.5.dmg`](https://dl.hi0.app/Hi0-0.1.5.dmg) (also on [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.5)) and drag `Hi0.app` to `/Applications`.
+1. Download the Apple-notarized [`Hi0-0.1.6.dmg`](https://dl.hi0.app/Hi0-0.1.6.dmg) (also on [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.6)) and drag `Hi0.app` to `/Applications`.
 2. Launch Hi0. If Apple `container` is not installed yet, Hi0 guides you through installing the official Apple-signed `.pkg` (or `brew install --cask container`), pulls the ARM64 Linux runtime image, initializes your workspace folder, and boots the desktop.
 
 ## Connect an agent
@@ -91,7 +91,7 @@ Open **Settings → AI Users & Connections** in Hi0 to detect installed clients 
 
 ## Current status and limitations
 
-Hi0 is an early release (`v0.1.5`). Expect rapid changes and do not keep sensitive production data in it yet.
+Hi0 is an early release (`v0.1.6`). Expect rapid changes and do not keep sensitive production data in it yet.
 
 - **No hardware GPU on macOS yet.** Apple `container` does not currently expose VirtIO-GPU, so Chromium WebGL and heavy 3D canvases run on software rasterization on macOS.
 - **Pure Wayland, no XWayland.** X11-only Linux GUI apps will not launch; stick to Wayland-native apps (Chromium, VS Code, Obsidian, LibreOffice, Foot, Nautilus, marimo, JupyterLab) or WebApps.
