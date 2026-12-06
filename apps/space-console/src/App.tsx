@@ -288,7 +288,7 @@ export function App() {
   });
   const [demoDirectorState, setDemoDirectorState] = useState<DemoDirectorState | null>(null);
   const [demoWelcomeOpen, setDemoWelcomeOpen] = useState(false);
-  const [demoWelcomeTab, setDemoWelcomeTab] = useState<DemoWelcomeTab>('connect');
+  const [demoWelcomeTab, setDemoWelcomeTab] = useState<DemoWelcomeTab>('replays');
   const showDemoUnsupported = useCallback((reason?: string) => {
     setDemoUnsupported({ open: true, reason: reason ?? null });
   }, []);
@@ -3629,7 +3629,7 @@ export function App() {
           hideTopPills={activityDrawerOpen || demoWelcomeOpen}
           onOpenScenarios={() => {
             setActivityDrawerOpen(false);
-            setDemoWelcomeTab('connect');
+            setDemoWelcomeTab('replays');
             setDemoWelcomeOpen(true);
           }}
           onTakeover={() => handleTakeover()}

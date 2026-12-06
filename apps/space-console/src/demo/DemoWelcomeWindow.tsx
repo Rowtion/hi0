@@ -3,8 +3,10 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Film,
   Globe,
   Minus,
+  Plug,
   X,
 } from 'lucide-react';
 import { useI18n, type LocaleId } from '../i18n';
@@ -17,7 +19,74 @@ import {
 } from './demo-helpers';
 import './demo-welcome.css';
 
-export type DemoWelcomeTab = 'connect';
+export type DemoWelcomeTab = 'replays' | 'connect';
+
+interface RealReplayCase {
+  id: 'starry-gallery' | 'starry-night' | 'photo-retouch' | 'financial-report';
+  labelEn: string;
+  labelZh: string;
+  prompt: string;
+  videoUrl: string;
+  posterUrl: string;
+  realDuration: string;
+  replayDuration: string;
+  mcpSteps: number;
+  appsUsed: string;
+}
+
+const REAL_REPLAY_CASES: readonly RealReplayCase[] = [
+  {
+    id: 'starry-gallery',
+    labelEn: 'Starry Gallery',
+    labelZh: '交互星空画廊',
+    prompt:
+      "Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done.",
+    videoUrl: 'https://hi0.app/media/demo-starry-gallery.mp4',
+    posterUrl: 'https://hi0.app/media/demo-starry-gallery-poster.jpg',
+    realDuration: '21m 38s',
+    replayDuration: '38s',
+    mcpSteps: 32,
+    appsUsed: 'C++ OpenMP Raytracer · Chromium',
+  },
+  {
+    id: 'starry-night',
+    labelEn: 'The Starry Night',
+    labelZh: '梵高《星月夜》',
+    prompt: 'Use Hi0 to paint a 1:1 reproduction of Van Gogh\'s "The Starry Night" on the desktop.',
+    videoUrl: 'https://hi0.app/media/demo-starry-night.mp4',
+    posterUrl: 'https://hi0.app/media/demo-starry-night-poster.jpg',
+    realDuration: '19m 28s',
+    replayDuration: '41s',
+    mcpSteps: 72,
+    appsUsed: 'GIMP 3.0 · Impasto Engine',
+  },
+  {
+    id: 'photo-retouch',
+    labelEn: 'Photo Retouch',
+    labelZh: '风景精修对比',
+    prompt:
+      'Use Hi0 to find a high-quality, moody underexposed landscape photo, retouch it in a professional photo editor, and create a before-and-after comparison sheet for me to review.',
+    videoUrl: 'https://hi0.app/media/demo-photo-retouch.mp4',
+    posterUrl: 'https://hi0.app/media/demo-photo-retouch-poster.jpg',
+    realDuration: '19m 22s',
+    replayDuration: '52s',
+    mcpSteps: 107,
+    appsUsed: 'GIMP 3.0 (5-step GEGL) · Preview',
+  },
+  {
+    id: 'financial-report',
+    labelEn: 'Financial Report',
+    labelZh: '财务建模报告',
+    prompt:
+      'Use Hi0 to build an analytical quarterly financial and channel-growth spreadsheet with real formulas for totals, growth rates, and rankings plus clean charts, then compile it into a document report for me to review.',
+    videoUrl: 'https://hi0.app/media/demo-financial-report.mp4',
+    posterUrl: 'https://hi0.app/media/demo-financial-report-poster.jpg',
+    realDuration: '12m 55s',
+    replayDuration: '38s',
+    mcpSteps: 50,
+    appsUsed: 'LibreOffice Calc (562 formulas) · Writer',
+  },
+] as const;
 
 export interface DemoWelcomeWindowProps {
   open: boolean;
@@ -117,6 +186,8 @@ function AgentOrbMarqueeCompact() {
 
 export function DemoWelcomeWindow({
   open,
+  activeTab,
+  onTabChange,
   onClose,
   demoMcpUrl,
   activityEntries,
@@ -125,7 +196,11 @@ export function DemoWelcomeWindow({
   const { locale, setLocale, locales } = useI18n();
   const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
   const [langOpen, setLangOpen] = useState(false);
+  const [activeReplayId, setActiveReplayId] = useState<RealReplayCase['id']>('starry-gallery');
+  const [copiedCasePrompt, setCopiedCasePrompt] = useState(false);
   const langMenuRef = useRef<HTMLDivElement | null>(null);
+  const activeReplay =
+    REAL_REPLAY_CASES.find((c) => c.id === activeReplayId) ?? REAL_REPLAY_CASES[0];
 
   const localeBadge = useMemo(() => {
     if (locale === 'zh-Hans') return '简';
@@ -244,12 +319,22 @@ export function DemoWelcomeWindow({
     }
   }, [demoMcpUrl]);
 
+  const handleCopyCasePrompt = useCallback(async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCasePrompt(true);
+      window.setTimeout(() => setCopiedCasePrompt(false), 2200);
+    } catch {
+      // Ignore clipboard failures
+    }
+  }, []);
+
   if (!open) return null;
 
   return (
     <div className="hi0-dw-layer" role="dialog" aria-modal="false" aria-label="Hi0 Online Demo">
       <div
-        className="hi0-dw-window"
+        className={activeTab === 'replays' ? 'hi0-dw-window hi0-dw-window--wide' : 'hi0-dw-window'}
         style={
           dragOffset.x !== 0 || dragOffset.y !== 0
             ? { transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)` }
@@ -286,6 +371,29 @@ export function DemoWelcomeWindow({
           <div className="hi0-dw-brand">
             <span className="hi0-dw-brand-dot" aria-hidden="true" />
             <span className="hi0-dw-brand-name">Hi0</span>
+          </div>
+
+          <div className="hi0-dw-mode-tabs" role="tablist" aria-label={isZh ? '演示模式' : 'Demo mode'}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'replays'}
+              className={activeTab === 'replays' ? 'hi0-dw-mode-tab is-active' : 'hi0-dw-mode-tab'}
+              onClick={() => onTabChange('replays')}
+            >
+              <Film size={12.5} aria-hidden="true" />
+              <span>{isZh ? '真实回放' : 'Real Runs'}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'connect'}
+              className={activeTab === 'connect' ? 'hi0-dw-mode-tab is-active' : 'hi0-dw-mode-tab'}
+              onClick={() => onTabChange('connect')}
+            >
+              <Plug size={12.5} aria-hidden="true" />
+              <span>{isZh ? '接入我的 AI' : 'Connect AI'}</span>
+            </button>
           </div>
 
           <div className="hi0-dw-win-right">
@@ -351,7 +459,87 @@ export function DemoWelcomeWindow({
 
         {/* Window Body */}
         <div className="hi0-dw-body">
-          <div className="hi0-dw-pane" data-pane="connect">
+          {activeTab === 'replays' ? (
+            <div className="hi0-dw-pane hi0-dw-pane--replays" data-pane="replays">
+              <div className="hi0-dw-replay-pills" role="tablist" aria-label={isZh ? '真实案例列表' : 'Real agent runs'}>
+                {REAL_REPLAY_CASES.map((item) => {
+                  const selected = item.id === activeReplay.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      className={selected ? 'hi0-dw-replay-pill is-active' : 'hi0-dw-replay-pill'}
+                      onClick={() => {
+                        setActiveReplayId(item.id);
+                        setCopiedCasePrompt(false);
+                      }}
+                    >
+                      {isZh ? item.labelZh : item.labelEn}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="hi0-dw-video-stage">
+                <video
+                  key={activeReplay.id}
+                  className="hi0-dw-video"
+                  src={activeReplay.videoUrl}
+                  poster={activeReplay.posterUrl}
+                  autoPlay
+                  muted
+                  loop
+                  controls
+                  playsInline
+                  preload="metadata"
+                />
+              </div>
+
+              <div className="hi0-dw-replay-footer">
+                <div className="hi0-dw-replay-prompt-row">
+                  <p className="hi0-dw-replay-prompt">&ldquo;{activeReplay.prompt}&rdquo;</p>
+                  <button
+                    type="button"
+                    className="hi0-dw-replay-copy"
+                    onClick={() => void handleCopyCasePrompt(activeReplay.prompt)}
+                  >
+                    {copiedCasePrompt ? <Check size={12.5} aria-hidden="true" /> : <Copy size={12.5} aria-hidden="true" />}
+                    <span>
+                      {copiedCasePrompt
+                        ? isZh
+                          ? '已复制'
+                          : 'Copied'
+                        : isZh
+                          ? '复制原话'
+                          : 'Copy prompt'}
+                    </span>
+                  </button>
+                </div>
+                <div className="hi0-dw-replay-meta-row">
+                  <span className="hi0-dw-replay-meta">
+                    {isZh
+                      ? `真实 Antigravity 实跑 · ${activeReplay.appsUsed} · ${activeReplay.mcpSteps} 步 MCP · 真实 ${activeReplay.realDuration} → ${activeReplay.replayDuration} 回放（仅剪除等待）`
+                      : `Real Antigravity run · ${activeReplay.appsUsed} · ${activeReplay.mcpSteps} MCP steps · ${activeReplay.realDuration} → ${activeReplay.replayDuration} replay (idle trimmed)`}
+                  </span>
+                  <div className="hi0-dw-replay-actions">
+                    <button
+                      type="button"
+                      className="hi0-dw-watch-btn"
+                      onClick={() => onTabChange('connect')}
+                    >
+                      {isZh ? '接入我的 AI 实测' : 'Try with My AI'}
+                    </button>
+                    <button type="button" className="hi0-dw-watch-btn" onClick={onClose}>
+                      {isZh ? '进入桌面' : 'Explore Desktop'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="hi0-dw-pane" data-pane="connect">
             <div className="hi0-dw-connect-head">
               <h1 className="hi0-dw-title">
                 {isZh ? '接入你的 AI' : 'Connect Your AI'}
@@ -449,6 +637,7 @@ export function DemoWelcomeWindow({
               )}
             </div>
           </div>
+          )}
         </div>
       </div>
     </div>

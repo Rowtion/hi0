@@ -29,7 +29,21 @@
 
 Hi0 gives external AI agents (Claude Code, Codex, Grok Build, Antigravity, OpenClaw, and other MCP clients) their own isolated Linux desktop inside a local micro-VM. Instead of hijacking your host cursor or running blind in headless scripts, agents work inside real Linux GUI apps while you watch live and click once to take over or lock input.
 
-> **Try it in your browser:** [**demo.hi0.app**](https://demo.hi0.app) — watch 4 real task replays running live on real apps, or connect your own MCP agent to an instant cloud sandbox.
+> **Try it in your browser:** [**demo.hi0.app**](https://demo.hi0.app) — watch 4 real single-prompt agent replays (zero scripted shortcuts), or connect your own MCP agent to an instant cloud Linux sandbox.
+
+## Real single-prompt runs
+
+Every showcase below was executed from scratch by a clean external MCP agent (`Antigravity`) given **one unmodified prompt** inside Hi0 — watch the full replays (idle thinking pauses trimmed) at [**hi0.app/#real-runs**](https://hi0.app/#real-runs) or [**demo.hi0.app**](https://demo.hi0.app):
+
+| Interactive Starry Gallery (`32` MCP steps · `21m 38s`) | Van Gogh's *The Starry Night* (`72` MCP steps · `19m 28s`) |
+| :---: | :---: |
+| [![SIDEREAL Interactive Starry Gallery](assets/demo-starry-gallery.jpg)](https://hi0.app/#real-runs) | [![The Starry Night in GIMP 3.0](assets/demo-starry-night.jpg)](https://hi0.app/#real-runs) |
+| *"Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done."*<br/>**Built:** C++ OpenMP raytracer (7 celestial plates) + self-hosted Chromium WebApp | *"Use Hi0 to paint a 1:1 reproduction of Van Gogh's "The Starry Night" on the desktop."*<br/>**Built:** 3-pass impasto oil engine + live GIMP 3.0 brushwork & canvas fit |
+
+| Landscape Photo Retouch & Proof Sheet (`107` MCP steps · `19m 22s`) | Quarterly Financial Model & Report (`50` MCP steps · `12m 55s`) |
+| :---: | :---: |
+| [![Glencoe Landscape Retouch & Proof Sheet](assets/demo-photo-retouch.jpg)](https://hi0.app/#real-runs) | [![FY2025 Financial Model & Executive Report](assets/demo-financial-report.jpg)](https://hi0.app/#real-runs) |
+| *"Use Hi0 to find a high-quality, moody underexposed landscape photo, retouch it in a professional photo editor, and create a before-and-after comparison sheet for me to review."*<br/>**Built:** Live 5-step GIMP 3.0 GEGL `fx` stack (`.xcf`) + 2800×2140 proof sheet | *"Use Hi0 to build an analytical quarterly financial and channel-growth spreadsheet with real formulas for totals, growth rates, and rankings plus clean charts, then compile it into a document report for me to review."*<br/>**Built:** 4-sheet LibreOffice Calc model (`562` live formulas, `0` errors) + 4-page Writer report |
 
 ## Architecture
 
@@ -111,7 +125,7 @@ Build the self-contained macOS app bundle or DMG:
 
 ```bash
 HI0_BUNDLE_RUNTIME=1 pnpm mac:build   # dist/Hi0.app
-pnpm mac:dmg                          # dist/Hi0-0.1.0-alpha.2-arm64.dmg
+pnpm mac:dmg                          # dist/Hi0-0.1.6.dmg
 ```
 
 Verify typecheck, unit tests, and design tokens:
