@@ -292,7 +292,7 @@ export function App() {
   });
   const [demoDirectorState, setDemoDirectorState] = useState<DemoDirectorState | null>(null);
   const [demoWelcomeOpen, setDemoWelcomeOpen] = useState(false);
-  const [demoWelcomeTab, setDemoWelcomeTab] = useState<DemoWelcomeTab>('replays');
+  const [demoWelcomeTab, setDemoWelcomeTab] = useState<DemoWelcomeTab>('connect');
   const showDemoUnsupported = useCallback((reason?: string) => {
     setDemoUnsupported({ open: true, reason: reason ?? null });
   }, []);
@@ -2474,7 +2474,7 @@ export function App() {
       // Ignore storage errors
     }
     demoWelcomeAutoOpenedRef.current = true;
-    setDemoWelcomeTab('replays');
+    setDemoWelcomeTab('connect');
     setDemoWelcomeOpen(true);
   }, [demoMode, desktopTourReady, waylandReady, agentActive, demoSessionId]);
 
@@ -3622,7 +3622,7 @@ export function App() {
           hideTopPills={activityDrawerOpen || demoWelcomeOpen}
           onOpenScenarios={() => {
             setActivityDrawerOpen(false);
-            setDemoWelcomeTab('replays');
+            setDemoWelcomeTab('connect');
             setDemoWelcomeOpen(true);
           }}
           onTakeover={() => handleTakeover()}

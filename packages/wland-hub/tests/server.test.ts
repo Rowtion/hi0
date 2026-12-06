@@ -456,3 +456,60 @@ test('describeMcpToolCall emits structured i18n keys and English fallbacks with 
     assert.doesNotMatch(desc.summary, /[\u4e00-\u9fff]/);
   }
 });
+
+test('ShadowCompositor.setViewport resizes output and keeps strip windows within synced desktop bounds', () => {
+  const shadow = new ShadowCompositor({ upstreamWsUrl: 'ws://127.0.0.1:1/ws' });
+  const win = {
+    key: 'c1s1',
+    appId: 'chromium',
+    title: 'Canvas',
+    x: 128,
+    y: 36,
+    width: 1024,
+    height: 680,
+    focused: true,
+    minimized: false,
+    maximized: false,
+    hidden: false,
+    conn: 1,
+    surface: 1,
+    z: 1,
+  };
+  const outputCalls: Array<{ width: number; height: number }> = [];
+  const fakeHl = {
+    windows: () => [win],
+    window: (k: string) => (k === win.key ? win : undefined),
+    focused: () => win,
+    setOutput: (width: number, height: number) => {
+      outputCalls.push({ width, height });
+    },
+    raise: () => {},
+    move: (_k: string, x: number, y: number) => {
+      win.x = x;
+      win.y = y;
+    },
+    resize: (_k: string, width: number, height: number) => {
+      win.width = width;
+      win.height = height;
+    },
+    setMaximized: () => {},
+    minimize: () => {},
+    restore: () => {},
+    close: () => {},
+    tick: () => {},
+  };
+  const internals = shadow as unknown as { headless: unknown; synced: boolean };
+  internals.headless = fakeHl;
+  internals.synced = true;
+
+  const changed = shadow.setViewport(1101, 651);
+  assert.equal(changed, true);
+  assert.deepEqual(shadow.getViewport(), { width: 1100, height: 650 });
+  assert.deepEqual(outputCalls, [{ width: 1100, height: 650 }]);
+  // Strip window height tracks synced viewport height minus vertical chrome (120px)
+  assert.equal(win.height, 530);
+  const snap = shadow.getStageSnapshot();
+  assert.deepEqual(snap?.viewport, { width: 1100, height: 650 });
+  // Duplicate call with identical rounded dimensions is a no-op
+  assert.equal(shadow.setViewport(1100, 650), false);
+});

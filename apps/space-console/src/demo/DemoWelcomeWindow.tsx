@@ -1,17 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowRight,
-  BarChart3,
   Check,
   CheckCircle2,
-  Code2,
   Copy,
   Globe,
-  Image as ImageIcon,
   Minus,
-  Palette,
-  Play,
-  Plug,
   X,
 } from 'lucide-react';
 import { useI18n, type LocaleId } from '../i18n';
@@ -19,14 +12,12 @@ import { BUILTIN_AGENT_META, type BuiltinClientId } from '../onboarding/ai-agent
 import type { LiveActivityEntry } from '../AgentActivityDrawer';
 import {
   buildDemoUnifiedPrompt,
-  getDemoLiveScenarios,
   type DemoDirectorState,
-  type DemoLiveScenarioCard,
   type DemoLiveScenarioId,
 } from './demo-helpers';
 import './demo-welcome.css';
 
-export type DemoWelcomeTab = 'replays' | 'connect';
+export type DemoWelcomeTab = 'connect';
 
 export interface DemoWelcomeWindowProps {
   open: boolean;
@@ -79,19 +70,6 @@ function isExternalAgentName(raw: string | undefined): boolean {
   return !INTERNAL_DEMO_CLIENT_IDS.has(raw.trim().toLowerCase());
 }
 
-function renderScenarioIcon(icon: DemoLiveScenarioCard['icon']) {
-  switch (icon) {
-    case 'palette':
-      return <Palette size={16} aria-hidden="true" />;
-    case 'image':
-      return <ImageIcon size={16} aria-hidden="true" />;
-    case 'chart':
-      return <BarChart3 size={16} aria-hidden="true" />;
-    case 'code':
-      return <Code2 size={16} aria-hidden="true" />;
-  }
-}
-
 function AgentOrbMarqueeCompact() {
   const rows: ReadonlyArray<{ id: string; dir: 'left' | 'right'; duration: string; ids: readonly BuiltinClientId[] }> = [
     { id: 'r1', dir: 'left', duration: '38s', ids: MARQUEE_ROW_1 },
@@ -139,14 +117,10 @@ function AgentOrbMarqueeCompact() {
 
 export function DemoWelcomeWindow({
   open,
-  activeTab,
-  onTabChange,
   onClose,
   demoMcpUrl,
-  demoDirectorState,
   activityEntries,
   recentMcpClients,
-  onRunReplay,
 }: DemoWelcomeWindowProps) {
   const { locale, setLocale, locales } = useI18n();
   const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
@@ -177,12 +151,6 @@ export function DemoWelcomeWindow({
       window.removeEventListener('keydown', onKey);
     };
   }, [langOpen]);
-  const scenarios = useMemo(() => getDemoLiveScenarios(locale), [locale]);
-  const completedSet = useMemo(
-    () => new Set<DemoLiveScenarioId>(demoDirectorState?.completedIds ?? []),
-    [demoDirectorState?.completedIds],
-  );
-
   const unifiedPrompt = useMemo(
     () => buildDemoUnifiedPrompt(demoMcpUrl, locale),
     [demoMcpUrl, locale],
@@ -320,32 +288,6 @@ export function DemoWelcomeWindow({
             <span className="hi0-dw-brand-name">Hi0</span>
           </div>
 
-          <div className="hi0-dw-tabs" role="tablist" aria-label={isZh ? '演示模式切换' : 'Demo guide tabs'}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'replays'}
-              className="hi0-dw-tab"
-              data-active={activeTab === 'replays'}
-              onClick={() => onTabChange('replays')}
-            >
-              <Play size={11.5} aria-hidden="true" />
-              <span>{isZh ? '运行回放' : 'Agent Replays'}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'connect'}
-              className="hi0-dw-tab"
-              data-active={activeTab === 'connect'}
-              onClick={() => onTabChange('connect')}
-            >
-              <Plug size={11.5} aria-hidden="true" />
-              <span>{isZh ? '接入我的 AI' : 'Connect AI'}</span>
-              {connectedExternalAgent ? <span className="hi0-dw-tab__dot" aria-hidden="true" /> : null}
-            </button>
-          </div>
-
           <div className="hi0-dw-win-right">
             <div ref={langMenuRef} className="hi0-dw-lang-wrap">
               <button
@@ -409,175 +351,104 @@ export function DemoWelcomeWindow({
 
         {/* Window Body */}
         <div className="hi0-dw-body">
-          {activeTab === 'replays' ? (
-            <div className="hi0-dw-pane" data-pane="replays">
-              <div className="hi0-dw-hero">
-                <h1 className="hi0-dw-title">
-                  {isZh ? '给任意 AI Agent 的真实桌面' : 'Real Desktop for Any AI Agent'}
-                </h1>
-                <p className="hi0-dw-sub">
-                  {isZh
-                    ? '真实 Linux 应用 · 随时接管操作'
-                    : 'Live Linux apps · Take over anytime'}
-                </p>
-              </div>
+          <div className="hi0-dw-pane" data-pane="connect">
+            <div className="hi0-dw-connect-head">
+              <h1 className="hi0-dw-title">
+                {isZh ? '接入你的 AI' : 'Connect Your AI'}
+              </h1>
+              <p className="hi0-dw-sub">
+                {isZh
+                  ? '复制提示词发给任意 Agent，直接在隔离的 120 FPS 桌面实时运行。'
+                  : 'Paste this prompt into any agent to run live on this isolated 120 FPS desktop.'}
+              </p>
+            </div>
 
-              <div className="hi0-dw-section">
-                <div className="hi0-dw-section-head">
-                  <span className="hi0-dw-section-title">
-                    {isZh ? 'Agent 真实运行回放' : 'Recorded Agent Replays'}
-                  </span>
-                  <span className="hi0-dw-section-note">
-                    {isZh ? '真实应用实时重演' : 'Replayed live on real apps'}
-                  </span>
-                </div>
+            <AgentOrbMarqueeCompact />
 
-                <div className="hi0-dw-grid">
-                  {scenarios.map((sc) => {
-                    const done = completedSet.has(sc.id);
-                    return (
-                      <button
-                        key={sc.id}
-                        type="button"
-                        className="hi0-dw-card"
-                        data-done={done ? 'true' : undefined}
-                        onClick={() => {
-                          onClose();
-                          onRunReplay(sc.id);
-                        }}
-                      >
-                        <span
-                          className="hi0-dw-card__icon"
-                          style={{
-                            color: sc.accent,
-                            background: `${sc.accent}1a`,
-                            borderColor: `${sc.accent}33`,
-                          }}
-                        >
-                          {renderScenarioIcon(sc.icon)}
-                        </span>
-                        <span className="hi0-dw-card__copy">
-                          <span className="hi0-dw-card__title">{sc.title}</span>
-                          <span className="hi0-dw-card__sub">{sc.subtitle}</span>
-                        </span>
-                        <span className="hi0-dw-card__play" aria-hidden="true">
-                          {done ? <CheckCircle2 size={14} className="hi0-dw-done-ico" /> : <Play size={12.5} />}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="hi0-dw-footer">
-                <span className="hi0-dw-footer-label">
-                  {isZh ? '想让自己的 AI 亲自操作？' : 'Try with your own AI'}
+            <div className="hi0-dw-prompt-card">
+              <div className="hi0-dw-prompt-top">
+                <span className="hi0-dw-prompt-label">
+                  {isZh ? '统一自接入提示词' : 'One-Click MCP Connect Prompt'}
                 </span>
+                {demoMcpUrl ? (
+                  <button
+                    type="button"
+                    className="hi0-dw-url-copy"
+                    onClick={() => void handleCopyUrl()}
+                  >
+                    {copiedUrl ? <Check size={11.5} aria-hidden="true" /> : <Copy size={11.5} aria-hidden="true" />}
+                    <span>
+                      {copiedUrl
+                        ? isZh
+                          ? '已复制 MCP 地址'
+                          : 'MCP URL Copied'
+                        : isZh
+                          ? '仅复制 MCP 地址'
+                          : 'Copy MCP URL'}
+                    </span>
+                  </button>
+                ) : null}
+              </div>
+
+              <pre className="hi0-dw-prompt-preview">{unifiedPrompt}</pre>
+
+              <div className="hi0-dw-prompt-actions">
                 <button
                   type="button"
-                  className="hi0-dw-primary-btn"
-                  onClick={() => onTabChange('connect')}
+                  className="hi0-dw-primary-btn hi0-dw-primary-btn--wide"
+                  onClick={() => void handleCopyPrompt()}
                 >
-                  <span>{isZh ? '接入我的 AI' : 'Connect Your AI'}</span>
-                  <ArrowRight size={13.5} aria-hidden="true" />
+                  {copiedPrompt ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                  <span>
+                    {copiedPrompt
+                      ? isZh
+                        ? '已复制！直接粘贴发给你的 AI'
+                        : 'Copied! Paste Directly to Your AI'
+                      : isZh
+                        ? '一键复制给你的 AI'
+                        : 'Copy Prompt for Your AI'}
+                  </span>
                 </button>
               </div>
             </div>
-          ) : (
-            <div className="hi0-dw-pane" data-pane="connect">
-              <div className="hi0-dw-connect-head">
-                <h1 className="hi0-dw-title">
-                  {isZh ? '接入你的 AI' : 'Connect Your AI'}
-                </h1>
-                <p className="hi0-dw-sub">
-                  {isZh
-                    ? '复制提示词发给任意 Agent，无需重启。'
-                    : 'Paste this prompt into any agent — no restart needed.'}
-                </p>
-              </div>
 
-              <AgentOrbMarqueeCompact />
-
-              <div className="hi0-dw-prompt-card">
-                <div className="hi0-dw-prompt-top">
-                  <span className="hi0-dw-prompt-label">
-                    {isZh ? '统一自接入 + 首秀任务提示词' : 'One-Click Connect & Live Task Prompt'}
-                  </span>
-                  {demoMcpUrl ? (
-                    <button
-                      type="button"
-                      className="hi0-dw-url-copy"
-                      onClick={() => void handleCopyUrl()}
-                    >
-                      {copiedUrl ? <Check size={11.5} aria-hidden="true" /> : <Copy size={11.5} aria-hidden="true" />}
-                      <span>
-                        {copiedUrl
-                          ? isZh
-                            ? '已复制 MCP 地址'
-                            : 'MCP URL Copied'
-                          : isZh
-                            ? '仅复制 MCP 地址'
-                            : 'Copy MCP URL'}
-                      </span>
-                    </button>
-                  ) : null}
-                </div>
-
-                <pre className="hi0-dw-prompt-preview">{unifiedPrompt}</pre>
-
-                <div className="hi0-dw-prompt-actions">
-                  <button
-                    type="button"
-                    className="hi0-dw-primary-btn hi0-dw-primary-btn--wide"
-                    onClick={() => void handleCopyPrompt()}
-                  >
-                    {copiedPrompt ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+            <div
+              className="hi0-dw-status-bar"
+              data-connected={connectedExternalAgent ? 'true' : 'false'}
+              role="status"
+              aria-live="polite"
+            >
+              {connectedExternalAgent ? (
+                <>
+                  <span className="hi0-dw-status-left">
+                    <CheckCircle2 size={14} className="hi0-dw-done-ico" aria-hidden="true" />
                     <span>
-                      {copiedPrompt
-                        ? isZh
-                          ? '已复制！直接粘贴发给你的 AI'
-                          : 'Copied! Paste Directly to Your AI'
-                        : isZh
-                          ? '一键复制给你的 AI'
-                          : 'Copy Prompt for Your AI'}
+                      {isZh
+                        ? `已接入 ${connectedExternalAgent.name} — 正在桌面实时执行！`
+                        : `Connected: ${connectedExternalAgent.name} — live on your desktop!`}
                     </span>
+                  </span>
+                  <button type="button" className="hi0-dw-watch-btn" onClick={onClose}>
+                    {isZh ? '切回桌面观看' : 'Watch on Desktop'}
                   </button>
-                </div>
-              </div>
-
-              <div
-                className="hi0-dw-status-bar"
-                data-connected={connectedExternalAgent ? 'true' : 'false'}
-                role="status"
-                aria-live="polite"
-              >
-                {connectedExternalAgent ? (
-                  <>
-                    <span className="hi0-dw-status-left">
-                      <CheckCircle2 size={14} className="hi0-dw-done-ico" aria-hidden="true" />
-                      <span>
-                        {isZh
-                          ? `已接入 ${connectedExternalAgent.name} — 正在桌面实时执行！`
-                          : `Connected: ${connectedExternalAgent.name} — live on your desktop!`}
-                      </span>
-                    </span>
-                    <button type="button" className="hi0-dw-watch-btn" onClick={onClose}>
-                      {isZh ? '切回桌面观看' : 'Watch on Desktop'}
-                    </button>
-                  </>
-                ) : (
+                </>
+              ) : (
+                <>
                   <span className="hi0-dw-status-left">
                     <span className="hi0-dw-pulse-dot" aria-hidden="true" />
                     <span>
                       {isZh
-                        ? '等待外部 AI 接入… 粘贴后会自动出现在顶部灵动岛'
-                        : 'Listening for your AI… It will appear in the Dynamic Island once connected'}
+                        ? '等待外部 AI 接入… 或直接关闭窗口试用桌面'
+                        : 'Listening for your AI… or close to explore the desktop'}
                     </span>
                   </span>
-                )}
-              </div>
+                  <button type="button" className="hi0-dw-watch-btn" onClick={onClose}>
+                    {isZh ? '进入桌面' : 'Explore Desktop'}
+                  </button>
+                </>
+              )}
             </div>
-          )}
+          </div>
         </div>
       </div>
     </div>

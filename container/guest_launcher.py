@@ -44,29 +44,37 @@ LOG_DIR = "/tmp"
 
 DEFAULT_CATALOG_PATH = "/usr/local/lib/hi0/app-catalog.json"
 LOCAL_CATALOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app-catalog.json")
-DEFAULT_DRAW_GUESS_PATH = "/usr/local/lib/hi0/draw_guess.html"
-LOCAL_DRAW_GUESS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "draw_guess.html")
+DEFAULT_CANVAS_PATH = "/usr/local/lib/hi0/canvas.html"
+LOCAL_CANVAS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "canvas.html")
+LEGACY_DRAW_GUESS_PATH = "/usr/local/lib/hi0/draw_guess.html"
 DEFAULT_THEMES_DIR = "/usr/local/lib/hi0/themes"
 LOCAL_THEMES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "configs")
-DRAW_GUESS_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+CANVAS_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="dgWave" x1="8" y1="50" x2="56" y2="38" gradientUnits="userSpaceOnUse">
+    <linearGradient id="canvasWave" x1="8" y1="50" x2="56" y2="38" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#14B8A6"/>
       <stop offset="52%" stop-color="#3B82F6"/>
       <stop offset="100%" stop-color="#8B5CF6"/>
     </linearGradient>
-    <linearGradient id="dgBrush" x1="20" y1="45" x2="54" y2="11" gradientUnits="userSpaceOnUse">
+    <linearGradient id="canvasBrush" x1="20" y1="45" x2="54" y2="11" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#F97316"/>
       <stop offset="100%" stop-color="#FB923C"/>
     </linearGradient>
   </defs>
-  <path d="M 8,50.5 C 15.5,43 24.5,43 32,49.5 C 39.5,56 48.5,54.5 56,47" stroke="url(#dgWave)" stroke-width="6.2" stroke-linecap="round"/>
+  <path d="M 8,50.5 C 15.5,43 24.5,43 32,49.5 C 39.5,56 48.5,54.5 56,47" stroke="url(#canvasWave)" stroke-width="6.2" stroke-linecap="round"/>
   <circle cx="15.5" cy="18.5" r="6" fill="#FBBF24"/>
   <circle cx="29" cy="13" r="4.2" fill="#F43F5E"/>
-  <path d="M 23.5,38 L 44.5,17 C 46.8,14.7 50.5,14.7 52.8,17 C 55.1,19.3 55.1,23 52.8,25.3 L 31.8,46.3 L 20,49.8 L 23.5,38 Z" fill="url(#dgBrush)"/>
+  <path d="M 23.5,38 L 44.5,17 C 46.8,14.7 50.5,14.7 52.8,17 C 55.1,19.3 55.1,23 52.8,25.3 L 31.8,46.3 L 20,49.8 L 23.5,38 Z" fill="url(#canvasBrush)"/>
   <path d="M 38.5,23 L 46.8,31.3" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="2.8" stroke-linecap="round"/>
   <path d="M 23.5,38 L 31.8,46.3 L 20,49.8 Z" fill="#1F2430"/>
 </svg>"""
+
+
+def _resolve_canvas_html_path() -> str | None:
+    for candidate in (DEFAULT_CANVAS_PATH, LOCAL_CANVAS_PATH, LEGACY_DRAW_GUESS_PATH):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
 FIREWALL_STATUS_PATH = "/run/hi0-firewall.json"
 DESKTOP_APP_DIRS = [
     "/usr/share/applications",
@@ -1898,6 +1906,8 @@ def _is_dpkg_installed(pkg: str) -> bool:
 
 
 def is_entry_installed(meta: dict) -> bool:
+    if meta.get("id") == "canvas":
+        return _resolve_canvas_html_path() is not None
     if meta.get("kind") == "desktop":
         if "execCmd" in meta and meta["execCmd"]:
             return _is_binary_available(str(meta["execCmd"][0]))
@@ -3308,9 +3318,9 @@ def launch_local_service_app(entry: dict, extra_args: list[str] | None = None) -
 def launch_app(app: str, args: list[str] | None = None) -> dict:
     _, by_id = _resolve_all_apps()
     clean_args = [str(a).strip() for a in (args or []) if isinstance(a, str) and str(a).strip()]
-    if app in ("draw-guess", "webapp-draw-guess"):
+    if app in ("canvas", "draw-guess", "webapp-draw-guess"):
         ensure_workspace_subdirs()
-        return open_url_in_chromium(f"http://127.0.0.1:{LAUNCHER_PORT}/apps/draw-guess")
+        return open_url_in_chromium(f"http://127.0.0.1:{LAUNCHER_PORT}/apps/canvas")
     entry = by_id.get(app)
     if not entry:
         direct = _launch_direct_target(app, clean_args)
@@ -5867,12 +5877,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
-        if path in ("/apps/draw-guess", "/apps/draw-guess/"):
-            html_path = (
-                DEFAULT_DRAW_GUESS_PATH
-                if os.path.isfile(DEFAULT_DRAW_GUESS_PATH)
-                else LOCAL_DRAW_GUESS_PATH
-            )
+        if path in ("/apps/canvas", "/apps/canvas/", "/apps/draw-guess", "/apps/draw-guess/"):
+            html_path = _resolve_canvas_html_path()
+            if not html_path:
+                self._send_json(404, {"ok": False, "error": "canvas.html not found"})
+                return
             try:
                 with open(html_path, "rb") as f:
                     raw = f.read()
@@ -5885,8 +5894,8 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as err:
                 self._send_json(500, {"ok": False, "error": str(err)})
             return
-        if path == "/apps/draw-guess/icon.svg":
-            raw = DRAW_GUESS_ICON_SVG.encode("utf-8")
+        if path in ("/apps/canvas/icon.svg", "/apps/draw-guess/icon.svg"):
+            raw = CANVAS_ICON_SVG.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
             self.send_header("Cache-Control", "public, max-age=3600")
@@ -5894,24 +5903,9 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw)
             return
-        if path == "/apps/draw-guess/agents":
-            agents_path = os.path.join(WORKSPACE_DIR, ".hi0", "agents.json")
+        if path in ("/apps/canvas/config", "/apps/draw-guess/agents"):
             locale_path = os.path.join(WORKSPACE_DIR, ".hi0", "locale.json")
-            session_path = os.path.join(WORKSPACE_DIR, ".hi0", "draw-guess-session.json")
-            agents = []
             language = None
-            session = {"active": False, "startedBy": None}
-            try:
-                if os.path.isfile(agents_path):
-                    with open(agents_path, "r", encoding="utf-8") as f:
-                        loaded = json.load(f)
-                    if isinstance(loaded, dict):
-                        if isinstance(loaded.get("agents"), list):
-                            agents = loaded["agents"]
-                        if isinstance(loaded.get("language"), str) and loaded["language"].strip():
-                            language = loaded["language"].strip()
-            except Exception:
-                agents = []
             try:
                 if os.path.isfile(locale_path):
                     with open(locale_path, "r", encoding="utf-8") as f:
@@ -5920,19 +5914,15 @@ class Handler(BaseHTTPRequestHandler):
                         language = loc_loaded["language"].strip()
             except Exception:
                 pass
-            try:
-                if os.path.isfile(session_path):
-                    with open(session_path, "r", encoding="utf-8") as f:
-                        sess_loaded = json.load(f)
-                    if isinstance(sess_loaded, dict):
-                        session = {
-                            "active": bool(sess_loaded.get("active")),
-                            "startedBy": sess_loaded.get("startedBy"),
-                            "updatedAt": sess_loaded.get("updatedAt"),
-                        }
-            except Exception:
-                pass
-            self._send_json(200, {"ok": True, "agents": agents, "language": language, "session": session})
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "language": language,
+                    "agents": [],
+                    "session": {"active": True, "startedBy": None},
+                },
+            )
             return
         if path == "/sdk/hi0-app.css":
             css_path = _resolve_theme_asset("hi0-app.css")

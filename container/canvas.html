@@ -1,0 +1,1126 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>画板 · Hi0</title>
+  <link rel="icon" type="image/svg+xml" href="/apps/canvas/icon.svg" />
+  <style id="hi0-fallback-tokens">
+    /* Fallback Hi0 HIG 2.0 (Cloud & Abyss) tokens when opened standalone outside guest_launcher.
+     * Placed BEFORE /sdk/hi0-app.css so the SSOT SDK stylesheet ALWAYS wins the cascade.
+     */
+    :root:lang(zh-Hant) {
+      --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Hiragino Sans CNS", "Segoe UI", "Microsoft JhengHei", "Noto Sans CJK TC", system-ui, sans-serif;
+      --hi0-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono CJK TC", Menlo, Consolas, monospace;
+    }
+    :root:lang(ja) {
+      --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
+      --hi0-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono CJK JP", Menlo, Consolas, monospace;
+    }
+    :root:lang(ko) {
+      --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
+      --hi0-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono CJK KR", Menlo, Consolas, monospace;
+    }
+    :root,
+    :root[data-theme="light"],
+    [data-hi0-theme="light"] {
+      color-scheme: light;
+      --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+      --hi0-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono CJK SC", Menlo, Consolas, monospace;
+      --hi0-radius-xs: 6px;
+      --hi0-radius-sm: 8px;
+      --hi0-radius-md: 12px;
+      --hi0-radius-lg: 16px;
+      --hi0-radius-xl: 20px;
+      --hi0-radius-pill: 9999px;
+      --hi0-canvas: #F2F5F9;
+      --hi0-chrome: #EBF0F6;
+      --hi0-sunken: #E7ECF3;
+      --hi0-card: #FFFFFF;
+      --hi0-control: #FFFFFF;
+      --hi0-control-hover: #E3E9F2;
+      --hi0-ink: #1A2B3C;
+      --hi0-ink-strong: #0F1A26;
+      --hi0-ink-secondary: #4E5E70;
+      --hi0-ink-tertiary: #637385;
+      --hi0-border-subtle: rgba(26, 48, 69, 0.035);
+      --hi0-border: rgba(26, 48, 69, 0.075);
+      --hi0-border-strong: rgba(26, 48, 69, 0.16);
+      --hi0-accent: #1868C4;
+      --hi0-accent-hover: #1459AC;
+      --hi0-accent-soft: #EBF2FE;
+      --hi0-accent-on: #FFFFFF;
+      --hi0-danger: #C93838;
+      --hi0-danger-soft: rgba(201, 56, 56, 0.11);
+      --hi0-shadow-resting: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 2px 5px rgba(26, 48, 69, 0.025), 0 14px 36px rgba(26, 48, 69, 0.045);
+      --hi0-shadow-raised: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 3px 8px rgba(26, 48, 69, 0.025), 0 26px 72px rgba(26, 48, 69, 0.068);
+      --hi0-shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 12px 28px rgba(26, 48, 69, 0.06), 0 36px 84px rgba(26, 48, 69, 0.10);
+      --hi0-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --hi0-canvas: #05070A;
+        --hi0-chrome: #070A0E;
+        --hi0-sunken: #0E131B;
+        --hi0-card: #0B0E13;
+        --hi0-control: #121720;
+        --hi0-control-hover: #181F2B;
+        --hi0-ink: #EAF0F7;
+        --hi0-ink-strong: #FFFFFF;
+        --hi0-ink-secondary: #92A2B4;
+        --hi0-ink-tertiary: #77879A;
+        --hi0-border-subtle: rgba(196, 226, 248, 0.045);
+        --hi0-border: rgba(196, 226, 248, 0.08);
+        --hi0-border-strong: rgba(196, 226, 248, 0.16);
+        --hi0-accent: #3888F0;
+        --hi0-accent-hover: #549CF8;
+        --hi0-accent-soft: rgba(120, 186, 248, 0.12);
+        --hi0-accent-on: #FFFFFF;
+        --hi0-danger: #F06A6A;
+        --hi0-danger-soft: rgba(240, 106, 106, 0.14);
+        --hi0-shadow-resting: inset 0 1px 0 rgba(196, 226, 248, 0.11), 0 8px 24px rgba(0, 0, 0, 0.72), 0 20px 52px rgba(0, 0, 0, 0.82);
+        --hi0-shadow-raised: inset 0 1px 0 rgba(196, 226, 248, 0.14), 0 12px 34px rgba(0, 0, 0, 0.84), 0 36px 88px rgba(0, 0, 0, 0.92);
+        --hi0-shadow-float: inset 0 1px 0 rgba(196, 226, 248, 0.18), 0 18px 46px rgba(0, 0, 0, 0.90), 0 44px 102px rgba(0, 0, 0, 0.96);
+      }
+    }
+
+    :root[data-theme="dark"],
+    [data-hi0-theme="dark"] {
+      color-scheme: dark;
+      --hi0-canvas: #05070A;
+      --hi0-chrome: #070A0E;
+      --hi0-sunken: #0E131B;
+      --hi0-card: #0B0E13;
+      --hi0-control: #121720;
+      --hi0-control-hover: #181F2B;
+      --hi0-ink: #EAF0F7;
+      --hi0-ink-strong: #FFFFFF;
+      --hi0-ink-secondary: #92A2B4;
+      --hi0-ink-tertiary: #77879A;
+      --hi0-border-subtle: rgba(196, 226, 248, 0.045);
+      --hi0-border: rgba(196, 226, 248, 0.08);
+      --hi0-border-strong: rgba(196, 226, 248, 0.16);
+      --hi0-accent: #3888F0;
+      --hi0-accent-hover: #549CF8;
+      --hi0-accent-soft: rgba(120, 186, 248, 0.12);
+      --hi0-accent-on: #FFFFFF;
+      --hi0-danger: #F06A6A;
+      --hi0-danger-soft: rgba(240, 106, 106, 0.14);
+      --hi0-shadow-resting: inset 0 1px 0 rgba(196, 226, 248, 0.11), 0 8px 24px rgba(0, 0, 0, 0.72), 0 20px 52px rgba(0, 0, 0, 0.82);
+      --hi0-shadow-raised: inset 0 1px 0 rgba(196, 226, 248, 0.14), 0 12px 34px rgba(0, 0, 0, 0.84), 0 36px 88px rgba(0, 0, 0, 0.92);
+      --hi0-shadow-float: inset 0 1px 0 rgba(196, 226, 248, 0.18), 0 18px 46px rgba(0, 0, 0, 0.90), 0 44px 102px rgba(0, 0, 0, 0.96);
+    }
+  </style>
+  <link rel="stylesheet" href="/sdk/hi0-app.css" />
+  <style>
+    :root {
+      --canvas-paper: #FFFFFF;
+      --canvas-dot: rgba(26, 48, 69, 0.065);
+      --canvas-frame-border: var(--hi0-border);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --canvas-paper: #E6ECF4;
+        --canvas-dot: rgba(15, 26, 38, 0.09);
+        --canvas-frame-border: rgba(196, 226, 248, 0.14);
+      }
+    }
+
+    :root[data-theme="dark"],
+    [data-hi0-theme="dark"] {
+      --canvas-paper: #E6ECF4;
+      --canvas-dot: rgba(15, 26, 38, 0.09);
+      --canvas-frame-border: rgba(196, 226, 248, 0.14);
+    }
+
+    :root[data-theme="light"],
+    [data-hi0-theme="light"] {
+      --canvas-paper: #FFFFFF;
+      --canvas-dot: rgba(26, 48, 69, 0.065);
+      --canvas-frame-border: var(--hi0-border);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: var(--hi0-canvas);
+      color: var(--hi0-ink);
+      font-family: var(--hi0-font-ui);
+      font-size: 13px;
+      line-height: 1.42;
+      user-select: none;
+    }
+
+    /* ── Pure Unobstructed Canvas + Dedicated Bottom Tool Bar ── */
+    .app {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      padding: 12px 14px 12px;
+      gap: 10px;
+      background: var(--hi0-canvas);
+    }
+
+    .canvas-shell {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      border-radius: var(--hi0-radius-lg, 16px);
+      background: var(--canvas-paper);
+      border: 1px solid var(--canvas-frame-border);
+      box-shadow: var(--hi0-shadow-raised);
+      overflow: hidden;
+    }
+
+    .canvas-shell::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(var(--canvas-dot) 1.15px, transparent 1.15px);
+      background-size: 22px 22px;
+      pointer-events: none;
+    }
+
+    #board {
+      position: relative;
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: crosshair;
+    }
+
+    /* ── Bottom Matte Tool Dock (Never Overlaps Canvas) ── */
+    .toolbar-dock {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+    }
+
+    .toolbar {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      max-width: 100%;
+      padding: 6px 10px;
+      border-radius: 9999px;
+      background: var(--hi0-card);
+      border: 1px solid var(--hi0-border-subtle);
+      box-shadow: var(--hi0-shadow-float);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) .toolbar {
+        background:
+          radial-gradient(72% 85% at 50% -18%, rgba(196, 226, 248, 0.045), transparent 68%) padding-box,
+          linear-gradient(180deg, #0C1016, #080A0E) padding-box,
+          linear-gradient(180deg, rgba(196, 226, 248, 0.14) 0%, rgba(196, 226, 248, 0.045) 32%, rgba(255, 255, 255, 0.02) 100%) border-box;
+        border: 1px solid transparent;
+      }
+    }
+
+    :root[data-theme="dark"] .toolbar,
+    [data-hi0-theme="dark"] .toolbar {
+      background:
+        radial-gradient(72% 85% at 50% -18%, rgba(196, 226, 248, 0.045), transparent 68%) padding-box,
+        linear-gradient(180deg, #0C1016, #080A0E) padding-box,
+        linear-gradient(180deg, rgba(196, 226, 248, 0.14) 0%, rgba(196, 226, 248, 0.045) 32%, rgba(255, 255, 255, 0.02) 100%) border-box;
+      border: 1px solid transparent;
+    }
+
+    .tool-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    .divider {
+      width: 1px;
+      height: 20px;
+      background: var(--hi0-border);
+      margin: 0 3px;
+      flex-shrink: 0;
+    }
+
+    .swatch {
+      width: 21px;
+      height: 21px;
+      border-radius: 9999px;
+      border: 0;
+      padding: 0;
+      cursor: pointer;
+      flex-shrink: 0;
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16);
+      transition: transform 110ms var(--hi0-ease), box-shadow 130ms var(--hi0-ease);
+    }
+
+    .swatch:hover {
+      transform: scale(1.12);
+    }
+
+    .swatch[aria-pressed="true"] {
+      box-shadow: 0 0 0 2px var(--hi0-card), 0 0 0 3.5px var(--hi0-accent);
+      transform: scale(1.06);
+    }
+
+    .swatch--dark {
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
+    }
+
+    .size-btn {
+      display: inline-grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: 9999px;
+      background: transparent;
+      cursor: pointer;
+      color: var(--hi0-ink-strong);
+      transition: background 110ms var(--hi0-ease), border-color 110ms var(--hi0-ease), color 110ms var(--hi0-ease);
+    }
+
+    .size-btn:hover {
+      background: var(--hi0-control-hover);
+    }
+
+    .size-btn[aria-pressed="true"] {
+      background: var(--hi0-accent-soft);
+      border-color: var(--hi0-accent);
+      color: var(--hi0-accent);
+    }
+
+    .size-btn .dot {
+      border-radius: 9999px;
+      background: currentColor;
+    }
+
+    .tool-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 30px;
+      padding: 0 9px;
+      border: 1px solid transparent;
+      border-radius: 9999px;
+      background: transparent;
+      color: var(--hi0-ink-secondary);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 110ms var(--hi0-ease), color 110ms var(--hi0-ease), border-color 110ms var(--hi0-ease), opacity 110ms var(--hi0-ease);
+    }
+
+    .tool-icon-btn:hover:not(:disabled) {
+      background: var(--hi0-control-hover);
+      color: var(--hi0-ink-strong);
+    }
+
+    .tool-icon-btn:disabled {
+      opacity: 0.38;
+      cursor: default;
+    }
+
+    .tool-icon-btn[aria-pressed="true"] {
+      background: var(--hi0-accent-soft);
+      border-color: var(--hi0-accent);
+      color: var(--hi0-accent);
+    }
+
+    .tool-icon-btn.danger:hover:not(:disabled) {
+      background: var(--hi0-danger-soft);
+      color: var(--hi0-danger);
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <div class="canvas-shell">
+      <canvas id="board" aria-label="画板画布" data-i18n-aria="canvasAria"></canvas>
+    </div>
+
+    <div class="toolbar-dock">
+      <div class="toolbar" role="toolbar" aria-label="画笔工具栏" data-i18n-aria="toolbarAria">
+        <div class="tool-group" id="colorGroup" role="group" aria-label="画笔颜色" data-i18n-aria="colorsAria"></div>
+        <div class="divider"></div>
+        <div class="tool-group" role="group" aria-label="画笔粗细" data-i18n-aria="sizesAria">
+          <button class="size-btn" type="button" data-size="3" aria-pressed="false" aria-label="画笔 细" title="细" data-i18n-aria="sizeThinAria" data-i18n-title="sizeThin">
+            <span class="dot" style="width: 5px; height: 5px;"></span>
+          </button>
+          <button class="size-btn" type="button" data-size="7" aria-pressed="true" aria-label="画笔 中" title="中" data-i18n-aria="sizeMedAria" data-i18n-title="sizeMed">
+            <span class="dot" style="width: 9px; height: 9px;"></span>
+          </button>
+          <button class="size-btn" type="button" data-size="14" aria-pressed="false" aria-label="画笔 粗" title="粗" data-i18n-aria="sizeThickAria" data-i18n-title="sizeThick">
+            <span class="dot" style="width: 14px; height: 14px;"></span>
+          </button>
+        </div>
+        <div class="divider"></div>
+        <div class="tool-group">
+          <button id="penToolBtn" class="tool-icon-btn" type="button" aria-pressed="true" aria-label="画笔" title="画笔 (B)" data-i18n-aria="pen" data-i18n-title="penTitle">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>
+            </svg>
+            <span data-i18n="pen">画笔</span>
+          </button>
+          <button id="eraserToolBtn" class="tool-icon-btn" type="button" aria-pressed="false" aria-label="橡皮擦" title="橡皮擦 (E)" data-i18n-aria="eraser" data-i18n-title="eraserTitle">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/>
+              <path d="M22 21H7"/>
+            </svg>
+            <span data-i18n="eraser">橡皮擦</span>
+          </button>
+          <button id="undoBtn" class="tool-icon-btn" type="button" aria-label="撤销" title="撤销 (⌘Z)" data-i18n-aria="undo" data-i18n-title="undoTitle" disabled>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 7v6h6"/>
+              <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>
+            </svg>
+          </button>
+          <button id="redoBtn" class="tool-icon-btn" type="button" aria-label="重做" title="重做 (⌘⇧Z)" data-i18n-aria="redo" data-i18n-title="redoTitle" disabled>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 7v6h-6"/>
+              <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/>
+            </svg>
+          </button>
+          <button id="saveBtn" class="tool-icon-btn" type="button" aria-label="保存 PNG" title="保存 PNG (⌘S)" data-i18n-aria="savePng" data-i18n-title="savePngTitle">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" x2="12" y1="15" y2="3"/>
+            </svg>
+          </button>
+          <button id="clearBtn" class="tool-icon-btn danger" type="button" aria-label="清空画板" title="清空画板" data-i18n-aria="clearBoard" data-i18n-title="clearBoard" disabled>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 6h18"/>
+              <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>
+              <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      const I18N = {
+        'zh-Hans': {
+          pageTitle: '画板 · Hi0',
+          canvasAria: '画板画布',
+          toolbarAria: '画笔工具栏',
+          colorsAria: '画笔颜色',
+          sizesAria: '画笔粗细',
+          sizeThin: '细',
+          sizeThinAria: '画笔 细',
+          sizeMed: '中',
+          sizeMedAria: '画笔 中',
+          sizeThick: '粗',
+          sizeThickAria: '画笔 粗',
+          pen: '画笔',
+          penTitle: '画笔 (B)',
+          eraser: '橡皮擦',
+          eraserTitle: '橡皮擦 (E)',
+          undo: '撤销',
+          undoTitle: '撤销 (⌘Z)',
+          redo: '重做',
+          redoTitle: '重做 (⌘⇧Z)',
+          savePng: '保存 PNG',
+          savePngTitle: '保存 PNG (⌘S)',
+          clearBoard: '清空画板',
+          colorAria: '颜色 {name}',
+          colors: ['黑色', '红色', '橙色', '黄色', '绿色', '蓝色', '紫色', '棕色'],
+        },
+        'zh-Hant': {
+          pageTitle: '畫板 · Hi0',
+          canvasAria: '畫板畫布',
+          toolbarAria: '畫筆工具列',
+          colorsAria: '畫筆顏色',
+          sizesAria: '畫筆粗細',
+          sizeThin: '細',
+          sizeThinAria: '畫筆 細',
+          sizeMed: '中',
+          sizeMedAria: '畫筆 中',
+          sizeThick: '粗',
+          sizeThickAria: '畫筆 粗',
+          pen: '畫筆',
+          penTitle: '畫筆 (B)',
+          eraser: '橡皮擦',
+          eraserTitle: '橡皮擦 (E)',
+          undo: '還原',
+          undoTitle: '還原 (⌘Z)',
+          redo: '重做',
+          redoTitle: '重做 (⌘⇧Z)',
+          savePng: '儲存 PNG',
+          savePngTitle: '儲存 PNG (⌘S)',
+          clearBoard: '清除畫布',
+          colorAria: '顏色 {name}',
+          colors: ['黑色', '紅色', '橙色', '黃色', '綠色', '藍色', '紫色', '棕色'],
+        },
+        en: {
+          pageTitle: 'Canvas · Hi0',
+          canvasAria: 'Drawing canvas',
+          toolbarAria: 'Drawing toolbar',
+          colorsAria: 'Brush colors',
+          sizesAria: 'Brush sizes',
+          sizeThin: 'Thin',
+          sizeThinAria: 'Thin brush',
+          sizeMed: 'Medium',
+          sizeMedAria: 'Medium brush',
+          sizeThick: 'Thick',
+          sizeThickAria: 'Thick brush',
+          pen: 'Pen',
+          penTitle: 'Pen (B)',
+          eraser: 'Eraser',
+          eraserTitle: 'Eraser (E)',
+          undo: 'Undo',
+          undoTitle: 'Undo (⌘Z)',
+          redo: 'Redo',
+          redoTitle: 'Redo (⌘⇧Z)',
+          savePng: 'Save PNG',
+          savePngTitle: 'Save PNG (⌘S)',
+          clearBoard: 'Clear canvas',
+          colorAria: 'Color {name}',
+          colors: ['Black', 'Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple', 'Brown'],
+        },
+        ja: {
+          pageTitle: 'キャンバス · Hi0',
+          canvasAria: 'キャンバス',
+          toolbarAria: '描画ツールバー',
+          colorsAria: 'ペンの色',
+          sizesAria: 'ペンの太さ',
+          sizeThin: '細',
+          sizeThinAria: '細いペン',
+          sizeMed: '中',
+          sizeMedAria: '標準のペン',
+          sizeThick: '太',
+          sizeThickAria: '太いペン',
+          pen: 'ペン',
+          penTitle: 'ペン (B)',
+          eraser: '消しゴム',
+          eraserTitle: '消しゴム (E)',
+          undo: '元に戻す',
+          undoTitle: '元に戻す (⌘Z)',
+          redo: 'やり直す',
+          redoTitle: 'やり直す (⌘⇧Z)',
+          savePng: 'PNG を保存',
+          savePngTitle: 'PNG を保存 (⌘S)',
+          clearBoard: 'キャンバスを消去',
+          colorAria: '色 {name}',
+          colors: ['黒', '赤', 'オレンジ', '黄', '緑', '青', '紫', '茶'],
+        },
+        ko: {
+          pageTitle: '캔버스 · Hi0',
+          canvasAria: '그림판 캔버스',
+          toolbarAria: '그리기 도구 모음',
+          colorsAria: '브러시 색상',
+          sizesAria: '브러시 굵기',
+          sizeThin: '가늘게',
+          sizeThinAria: '가는 브러시',
+          sizeMed: '보통',
+          sizeMedAria: '보통 브러시',
+          sizeThick: '굵게',
+          sizeThickAria: '굵은 브러시',
+          pen: '펜',
+          penTitle: '펜 (B)',
+          eraser: '지우개',
+          eraserTitle: '지우개 (E)',
+          undo: '실행 취소',
+          undoTitle: '실행 취소 (⌘Z)',
+          redo: '다시 실행',
+          redoTitle: '다시 실행 (⌘⇧Z)',
+          savePng: 'PNG 저장',
+          savePngTitle: 'PNG 저장 (⌘S)',
+          clearBoard: '캔버스 비우기',
+          colorAria: '색상 {name}',
+          colors: ['검정', '빨강', '주황', '노랑', '초록', '파랑', '보라', '갈색'],
+        },
+        fr: {
+          pageTitle: 'Canevas · Hi0',
+          canvasAria: 'Toile de dessin',
+          toolbarAria: 'Barre d’outils de dessin',
+          colorsAria: 'Couleurs du pinceau',
+          sizesAria: 'Tailles du pinceau',
+          sizeThin: 'Fin',
+          sizeThinAria: 'Pinceau fin',
+          sizeMed: 'Moyen',
+          sizeMedAria: 'Pinceau moyen',
+          sizeThick: 'Épais',
+          sizeThickAria: 'Pinceau épais',
+          pen: 'Stylo',
+          penTitle: 'Stylo (B)',
+          eraser: 'Gomme',
+          eraserTitle: 'Gomme (E)',
+          undo: 'Annuler',
+          undoTitle: 'Annuler (⌘Z)',
+          redo: 'Rétablir',
+          redoTitle: 'Rétablir (⌘⇧Z)',
+          savePng: 'Enregistrer PNG',
+          savePngTitle: 'Enregistrer PNG (⌘S)',
+          clearBoard: 'Effacer la toile',
+          colorAria: 'Couleur {name}',
+          colors: ['Noir', 'Rouge', 'Orange', 'Jaune', 'Vert', 'Bleu', 'Violet', 'Marron'],
+        },
+        de: {
+          pageTitle: 'Zeichenfläche · Hi0',
+          canvasAria: 'Zeichenfläche',
+          toolbarAria: 'Zeichenwerkzeuge',
+          colorsAria: 'Pinselfarben',
+          sizesAria: 'Pinselgrößen',
+          sizeThin: 'Fein',
+          sizeThinAria: 'Feiner Pinsel',
+          sizeMed: 'Mittel',
+          sizeMedAria: 'Mittlerer Pinsel',
+          sizeThick: 'Dick',
+          sizeThickAria: 'Dicker Pinsel',
+          pen: 'Stift',
+          penTitle: 'Stift (B)',
+          eraser: 'Radierer',
+          eraserTitle: 'Radierer (E)',
+          undo: 'Widerrufen',
+          undoTitle: 'Widerrufen (⌘Z)',
+          redo: 'Wiederholen',
+          redoTitle: 'Wiederholen (⌘⇧Z)',
+          savePng: 'PNG speichern',
+          savePngTitle: 'PNG speichern (⌘S)',
+          clearBoard: 'Leinwand leeren',
+          colorAria: 'Farbe {name}',
+          colors: ['Schwarz', 'Rot', 'Orange', 'Gelb', 'Grün', 'Blau', 'Lila', 'Braun'],
+        },
+        es: {
+          pageTitle: 'Lienzo · Hi0',
+          canvasAria: 'Lienzo de dibujo',
+          toolbarAria: 'Barra de herramientas',
+          colorsAria: 'Colores del pincel',
+          sizesAria: 'Grosor del pincel',
+          sizeThin: 'Fino',
+          sizeThinAria: 'Pincel fino',
+          sizeMed: 'Medio',
+          sizeMedAria: 'Pincel medio',
+          sizeThick: 'Grueso',
+          sizeThickAria: 'Pincel grueso',
+          pen: 'Lápiz',
+          penTitle: 'Lápiz (B)',
+          eraser: 'Borrador',
+          eraserTitle: 'Borrador (E)',
+          undo: 'Deshacer',
+          undoTitle: 'Deshacer (⌘Z)',
+          redo: 'Rehacer',
+          redoTitle: 'Rehacer (⌘⇧Z)',
+          savePng: 'Guardar PNG',
+          savePngTitle: 'Guardar PNG (⌘S)',
+          clearBoard: 'Limpiar lienzo',
+          colorAria: 'Color {name}',
+          colors: ['Negro', 'Rojo', 'Naranja', 'Amarillo', 'Verde', 'Azul', 'Morado', 'Marrón'],
+        },
+        it: {
+          pageTitle: 'Lavagna · Hi0',
+          canvasAria: 'Tela da disegno',
+          toolbarAria: 'Barra degli strumenti',
+          colorsAria: 'Colori pennello',
+          sizesAria: 'Dimensione pennello',
+          sizeThin: 'Fine',
+          sizeThinAria: 'Pennello fine',
+          sizeMed: 'Medio',
+          sizeMedAria: 'Pennello medio',
+          sizeThick: 'Spesso',
+          sizeThickAria: 'Pennello spesso',
+          pen: 'Penna',
+          penTitle: 'Penna (B)',
+          eraser: 'Gomma',
+          eraserTitle: 'Gomma (E)',
+          undo: 'Annulla',
+          undoTitle: 'Annulla (⌘Z)',
+          redo: 'Ripristina',
+          redoTitle: 'Ripristina (⌘⇧Z)',
+          savePng: 'Salva PNG',
+          savePngTitle: 'Salva PNG (⌘S)',
+          clearBoard: 'Pulisci tela',
+          colorAria: 'Colore {name}',
+          colors: ['Nero', 'Rosso', 'Arancione', 'Giallo', 'Verde', 'Blu', 'Viola', 'Marrone'],
+        },
+        'pt-BR': {
+          pageTitle: 'Tela · Hi0',
+          canvasAria: 'Tela de desenho',
+          toolbarAria: 'Barra de ferramentas',
+          colorsAria: 'Cores do pincel',
+          sizesAria: 'Espessura do pincel',
+          sizeThin: 'Fino',
+          sizeThinAria: 'Pincel fino',
+          sizeMed: 'Médio',
+          sizeMedAria: 'Pincel médio',
+          sizeThick: 'Grosso',
+          sizeThickAria: 'Pincel grosso',
+          pen: 'Caneta',
+          penTitle: 'Caneta (B)',
+          eraser: 'Borracha',
+          eraserTitle: 'Borracha (E)',
+          undo: 'Desfazer',
+          undoTitle: 'Desfazer (⌘Z)',
+          redo: 'Refazer',
+          redoTitle: 'Refazer (⌘⇧Z)',
+          savePng: 'Salvar PNG',
+          savePngTitle: 'Salvar PNG (⌘S)',
+          clearBoard: 'Limpar tela',
+          colorAria: 'Cor {name}',
+          colors: ['Preto', 'Vermelho', 'Laranja', 'Amarelo', 'Verde', 'Azul', 'Roxo', 'Marrom'],
+        },
+        ru: {
+          pageTitle: 'Холст · Hi0',
+          canvasAria: 'Холст для рисования',
+          toolbarAria: 'Панель инструментов',
+          colorsAria: 'Цвета кисти',
+          sizesAria: 'Толщина кисти',
+          sizeThin: 'Тонкая',
+          sizeThinAria: 'Тонкая кисть',
+          sizeMed: 'Средняя',
+          sizeMedAria: 'Средняя кисть',
+          sizeThick: 'Толстая',
+          sizeThickAria: 'Толстая кисть',
+          pen: 'Кисть',
+          penTitle: 'Кисть (B)',
+          eraser: 'Ластик',
+          eraserTitle: 'Ластик (E)',
+          undo: 'Отменить',
+          undoTitle: 'Отменить (⌘Z)',
+          redo: 'Повторить',
+          redoTitle: 'Повторить (⌘⇧Z)',
+          savePng: 'Сохранить PNG',
+          savePngTitle: 'Сохранить PNG (⌘S)',
+          clearBoard: 'Очистить холст',
+          colorAria: 'Цвет {name}',
+          colors: ['Чёрный', 'Красный', 'Оранжевый', 'Жёлтый', 'Зелёный', 'Синий', 'Фиолетовый', 'Коричневый'],
+        },
+      };
+
+      const PALETTE_BASE = [
+        { hex: '#141B24', isDark: true },
+        { hex: '#E5484D', isDark: false },
+        { hex: '#F76B15', isDark: false },
+        { hex: '#EAB308', isDark: false },
+        { hex: '#1FA854', isDark: false },
+        { hex: '#2885F0', isDark: false },
+        { hex: '#7C5CFF', isDark: false },
+        { hex: '#8D5524', isDark: false },
+      ];
+
+      function normalizeLocale(raw) {
+        if (!raw || typeof raw !== 'string') return null;
+        const lower = raw.trim().toLowerCase().replace(/_/g, '-');
+        if (!lower) return null;
+        if (lower.startsWith('zh')) {
+          if (lower.includes('hant') || lower.includes('tw') || lower.includes('hk') || lower.includes('mo')) {
+            return 'zh-Hant';
+          }
+          return 'zh-Hans';
+        }
+        if (lower.startsWith('pt')) return 'pt-BR';
+        const base = lower.split('-')[0];
+        const map = { en: 'en', ja: 'ja', ko: 'ko', fr: 'fr', de: 'de', es: 'es', it: 'it', ru: 'ru' };
+        return map[base] || null;
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      const themeParam = params.get('theme');
+      if (themeParam === 'dark' || themeParam === 'light') {
+        document.documentElement.setAttribute('data-theme', themeParam);
+      }
+
+      let currentLocale =
+        normalizeLocale(params.get('lang')) ||
+        normalizeLocale((() => { try { return localStorage.getItem('hi0.locale'); } catch { return null; } })()) ||
+        normalizeLocale(navigator.language) ||
+        'en';
+
+      const L = () => I18N[currentLocale] || I18N.en;
+      const fmt = (key, vars) => {
+        let out = L()[key] || I18N.en[key] || '';
+        for (const [k, v] of Object.entries(vars || {})) {
+          out = out.replace(`{${k}}`, String(v));
+        }
+        return out;
+      };
+
+      const state = {
+        color: PALETTE_BASE[0].hex,
+        size: 7,
+        tool: 'pen',
+        drawing: false,
+        strokes: [],
+        redoStack: [],
+        activeStroke: null,
+        // Canonical logical dimensions captured on first stroke so resizes scale uniformly without clipping.
+        baseW: 0,
+        baseH: 0,
+      };
+
+      const canvas = document.getElementById('board');
+      const ctx = canvas.getContext('2d');
+      const colorGroup = document.getElementById('colorGroup');
+      const penToolBtn = document.getElementById('penToolBtn');
+      const eraserToolBtn = document.getElementById('eraserToolBtn');
+      const undoBtn = document.getElementById('undoBtn');
+      const redoBtn = document.getElementById('redoBtn');
+      const saveBtn = document.getElementById('saveBtn');
+      const clearBtn = document.getElementById('clearBtn');
+
+      function getCanvasTransform(rect) {
+        const w = rect.width || 1;
+        const h = rect.height || 1;
+        if (!state.baseW || !state.baseH) {
+          return { scale: 1, ox: 0, oy: 0 };
+        }
+        const scale = Math.min(w / state.baseW, h / state.baseH);
+        const ox = (w - state.baseW * scale) / 2;
+        const oy = (h - state.baseH * scale) / 2;
+        return { scale, ox, oy };
+      }
+
+      function renderPalette() {
+        colorGroup.innerHTML = '';
+        const names = L().colors;
+        PALETTE_BASE.forEach((item, idx) => {
+          const name = names[idx] || '';
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = item.isDark ? 'swatch swatch--dark' : 'swatch';
+          btn.style.backgroundColor = item.hex;
+          btn.setAttribute('aria-label', fmt('colorAria', { name }));
+          btn.setAttribute('title', name);
+          btn.setAttribute('aria-pressed', String(state.tool === 'pen' && state.color === item.hex));
+          btn.addEventListener('click', () => {
+            state.color = item.hex;
+            state.tool = 'pen';
+            updateToolButtons();
+          });
+          colorGroup.appendChild(btn);
+        });
+      }
+
+      function updateHistoryButtons() {
+        undoBtn.disabled = state.strokes.length === 0;
+        redoBtn.disabled = state.redoStack.length === 0;
+        clearBtn.disabled = state.strokes.length === 0 && !state.activeStroke;
+      }
+
+      function updateToolButtons() {
+        penToolBtn.setAttribute('aria-pressed', String(state.tool === 'pen'));
+        eraserToolBtn.setAttribute('aria-pressed', String(state.tool === 'eraser'));
+        document.querySelectorAll('.size-btn').forEach((el) => {
+          el.setAttribute('aria-pressed', String(Number(el.dataset.size) === state.size));
+        });
+        renderPalette();
+        updateHistoryButtons();
+      }
+
+      function applyLocale(nextRaw) {
+        const normalized = normalizeLocale(nextRaw);
+        if (!normalized) return;
+        currentLocale = normalized;
+        document.documentElement.lang = currentLocale;
+        document.title = L().pageTitle;
+        try {
+          localStorage.setItem('hi0.locale', currentLocale);
+        } catch {}
+
+        document.querySelectorAll('[data-i18n]').forEach((el) => {
+          const k = el.getAttribute('data-i18n');
+          if (k && L()[k]) el.textContent = L()[k];
+        });
+        document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+          const k = el.getAttribute('data-i18n-aria');
+          if (k && L()[k]) el.setAttribute('aria-label', L()[k]);
+        });
+        document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+          const k = el.getAttribute('data-i18n-title');
+          if (k && L()[k]) el.setAttribute('title', L()[k]);
+        });
+        renderPalette();
+      }
+
+      function drawStrokeOnCtx(targetCtx, stroke) {
+        const pts = stroke.points;
+        if (!pts || pts.length === 0) return;
+        targetCtx.save();
+        targetCtx.lineCap = 'round';
+        targetCtx.lineJoin = 'round';
+        targetCtx.lineWidth = stroke.eraser ? stroke.size * 2.4 : stroke.size;
+        if (stroke.eraser) {
+          targetCtx.globalCompositeOperation = 'destination-out';
+          targetCtx.strokeStyle = 'rgba(0, 0, 0, 1)';
+          targetCtx.fillStyle = 'rgba(0, 0, 0, 1)';
+        } else {
+          targetCtx.strokeStyle = stroke.color;
+          targetCtx.fillStyle = stroke.color;
+        }
+        targetCtx.beginPath();
+        if (pts.length === 1) {
+          targetCtx.arc(pts[0].x, pts[0].y, targetCtx.lineWidth / 2, 0, Math.PI * 2);
+          targetCtx.fill();
+        } else {
+          targetCtx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length - 1; i += 1) {
+            const mx = (pts[i].x + pts[i + 1].x) / 2;
+            const my = (pts[i].y + pts[i + 1].y) / 2;
+            targetCtx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+          }
+          const last = pts[pts.length - 1];
+          targetCtx.lineTo(last.x, last.y);
+          targetCtx.stroke();
+        }
+        targetCtx.restore();
+      }
+
+      function redrawAll() {
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const dpr = window.devicePixelRatio || 1;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, rect.width, rect.height);
+        const { scale, ox, oy } = getCanvasTransform(rect);
+        ctx.save();
+        ctx.translate(ox, oy);
+        ctx.scale(scale, scale);
+        for (const s of state.strokes) {
+          drawStrokeOnCtx(ctx, s);
+        }
+        if (state.activeStroke) {
+          drawStrokeOnCtx(ctx, state.activeStroke);
+        }
+        ctx.restore();
+      }
+
+      function resizeCanvas() {
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        if (state.strokes.length === 0 && !state.activeStroke) {
+          state.baseW = rect.width;
+          state.baseH = rect.height;
+        }
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.round(rect.width * dpr);
+        canvas.height = Math.round(rect.height * dpr);
+        redrawAll();
+      }
+
+      function canvasPoint(evt) {
+        const rect = canvas.getBoundingClientRect();
+        if (!state.baseW || !state.baseH) {
+          state.baseW = rect.width || 1;
+          state.baseH = rect.height || 1;
+        }
+        const { scale, ox, oy } = getCanvasTransform(rect);
+        const sx = evt.clientX - rect.left;
+        const sy = evt.clientY - rect.top;
+        return {
+          x: Math.round(((sx - ox) / scale) * 10) / 10,
+          y: Math.round(((sy - oy) / scale) * 10) / 10,
+        };
+      }
+
+      function beginStroke(pt) {
+        const rect = canvas.getBoundingClientRect();
+        if (state.strokes.length === 0 && !state.activeStroke && rect.width && rect.height) {
+          state.baseW = rect.width;
+          state.baseH = rect.height;
+        }
+        state.drawing = true;
+        state.redoStack = [];
+        state.activeStroke = {
+          color: state.color,
+          size: state.size,
+          eraser: state.tool === 'eraser',
+          points: [pt],
+        };
+        updateHistoryButtons();
+        redrawAll();
+      }
+
+      function extendStroke(pt) {
+        if (!state.drawing || !state.activeStroke) return;
+        const pts = state.activeStroke.points;
+        const prev = pts[pts.length - 1];
+        if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.5) {
+          pts.push(pt);
+          redrawAll();
+        }
+      }
+
+      function finishStroke() {
+        if (!state.drawing || !state.activeStroke) return;
+        state.drawing = false;
+        state.strokes.push(state.activeStroke);
+        state.activeStroke = null;
+        updateHistoryButtons();
+        redrawAll();
+      }
+
+      function exportPng() {
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const dpr = window.devicePixelRatio || 1;
+        const out = document.createElement('canvas');
+        out.width = Math.round(rect.width * dpr);
+        out.height = Math.round(rect.height * dpr);
+        const outCtx = out.getContext('2d');
+        const paper = getComputedStyle(document.documentElement).getPropertyValue('--canvas-paper').trim() || '#FFFFFF';
+        outCtx.fillStyle = paper;
+        outCtx.fillRect(0, 0, out.width, out.height);
+        outCtx.drawImage(canvas, 0, 0);
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+        const link = document.createElement('a');
+        link.download = `hi0-canvas-${stamp}.png`;
+        link.href = out.toDataURL('image/png');
+        link.click();
+      }
+
+      if (window.PointerEvent) {
+        canvas.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0 && e.pointerType === 'mouse') return;
+          e.preventDefault();
+          try { canvas.setPointerCapture(e.pointerId); } catch {}
+          beginStroke(canvasPoint(e));
+        });
+        canvas.addEventListener('pointermove', (e) => {
+          if (!state.drawing) return;
+          e.preventDefault();
+          extendStroke(canvasPoint(e));
+        });
+        canvas.addEventListener('pointerup', () => finishStroke());
+        canvas.addEventListener('pointercancel', () => finishStroke());
+      } else {
+        canvas.addEventListener('mousedown', (e) => {
+          if (e.button !== 0) return;
+          beginStroke(canvasPoint(e));
+        });
+        window.addEventListener('mousemove', (e) => extendStroke(canvasPoint(e)));
+        window.addEventListener('mouseup', () => finishStroke());
+      }
+
+      penToolBtn.addEventListener('click', () => {
+        state.tool = 'pen';
+        updateToolButtons();
+      });
+      eraserToolBtn.addEventListener('click', () => {
+        state.tool = 'eraser';
+        updateToolButtons();
+      });
+      document.querySelectorAll('.size-btn').forEach((el) => {
+        el.addEventListener('click', () => {
+          state.size = Number(el.dataset.size) || 7;
+          updateToolButtons();
+        });
+      });
+
+      undoBtn.addEventListener('click', () => {
+        if (state.strokes.length === 0) return;
+        state.redoStack.push(state.strokes.pop());
+        if (state.strokes.length === 0) {
+          const rect = canvas.getBoundingClientRect();
+          if (rect.width && rect.height) {
+            state.baseW = rect.width;
+            state.baseH = rect.height;
+          }
+        }
+        updateHistoryButtons();
+        redrawAll();
+      });
+
+      redoBtn.addEventListener('click', () => {
+        if (state.redoStack.length === 0) return;
+        state.strokes.push(state.redoStack.pop());
+        updateHistoryButtons();
+        redrawAll();
+      });
+
+      saveBtn.addEventListener('click', exportPng);
+
+      clearBtn.addEventListener('click', () => {
+        state.strokes = [];
+        state.redoStack = [];
+        state.activeStroke = null;
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width && rect.height) {
+          state.baseW = rect.width;
+          state.baseH = rect.height;
+        }
+        updateHistoryButtons();
+        redrawAll();
+      });
+
+      window.addEventListener('keydown', (e) => {
+        const key = e.key.toLowerCase();
+        if ((e.metaKey || e.ctrlKey) && key === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          undoBtn.click();
+          return;
+        }
+        if (((e.metaKey || e.ctrlKey) && key === 'z' && e.shiftKey) || ((e.metaKey || e.ctrlKey) && key === 'y')) {
+          e.preventDefault();
+          redoBtn.click();
+          return;
+        }
+        if ((e.metaKey || e.ctrlKey) && key === 's') {
+          e.preventDefault();
+          exportPng();
+          return;
+        }
+        if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+          if (key === 'b' || key === 'p') {
+            state.tool = 'pen';
+            updateToolButtons();
+          } else if (key === 'e') {
+            state.tool = 'eraser';
+            updateToolButtons();
+          }
+        }
+      });
+
+      async function syncLocaleFromGuest() {
+        if (params.get('lang')) return;
+        try {
+          const res = await fetch('/apps/canvas/config', { cache: 'no-store' });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (!data || !data.ok || !data.language) return;
+          const nextLang = normalizeLocale(data.language);
+          if (nextLang && nextLang !== currentLocale) {
+            applyLocale(nextLang);
+          }
+        } catch {}
+      }
+
+      const ro = new ResizeObserver(resizeCanvas);
+      ro.observe(canvas);
+      applyLocale(currentLocale);
+      updateToolButtons();
+      resizeCanvas();
+
+      void syncLocaleFromGuest();
+      window.addEventListener('focus', () => void syncLocaleFromGuest());
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) void syncLocaleFromGuest();
+      });
+    })();
+  </script>
+</body>
+</html>

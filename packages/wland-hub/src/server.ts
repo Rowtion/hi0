@@ -914,29 +914,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
   }
 
-  function syncDrawGuessSessionFile(active: boolean, startedBy?: string | null): void {
-    if (!currentSpaceState.initialized) return;
-    const dir = currentSpaceState.spaceDir || options.workspaceDir || '';
-    if (!dir) return;
-    try {
-      const hi0MetaDir = join(dir, '.hi0');
-      mkdirSync(hi0MetaDir, { recursive: true });
-      writeFileSync(
-        join(hi0MetaDir, 'draw-guess-session.json'),
-        JSON.stringify(
-          {
-            active,
-            startedBy: active ? (startedBy || 'agent') : null,
-            updatedAt: Date.now(),
-          },
-          null,
-          2,
-        ),
-        'utf8',
-      );
-    } catch {
-      // Non-fatal in ephemeral or read-only workspaces
-    }
+  function syncWorkspaceLocaleFileForCanvas(): void {
+    syncWorkspaceLocaleFile(systemPreferences.language);
   }
 
   function saveSystemPreferences(next: SystemPreferences): void {
@@ -1408,10 +1387,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
       workspaceDir: workspaceDir || undefined,
       getLinkedFolders: () => currentSpaceState.linkedFolders,
       requestHostFolderLink: (req) => requestHostFolderLinkFromMcp(req),
-      onAgentAppLaunch: (app, actor) => {
-        if (app === 'draw-guess' || app === 'webapp-draw-guess') {
-          syncWorkspaceLocaleFile(systemPreferences.language);
-          syncDrawGuessSessionFile(true, actor);
+      onAgentAppLaunch: (app) => {
+        if (app === 'canvas' || app === 'draw-guess' || app === 'webapp-draw-guess') {
+          syncWorkspaceLocaleFileForCanvas();
         }
       },
       fillVaultCredential: (req) => fillVaultCredentialForMcp(req),
@@ -2501,43 +2479,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
           return;
         }
         const args = Array.isArray(body.args) ? body.args.map(String) : undefined;
-        const activeWorkspaceDir = currentSpaceState.spaceDir || options.workspaceDir || '';
-        if ((app === 'draw-guess' || app === 'webapp-draw-guess') && activeWorkspaceDir) {
-          try {
-            const hi0MetaDir = join(activeWorkspaceDir, '.hi0');
-            mkdirSync(hi0MetaDir, { recursive: true });
-            const nowMs = Date.now();
-            const registeredAgents = osUsers
-              .list()
-              .filter((u) => u.role === 'agent' && u.enabled)
-              .map((u) => ({
-                id: u.id,
-                name: u.displayName || u.id,
-                color: u.color || '#3888F0',
-                source: u.source,
-                online: Boolean(u.lastSeenAt && nowMs - u.lastSeenAt < 30 * 60_000),
-              }));
-            writeFileSync(
-              join(hi0MetaDir, 'agents.json'),
-              JSON.stringify(
-                { agents: registeredAgents, language: systemPreferences.language, updatedAt: nowMs },
-                null,
-                2,
-              ),
-              'utf8',
-            );
-            syncWorkspaceLocaleFile(systemPreferences.language);
-            const alreadyOpen = Boolean(
-              shadow
-                ?.windows()
-                .some((w) => /draw-guess/i.test(`${w.appId} ${w.title}`)),
-            );
-            if (!alreadyOpen) {
-              syncDrawGuessSessionFile(false, null);
-            }
-          } catch {
-            // Non-fatal: draw-guess still opens cleanly without cached agent roster
-          }
+        if (app === 'canvas' || app === 'draw-guess' || app === 'webapp-draw-guess') {
+          syncWorkspaceLocaleFileForCanvas();
         }
         const result = await options.vm.launchApp(app, args);
         sendJson(res, result.ok ? 200 : 400, result);
@@ -6445,12 +6388,33 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
 
+    if (req.method === 'POST' && url.pathname === '/api/stage/viewport') {
+      try {
+        const body = await readJsonBody(req);
+        const width = typeof body.width === 'number' ? body.width : Number(body.width);
+        const height = typeof body.height === 'number' ? body.height : Number(body.height);
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+          sendJson(res, 400, { ok: false, error: 'width and height must be positive numbers' });
+          return;
+        }
+        shadow?.setViewport(width, height);
+        sendJson(res, 200, {
+          ok: true,
+          viewport: shadow?.getViewport() ?? { width: Math.round(width), height: Math.round(height) },
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/agent/stage') {
+      const fallbackViewport = shadow?.getViewport() ?? { width: 1280, height: 800 };
       if (!shadow || arbiter.getSnapshot().state !== 'AGENT_CONTROL') {
         sendJson(res, 200, {
           ok: true,
           active: false,
-          viewport: { width: 1280, height: 800 },
+          viewport: fallbackViewport,
           focusedKey: null,
           commitSeq: 0,
           windows: [],
@@ -6463,7 +6427,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         sendJson(res, 200, {
           ok: true,
           active: true,
-          viewport: snap?.viewport ?? { width: 1280, height: 800 },
+          viewport: snap?.viewport ?? fallbackViewport,
           focusedKey: snap?.focusedKey ?? null,
           commitSeq: snap?.commitSeq ?? 0,
           windows: snap?.windows ?? [],
@@ -6472,7 +6436,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         sendJson(res, 200, {
           ok: true,
           active: false,
-          viewport: { width: 1280, height: 800 },
+          viewport: fallbackViewport,
           focusedKey: null,
           commitSeq: 0,
           windows: [],

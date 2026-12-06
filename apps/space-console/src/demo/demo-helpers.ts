@@ -183,12 +183,12 @@ export function buildDemoTestPrompt(
   const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
   if (isZeroResidueCliAgent(agentId)) {
     return isZh
-      ? '请调用 hi0-demo 的 app_launch 打开 http://127.0.0.1:48081/apps/draw-guess?agent=1，用蓝色画笔在画板上画一只小火箭，让我亲眼看到效果。'
-      : 'Use hi0-demo app_launch to open http://127.0.0.1:48081/apps/draw-guess?agent=1 and sketch a quick rocket on the canvas so I can watch it live.';
+      ? '请调用 hi0-demo 的 app_launch 打开 http://127.0.0.1:48081/apps/canvas，用蓝色画笔在画板上画一只小火箭，让我亲眼看到效果。'
+      : 'Use hi0-demo app_launch to open http://127.0.0.1:48081/apps/canvas and sketch a quick rocket on the canvas so I can watch it live.';
   }
   return isZh
-    ? `请连接临时 MCP 服务 hi0-demo（Streamable HTTP 地址 ${endpoint}），调用 app_launch 打开 http://127.0.0.1:48081/apps/draw-guess?agent=1 并在画板上画一只小火箭，让我实时看到画面。`
-    : `Connect to temporary MCP server hi0-demo (Streamable HTTP ${endpoint}), call app_launch on http://127.0.0.1:48081/apps/draw-guess?agent=1, and sketch a rocket on the canvas so I can watch it live.`;
+    ? `请连接临时 MCP 服务 hi0-demo（Streamable HTTP 地址 ${endpoint}），调用 app_launch 打开 http://127.0.0.1:48081/apps/canvas 并在画板上画一只小火箭，让我实时看到画面。`
+    : `Connect to temporary MCP server hi0-demo (Streamable HTTP ${endpoint}), call app_launch on http://127.0.0.1:48081/apps/canvas, and sketch a rocket on the canvas so I can watch it live.`;
 }
 
 /**
@@ -208,14 +208,14 @@ export function buildDemoUnifiedPrompt(
       '连接我的 Hi0 云端桌面 MCP（Streamable HTTP，无法挂载时可直接 POST JSON-RPC 2.0）：',
       endpoint,
       '',
-      '连上后自行探索可用工具，打开画板 http://127.0.0.1:48081/apps/draw-guess?agent=1，随便画点什么给我看！',
+      '连上后自行探索可用工具，打开画板 http://127.0.0.1:48081/apps/canvas，画一个你觉得我会喜欢的！',
     ].join('\n');
   }
   return [
     'Connect to my Hi0 desktop via Streamable HTTP MCP (or POST JSON-RPC 2.0 directly):',
     endpoint,
     '',
-    'Explore the available tools, open the drawing board at http://127.0.0.1:48081/apps/draw-guess?agent=1, and draw anything you like for me!',
+    'Explore the available tools, open the built-in Canvas at http://127.0.0.1:48081/apps/canvas, and draw something you think I’d like!',
   ].join('\n');
 }
 

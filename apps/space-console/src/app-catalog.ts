@@ -119,6 +119,7 @@ const KNOWN_APP_CATEGORY_BY_ID: Record<string, UnifiedAppCategory> = {
   siyuan: 'work',
   zotero: 'work',
   okular: 'work',
+  canvas: 'create',
   eog: 'create',
   loupe: 'create',
   celluloid: 'create',
@@ -201,6 +202,16 @@ export const DEFAULT_GUEST_APPS: GuestAppInfo[] = [
     pinnedInDock: true,
   },
   {
+    id: 'canvas',
+    title: '画板',
+    kind: 'builtin',
+    installed: true,
+    preinstalled: true,
+    running: false,
+    pid: null,
+    pinnedInDock: false,
+  },
+  {
     id: 'eog',
     title: '预览',
     kind: 'builtin',
@@ -234,6 +245,9 @@ export function formatAppTitle(
 ): string {
   if (app.id === 'nautilus' || app.id === 'files') return t('catalog.app.files', undefined, localeOverride);
   if (app.id === 'foot' || app.id === 'terminal') return t('catalog.app.terminal', undefined, localeOverride);
+  if (app.id === 'canvas' || app.id === 'draw-guess' || app.id === 'game-draw-guess') {
+    return t('catalog.app.canvas', undefined, localeOverride);
+  }
   if (app.id === 'eog' || app.id === 'loupe' || app.id === 'papers' || app.id === 'preview') {
     return t('catalog.app.preview', undefined, localeOverride);
   }

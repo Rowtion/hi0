@@ -313,6 +313,7 @@ export class ShadowCompositor {
   private activeFocusKey: string | null = null;
   private lastFocusedStripKey: string | null = null;
   private manualGeometry = new Set<string>();
+  private viewport: { width: number; height: number } = { width: 1280, height: 800 };
   private arranging = false;
   private arrangeTimer: ReturnType<typeof setTimeout> | null = null;
   private typeQueue: Promise<unknown> = Promise.resolve();
@@ -327,6 +328,33 @@ export class ShadowCompositor {
 
   setUpstreamWsUrl(url: string): void {
     this.upstreamWsUrl = url;
+  }
+
+  getViewport(): { width: number; height: number } {
+    return { ...this.viewport };
+  }
+
+  setViewport(width: number, height: number): boolean {
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return false;
+    const clampedW = Math.max(640, Math.min(3840, Math.round(width)));
+    const clampedH = Math.max(420, Math.min(2160, Math.round(height)));
+    const w = clampedW - (clampedW % 2);
+    const h = clampedH - (clampedH % 2);
+    if (w === this.viewport.width && h === this.viewport.height) {
+      return false;
+    }
+    this.viewport = { width: w, height: h };
+    this.previewCache = null;
+    this.windowPreviewCache.clear();
+    if (this.headless && this.synced) {
+      try {
+        this.headless.setOutput(w, h);
+      } catch {
+        // Ignore transient output resize errors if link is closing
+      }
+      this.arrangeStrip();
+    }
+    return true;
   }
 
   isConnected(): boolean {
@@ -366,8 +394,8 @@ export class ShadowCompositor {
       let hl: Awaited<ReturnType<typeof createHeadless>> | null = null;
       hl = await createHeadless({
         link: this.upstreamWsUrl,
-        width: 1280,
-        height: 800,
+        width: this.viewport.width,
+        height: this.viewport.height,
         scale: 2,
         decorations: 'server',
         frameInterval: 16,
@@ -562,16 +590,13 @@ export class ShadowCompositor {
       stripFocusKey = parentKey && this.stripOrder.includes(parentKey) ? parentKey : (this.stripOrder[0] ?? null);
     }
 
-    const slots = computeCenteredStripLayout(this.stripOrder, stripFocusKey, {
-      width: 1280,
-      height: 800,
-    });
+    const slots = computeCenteredStripLayout(this.stripOrder, stripFocusKey, this.viewport);
 
     const floatingSlots: StripSlotRect[] = [];
     for (const fKey of floatingKeys) {
       const fWin = byKey.get(fKey);
       if (!fWin) continue;
-      const rect = computeCenteredDialogRect(fWin.width, fWin.height, { width: 1280, height: 800 });
+      const rect = computeCenteredDialogRect(fWin.width, fWin.height, this.viewport);
       floatingSlots.push({
         key: fKey,
         order: slots.length + floatingSlots.length,
@@ -663,7 +688,7 @@ export class ShadowCompositor {
       });
     }
     return {
-      viewport: { width: 1280, height: 800 },
+      viewport: { ...this.viewport },
       focusedKey: this.activeFocusKey,
       commitSeq: this.commitSeq,
       windows,

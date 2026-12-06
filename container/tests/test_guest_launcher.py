@@ -67,7 +67,7 @@ class GuestLauncherTests(unittest.TestCase):
         builtin_ids = {a["id"] for a in catalog["builtins"]}
         self.assertEqual(
             builtin_ids,
-            {"chromium", "nautilus", "foot", "eog", "gnome-text-editor", "papers", "file-roller"},
+            {"chromium", "nautilus", "foot", "canvas", "eog", "gnome-text-editor", "papers", "file-roller"},
         )
 
         catalog_ids = {a["id"] for a in catalog["catalog"]}
@@ -502,24 +502,32 @@ Exec={py_bin}
         self.assertFalse(bad["ok"])
         self.assertIn("Invalid Python package specifier", bad["error"])
 
-    def test_draw_guess_builtin_webapp_route_and_catalog(self) -> None:
+    def test_canvas_builtin_route_and_legacy_alias(self) -> None:
         server = guest_launcher.ThreadingHTTPServer(("127.0.0.1", 0), guest_launcher.Handler)
         port = server.server_address[1]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/apps/draw-guess", timeout=3) as resp:
+            for route in ("/apps/canvas", "/apps/draw-guess"):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{route}", timeout=3) as resp:
+                    self.assertEqual(resp.status, 200)
+                    body = resp.read().decode("utf-8")
+                    self.assertIn("画板 · Hi0", body)
+                    self.assertIn('aria-label="画板画布"', body)
+                    self.assertIn('id="saveBtn"', body)
+                    self.assertIn('id="redoBtn"', body)
+                    self.assertNotIn('id="agentGateOverlay"', body)
+                    self.assertNotIn('id="copyPromptBtn"', body)
+            for icon_route in ("/apps/canvas/icon.svg", "/apps/draw-guess/icon.svg"):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{icon_route}", timeout=3) as resp:
+                    self.assertEqual(resp.status, 200)
+                    svg = resp.read().decode("utf-8")
+                    self.assertIn("<svg", svg)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/apps/canvas/config", timeout=3) as resp:
                 self.assertEqual(resp.status, 200)
-                body = resp.read().decode("utf-8")
-                self.assertIn("你画我猜", body)
-                self.assertIn('aria-label="画板画布"', body)
-                self.assertIn('id="copyPromptBtn"', body)
-                self.assertIn('id="agentGateOverlay"', body)
-                self.assertNotIn('aria-label="输入猜测"', body)
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/apps/draw-guess/icon.svg", timeout=3) as resp:
-                self.assertEqual(resp.status, 200)
-                svg = resp.read().decode("utf-8")
-                self.assertIn("<svg", svg)
+                cfg = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(cfg["ok"])
+                self.assertTrue(cfg["session"]["active"])
         finally:
             server.shutdown()
             server.server_close()

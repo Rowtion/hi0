@@ -6,7 +6,7 @@
  *   1. All foreground/background pairs in tokens.json meet WCAG AA (>= 4.5:1 for text, >= 3.0:1 for large/UI).
  *   2. Generated runtime targets (Console, GTK4, GTK3, Qt, Foot, WebApp SDK) exist and match tokens.json (zero drift).
  *   3. First-party icons in AppIcon.tsx follow borderless Switch 2 sculpted grammar (no Hi0IconPlate base plate).
- *   4. Built-in WebApps (draw_guess.html) load /sdk/hi0-app.css AFTER fallback tokens, and Foot configs remain Foot 1.21-safe.
+ *   4. Built-in Canvas (canvas.html) loads /sdk/hi0-app.css AFTER fallback tokens, and Foot configs remain Foot 1.21-safe.
  */
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -138,19 +138,20 @@ if (existsSync(sdkCssPath)) {
   }
 }
 
-// 5. Verify draw_guess.html loads /sdk/hi0-app.css AFTER any fallback token <style> block
-const drawGuessPath = resolve(repoRoot, 'container/draw_guess.html');
-if (existsSync(drawGuessPath)) {
-  const html = readFileSync(drawGuessPath, 'utf8');
+// 5. Verify built-in Canvas loads /sdk/hi0-app.css AFTER any fallback token <style> block
+for (const rel of ['container/canvas.html', 'container/draw_guess.html']) {
+  const builtinHtmlPath = resolve(repoRoot, rel);
+  if (!existsSync(builtinHtmlPath)) continue;
+  const html = readFileSync(builtinHtmlPath, 'utf8');
   const sdkLinkIdx = html.indexOf('/sdk/hi0-app.css');
   if (sdkLinkIdx === -1) {
-    failures.push('[WEBAPP] container/draw_guess.html must load /sdk/hi0-app.css');
+    failures.push(`[WEBAPP] ${rel} must load /sdk/hi0-app.css`);
   } else {
     const afterSdk = html.slice(sdkLinkIdx);
     const styleBlocksAfterSdk = [...afterSdk.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)];
     for (const match of styleBlocksAfterSdk) {
       if (/--hi0-canvas\s*:/.test(match[1])) {
-        failures.push('[WEBAPP] container/draw_guess.html must not declare fallback --hi0-* tokens after /sdk/hi0-app.css');
+        failures.push(`[WEBAPP] ${rel} must not declare fallback --hi0-* tokens after /sdk/hi0-app.css`);
         break;
       }
     }

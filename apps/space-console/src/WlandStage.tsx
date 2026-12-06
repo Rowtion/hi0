@@ -184,6 +184,29 @@ function getStageViewport(host: HTMLElement | null): ViewportSize {
   };
 }
 
+const SHADOW_STRIP_VERTICAL_CHROME = 120;
+let lastReportedShadowViewport = '';
+let shadowViewportSyncTimer: number | undefined;
+
+function scheduleShadowViewportSync(width: number, decoratedWorkH: number): void {
+  const shadowW = Math.max(640, Math.min(3840, Math.round(width)));
+  const shadowH = Math.max(420, Math.min(2160, Math.round(decoratedWorkH + SHADOW_STRIP_VERTICAL_CHROME)));
+  const sig = `${shadowW}x${shadowH}`;
+  if (sig === lastReportedShadowViewport) return;
+  if (shadowViewportSyncTimer !== undefined) {
+    window.clearTimeout(shadowViewportSyncTimer);
+  }
+  shadowViewportSyncTimer = window.setTimeout(() => {
+    shadowViewportSyncTimer = undefined;
+    lastReportedShadowViewport = sig;
+    void fetch('/api/stage/viewport', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ width: shadowW, height: shadowH }),
+    }).catch(() => undefined);
+  }, 180);
+}
+
 function syncStageBounds(wl: Wland, host: HTMLElement | null): void {
   const vp = getStageViewport(host);
   const w = Math.max(320, Math.round(vp.width));
@@ -194,6 +217,7 @@ function syncStageBounds(wl: Wland, host: HTMLElement | null): void {
   // Hi0 wraps EVERY non-fullscreen window (both SSD and GTK/Electron CSD) with a 34px server titlebar,
   // so both client-side and decorated bounds must use decoratedWorkH to stay cleanly above the bottom Dock.
   wl.engine.setBounds(workW, decoratedWorkH, workW, decoratedWorkH);
+  scheduleShadowViewportSync(w, decoratedWorkH);
 }
 
 function applyWindowRect(wl: Wland, viewWin: ViewWindow, rect: WindowRect): void {

@@ -43,6 +43,15 @@
       "preinstalled": true
     },
     {
+      "id": "canvas",
+      "title": "画板",
+      "kind": "builtin",
+      "category": "create",
+      "description": "轻盈共享画板，支持人机实时共画",
+      "pinnedInDock": false,
+      "preinstalled": true
+    },
+    {
       "id": "eog",
       "title": "图片预览",
       "kind": "builtin",

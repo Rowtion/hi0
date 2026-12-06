@@ -839,7 +839,7 @@ function BuiltinCalculatorIcon({ size }: { size: number }) {
   );
 }
 
-function BuiltinDrawGuessIcon({ size }: { size: number }) {
+function BuiltinCanvasIcon({ size }: { size: number }) {
   const uid = useId();
   const waveId = `${uid}-wave`;
   const brushId = `${uid}-brush`;
@@ -1069,8 +1069,8 @@ function resolveKnownVectorIconElement(
   if (id === 'eog' || id === 'loupe' || id === 'papers' || id === 'preview') {
     return <BuiltinPreviewIcon size={size} />;
   }
-  if (id === 'draw-guess' || id === 'game-draw-guess') {
-    return <BuiltinDrawGuessIcon size={size} />;
+  if (id === 'canvas' || id === 'draw-guess' || id === 'game-draw-guess') {
+    return <BuiltinCanvasIcon size={size} />;
   }
   if (
     id === 'galculator' ||

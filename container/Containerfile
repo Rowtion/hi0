@@ -200,7 +200,7 @@ RUN printf '%s\n' \
 
 COPY app-catalog.json /usr/local/lib/hi0/app-catalog.json
 COPY capability-packs.json /usr/local/lib/hi0/capability-packs.json
-COPY draw_guess.html /usr/local/lib/hi0/draw_guess.html
+COPY canvas.html /usr/local/lib/hi0/canvas.html
 COPY configs/gtk-4.0-light.css /usr/local/lib/hi0/themes/gtk-4.0-light.css
 COPY configs/gtk-4.0-dark.css /usr/local/lib/hi0/themes/gtk-4.0-dark.css
 COPY configs/gtk-light.css /usr/local/lib/hi0/themes/gtk-light.css

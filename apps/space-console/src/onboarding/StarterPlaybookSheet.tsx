@@ -167,64 +167,14 @@ export function StarterPlaybookSheet({
   const hasCopied = copiedId !== null;
 
   if (demoMode) {
-    const completedSet = new Set(demoDirectorState?.completedIds ?? []);
-    const activeId =
-      demoDirectorState &&
-      (demoDirectorState.status === 'running' ||
-        demoDirectorState.status === 'takeover_prompt' ||
-        demoDirectorState.status === 'human_takeover')
-        ? demoDirectorState.activeScenarioId
-        : null;
-
     return (
       <div className="hi0-starter-sheet" role="region" aria-label={t('tour.l1.aria')}>
         <div className="hi0-starter-sheet__lead" data-copied={false}>
           <span>
             {isZh
-              ? '点一下立即看 AI 操控真实 Linux 桌面软件，随时可接管：'
-              : 'Click any scenario to watch AI drive real Linux apps — Take Over anytime:'}
+              ? '接入你的 Claude Code / Cursor / Codex，直接在隔离的 120 FPS 桌面实时运行：'
+              : 'Connect your Claude Code, Cursor, or Codex to run live on this isolated 120 FPS desktop:'}
           </span>
-        </div>
-
-        <div className="hi0-starter-grid">
-          {demoLiveScenarios.map((item) => {
-            const isDone = completedSet.has(item.id);
-            const isRunning = activeId === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className="hi0-starter-card"
-                data-copied={isDone || isRunning}
-                onClick={() => {
-                  onCollapse();
-                  onRunDemoScenario?.(item.id);
-                }}
-              >
-                <span
-                  className="hi0-starter-card__ico"
-                  style={{ '--hi0-sc-accent': item.accent } as React.CSSProperties}
-                >
-                  {renderDemoLiveIcon(item.icon, 15)}
-                </span>
-                <span className="hi0-starter-card__copy">
-                  <strong className="hi0-starter-card__title">{item.title}</strong>
-                  <span className="hi0-starter-card__sub">{item.subtitle}</span>
-                </span>
-                <span
-                  className="hi0-starter-card__badge"
-                  data-copied={isDone}
-                  aria-hidden="true"
-                >
-                  {isDone ? (
-                    <Check size={13} strokeWidth={2.5} />
-                  ) : (
-                    <Play size={12} strokeWidth={2.2} />
-                  )}
-                </span>
-              </button>
-            );
-          })}
         </div>
 
         <div className="hi0-starter-sheet__bar" data-highlight={false}>
@@ -235,19 +185,17 @@ export function StarterPlaybookSheet({
               onClick={onOpenConnectAgents}
             >
               <Plug size={12} aria-hidden="true" />
-              <span>{isZh ? '连我自己的 Claude Code / Codex' : 'Connect My AI (MCP)'}</span>
+              <span>{isZh ? '接入我的 AI (MCP)' : 'Connect My AI (MCP)'}</span>
             </button>
-            {completedSet.size > 0 ? (
-              <a
-                href={HI0_LANDING_PAGE_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hi0-starter-client-btn"
-              >
-                <Download size={11.5} aria-hidden="true" />
-                <span>{isZh ? '下载免费桌面版' : 'Download Desktop'}</span>
-              </a>
-            ) : null}
+            <a
+              href={HI0_LANDING_PAGE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hi0-starter-client-btn"
+            >
+              <Download size={11.5} aria-hidden="true" />
+              <span>{isZh ? '下载免费桌面版' : 'Download Desktop'}</span>
+            </a>
           </div>
 
           <div className="hi0-starter-sheet__foot-right">
