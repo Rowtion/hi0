@@ -125,23 +125,25 @@ Hi0 is an early release (`v0.1.7`). Expect rapid changes and do not keep sensiti
 
 - **No hardware GPU on macOS yet.** Apple `container` does not currently expose VirtIO-GPU, so Chromium WebGL and heavy 3D canvases run on software rasterization on macOS.
 - **Pure Wayland, no XWayland.** X11-only Linux GUI apps will not launch; stick to Wayland-native apps (Chromium, VS Code, Obsidian, LibreOffice, Foot, Nautilus, marimo, JupyterLab) or WebApps.
-- **Windows support in progress.** The WSL2 (with `/dev/dxg` DirectX 12 GPU) and WebView2 shell implementation is in `main` and currently undergoing hardware verification before release installers are published.
+- **Linux & Windows hosts in progress.** Pre-built desktop installers currently target macOS (Apple Silicon). On Linux, the hub already includes Docker/Podman VM drivers (`HI0_VM_RUNTIME=docker` or `podman`) when running from source (`pnpm hub:start` + Web UI at `http://127.0.0.1:17700`); on Windows, the WSL2 (with `/dev/dxg` DirectX 12 GPU) and WebView2 shell implementation is in `main` and undergoing hardware verification before release installers are published.
 
 ## Build from source
 
-Requires Node.js `>= 22`, `pnpm@10`, and Xcode Command Line Tools (macOS) or Rust + NSIS (Windows).
+Requires Node.js `>= 22`, `pnpm@10`, plus Apple `container` + Xcode Command Line Tools (macOS), Docker/Podman (Linux), or WSL2 + Rust + NSIS (Windows).
 
 ```bash
 pnpm install
 pnpm build
 pnpm hub:start                        # http://127.0.0.1:17700
+# On Linux with Docker/Podman:
+# HI0_VM_RUNTIME=docker pnpm hub:start
 ```
 
 Build the self-contained macOS app bundle or DMG:
 
 ```bash
 HI0_BUNDLE_RUNTIME=1 pnpm mac:build   # dist/Hi0.app
-pnpm mac:dmg                          # dist/Hi0-0.1.0-alpha.2-arm64.dmg
+pnpm mac:dmg                          # dist/Hi0-0.1.7.dmg
 ```
 
 Verify typecheck, unit tests, and design tokens:

@@ -3256,7 +3256,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
           const bearerToken = extractBearerToken(req, url);
           const tokenUser = bearerToken ? osUsers.resolveByToken(bearerToken) : null;
           const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
-          const callerIdentity = queryUser || headerUser || sessionMeta?.userId || explicitClient || '';
+          const callerIdentity =
+            queryUser || headerUser || sessionMeta?.userId || explicitClient || (demoMode ? 'external-agent' : '');
           const callerUser =
             tokenUser ??
             (callerIdentity
