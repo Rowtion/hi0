@@ -283,6 +283,11 @@ function windowMatchesHint(w: AppListWindowLike, hint: TraceWindowHint): number 
   const wantApp = normStr(hint.appHint);
   const wantTitle = normStr(hint.titleHint);
 
+  // Never target GIMP's first-run Welcome dialog when resolving real workspace windows
+  if (title.includes('welcome to gimp') && !wantTitle.includes('welcome')) {
+    return 0;
+  }
+
   let score = 0;
   if (wantApp) {
     if (wantApp === 'gimp' && combined.includes('gimp')) score += 10;
@@ -339,6 +344,13 @@ function windowMatchesHint(w: AppListWindowLike, hint: TraceWindowHint): number 
   return score;
 }
 
+function rolesMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  const isBtn = (r: string) => r === 'button' || r === 'push button';
+  if (isBtn(a) && isBtn(b)) return true;
+  return false;
+}
+
 function matchObservedNode(
   nodes: readonly ObserveNodeLike[],
   hint: TraceRefHint,
@@ -348,12 +360,12 @@ function matchObservedNode(
 
   if (wantRole && wantName) {
     const exact = nodes.find(
-      (n) => normStr(n.role) === wantRole && normStr(n.name) === wantName,
+      (n) => rolesMatch(normStr(n.role), wantRole) && normStr(n.name) === wantName,
     );
     if (exact) return exact;
     const partial = nodes.find(
       (n) =>
-        normStr(n.role) === wantRole &&
+        rolesMatch(normStr(n.role), wantRole) &&
         (normStr(n.name).includes(wantName) || wantName.includes(normStr(n.name))),
     );
     if (partial) return partial;
@@ -677,6 +689,23 @@ export class DemoDirector {
     if (!appHint) return;
     await this.resolveLiveWindowId({ appHint }, signal, seq, 14000);
     await sleepAbortable(this.delay(500), signal);
+
+    // Dismiss GIMP 3.0's first-run "Welcome to GIMP" modal if it popped up on a fresh container
+    if (appHint === 'gimp' && !this.fast) {
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const wins = this.deps.listWindows
+          ? await this.deps.listWindows()
+          : extractWindows(await this.runTool('app_list', {}, signal, seq));
+        const welcome = wins.find((w) => normStr(w.title).includes('welcome to gimp'));
+        const wId = welcome?.windowId || welcome?.id;
+        if (wId) {
+          await this.runTool('app_window', { action: 'close', windowId: wId }, signal, seq);
+          await sleepAbortable(this.delay(400), signal);
+          break;
+        }
+        await sleepAbortable(this.delay(450), signal);
+      }
+    }
   }
 
   private async resolveLiveRef(

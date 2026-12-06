@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-mkdir -p /run/hi0-gui /var/lib/hi0-browser-profile /var/lib/hi0-hub /opt/hi0-apps /workspace/input /workspace/downloads /workspace/out
+mkdir -p /run/hi0-gui /var/lib/hi0-browser-profile /var/lib/hi0-hub /opt/hi0-apps /workspace/input /workspace/downloads /workspace/out /workspace/users/antigravity
 if [ -d /usr/local/lib/hi0/demo-assets ]; then
   cp -rn /usr/local/lib/hi0/demo-assets/. /workspace/input/ 2>/dev/null || cp -r /usr/local/lib/hi0/demo-assets/. /workspace/input/ 2>/dev/null || true
 fi
@@ -22,7 +22,7 @@ mkdir -p \
 
 chown -R guiuser:hi0ws /run/hi0-gui /var/lib/hi0-browser-profile /opt/hi0-apps /workspace
 chmod 0700 /run/hi0-gui /var/lib/hi0-browser-profile
-chmod 2775 /workspace /workspace/input /workspace/downloads /workspace/out
+chmod 2775 /workspace /workspace/input /workspace/downloads /workspace/out /workspace/users /workspace/users/antigravity
 chmod -R g+rwX /workspace/input /workspace/out 2>/dev/null || true
 
 link_persist_dir() {
