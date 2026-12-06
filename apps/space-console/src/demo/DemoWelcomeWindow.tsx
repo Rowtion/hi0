@@ -6,6 +6,7 @@ import {
   Film,
   Globe,
   Minus,
+  Play,
   Plug,
   X,
 } from 'lucide-react';
@@ -22,69 +23,64 @@ import './demo-welcome.css';
 export type DemoWelcomeTab = 'replays' | 'connect';
 
 interface RealReplayCase {
-  id: 'starry-gallery' | 'starry-night' | 'photo-retouch' | 'financial-report';
+  id: DemoLiveScenarioId;
+  slug: 'starry-gallery' | 'starry-night' | 'photo-retouch' | 'financial-report';
   labelEn: string;
   labelZh: string;
   prompt: string;
-  videoUrl: string;
   posterUrl: string;
   realDuration: string;
-  replayDuration: string;
   mcpSteps: number;
   appsUsed: string;
 }
 
 const REAL_REPLAY_CASES: readonly RealReplayCase[] = [
   {
-    id: 'starry-gallery',
-    labelEn: 'Starry Gallery',
-    labelZh: '交互星空画廊',
+    id: 'vscode-takeover',
+    slug: 'starry-gallery',
+    labelEn: 'SIDEREAL Starry Gallery',
+    labelZh: '交互星空画廊网页',
     prompt:
       "Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done.",
-    videoUrl: 'https://hi0.app/media/demo-starry-gallery.mp4',
     posterUrl: 'https://hi0.app/media/demo-starry-gallery-poster.jpg',
     realDuration: '21m 38s',
-    replayDuration: '38s',
-    mcpSteps: 32,
-    appsUsed: 'C++ OpenMP Raytracer · Chromium',
+    mcpSteps: 34,
+    appsUsed: 'C++ OpenMP · Chromium',
   },
   {
-    id: 'starry-night',
-    labelEn: 'The Starry Night',
-    labelZh: '梵高《星月夜》',
+    id: 'draw-relay',
+    slug: 'starry-night',
+    labelEn: "Van Gogh's The Starry Night",
+    labelZh: '梵高《星月夜》1:1 临摹',
     prompt: 'Use Hi0 to paint a 1:1 reproduction of Van Gogh\'s "The Starry Night" on the desktop.',
-    videoUrl: 'https://hi0.app/media/demo-starry-night.mp4',
     posterUrl: 'https://hi0.app/media/demo-starry-night-poster.jpg',
     realDuration: '19m 28s',
-    replayDuration: '41s',
     mcpSteps: 72,
-    appsUsed: 'GIMP 3.0 · Impasto Engine',
+    appsUsed: 'Python Impasto · GIMP 3.0',
   },
   {
-    id: 'photo-retouch',
-    labelEn: 'Photo Retouch',
-    labelZh: '风景精修对比',
+    id: 'gimp-to-writer',
+    slug: 'photo-retouch',
+    labelEn: 'Landscape Photo Retouch',
+    labelZh: '风景精修与前后对比稿',
     prompt:
       'Use Hi0 to find a high-quality, moody underexposed landscape photo, retouch it in a professional photo editor, and create a before-and-after comparison sheet for me to review.',
-    videoUrl: 'https://hi0.app/media/demo-photo-retouch.mp4',
     posterUrl: 'https://hi0.app/media/demo-photo-retouch-poster.jpg',
     realDuration: '19m 22s',
-    replayDuration: '52s',
     mcpSteps: 107,
-    appsUsed: 'GIMP 3.0 (5-step GEGL) · Preview',
+    appsUsed: 'GIMP 3.0 GEGL · Preview',
   },
   {
-    id: 'financial-report',
-    labelEn: 'Financial Report',
-    labelZh: '财务建模报告',
+    id: 'calc-to-writer',
+    slug: 'financial-report',
+    labelEn: 'Financial Model & Report',
+    labelZh: '财务建模与高管报告',
     prompt:
       'Use Hi0 to build an analytical quarterly financial and channel-growth spreadsheet with real formulas for totals, growth rates, and rankings plus clean charts, then compile it into a document report for me to review.',
-    videoUrl: 'https://hi0.app/media/demo-financial-report.mp4',
     posterUrl: 'https://hi0.app/media/demo-financial-report-poster.jpg',
     realDuration: '12m 55s',
-    replayDuration: '38s',
     mcpSteps: 50,
-    appsUsed: 'LibreOffice Calc (562 formulas) · Writer',
+    appsUsed: 'Calc (562 formulas) · Writer',
   },
 ] as const;
 
@@ -190,17 +186,16 @@ export function DemoWelcomeWindow({
   onTabChange,
   onClose,
   demoMcpUrl,
+  demoDirectorState,
   activityEntries,
   recentMcpClients,
+  onRunReplay,
 }: DemoWelcomeWindowProps) {
   const { locale, setLocale, locales } = useI18n();
   const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
   const [langOpen, setLangOpen] = useState(false);
-  const [activeReplayId, setActiveReplayId] = useState<RealReplayCase['id']>('starry-gallery');
-  const [copiedCasePrompt, setCopiedCasePrompt] = useState(false);
+  const [copiedCaseId, setCopiedCaseId] = useState<DemoLiveScenarioId | null>(null);
   const langMenuRef = useRef<HTMLDivElement | null>(null);
-  const activeReplay =
-    REAL_REPLAY_CASES.find((c) => c.id === activeReplayId) ?? REAL_REPLAY_CASES[0];
 
   const localeBadge = useMemo(() => {
     if (locale === 'zh-Hans') return '简';
@@ -319,11 +314,11 @@ export function DemoWelcomeWindow({
     }
   }, [demoMcpUrl]);
 
-  const handleCopyCasePrompt = useCallback(async (text: string) => {
+  const handleCopyCasePrompt = useCallback(async (id: DemoLiveScenarioId, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedCasePrompt(true);
-      window.setTimeout(() => setCopiedCasePrompt(false), 2200);
+      setCopiedCaseId(id);
+      window.setTimeout(() => setCopiedCaseId((prev) => (prev === id ? null : prev)), 2200);
     } catch {
       // Ignore clipboard failures
     }
@@ -461,80 +456,106 @@ export function DemoWelcomeWindow({
         <div className="hi0-dw-body">
           {activeTab === 'replays' ? (
             <div className="hi0-dw-pane hi0-dw-pane--replays" data-pane="replays">
-              <div className="hi0-dw-replay-pills" role="tablist" aria-label={isZh ? '真实案例列表' : 'Real agent runs'}>
+              <div className="hi0-dw-replay-head">
+                <div>
+                  <h1 className="hi0-dw-title">
+                    {isZh ? '原始真实 MCP 执行流现场重放' : 'Live Replay of Real Agent Runs'}
+                  </h1>
+                  <p className="hi0-dw-sub">
+                    {isZh
+                      ? '每条均导出自真实 Antigravity 单句原话实跑日志——直接在当前云端真容器里一步步从零跑出来，随时一键接管。'
+                      : 'Exported directly from real single-prompt Antigravity MCP logs—replayed live on this cloud Linux desktop. Take over anytime.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="hi0-dw-trace-grid">
                 {REAL_REPLAY_CASES.map((item) => {
-                  const selected = item.id === activeReplay.id;
+                  const isRunning =
+                    demoDirectorState?.status === 'running' &&
+                    demoDirectorState.activeScenarioId === item.id;
+                  const isDone = demoDirectorState?.completedIds?.includes(item.id) ?? false;
+                  const copied = copiedCaseId === item.id;
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      className={selected ? 'hi0-dw-replay-pill is-active' : 'hi0-dw-replay-pill'}
-                      onClick={() => {
-                        setActiveReplayId(item.id);
-                        setCopiedCasePrompt(false);
-                      }}
-                    >
-                      {isZh ? item.labelZh : item.labelEn}
-                    </button>
+                    <article key={item.id} className="hi0-dw-trace-card">
+                      <div className="hi0-dw-trace-thumb-wrap">
+                        <img
+                          src={item.posterUrl}
+                          alt={item.labelEn}
+                          className="hi0-dw-trace-thumb"
+                          loading="lazy"
+                        />
+                        <span className="hi0-dw-trace-badge">
+                          {item.mcpSteps} {isZh ? '步 MCP' : 'steps'} · {item.realDuration}
+                        </span>
+                      </div>
+
+                      <div className="hi0-dw-trace-body">
+                        <div className="hi0-dw-trace-title-row">
+                          <h2 className="hi0-dw-trace-title">
+                            {isZh ? item.labelZh : item.labelEn}
+                          </h2>
+                          <span className="hi0-dw-trace-apps">{item.appsUsed}</span>
+                        </div>
+
+                        <p className="hi0-dw-trace-prompt" title={item.prompt}>
+                          &ldquo;{item.prompt}&rdquo;
+                        </p>
+
+                        <div className="hi0-dw-trace-actions">
+                          <button
+                            type="button"
+                            className="hi0-dw-trace-play"
+                            onClick={() => onRunReplay(item.id)}
+                          >
+                            <Play size={12} fill="currentColor" aria-hidden="true" />
+                            <span>
+                              {isRunning
+                                ? isZh
+                                  ? '正在重放…'
+                                  : 'Replaying…'
+                                : isDone
+                                  ? isZh
+                                    ? '再次现场重放'
+                                    : 'Replay Again'
+                                  : isZh
+                                    ? '现场重放执行流'
+                                    : 'Run Live Replay'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className="hi0-dw-replay-copy"
+                            onClick={() => void handleCopyCasePrompt(item.id, item.prompt)}
+                          >
+                            {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                            <span>{copied ? (isZh ? '已复制' : 'Copied') : isZh ? '复制原话' : 'Copy'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </article>
                   );
                 })}
               </div>
 
-              <div className="hi0-dw-video-stage">
-                <video
-                  key={activeReplay.id}
-                  className="hi0-dw-video"
-                  src={activeReplay.videoUrl}
-                  poster={activeReplay.posterUrl}
-                  autoPlay
-                  muted
-                  loop
-                  controls
-                  playsInline
-                  preload="metadata"
-                />
-              </div>
-
-              <div className="hi0-dw-replay-footer">
-                <div className="hi0-dw-replay-prompt-row">
-                  <p className="hi0-dw-replay-prompt">&ldquo;{activeReplay.prompt}&rdquo;</p>
+              <div className="hi0-dw-replay-meta-row">
+                <span className="hi0-dw-replay-meta">
+                  {isZh
+                    ? '提示：复制任意一句原话，切到「接入我的 AI」即可用你自己的 Agent 亲自验证。'
+                    : 'Tip: Copy any prompt and switch to Connect AI to test it with your own agent.'}
+                </span>
+                <div className="hi0-dw-replay-actions">
                   <button
                     type="button"
-                    className="hi0-dw-replay-copy"
-                    onClick={() => void handleCopyCasePrompt(activeReplay.prompt)}
+                    className="hi0-dw-watch-btn"
+                    onClick={() => onTabChange('connect')}
                   >
-                    {copiedCasePrompt ? <Check size={12.5} aria-hidden="true" /> : <Copy size={12.5} aria-hidden="true" />}
-                    <span>
-                      {copiedCasePrompt
-                        ? isZh
-                          ? '已复制'
-                          : 'Copied'
-                        : isZh
-                          ? '复制原话'
-                          : 'Copy prompt'}
-                    </span>
+                    {isZh ? '接入我的 AI' : 'Connect My AI'}
                   </button>
-                </div>
-                <div className="hi0-dw-replay-meta-row">
-                  <span className="hi0-dw-replay-meta">
-                    {isZh
-                      ? `真实 Antigravity 实跑 · ${activeReplay.appsUsed} · ${activeReplay.mcpSteps} 步 MCP · 真实 ${activeReplay.realDuration} → ${activeReplay.replayDuration} 回放（仅剪除等待）`
-                      : `Real Antigravity run · ${activeReplay.appsUsed} · ${activeReplay.mcpSteps} MCP steps · ${activeReplay.realDuration} → ${activeReplay.replayDuration} replay (idle trimmed)`}
-                  </span>
-                  <div className="hi0-dw-replay-actions">
-                    <button
-                      type="button"
-                      className="hi0-dw-watch-btn"
-                      onClick={() => onTabChange('connect')}
-                    >
-                      {isZh ? '接入我的 AI 实测' : 'Try with My AI'}
-                    </button>
-                    <button type="button" className="hi0-dw-watch-btn" onClick={onClose}>
-                      {isZh ? '进入桌面' : 'Explore Desktop'}
-                    </button>
-                  </div>
+                  <button type="button" className="hi0-dw-watch-btn" onClick={onClose}>
+                    {isZh ? '进入桌面' : 'Explore Desktop'}
+                  </button>
                 </div>
               </div>
             </div>

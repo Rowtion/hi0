@@ -2384,10 +2384,27 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [demoMode, demoDirectorState?.status, refreshDemoDirector]);
 
+  const demoAutoOpenedDrawerRef = useRef(false);
+
+  // Automatically close the auto-opened Activity Drawer as soon as the first GUI window appears
+  // so viewers see every background MCP step AND then get an unobstructed 120 FPS desktop stage.
+  useEffect(() => {
+    if (!demoMode) return;
+    if (demoAutoOpenedDrawerRef.current && agentStageWindowCount > 0) {
+      demoAutoOpenedDrawerRef.current = false;
+      setActivityDrawerOpen(false);
+    }
+  }, [demoMode, agentStageWindowCount]);
+
   const handleRunDemoScenario = useCallback(
     async (id: DemoLiveScenarioId) => {
       if (!demoMode) return;
+      setDemoWelcomeOpen(false);
       updateFirstRunTour((prev) => ({ ...prev, starterStatus: 'collapsed' }));
+      if (agentStageWindowCount === 0) {
+        demoAutoOpenedDrawerRef.current = true;
+        setActivityDrawerOpen(true);
+      }
       try {
         const res = await fetch(`/api/demo/scenarios/${encodeURIComponent(id)}/run`, {
           method: 'POST',
@@ -2400,7 +2417,7 @@ export function App() {
         // Ignore network errors
       }
     },
-    [demoMode, updateFirstRunTour],
+    [demoMode, updateFirstRunTour, agentStageWindowCount],
   );
 
   const handleStopDemoScenario = useCallback(async () => {
@@ -3626,7 +3643,7 @@ export function App() {
         <DemoLiveDock
           state={demoDirectorState}
           starterOpen={demoWelcomeOpen}
-          hideTopPills={activityDrawerOpen || demoWelcomeOpen}
+          hideTopPills={demoWelcomeOpen || (activityDrawerOpen && demoDirectorState?.status !== 'running')}
           onOpenScenarios={() => {
             setActivityDrawerOpen(false);
             setDemoWelcomeTab('replays');

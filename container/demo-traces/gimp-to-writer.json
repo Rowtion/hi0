@@ -1,0 +1,1568 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "gimp-to-writer",
+  "slug": "photo-retouch",
+  "title": "Landscape Photo Retouch & Proof Sheet",
+  "prompt": "Use Hi0 to find a high-quality, moody underexposed landscape photo, retouch it in a professional photo editor, and create a before-and-after comparison sheet for me to review.",
+  "agent": "Antigravity",
+  "realDurationSec": 1162,
+  "originalSteps": 107,
+  "replaySteps": 92,
+  "apps": [
+    "gimp",
+    "eog"
+  ],
+  "channel": "atspi",
+  "category": "creative",
+  "steps": [
+    {
+      "seq": 1,
+      "tool": "app_list",
+      "input": {}
+    },
+    {
+      "seq": 2,
+      "tool": "workspace_files",
+      "input": {
+        "action": "list",
+        "path": "/workspace"
+      }
+    },
+    {
+      "seq": 15,
+      "tool": "shell_exec",
+      "input": {
+        "command": "mkdir -p /workspace/photo-retouch\ncurl -sS -A \"Hi0PhotoWorkflow/1.0 (https://github.com/hi0-runtime)\" \\\n  \"https://api.openverse.org/v1/images/?q=moody+dark+landscape+mountains&license_type=modification&category=photograph&aspect_ratio=wide&size=large&page_size=15\" \\\n  | python3 -c \"\nimport json, sys\nd = json.load(sys.stdin)\nprint('count:', d.get('result_count'))\nfor i, r in enumerate(d.get('results', [])[:15]):\n    print(f\\\"{i}: {r.get('width')}x{r.get('height')} | {r.get('license')} | {r.get('source')} | {r.get('title','')[:60]} | {r.get('url')}\\\")\n\""
+      }
+    },
+    {
+      "seq": 16,
+      "tool": "shell_exec",
+      "input": {
+        "command": "python3 - <<'EOF'\nimport urllib.request, urllib.parse, json\n\nheaders = {\"User-Agent\": \"Hi0PhotoWorkflow/1.0 (https://hi0.local)\"}\nqueries = [\n    \"moody landscape mountains storm\",\n    \"dark misty mountains valley\",\n    \"underexposed landscape mountains\",\n    \"stormy highlands dark landscape\",\n]\nseen = set()\nfor q in queries:\n    url = \"https://api.openverse.org/v1/images/?\" + urllib.parse.urlencode({\n        \"q\": q,\n        \"license_type\": \"modification\",\n        \"category\": \"photograph\",\n        \"aspect_ratio\": \"wide\",\n        \"size\": \"large\",\n        \"source\": \"wikimedia,flickr\",\n        \"page_size\": 10,\n    })\n    req = urllib.request.Request(url, headers=headers)\n    try:\n        with urllib.request.urlopen(req, timeout=15) as resp:\n            d = json.loads(resp.read().decode())\n            print(f\"\\n=== {q} (count={d.get('result_count')}) ===\")\n            for r in d.get(\"results\", []):\n                u = r.get(\"url\", \"\")\n                if u in seen: continue\n                seen.add(u)\n                w, h = r.get(\"width\", 0), r.get(\"height\", 0)\n                if w and w >= 1600:\n                    print(f\"  {w}x{h} | {r.get('license')} | {r.get('source')} | {r.get('creator','')} | {r.get('title','')[:55]} | {u}\")\n    except Exception as e:\n        print(f\"err {q}: {e}\")\nEOF"
+      }
+    },
+    {
+      "seq": 17,
+      "tool": "shell_exec",
+      "input": {
+        "command": "python3 - <<'EOF'\nimport urllib.request, urllib.parse, json\n\nheaders = {\"User-Agent\": \"Hi0PhotoWorkflow/1.0 (https://hi0.local)\"}\n\n# 1. Openverse without category restriction\nfor q in [\"moody mountains storm\", \"dark misty mountains landscape\", \"underexposed mountains\"]:\n    url = \"https://api.openverse.org/v1/images/?\" + urllib.parse.urlencode({\n        \"q\": q,\n        \"license_type\": \"modification\",\n        \"aspect_ratio\": \"wide\",\n        \"size\": \"large\",\n        \"source\": \"wikimedia,flickr\",\n        \"page_size\": 10,\n    })\n    req = urllib.request.Request(url, headers=headers)\n    try:\n        with urllib.request.urlopen(req, timeout=15) as resp:\n            d = json.loads(resp.read().decode())\n            print(f\"\\n=== Openverse: {q} (count={d.get('result_count')}) ===\")\n            for r in d.get(\"results\", []):\n                w, h = r.get(\"width\", 0), r.get(\"height\", 0)\n                print(f\"  {w}x{h} | {r.get('license')} | {r.get('source')} | {r.get('creator','')} | {r.get('title','')[:50]} | {r.get('url')}\")\n    except Exception as e:\n        print(f\"err {q}: {e}\")\n\n# 2. Wikimedia Commons API direct search\nfor q in [\"moody dark mountain storm landscape\", \"scottish highlands dark clouds storm\"]:\n    url = \"https://commons.wikimedia.org/w/api.php?\" + urllib.parse.urlencode({\n        \"action\": \"query\",\n        \"generator\": \"search\",\n        \"gsrsearch\": f\"filetype:bitmap {q}\",\n        \"gsrnamespace\": 6,\n        \"gsrlimit\": 8,\n        \"prop\": \"imageinfo\",\n        \"iiprop\": \"url|size|mime|extmetadata\",\n        \"format\": \"json\",\n    })\n    req = urllib.request.Request(url, headers=headers)\n    try:\n        with urllib.request.urlopen(req, timeout=15) as resp:\n            d = json.loads(resp.read().decode())\n            pages = d.get(\"query\", {}).get(\"pages\", {})\n            print(f\"\\n=== Wikimedia: {q} ({len(pages)} results) ===\")\n            for p in pages.values():\n                ii = p.get(\"imageinfo\", [{}])[0]\n                w, h = ii.get(\"width\", 0), ii.get(\"height\", 0)\n                if w >= 1800 and w > h:\n                    meta = ii.get(\"extmetadata\", {})\n                    lic = meta.get(\"LicenseShortName\", {}).get(\"value\", \"\")\n                    artist = meta.get(\"Artist\", {}).get(\"value\", \"\")[:40]\n                    print(f\"  {w}x{h} | {lic} | {p.get('title','')[:55]} | {ii.get('url')}\")\n    except Exception as e:\n        print(f\"err wiki {q}: {e}\")\nEOF"
+      }
+    },
+    {
+      "seq": 18,
+      "tool": "shell_exec",
+      "input": {
+        "command": "python3 - <<'EOF'\nimport urllib.request, urllib.parse, json\n\nheaders = {\"User-Agent\": \"Hi0PhotoWorkflow/1.0 (https://hi0.local)\"}\n\nqueries = [\n    \"Glencoe storm clouds\",\n    \"Iceland moody clouds landscape\",\n    \"misty mountain valley dark\",\n    \"storm clouds mountain lake\",\n    \"foggy mountain ridge dark\",\n]\ncandidates = []\nseen = set()\nfor q in queries:\n    url = \"https://commons.wikimedia.org/w/api.php?\" + urllib.parse.urlencode({\n        \"action\": \"query\",\n        \"generator\": \"search\",\n        \"gsrsearch\": f\"filetype:bitmap {q}\",\n        \"gsrnamespace\": 6,\n        \"gsrlimit\": 8,\n        \"prop\": \"imageinfo\",\n        \"iiprop\": \"url|size|mime|extmetadata\",\n        \"iiurlwidth\": 640,\n        \"format\": \"json\",\n    })\n    req = urllib.request.Request(url, headers=headers)\n    try:\n        with urllib.request.urlopen(req, timeout=15) as resp:\n            d = json.loads(resp.read().decode())\n            pages = d.get(\"query\", {}).get(\"pages\", {})\n            for p in pages.values():\n                ii = p.get(\"imageinfo\", [{}])[0]\n                w, h = ii.get(\"width\", 0), ii.get(\"height\", 0)\n                mime = ii.get(\"mime\", \"\")\n                u = ii.get(\"url\", \"\")\n                if u in seen or mime != \"image/jpeg\": continue\n                if w >= 2000 and 1.25 <= w/max(h,1) <= 2.0:\n                    seen.add(u)\n                    meta = ii.get(\"extmetadata\", {})\n                    lic = meta.get(\"LicenseShortName\", {}).get(\"value\", \"\")\n                    if \"CC\" in lic or \"Public\" in lic:\n                        candidates.append({\n                            \"title\": p.get(\"title\", \"\"),\n                            \"w\": w, \"h\": h, \"lic\": lic,\n                            \"url\": u, \"thumb\": ii.get(\"thumburl\", u),\n                        })\n    except Exception as e:\n        print(\"err\", q, e)\n\n# Also add Trees on the ridge\ncandidates.insert(0, {\n    \"title\": \"File:Trees on the ridge (47698842241).jpg\",\n    \"w\": 3997, \"h\": 2248, \"lic\": \"CC BY 2.0\",\n    \"url\": \"https://upload.wikimedia.org/wikipedia/commons/f/fa/Trees_on_the_ridge_%2847698842241%29.jpg\",\n    \"thumb\": \"https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Trees_on_the_ridge_%2847698842241%29.jpg/640px-Trees_on_the_ridge_%2847698842241%29.jpg\",\n})\n\nprint(f\"Found {len(candidates)} high-res candidates:\")\nfor i, c in enumerate(candidates[:16]):\n    print(f\"[{i}] {c['w']}x{c['h']} | {c['lic']} | {c['title'][:65]}\")\nwith open(\"/workspace/photo-retouch/candidates.json\", \"w\") as f:\n    json.dump(candidates[:16], f, indent=2)\nEOF"
+      }
+    },
+    {
+      "seq": 19,
+      "tool": "shell_exec",
+      "input": {
+        "command": "python3 - <<'EOF'\nimport json, urllib.request, os\nfrom PIL import Image, ImageDraw, ImageStat\n\nwith open(\"/workspace/photo-retouch/candidates.json\") as f:\n    cands = json.load(f)\n\npicks = [0, 1, 6, 7, 8, 9, 10]\nos.makedirs(\"/workspace/photo-retouch/thumbs\", exist_ok=True)\nheaders = {\"User-Agent\": \"Hi0PhotoWorkflow/1.0 (https://hi0.local)\"}\n\nsheet = Image.new(\"RGB\", (1320, 920), (18, 20, 24))\ndraw = ImageDraw.Draw(sheet)\n\nfor idx, ci in enumerate(picks):\n    c = cands[ci]\n    p = f\"/workspace/photo-retouch/thumbs/c{ci}.jpg\"\n    req = urllib.request.Request(c[\"thumb\"], headers=headers)\n    try:\n        with urllib.request.urlopen(req, timeout=20) as resp:\n            with open(p, \"wb\") as out:\n                out.write(resp.read())\n        im = Image.open(p).convert(\"RGB\")\n        gray = im.convert(\"L\")\n        hist = gray.histogram()\n        total = sum(hist)\n        mean_l = ImageStat.Stat(gray).mean[0]\n        p10 = sum(hist[:50]) / total * 100\n        p25 = sum(hist[:80]) / total * 100\n        p90 = sum(hist[220:]) / total * 100\n        print(f\"[{ci}] meanL={mean_l:.1f} dark(<50)={p10:.1f}% shadow(<80)={p25:.1f}% bright(>220)={p90:.1f}% | {c['w']}x{c['h']} | {c['title'][:50]}\")\n        \n        col = idx % 3\n        row = idx // 3\n        tw, th = 410, 250\n        thumb = im.copy()\n        thumb.thumbnail((tw, th), Image.Resampling.LANCZOS)\n        x = 20 + col * 435\n        y = 20 + row * 295\n        sheet.paste(thumb, (x, y))\n        draw.text((x, y + thumb.height + 6), f\"[{ci}] L={mean_l:.0f} dark={p10:.0f}% {c['w']}x{c['h']} {c['title'][5:38]}\", fill=(230,235,240))\n    except Exception as e:\n        print(f\"[{ci}] ERR: {e}\")\n\nsheet.save(\"/workspace/photo-retouch/contact_sheet.png\")\nprint(\"Saved /workspace/photo-retouch/contact_sheet.png\")\nEOF"
+      }
+    },
+    {
+      "seq": 21,
+      "tool": "shell_exec",
+      "input": {
+        "command": "python3 - <<'EOF'\nimport json, urllib.request, urllib.parse\n\nheaders = {\"User-Agent\": \"Hi0PhotoWorkflow/1.0 (https://hi0.local)\"}\n# Fetch full metadata for File:Dark clouds above the hilly valley (Unsplash).jpg\nurl = \"https://commons.wikimedia.org/w/api.php?\" + urllib.parse.urlencode({\n    \"action\": \"query\",\n    \"titles\": \"File:Dark clouds above the hilly valley (Unsplash).jpg\",\n    \"prop\": \"imageinfo\",\n    \"iiprop\": \"url|size|mime|extmetadata|metadata\",\n    \"format\": \"json\",\n})\nreq = urllib.request.Request(url, headers=headers)\nwith urllib.request.urlopen(req, timeout=20) as resp:\n    d = json.loads(resp.read().decode())\npage = next(iter(d[\"query\"][\"pages\"].values()))\nii = page[\"imageinfo\"][0]\nimg_url = ii[\"url\"]\nprint(\"URL:\", img_url)\nprint(\"Size:\", ii[\"width\"], \"x\", ii[\"height\"], \"bytes:\", ii[\"size\"])\next = ii.get(\"extmetadata\", {})\nfor k in [\"Artist\", \"Credit\", \"LicenseShortName\", \"DateTimeOriginal\", \"ImageDescription\", \"ObjectName\"]:\n    if k in ext:\n        print(f\"  {k}: {ext[k].get('value','')[:120]}\")\nexif = {m[\"name\"]: m[\"value\"] for m in ii.get(\"metadata\", []) if isinstance(m.get(\"value\"), (str, int, float))}\nfor k in [\"Make\", \"Model\", \"ExposureTime\", \"FNumber\", \"ISOSpeedRatings\", \"FocalLength\", \"DateTimeOriginal\"]:\n    if k in exif:\n        print(f\"  EXIF {k}: {exif[k]}\")\n\n# Download full original\nreq2 = urllib.request.Request(img_url, headers=headers)\nwith urllib.request.urlopen(req2, timeout=60) as resp:\n    data = resp.read()\nwith open(\"/workspace/photo-retouch/original_full.jpg\", \"wb\") as f:\n    f.write(data)\nprint(\"Downloaded /workspace/photo-retouch/original_full.jpg:\", len(data), \"bytes\")\n\n# Save metadata\nwith open(\"/workspace/photo-retouch/source_meta.json\", \"w\") as f:\n    json.dump({\"url\": img_url, \"width\": ii[\"width\"], \"height\": ii[\"height\"], \"ext\": {k: ext[k].get(\"value\",\"\") for k in ext}, \"exif\": exif}, f, indent=2)\n\n# Also create a 2400x1600 lossless working master for fast interactive GIMP 3.0 editing (still 3.84 MP, razor-sharp 3:2)\nfrom PIL import Image\nim = Image.open(\"/workspace/photo-retouch/original_full.jpg\").convert(\"RGB\")\nim_work = im.resize((2400, 1600), Image.Resampling.LANCZOS)\nim_work.save(\"/workspace/photo-retouch/original.png\", compress_level=3)\nprint(\"Saved working master /workspace/photo-retouch/original.png (2400x1600)\")\nEOF"
+      }
+    },
+    {
+      "seq": 22,
+      "tool": "app_launch",
+      "input": {
+        "app": "gimp",
+        "args": [
+          "/workspace/photo-retouch/original.png"
+        ]
+      }
+    },
+    {
+      "seq": 23,
+      "tool": "ui_wait",
+      "input": {
+        "ms": 1500
+      }
+    },
+    {
+      "seq": 24,
+      "tool": "app_list",
+      "input": {}
+    },
+    {
+      "seq": 25,
+      "tool": "ui_screenshot",
+      "input": {
+        "scope": "desktop"
+      }
+    },
+    {
+      "seq": 26,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 50,
+        "query": "Colors"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "[original] (imported)-1.0 (RGB color 8-bit non-l"
+      }
+    },
+    {
+      "seq": 27,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 30,
+        "query": "Shadows-Highlights"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "[original] (imported)-1.0 (RGB color 8-bit non-l"
+      }
+    },
+    {
+      "seq": 28,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi",
+        "includeScreenshot": "desktop"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "[original] (imported)-1.0 (RGB color 8-bit non-l"
+      },
+      "resolveRef": {
+        "role": "menu item",
+        "name": "Shadows-Highlights...",
+        "appHint": "gimp",
+        "windowTitle": "[original] (imported)-1.0 (RGB color 8-bit non-l"
+      }
+    },
+    {
+      "seq": 29,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 60
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Shadows-Highlights"
+      }
+    },
+    {
+      "seq": 30,
+      "tool": "app_window",
+      "input": {
+        "action": "move",
+        "x": 1060,
+        "y": 80
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Shadows-Highlights"
+      }
+    },
+    {
+      "seq": 32,
+      "tool": "ui_screenshot",
+      "input": {
+        "scope": "desktop"
+      }
+    },
+    {
+      "seq": 33,
+      "tool": "app_list",
+      "input": {}
+    },
+    {
+      "seq": 34,
+      "tool": "ui_act",
+      "input": {
+        "action": "press",
+        "key": "Control_L+z"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "[original] (imported)-1.0 (RGB color 8-bit non-l"
+      }
+    },
+    {
+      "seq": 35,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "Shadows-Highlights"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "[original] (imported)-1.0 (RGB color 8-bit non-l"
+      }
+    },
+    {
+      "seq": 36,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "[original] (imported)-1.0 (RGB color 8-bit non-l"
+      },
+      "resolveRef": {
+        "role": "menu item",
+        "name": "Shadows-Highlights...",
+        "appHint": "gimp",
+        "windowTitle": "[original] (imported)-1.0 (RGB color 8-bit non-l"
+      }
+    },
+    {
+      "seq": 37,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 40
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Shadows-Highlights"
+      }
+    },
+    {
+      "seq": 38,
+      "tool": "ui_act",
+      "input": {
+        "action": "batch",
+        "channel": "atspi",
+        "includeScreenshot": "desktop",
+        "stepDelayMs": 150,
+        "steps": [
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "42",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Shadows-Highlights"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "112",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Shadows-Highlights"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "-18",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Shadows-Highlights"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "0.10",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Shadows-Highlights"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "140",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Shadows-Highlights"
+            }
+          },
+          {
+            "action": "click",
+            "_resolveRef": {
+              "role": "button",
+              "name": "OK",
+              "appHint": "gimp",
+              "windowTitle": "Shadows-Highlights"
+            }
+          }
+        ]
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Shadows-Highlights"
+      }
+    },
+    {
+      "seq": 39,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "Exposure"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "[original] (imported)-1.0 (RGB color 8-bit non-l"
+      }
+    },
+    {
+      "seq": 40,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "[original] (imported)-1.0 (RGB color 8-bit non-l"
+      },
+      "resolveRef": {
+        "role": "menu item",
+        "name": "Exposure...",
+        "appHint": "gimp",
+        "windowTitle": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 41,
+      "tool": "app_window",
+      "input": {
+        "action": "list"
+      }
+    },
+    {
+      "seq": 42,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 40
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Exposure"
+      }
+    },
+    {
+      "seq": 43,
+      "tool": "ui_act",
+      "input": {
+        "action": "batch",
+        "channel": "atspi",
+        "includeScreenshot": "desktop",
+        "stepDelayMs": 150,
+        "steps": [
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "0.014",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Exposure"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "0.38",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Exposure"
+            }
+          },
+          {
+            "action": "click",
+            "_resolveRef": {
+              "role": "button",
+              "name": "OK",
+              "appHint": "gimp",
+              "windowTitle": "Exposure"
+            }
+          }
+        ]
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Exposure"
+      }
+    },
+    {
+      "seq": 44,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "Color Balance"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 45,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      },
+      "resolveRef": {
+        "role": "menu item",
+        "name": "Color Balance...",
+        "appHint": "gimp",
+        "windowTitle": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 46,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 50
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Exposure"
+      }
+    },
+    {
+      "seq": 47,
+      "tool": "ui_act",
+      "input": {
+        "action": "batch",
+        "channel": "atspi",
+        "includeScreenshot": "desktop",
+        "stepDelayMs": 120,
+        "steps": [
+          {
+            "action": "click",
+            "_resolveRef": {
+              "role": "radio button",
+              "name": "Shadows",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "-8",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "2",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "12",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "click",
+            "_resolveRef": {
+              "role": "radio button",
+              "name": "Midtones",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "3",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "5",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "-5",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "click",
+            "_resolveRef": {
+              "role": "radio button",
+              "name": "Highlights",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "10",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "2",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "-12",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          }
+        ]
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Exposure"
+      }
+    },
+    {
+      "seq": 48,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi",
+        "includeScreenshot": "desktop"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Exposure"
+      },
+      "resolveRef": {
+        "role": "button",
+        "name": "OK",
+        "appHint": "gimp",
+        "windowTitle": "Color Balance"
+      }
+    },
+    {
+      "seq": 49,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "Hue-Chroma"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 50,
+      "tool": "ui_act",
+      "input": {
+        "action": "press",
+        "key": "Control_L+z"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 51,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "Color Balance"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 52,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      },
+      "resolveRef": {
+        "role": "menu item",
+        "name": "Color Balance...",
+        "appHint": "gimp",
+        "windowTitle": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 53,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 45
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Color Balance"
+      }
+    },
+    {
+      "seq": 54,
+      "tool": "ui_act",
+      "input": {
+        "action": "batch",
+        "channel": "atspi",
+        "stepDelayMs": 100,
+        "steps": [
+          {
+            "action": "click",
+            "_resolveRef": {
+              "role": "radio button",
+              "name": "Shadows",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "-4",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "1",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "7",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "click",
+            "_resolveRef": {
+              "role": "radio button",
+              "name": "Midtones",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "2",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "4",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "-3",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "click",
+            "_resolveRef": {
+              "role": "radio button",
+              "name": "Highlights",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "5",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "1",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "-6",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Color Balance"
+            }
+          }
+        ]
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Color Balance"
+      }
+    },
+    {
+      "seq": 55,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi",
+        "includeScreenshot": "desktop"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Color Balance"
+      },
+      "resolveRef": {
+        "role": "button",
+        "name": "OK",
+        "appHint": "gimp",
+        "windowTitle": "Color Balance"
+      }
+    },
+    {
+      "seq": 56,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "Hue-Chroma"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 57,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      },
+      "resolveRef": {
+        "role": "menu item",
+        "name": "Hue-Chroma...",
+        "appHint": "gimp",
+        "windowTitle": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 58,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 40
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Hue-Chroma"
+      }
+    },
+    {
+      "seq": 59,
+      "tool": "ui_act",
+      "input": {
+        "action": "batch",
+        "channel": "atspi",
+        "includeScreenshot": "desktop",
+        "stepDelayMs": 120,
+        "steps": [
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "7.5",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Hue-Chroma"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "2.0",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Hue-Chroma"
+            }
+          },
+          {
+            "action": "click",
+            "_resolveRef": {
+              "role": "button",
+              "name": "OK",
+              "appHint": "gimp",
+              "windowTitle": "Hue-Chroma"
+            }
+          }
+        ]
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Hue-Chroma"
+      }
+    },
+    {
+      "seq": 60,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "Unsharp Mask"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 61,
+      "tool": "ui_act",
+      "input": {
+        "action": "press",
+        "key": "Control_L+z"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 62,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "Saturation"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 63,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      },
+      "resolveRef": {
+        "role": "menu item",
+        "name": "Saturation...",
+        "appHint": "gimp",
+        "windowTitle": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 64,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 30
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Exposure"
+      }
+    },
+    {
+      "seq": 65,
+      "tool": "ui_act",
+      "input": {
+        "action": "batch",
+        "channel": "atspi",
+        "includeScreenshot": "desktop",
+        "stepDelayMs": 120,
+        "steps": [
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "1.24",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Saturation"
+            }
+          },
+          {
+            "action": "click",
+            "_resolveRef": {
+              "role": "button",
+              "name": "OK",
+              "appHint": "gimp",
+              "windowTitle": "Saturation"
+            }
+          }
+        ]
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Exposure"
+      }
+    },
+    {
+      "seq": 66,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "Unsharp Mask"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 67,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      },
+      "resolveRef": {
+        "role": "menu item",
+        "name": "Sharpen (Unsharp Mask)...",
+        "appHint": "gimp",
+        "windowTitle": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 68,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 30
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Sharpen (Unsharp Mask)"
+      }
+    },
+    {
+      "seq": 69,
+      "tool": "ui_act",
+      "input": {
+        "action": "batch",
+        "channel": "atspi",
+        "includeScreenshot": "desktop",
+        "stepDelayMs": 120,
+        "steps": [
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "1.8",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Sharpen (Unsharp Mask)"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "0.42",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Sharpen (Unsharp Mask)"
+            }
+          },
+          {
+            "action": "fill",
+            "submit": false,
+            "text": "0.015",
+            "_resolveRef": {
+              "role": "spin button",
+              "name": "",
+              "appHint": "gimp",
+              "windowTitle": "Sharpen (Unsharp Mask)"
+            }
+          },
+          {
+            "action": "click",
+            "_resolveRef": {
+              "role": "button",
+              "name": "OK",
+              "appHint": "gimp",
+              "windowTitle": "Sharpen (Unsharp Mask)"
+            }
+          }
+        ]
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Sharpen (Unsharp Mask)"
+      }
+    },
+    {
+      "seq": 70,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "Export As"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 71,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      },
+      "resolveRef": {
+        "role": "menu item",
+        "name": "Export As...",
+        "appHint": "gimp",
+        "windowTitle": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 72,
+      "tool": "app_window",
+      "input": {
+        "action": "list"
+      }
+    },
+    {
+      "seq": 73,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 35,
+        "query": "Export"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Export Image"
+      }
+    },
+    {
+      "seq": 74,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 35,
+        "query": "original"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Export Image"
+      }
+    },
+    {
+      "seq": 76,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "Export"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Export Image"
+      }
+    },
+    {
+      "seq": 77,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Export Image"
+      },
+      "resolveRef": {
+        "role": "button",
+        "name": "Export",
+        "appHint": "gimp",
+        "windowTitle": "Export Image"
+      }
+    },
+    {
+      "seq": 78,
+      "tool": "app_window",
+      "input": {
+        "action": "list"
+      }
+    },
+    {
+      "seq": 79,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "Export"
+      },
+      "resolveWindow": {
+        "appHint": "file-png",
+        "titleHint": "Export Image as PNG"
+      }
+    },
+    {
+      "seq": 80,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "file-png",
+        "titleHint": "Export Image as PNG"
+      },
+      "resolveRef": {
+        "role": "button",
+        "name": "Export",
+        "appHint": "file-png",
+        "windowTitle": "Export Image as PNG"
+      }
+    },
+    {
+      "seq": 81,
+      "tool": "ui_wait",
+      "input": {
+        "ms": 1500
+      }
+    },
+    {
+      "seq": 82,
+      "tool": "app_window",
+      "input": {
+        "action": "move",
+        "x": 160,
+        "y": 36
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 83,
+      "tool": "shell_exec",
+      "input": {
+        "command": "ls -lh /workspace/photo-retouch/ && python3 -c \"\nfrom PIL import Image, ImageStat\nfor name in ['original.png', 'retouched.png']:\n    im = Image.open(f'/workspace/photo-retouch/{name}').convert('RGB')\n    g = im.convert('L')\n    h = g.histogram(); tot = sum(h)\n    st = ImageStat.Stat(g)\n    r, gr, b = ImageStat.Stat(im).mean\n    print(f'{name}: {im.size} | meanL={st.mean[0]:.1f} stdL={st.stddev[0]:.1f} | dark(<50)={sum(h[:50])/tot*100:.1f}% mid(50-200)={sum(h[50:200])/tot*100:.1f}% hi(>200)={sum(h[200:])/tot*100:.1f}% | RGB=({r:.1f},{gr:.1f},{b:.1f})')\n\""
+      }
+    },
+    {
+      "seq": 84,
+      "tool": "ui_act",
+      "input": {
+        "action": "press",
+        "key": "Control_L+s"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "*[original] (imported)-1.0 (RGB color 8-bit non-"
+      }
+    },
+    {
+      "seq": 85,
+      "tool": "ui_wait",
+      "input": {
+        "ms": 800
+      }
+    },
+    {
+      "seq": 86,
+      "tool": "app_window",
+      "input": {
+        "action": "list"
+      }
+    },
+    {
+      "seq": 87,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 30,
+        "query": "xcf"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Save Image"
+      }
+    },
+    {
+      "seq": 88,
+      "tool": "ui_act",
+      "input": {
+        "action": "fill",
+        "channel": "atspi",
+        "submit": true,
+        "text": "glencoe_retouched.xcf"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Save Image"
+      },
+      "resolveRef": {
+        "role": "text",
+        "name": "",
+        "appHint": "gimp",
+        "windowTitle": "Save Image"
+      }
+    },
+    {
+      "seq": 89,
+      "tool": "ui_wait",
+      "input": {
+        "ms": 1500
+      }
+    },
+    {
+      "seq": 90,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 15,
+        "query": "Save"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Save Image"
+      }
+    },
+    {
+      "seq": 91,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Save Image"
+      },
+      "resolveRef": {
+        "role": "button",
+        "name": "Save",
+        "appHint": "gimp",
+        "windowTitle": "Save Image"
+      }
+    },
+    {
+      "seq": 92,
+      "tool": "ui_wait",
+      "input": {
+        "ms": 1500
+      }
+    },
+    {
+      "seq": 93,
+      "tool": "shell_exec",
+      "input": {
+        "command": "fc-list : family file | grep -iE \"inter|noto|dejavu|liberation|ibm|roboto|ubuntu|cantarell|mono\" | head -n 30 && ls -lh /workspace/photo-retouch/"
+      }
+    },
+    {
+      "seq": 94,
+      "tool": "shell_exec",
+      "input": {
+        "command": "ls /usr/share/fonts/opentype/inter/ /usr/share/fonts/truetype/jetbrains-mono/ && find /workspace -maxdepth 3 -name \"*.xcf\" 2>/dev/null"
+      }
+    },
+    {
+      "seq": 95,
+      "tool": "app_window",
+      "input": {
+        "action": "list"
+      }
+    },
+    {
+      "seq": 96,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "GIMP Message"
+      }
+    },
+    {
+      "seq": 97,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "GIMP Message"
+      },
+      "resolveRef": {
+        "role": "button",
+        "name": "OK",
+        "appHint": "gimp",
+        "windowTitle": "GIMP Message"
+      }
+    },
+    {
+      "seq": 98,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 20,
+        "query": "xcf"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Save Image"
+      }
+    },
+    {
+      "seq": 99,
+      "tool": "ui_act",
+      "input": {
+        "action": "fill",
+        "channel": "atspi",
+        "submit": false,
+        "text": "/workspace/photo-retouch/glencoe_retouched.xcf"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Save Image"
+      },
+      "resolveRef": {
+        "role": "text",
+        "name": "",
+        "appHint": "gimp",
+        "windowTitle": "Save Image"
+      }
+    },
+    {
+      "seq": 100,
+      "tool": "ui_observe",
+      "input": {
+        "channel": "atspi",
+        "maxNodes": 15,
+        "query": "Save"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Save Image"
+      }
+    },
+    {
+      "seq": 101,
+      "tool": "ui_act",
+      "input": {
+        "action": "click",
+        "channel": "atspi"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Save Image"
+      },
+      "resolveRef": {
+        "role": "button",
+        "name": "Save",
+        "appHint": "gimp",
+        "windowTitle": "Save Image"
+      }
+    },
+    {
+      "seq": 102,
+      "tool": "ui_wait",
+      "input": {
+        "ms": 1500
+      }
+    },
+    {
+      "seq": 103,
+      "tool": "shell_exec",
+      "input": {
+        "command": "ls -lh /workspace/photo-retouch/ && mkdir -p /workspace/out\ncat << 'EOF' > /workspace/photo-retouch/build_comparison_sheet.py\nimport os\nimport math\nfrom PIL import Image, ImageDraw, ImageFont, ImageStat\n\nBASE = \"/workspace/photo-retouch\"\nOUT = \"/workspace/out\"\nos.makedirs(OUT, exist_ok=True)\n\norig = Image.open(f\"{BASE}/original.png\").convert(\"RGB\")\nret = Image.open(f\"{BASE}/retouched.png\").convert(\"RGB\")\nassert orig.size == ret.size == (2400, 1600), f\"Unexpected sizes: {orig.size} vs {ret.size}\"\n\n# Fonts\nINTER_DIR = \"/usr/share/fonts/opentype/inter\"\nMONO_DIR = \"/usr/share/fonts/truetype/jetbrains-mono\"\n\ndef font(path, size):\n    return ImageFont.truetype(path, size)\n\nf_eyebrow = font(f\"{MONO_DIR}/JetBrainsMono-SemiBold.ttf\", 17)\nf_title = font(f\"{INTER_DIR}/InterDisplay-SemiBold.otf\", 40)\nf_sub = font(f\"{INTER_DIR}/Inter-Regular.otf\", 19)\nf_pill = font(f\"{MONO_DIR}/JetBrainsMono-Medium.ttf\", 16)\nf_card_tag = font(f\"{MONO_DIR}/JetBrainsMono-Bold.ttf\", 17)\nf_card_lbl = font(f\"{INTER_DIR}/Inter-Medium.otf\", 18)\nf_card_stat = font(f\"{MONO_DIR}/JetBrainsMono-Regular.ttf\", 15)\nf_sec_title = font(f\"{MONO_DIR}/JetBrainsMono-SemiBold.ttf\", 16)\nf_sec_sub = font(f\"{INTER_DIR}/Inter-Regular.otf\", 15)\nf_tbl_hdr = font(f\"{MONO_DIR}/JetBrainsMono-SemiBold.ttf\", 14)\nf_tbl_op = font(f\"{INTER_DIR}/Inter-SemiBold.otf\", 17)\nf_tbl_param = font(f\"{MONO_DIR}/JetBrainsMono-Regular.ttf\", 15)\nf_tbl_note = font(f\"{INTER_DIR}/Inter-Regular.otf\", 15)\nf_micro = font(f\"{MONO_DIR}/JetBrainsMono-Medium.ttf\", 13)\nf_badge = font(f\"{MONO_DIR}/JetBrainsMono-Bold.ttf\", 14)\n\n# Compute exact real pixel stats\ndef get_stats(im):\n    gray = im.convert(\"L\")\n    h = gray.histogram()\n    tot = sum(h)\n    st = ImageStat.Stat(gray)\n    mean_l = st.mean[0]\n    std_l = st.stddev[0]\n    dark_pct = sum(h[:50]) / tot * 100.0\n    hi_pct = sum(h[200:]) / tot * 100.0\n    clip_pct = h[255] / tot * 100.0\n    r_h = im.getchannel(\"R\").histogram()\n    g_h = im.getchannel(\"G\").histogram()\n    b_h = im.getchannel(\"B\").histogram()\n    return {\n        \"mean\": mean_l, \"std\": std_l, \"dark\": dark_pct, \"hi\": hi_pct, \"clip\": clip_pct,\n        \"L\": h, \"R\": r_h, \"G\": g_h, \"B\": b_h, \"tot\": tot\n    }\n\ns_orig = get_stats(orig)\ns_ret = get_stats(ret)\nspread_gain = (s_ret[\"std\"] - s_orig[\"std\"]) / s_orig[\"std\"] * 100.0\n\n# Canvas\nW, H = 2800, 2140\nBG = (13, 15, 19)\nCARD = (20, 24, 31)\nCARD_ALT = (17, 20, 27)\nBORDER = (38, 45, 58)\nBORDER_SOFT = (30, 35, 45)\nTEXT_PRI = (242, 245, 249)\nTEXT_SEC = (154, 164, 178)\nTEXT_MUT = (108, 118, 134)\nACCENT_GREEN = (92, 198, 142)\nACCENT_BLUE = (112, 168, 224)\nACCENT_GOLD = (224, 184, 112)\n\ncanvas = Image.new(\"RGB\", (W, H), BG)\ndraw = ImageDraw.Draw(canvas)\n\ndef rrect(xy, r, fill, outline=None, width=1):\n    draw.rounded_rectangle(xy, radius=r, fill=fill, outline=outline, width=width)\n\ndef text_w(txt, fnt):\n    bb = draw.textbbox((0, 0), txt, font=fnt)\n    return bb[2] - bb[0]\n\n# ---------------------------------------------------------------------------\n# HEADER (y = 44 .. 162)\n# ---------------------------------------------------------------------------\nML = 72\nMR = W - 72\n\ndraw.text((ML, 44), \"PHOTO RETOUCHING PROOF SHEET  ·  HI0 DESKTOP STUDIO\", font=f_eyebrow, fill=ACCENT_BLUE)\ndraw.text((ML, 70), \"Glencoe Highland Valley — Exposure Recovery & Moody Color Grade\", font=f_title, fill=TEXT_PRI)\ndraw.text(\n    (ML, 120),\n    \"Source: LoboStudio Hamburg (Wikimedia Commons / Unsplash, CC0)  ·  Canon EOS 5D Mark II  ·  17mm  ·  1/250s  ·  f/6.3  ·  ISO 100  ·  5171×3447\",\n    font=f_sub,\n    fill=TEXT_SEC,\n)\n\n# Top-right pills\npills = [\n    (\"GIMP 3.0 · NON-DESTRUCTIVE GEGL\", (26, 40, 36), (54, 96, 78), ACCENT_GREEN),\n    (\"2400 × 1600 MASTER\", (24, 30, 40), BORDER, TEXT_SEC),\n]\npx = MR\nfor label, bg_c, bd_c, fg_c in reversed(pills):\n    tw = text_w(label, f_pill)\n    pw = tw + 30\n    px -= pw\n    rrect((px, 68, px + pw, 102), 8, fill=bg_c, outline=bd_c, width=1)\n    draw.text((px + 15, 75), label, font=f_pill, fill=fg_c)\n    px -= 14\n\ndraw.line((ML, 162, MR, 162), fill=BORDER, width=1)\n\n# ---------------------------------------------------------------------------\n# ROW 1: FULL-FRAME SIDE-BY-SIDE COMPARISON (y = 186 .. 1126)\n# ---------------------------------------------------------------------------\nGAP = 36\nCARD_W = (MR - ML - GAP) // 2  # 1310\nIMG_W = CARD_W - 32            # 1278\nIMG_H = int(round(IMG_W * 2 / 3))  # 852\nROW1_Y = 186\nCARD1_H = 54 + IMG_H + 34      # 940\n\ndef draw_main_card(x, y, im, tag, subtitle, stats_str, dot_color, tag_bg, tag_bd, tag_fg, footer_note):\n    rrect((x, y, x + CARD_W, y + CARD1_H), 14, fill=CARD, outline=BORDER, width=1)\n    # Header strip inside card\n    hy = y + 14\n    tw = text_w(tag, f_card_tag)\n    rrect((x + 16, hy, x + 16 + tw + 26, hy + 28), 6, fill=tag_bg, outline=tag_bd, width=1)\n    draw.ellipse((x + 25, hy + 10, x + 33, hy + 18), fill=dot_color)\n    draw.text((x + 40, hy + 4), tag, font=f_card_tag, fill=tag_fg)\n    draw.text((x + 16 + tw + 38, hy + 4), subtitle, font=f_card_lbl, fill=TEXT_SEC)\n\n    sw = text_w(stats_str, f_card_stat)\n    draw.text((x + CARD_W - 16 - sw, hy + 6), stats_str, font=f_card_stat, fill=TEXT_MUT)\n\n    # Image\n    resized = im.resize((IMG_W, IMG_H), Image.Resampling.LANCZOS)\n    ix, iy = x + 16, y + 54\n    canvas.paste(resized, (ix, iy))\n    draw.rectangle((ix, iy, ix + IMG_W - 1, iy + IMG_H - 1), outline=(44, 52, 66), width=1)\n\n    # Subtle bottom caption\n    draw.text((ix, iy + IMG_H + 8), footer_note, font=f_sec_sub, fill=TEXT_MUT)\n\ndraw_main_card(\n    ML, ROW1_Y, orig,\n    \"BEFORE\", \"Original Underexposed Frame\",\n    f\"Mean L {s_orig['mean']:.1f}  ·  σ {s_orig['std']:.1f}  ·  Highlights {s_orig['hi']:.1f}%\",\n    (138, 148, 164), (28, 32, 42), (52, 60, 74), TEXT_PRI,\n    \"Compressed low-key tones, flat olive-grey foreground meadow, muted sky-to-ridge separation.\",\n)\ndraw_main_card(\n    ML + CARD_W + GAP, ROW1_Y, ret,\n    \"AFTER\", \"GIMP 3.0 Retouched Master\",\n    f\"Mean L {s_ret['mean']:.1f}  ·  σ {s_ret['std']:.1f} (+{spread_gain:.0f}%)  ·  Highlights {s_ret['hi']:.1f}%\",\n    ACCENT_GREEN, (22, 42, 34), (48, 92, 74), ACCENT_GREEN,\n    \"Recovered shadow texture, sculpted storm canopy, warm horizon break, crisp mountain & meadow clarity.\",\n)\n\n# ---------------------------------------------------------------------------\n# ROW 2: 3-COLUMN ANALYTICAL INSPECTION STRIP (y = 1154 .. 1598)\n# ---------------------------------------------------------------------------\nROW2_Y = ROW1_Y + CARD1_H + 28  # 1154\nCOL_GAP = 32\nCOL_W = (MR - ML - 2 * COL_GAP) // 3  # 864\nROW2_H = 442\nCROP_W = COL_W - 32  # 832\nCROP_H = 356\n\ndef draw_sub_card_shell(x, y, w, h, title, right_label):\n    rrect((x, y, x + w, y + h), 14, fill=CARD, outline=BORDER, width=1)\n    draw.text((x + 16, y + 15), title, font=f_sec_title, fill=TEXT_PRI)\n    rw = text_w(right_label, f_card_stat)\n    draw.text((x + w - 16 - rw, y + 16), right_label, font=f_card_stat, fill=TEXT_MUT)\n\n# Col 1: 50/50 Horizon Wipe centered on the Glencoe peak\nc1x = ML\ndraw_sub_card_shell(c1x, ROW2_Y, COL_W, ROW2_H, \"01 · 50/50 HORIZON WIPE\", \"Direct Seam Comparison\")\n# Take a well-framed panoramic crop focusing on the peak, clouds, and meadow\nwipe_box = (300, 260, 2220, 1480)  # 1920x1220 -> resize to 832x356 (actually let's keep exact aspect ratio!)\n# Compute aspect-matched crop box around peak (x center ~1300, y center ~920)\ntarget_ar = CROP_W / CROP_H  # 2.337\ncrop_src_w = 2160\ncrop_src_h = int(round(crop_src_w / target_ar))  # 924\ncx0 = 180\ncy0 = 460  # covers storm clouds, peak (y~850-1150), and upper meadow (y~1200-1384)\no_wipe = orig.crop((cx0, cy0, cx0 + crop_src_w, cy0 + crop_src_h)).resize((CROP_W, CROP_H), Image.Resampling.LANCZOS)\nr_wipe = ret.crop((cx0, cy0, cx0 + crop_src_w, cy0 + crop_src_h)).resize((CROP_W, CROP_H), Image.Resampling.LANCZOS)\nwipe_img = Image.new(\"RGB\", (CROP_W, CROP_H))\nhalf = CROP_W // 2\nwipe_img.paste(o_wipe.crop((0, 0, half, CROP_H)), (0, 0))\nwipe_img.paste(r_wipe.crop((half, 0, CROP_W, CROP_H)), (half, 0))\n\nix1, iy1 = c1x + 16, ROW2_Y + 48\ncanvas.paste(wipe_img, (ix1, iy1))\ndraw.rectangle((ix1, iy1, ix1 + CROP_W - 1, iy1 + CROP_H - 1), outline=(44, 52, 66), width=1)\n# Seam line & pills\ndraw.line((ix1 + half, iy1, ix1 + half, iy1 + CROP_H - 1), fill=(240, 244, 248), width=2)\n# Small circular handle on seam\ndraw.ellipse((ix1 + half - 11, iy1 + CROP_H // 2 - 11, ix1 + half + 11, iy1 + CROP_H // 2 + 11), fill=(20, 24, 31), outline=(240, 244, 248), width=2)\ndraw.text((ix1 + half - 6, iy1 + CROP_H // 2 - 8), \"↔\", font=f_micro, fill=(240, 244, 248))\n# Corner pills\nrrect((ix1 + 12, iy1 + 12, ix1 + 92, iy1 + 36), 5, fill=(13, 15, 19), outline=(72, 82, 98), width=1)\ndraw.text((ix1 + 22, iy1 + 16), \"BEFORE\", font=f_badge, fill=TEXT_PRI)\nrrect((ix1 + CROP_W - 84, iy1 + 12, ix1 + CROP_W - 12, iy1 + 36), 5, fill=(18, 36, 28), outline=ACCENT_GREEN, width=1)\ndraw.text((ix1 + CROP_W - 73, iy1 + 16), \"AFTER\", font=f_badge, fill=ACCENT_GREEN)\ndraw.text((ix1, iy1 + CROP_H + 10), \"Continuous horizon seam across the central Glencoe dome & storm deck.\", font=f_sec_sub, fill=TEXT_MUT)\n\n# Helper for 1:1 native-pixel twin loupe crops\ndef draw_loupe_card(x, title, right_label, src_x, src_y, caption):\n    draw_sub_card_shell(x, ROW2_Y, COL_W, ROW2_H, title, right_label)\n    ix, iy = x + 16, ROW2_Y + 48\n    pane_gap = 8\n    pw = (CROP_W - pane_gap) // 2  # 412\n    ph = CROP_H                    # 356\n    o_c = orig.crop((src_x, src_y, src_x + pw, src_y + ph))\n    r_c = ret.crop((src_x, src_y, src_x + pw, src_y + ph))\n    canvas.paste(o_c, (ix, iy))\n    canvas.paste(r_c, (ix + pw + pane_gap, iy))\n    draw.rectangle((ix, iy, ix + pw - 1, iy + ph - 1), outline=(44, 52, 66), width=1)\n    draw.rectangle((ix + pw + pane_gap, iy, ix + CROP_W - 1, iy + ph - 1), outline=(44, 52, 66), width=1)\n    # Tiny badges\n    rrect((ix + 10, iy + 10, ix + 86, iy + 32), 5, fill=(13, 15, 19), outline=(72, 82, 98), width=1)\n    draw.text((ix + 19, iy + 13), \"BEFORE\", font=f_micro, fill=TEXT_PRI)\n    rrect((ix + pw + pane_gap + 10, iy + 10, ix + pw + pane_gap + 76, iy + 32), 5, fill=(18, 36, 28), outline=ACCENT_GREEN, width=1)\n    draw.text((ix + pw + pane_gap + 19, iy + 13), \"AFTER\", font=f_micro, fill=ACCENT_GREEN)\n    draw.text((ix, iy + CROP_H + 10), caption, font=f_sec_sub, fill=TEXT_MUT)\n\n# Col 2: 1:1 Native Detail Loupe — Central Peak Rock Striations (center x~1440, y~1030)\nc2x = ML + COL_W + COL_GAP\ndraw_loupe_card(\n    c2x,\n    \"02 · 100% LOUPE — CENTRAL PEAK\", \"1:1 Native Pixels (412×356)\",\n    1290, 880,\n    \"Rock gully definition & shadow separation via Shadows-Highlights + Unsharp Mask.\",\n)\n\n# Col 3: 1:1 Native Detail Loupe — Highland Meadow & Distant Valley Pass\nc3x = ML + 2 * (COL_W + COL_GAP)\ndraw_loupe_card(\n    c3x,\n    \"03 · 100% LOUPE — VALLEY & MEADOW\", \"1:1 Native Pixels (412×356)\",\n    840, 1080,\n    \"Atmospheric depth in receding valley ridges & lush emerald-sage turf micro-contrast.\",\n)\n\n# ---------------------------------------------------------------------------\n# ROW 3: TECHNICAL TELEMETRY — HISTOGRAMS + GIMP 3.0 FILTER LEDGER (y = 1624 .. 2088)\n# ---------------------------------------------------------------------------\nROW3_Y = ROW2_Y + ROW2_H + 28  # 1624\nROW3_H = 464\nHIST_CARD_W = 1220\nLEDGER_X = ML + HIST_CARD_W + 32\nLEDGER_W = MR - LEDGER_X  # 1404\n\n# Left: Real RGB + Luminance Histograms\nrrect((ML, ROW3_Y, ML + HIST_CARD_W, ROW3_Y + ROW3_H), 14, fill=CARD, outline=BORDER, width=1)\ndraw.text((ML + 20, ROW3_Y + 16), \"04 · TONAL DISTRIBUTION & RGB HISTOGRAMS\", font=f_sec_title, fill=TEXT_PRI)\nstat_badge = f\"TONAL SPREAD +{spread_gain:.1f}%  ·  CLIPPED WHITES {s_ret['clip']:.2f}%\"\nsbw = text_w(stat_badge, f_micro)\nrrect((ML + HIST_CARD_W - 20 - sbw - 20, ROW3_Y + 12, ML + HIST_CARD_W - 20, ROW3_Y + 38), 6, fill=(22, 42, 34), outline=(48, 92, 74), width=1)\ndraw.text((ML + HIST_CARD_W - 20 - sbw - 10, ROW3_Y + 17), stat_badge, font=f_micro, fill=ACCENT_GREEN)\n\ndef smooth(vals, k=3):\n    out = []\n    n = len(vals)\n    for i in range(n):\n        a = max(0, i - k)\n        b = min(n, i + k + 1)\n        out.append(sum(vals[a:b]) / (b - a))\n    return out\n\ndef draw_histogram(box_x, box_y, box_w, box_h, stats, title, accent):\n    rrect((box_x, box_y, box_x + box_w, box_y + box_h), 10, fill=(13, 16, 22), outline=BORDER_SOFT, width=1)\n    draw.text((box_x + 14, box_y + 11), title, font=f_micro, fill=accent)\n    meta = f\"Mean {stats['mean']:.1f}  ·  σ {stats['std']:.1f}  ·  Dark<50 {stats['dark']:.1f}%\"\n    mw = text_w(meta, f_micro)\n    draw.text((box_x + box_w - 14 - mw, box_y + 11), meta, font=f_micro, fill=TEXT_MUT)\n\n    px0, py0 = box_x + 16, box_y + 38\n    pw, ph = box_w - 32, box_h - 68\n\n    # Subtle vertical tonal zone guides (64, 128, 192)\n    for frac in (0.25, 0.5, 0.75):\n        gx = int(px0 + pw * frac)\n        draw.line((gx, py0, gx, py0 + ph), fill=(26, 31, 41), width=1)\n    for frac in (0.33, 0.66):\n        gy = int(py0 + ph * frac)\n        draw.line((px0, gy, px0 + pw, gy), fill=(22, 26, 35), width=1)\n\n    # Normalize against 99th percentile peak across channels so curves fill nicely\n    l_s = smooth(stats[\"L\"], 2)\n    r_s = smooth(stats[\"R\"], 2)\n    g_s = smooth(stats[\"G\"], 2)\n    b_s = smooth(stats[\"B\"], 2)\n    peak = max(max(l_s), max(r_s), max(g_s), max(b_s), 1.0)\n\n    # Luminance filled polygon (using alpha overlay)\n    overlay = Image.new(\"RGBA\", (pw, ph), (0, 0, 0, 0))\n    od = ImageDraw.Draw(overlay)\n    pts_l = [(0, ph)]\n    for i in range(256):\n        x_p = i / 255.0 * (pw - 1)\n        y_p = ph - min(1.0, l_s[i] / peak) * (ph - 4)\n        pts_l.append((x_p, y_p))\n    pts_l.append((pw - 1, ph))\n    od.polygon(pts_l, fill=(210, 220, 232, 48))\n\n    for ch_vals, col in [\n        (r_s, (226, 98, 98, 195)),\n        (g_s, (96, 198, 134, 195)),\n        (b_s, (104, 162, 232, 195)),\n        (l_s, (232, 238, 246, 220)),\n    ]:\n        line_pts = []\n        for i in range(256):\n            x_p = i / 255.0 * (pw - 1)\n            y_p = ph - min(1.0, ch_vals[i] / peak) * (ph - 4)\n            line_pts.append((x_p, y_p))\n        od.line(line_pts, fill=col, width=2)\n\n    base_crop = canvas.crop((px0, py0, px0 + pw, py0 + ph)).convert(\"RGBA\")\n    comp = Image.alpha_composite(base_crop, overlay).convert(\"RGB\")\n    canvas.paste(comp, (px0, py0))\n    draw.line((px0, py0 + ph, px0 + pw, py0 + ph), fill=(48, 56, 70), width=1)\n\n    # X-axis labels\n    for frac, lbl in [(0.0, \"0\"), (0.25, \"64 Shadows\"), (0.5, \"128 Mid\"), (0.75, \"192 High\"), (1.0, \"255\")]:\n        lw = text_w(lbl, f_micro)\n        lx = int(px0 + pw * frac - (lw if frac == 1.0 else (0 if frac == 0.0 else lw / 2)))\n        draw.text((lx, py0 + ph + 6), lbl, font=f_micro, fill=TEXT_MUT)\n\nhw = (HIST_CARD_W - 20 * 2 - 20) // 2  # 580\ndraw_histogram(ML + 20, ROW3_Y + 52, hw, 392, s_orig, \"BEFORE · ORIGINAL\", TEXT_SEC)\ndraw_histogram(ML + 20 + hw + 20, ROW3_Y + 52, hw, 392, s_ret, \"AFTER · GIMP 3.0\", ACCENT_GREEN)\n\n# Right: GIMP 3.0 Non-Destructive GEGL Filter Stack Ledger\nrrect((LEDGER_X, ROW3_Y, LEDGER_X + LEDGER_W, ROW3_Y + ROW3_H), 14, fill=CARD, outline=BORDER, width=1)\ndraw.text((LEDGER_X + 24, ROW3_Y + 16), \"05 · GIMP 3.0 NON-DESTRUCTIVE GEGL ADJUSTMENT STACK\", font=f_sec_title, fill=TEXT_PRI)\nfn_lbl = \"Project: glencoe_retouched.xcf\"\nfw = text_w(fn_lbl, f_card_stat)\ndraw.text((LEDGER_X + LEDGER_W - 24 - fw, ROW3_Y + 16), fn_lbl, font=f_card_stat, fill=TEXT_MUT)\n\n# Table header\nty = ROW3_Y + 54\nrrect((LEDGER_X + 20, ty, LEDGER_X + LEDGER_W - 20, ty + 34), 7, fill=(14, 17, 23), outline=BORDER_SOFT, width=1)\nc_pass = LEDGER_X + 34\nc_op = LEDGER_X + 104\nc_param = LEDGER_X + 410\nc_role = LEDGER_X + 940\ndraw.text((c_pass, ty + 9), \"STEP\", font=f_tbl_hdr, fill=TEXT_MUT)\ndraw.text((c_op, ty + 9), \"GIMP 3.0 GEGL FILTER\", font=f_tbl_hdr, fill=TEXT_MUT)\ndraw.text((c_param, ty + 9), \"EXACT APPLIED PARAMETERS\", font=f_tbl_hdr, fill=TEXT_MUT)\ndraw.text((c_role, ty + 9), \"RETOUCHING INTENT\", font=f_tbl_hdr, fill=TEXT_MUT)\n\nrows = [\n    (\n        \"01\", \"Colors → Shadows-Highlights\",\n        \"Shadows +42 · Color 112 · Highlights -18 · White +0.10 · Rad 140\",\n        \"Lifts crushed mountain & turf detail halo-free\",\n    ),\n    (\n        \"02\", \"Colors → Exposure\",\n        \"Exposure +0.38 EV  ·  Black Level +0.014\",\n        \"Opens exposure while anchoring rich storm blacks\",\n    ),\n    (\n        \"03\", \"Colors → Color Balance\",\n        \"Shd (-4,+1,+7) · Mid (+2,+4,-3) · Hi (+5,+1,-6) · Preserve Lum\",\n        \"Cool slate-indigo storm vs. warm horizon break\",\n    ),\n    (\n        \"04\", \"Colors → Saturation\",\n        \"Multiplicative Scale 1.24  ·  Color Space: Native\",\n        \"Enriches highland greens; keeps grey clouds pure\",\n    ),\n    (\n        \"05\", \"Filters → Unsharp Mask\",\n        \"Radius 1.80  ·  Amount 0.42  ·  Threshold 0.015\",\n        \"Crisp rock & grass texture; noise-free sky\",\n    ),\n]\n\nry = ty + 46\nrow_h = 68\nfor idx, (step, op, params, role) in enumerate(rows):\n    if idx % 2 == 1:\n        rrect((LEDGER_X + 20, ry - 4, LEDGER_X + LEDGER_W - 20, ry + row_h - 10), 8, fill=CARD_ALT)\n    # Step pill\n    rrect((c_pass, ry + 12, c_pass + 42, ry + 38), 6, fill=(24, 34, 48), outline=(48, 70, 96), width=1)\n    draw.text((c_pass + 11, ry + 16), step, font=f_badge, fill=ACCENT_BLUE)\n    draw.text((c_op, ry + 16), op, font=f_tbl_op, fill=TEXT_PRI)\n    draw.text((c_param, ry + 18), params, font=f_tbl_param, fill=ACCENT_GOLD)\n    draw.text((c_role, ry + 18), role, font=f_tbl_note, fill=TEXT_SEC)\n    if idx < len(rows) - 1:\n        draw.line((LEDGER_X + 28, ry + row_h - 6, LEDGER_X + LEDGER_W - 28, ry + row_h - 6), fill=(28, 33, 44), width=1)\n    ry += row_h\n\n# Footer strip inside ledger card\ndraw.text(\n    (LEDGER_X + 24, ROW3_Y + ROW3_H - 30),\n    \"All 5 filters stored non-destructively in GIMP 3.0 fx stack — reopen glencoe_retouched.xcf to inspect or toggle individual passes.\",\n    font=f_micro,\n    fill=TEXT_MUT,\n)\n\n# Save outputs\nout_sheet = f\"{OUT}/before_after_comparison_sheet.png\"\ncanvas.save(out_sheet, compress_level=4)\n# Also copy before/after masters into /workspace/out for convenience\norig.save(f\"{OUT}/glencoe_before_original.png\", compress_level=4)\nret.save(f\"{OUT}/glencoe_after_retouched.png\", compress_level=4)\nprint(f\"Saved comparison sheet: {out_sheet} ({W}x{H})\")\nEOF\npython3 /workspace/photo-retouch/build_comparison_sheet.py\nls -lh /workspace/out/ /workspace/photo-retouch/glencoe_retouched.xcf\n"
+      }
+    },
+    {
+      "seq": 104,
+      "tool": "shell_exec",
+      "input": {
+        "command": "cat << 'EOF' > /workspace/photo-retouch/patch_sheet.py\nwith open(\"/workspace/photo-retouch/build_comparison_sheet.py\") as f:\n    src = f.read()\n\n# Fix 1: Geometric chevrons on 50/50 wipe handle\nold_handle = \"\"\"draw.ellipse((ix1 + half - 11, iy1 + CROP_H // 2 - 11, ix1 + half + 11, iy1 + CROP_H // 2 + 11), fill=(20, 24, 31), outline=(240, 244, 248), width=2)\ndraw.text((ix1 + half - 6, iy1 + CROP_H // 2 - 8), \"↔\", font=f_micro, fill=(240, 244, 248))\"\"\"\nnew_handle = \"\"\"cx_h, cy_h = ix1 + half, iy1 + CROP_H // 2\ndraw.ellipse((cx_h - 14, cy_h - 14, cx_h + 14, cy_h + 14), fill=(20, 24, 31), outline=(240, 244, 248), width=2)\ndraw.polygon([(cx_h - 8, cy_h), (cx_h - 3, cy_h - 4), (cx_h - 3, cy_h + 4)], fill=(240, 244, 248))\ndraw.polygon([(cx_h + 8, cy_h), (cx_h + 3, cy_h - 4), (cx_h + 3, cy_h + 4)], fill=(240, 244, 248))\"\"\"\nassert old_handle in src, \"handle not found\"\nsrc = src.replace(old_handle, new_handle)\n\n# Fix 2: Lightroom/Capture One style histogram normalization (exclude bin 0..2 and 253..255 from peak scaling)\nold_peak = \"\"\"    peak = max(max(l_s), max(r_s), max(g_s), max(b_s), 1.0)\"\"\"\nnew_peak = \"\"\"    inner = l_s[4:252] + r_s[4:252] + g_s[4:252] + b_s[4:252]\n    peak = max(max(inner) * 1.08, 1.0)\"\"\"\nassert old_peak in src, \"peak not found\"\nsrc = src.replace(old_peak, new_peak)\n\n# Fix 3: Table column geometry & concise parameter strings (zero overlap)\nold_cols = \"\"\"c_pass = LEDGER_X + 34\nc_op = LEDGER_X + 104\nc_param = LEDGER_X + 410\nc_role = LEDGER_X + 940\"\"\"\nnew_cols = \"\"\"c_pass = LEDGER_X + 32\nc_op = LEDGER_X + 96\nc_param = LEDGER_X + 392\nc_role = LEDGER_X + 948\"\"\"\nassert old_cols in src, \"cols not found\"\nsrc = src.replace(old_cols, new_cols)\n\nold_rows = \"\"\"rows = [\n    (\n        \"01\", \"Colors → Shadows-Highlights\",\n        \"Shadows +42 · Color 112 · Highlights -18 · White +0.10 · Rad 140\",\n        \"Lifts crushed mountain & turf detail halo-free\",\n    ),\n    (\n        \"02\", \"Colors → Exposure\",\n        \"Exposure +0.38 EV  ·  Black Level +0.014\",\n        \"Opens exposure while anchoring rich storm blacks\",\n    ),\n    (\n        \"03\", \"Colors → Color Balance\",\n        \"Shd (-4,+1,+7) · Mid (+2,+4,-3) · Hi (+5,+1,-6) · Preserve Lum\",\n        \"Cool slate-indigo storm vs. warm horizon break\",\n    ),\n    (\n        \"04\", \"Colors → Saturation\",\n        \"Multiplicative Scale 1.24  ·  Color Space: Native\",\n        \"Enriches highland greens; keeps grey clouds pure\",\n    ),\n    (\n        \"05\", \"Filters → Unsharp Mask\",\n        \"Radius 1.80  ·  Amount 0.42  ·  Threshold 0.015\",\n        \"Crisp rock & grass texture; noise-free sky\",\n    ),\n]\"\"\"\nnew_rows = \"\"\"rows = [\n    (\n        \"01\", \"Colors → Shadows-Highlights\",\n        \"Shd +42 · Col 112 · Hi -18 · WP +0.10 · Rad 140\",\n        \"Lifts crushed mountain & turf detail halo-free\",\n    ),\n    (\n        \"02\", \"Colors → Exposure\",\n        \"Exposure +0.38 EV  ·  Black Level +0.014\",\n        \"Opens exposure while anchoring deep storm blacks\",\n    ),\n    (\n        \"03\", \"Colors → Color Balance\",\n        \"Shd(-4,1,7) · Mid(2,4,-3) · Hi(5,1,-6) · Pres. Lum\",\n        \"Cool slate-indigo storm vs. warm horizon break\",\n    ),\n    (\n        \"04\", \"Colors → Saturation\",\n        \"Multiplicative Scale 1.24  ·  Space: Native\",\n        \"Enriches highland greens; keeps grey clouds pure\",\n    ),\n    (\n        \"05\", \"Filters → Unsharp Mask\",\n        \"Radius 1.80  ·  Amount 0.42  ·  Threshold 0.015\",\n        \"Crisp rock & grass texture; silky noise-free sky\",\n    ),\n]\"\"\"\nassert old_rows in src, \"rows not found\"\nsrc = src.replace(old_rows, new_rows)\n\nwith open(\"/workspace/photo-retouch/build_comparison_sheet.py\", \"w\") as f:\n    f.write(src)\nprint(\"Patched successfully\")\nEOF\npython3 /workspace/photo-retouch/patch_sheet.py && python3 /workspace/photo-retouch/build_comparison_sheet.py\n"
+      }
+    },
+    {
+      "seq": 105,
+      "tool": "app_launch",
+      "input": {
+        "app": "eog",
+        "args": [
+          "/workspace/out/before_after_comparison_sheet.png"
+        ]
+      }
+    },
+    {
+      "seq": 106,
+      "tool": "ui_wait",
+      "input": {
+        "ms": 800
+      }
+    },
+    {
+      "seq": 107,
+      "tool": "ui_screenshot",
+      "input": {
+        "scope": "desktop"
+      }
+    }
+  ]
+}

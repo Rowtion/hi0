@@ -1076,3 +1076,160 @@
   align-items: center;
   gap: 6px;
 }
+
+/* ==================== Live Real-Trace 2x2 Card Grid ==================== */
+
+.hi0-dw-replay-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hi0-dw-trace-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 680px) {
+  .hi0-dw-trace-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.hi0-dw-trace-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.045);
+  transition: border-color 150ms ease, transform 150ms ease;
+}
+
+.hi0-dw-trace-card:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  transform: translateY(-1px);
+}
+
+[data-theme='light'] .hi0-dw-trace-card {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: rgba(255, 255, 255, 0.84);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+}
+
+[data-theme='light'] .hi0-dw-trace-card:hover {
+  border-color: rgba(36, 116, 219, 0.35);
+}
+
+.hi0-dw-trace-thumb-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #0d1117;
+  overflow: hidden;
+}
+
+.hi0-dw-trace-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.hi0-dw-trace-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(10, 14, 22, 0.78);
+  color: rgba(248, 250, 252, 0.94);
+  font-size: 10.5px;
+  font-weight: 560;
+  backdrop-filter: blur(8px);
+}
+
+.hi0-dw-trace-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  flex: 1;
+}
+
+.hi0-dw-trace-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hi0-dw-trace-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+  color: rgba(248, 250, 252, 0.96);
+}
+
+[data-theme='light'] .hi0-dw-trace-title {
+  color: #0f172a;
+}
+
+.hi0-dw-trace-apps {
+  font-size: 10.5px;
+  color: rgba(203, 213, 225, 0.68);
+  white-space: nowrap;
+}
+
+[data-theme='light'] .hi0-dw-trace-apps {
+  color: rgba(15, 23, 42, 0.54);
+}
+
+.hi0-dw-trace-prompt {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: rgba(226, 232, 240, 0.78);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  flex: 1;
+}
+
+[data-theme='light'] .hi0-dw-trace-prompt {
+  color: rgba(15, 23, 42, 0.68);
+}
+
+.hi0-dw-trace-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.hi0-dw-trace-play {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--hi0-accent, #2474db);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 140ms ease, transform 140ms ease;
+}
+
+.hi0-dw-trace-play:hover {
+  filter: brightness(1.08);
+}
