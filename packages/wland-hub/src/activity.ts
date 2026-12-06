@@ -4,6 +4,7 @@ import type {
   ActionTier,
   ActivityHighlightKind,
   ActivityHighlightPoint,
+  ActivitySummaryI18n,
   ErrorCode,
   McpToolName,
 } from '@hi0/protocol';
@@ -30,6 +31,7 @@ export interface ActivityEntry {
   tier: ActionTier;
   tool: McpToolName;
   summary: string;
+  summaryI18n?: ActivitySummaryI18n;
   command?: string;
   cwd?: string;
   savedPath?: string;
@@ -100,6 +102,7 @@ export type ActivityStreamEvent =
       tier: ActionTier;
       tool: McpToolName;
       summary: string;
+      summaryI18n?: ActivitySummaryI18n;
       highlight: ActivityHighlight;
     }
   | {
@@ -116,6 +119,7 @@ export type ActivityStreamEvent =
       userColor?: string;
       tool: McpToolName;
       summary: string;
+      summaryI18n?: ActivitySummaryI18n;
       errorCode: ErrorCode;
       at: number;
     }
@@ -163,57 +167,120 @@ export function inferActionTier(tool: McpToolName, input: Record<string, unknown
   return 'T0';
 }
 
-export function summarizeMcpToolCall(
+export interface DescribedMcpToolCall {
+  summary: string;
+  summaryI18n?: ActivitySummaryI18n;
+}
+
+export function describeMcpToolCall(
   tool: McpToolName,
   input: Record<string, unknown>,
-): string {
+): DescribedMcpToolCall {
   if (tool === 'shell_exec') {
     const jobAction = typeof input.jobAction === 'string' ? input.jobAction : '';
     if (jobAction) {
       const jobId = typeof input.jobId === 'string' ? input.jobId : '';
-      return jobId ? `后台任务 ${jobAction} · ${jobId}` : `后台任务 ${jobAction}`;
+      return jobId
+        ? {
+            summary: `Background job ${jobAction} · ${jobId}`,
+            summaryI18n: { key: 'activity.tool.bgJobWithId', params: { action: jobAction, jobId } },
+          }
+        : {
+            summary: `Background job ${jobAction}`,
+            summaryI18n: { key: 'activity.tool.bgJob', params: { action: jobAction } },
+          };
     }
     const cmd = typeof input.command === 'string' ? truncateInline(input.command, 72) : '';
-    return input.background === true ? `后台运行 · ${cmd || 'shell'}` : cmd || 'shell_exec';
+    if (input.background === true) {
+      const targetCmd = cmd || 'shell';
+      return {
+        summary: `Run in background · ${targetCmd}`,
+        summaryI18n: { key: 'activity.tool.bgRun', params: { command: targetCmd } },
+      };
+    }
+    return { summary: cmd || 'shell_exec' };
   }
   if (tool === 'app_launch') {
     const app = typeof input.app === 'string' ? input.app.trim() : '';
     const args = Array.isArray(input.args) ? input.args.map(String).filter(Boolean) : [];
-    const argPreview = args.length > 0 ? ` ${truncateInline(args[0], 42)}` : '';
-    return `打开 ${app || '应用'}${argPreview}`;
+    const arg = args.length > 0 ? truncateInline(args[0], 42) : '';
+    if (!app) {
+      return {
+        summary: arg ? `Open app ${arg}` : 'Open app',
+        summaryI18n: arg
+          ? { key: 'activity.tool.appLaunchDefaultWithArg', params: { arg } }
+          : { key: 'activity.tool.appLaunchDefault' },
+      };
+    }
+    return arg
+      ? {
+          summary: `Open ${app} ${arg}`,
+          summaryI18n: { key: 'activity.tool.appLaunchWithArg', params: { app, arg } },
+        }
+      : {
+          summary: `Open ${app}`,
+          summaryI18n: { key: 'activity.tool.appLaunch', params: { app } },
+        };
   }
   if (tool === 'app_list') {
-    return '查看运行状态与窗口';
+    return {
+      summary: 'Check status & windows',
+      summaryI18n: { key: 'activity.tool.appList' },
+    };
   }
   if (tool === 'app_window') {
     const action = typeof input.action === 'string' ? input.action : 'list';
     if (action === 'navigate' && typeof input.url === 'string') {
-      return `访问 ${truncateInline(input.url, 56)}`;
+      const url = truncateInline(input.url, 56);
+      return {
+        summary: `Visit ${url}`,
+        summaryI18n: { key: 'activity.tool.windowNavigate', params: { url } },
+      };
     }
     const target =
       (typeof input.app === 'string' && input.app) ||
       (typeof input.windowId === 'string' && input.windowId) ||
       '';
-    return target ? `窗口 ${action} · ${target}` : `窗口 ${action}`;
+    return target
+      ? {
+          summary: `Window ${action} · ${target}`,
+          summaryI18n: { key: 'activity.tool.windowActionTarget', params: { action, target } },
+        }
+      : {
+          summary: `Window ${action}`,
+          summaryI18n: { key: 'activity.tool.windowAction', params: { action } },
+        };
   }
   if (tool === 'ui_observe') {
     const target =
       (typeof input.app === 'string' && input.app) ||
-      (typeof input.channel === 'string' && input.channel !== 'auto' ? input.channel : '页面');
-    return `观察语义树 · ${target}`;
+      (typeof input.channel === 'string' && input.channel !== 'auto' ? input.channel : '');
+    return target
+      ? {
+          summary: `Inspect UI tree · ${target}`,
+          summaryI18n: { key: 'activity.tool.observeTarget', params: { target } },
+        }
+      : {
+          summary: 'Inspect UI tree · page',
+          summaryI18n: { key: 'activity.tool.observePage' },
+        };
   }
   if (tool === 'ui_act') {
     const action = typeof input.action === 'string' ? input.action : 'act';
     if (action === 'navigate' && typeof input.url === 'string') {
-      return `导航 ${truncateInline(input.url, 56)}`;
+      const url = truncateInline(input.url, 56);
+      return {
+        summary: `Navigate ${url}`,
+        summaryI18n: { key: 'activity.tool.actNavigate', params: { url } },
+      };
     }
     if (typeof input.ref === 'string') {
-      return `${action} ${input.ref}`;
+      return { summary: `${action} ${input.ref}` };
     }
     if (typeof input.x === 'number' && typeof input.y === 'number') {
-      return `${action} (${Math.round(input.x)}, ${Math.round(input.y)})`;
+      return { summary: `${action} (${Math.round(input.x)}, ${Math.round(input.y)})` };
     }
-    return `ui_act · ${action}`;
+    return { summary: `ui_act · ${action}` };
   }
   if (tool === 'ui_pointer') {
     const action = typeof input.action === 'string' ? input.action : 'click';
@@ -223,43 +290,116 @@ export function summarizeMcpToolCall(
         : Array.isArray(input.points) && input.points.length > 0
           ? 1
           : 0;
-      return strokes > 0 ? `画布绘制 · ${strokes} 笔` : '画布绘制';
+      return strokes > 0
+        ? {
+            summary: `Canvas draw · ${strokes} strokes`,
+            summaryI18n: { key: 'activity.tool.pointerStrokeCount', params: { count: strokes } },
+          }
+        : {
+            summary: 'Canvas draw',
+            summaryI18n: { key: 'activity.tool.pointerStroke' },
+          };
     }
     if (action === 'key' && typeof input.key === 'string') {
-      return `按键 ${input.key}`;
+      return {
+        summary: `Press ${input.key}`,
+        summaryI18n: { key: 'activity.tool.pointerKey', params: { key: input.key } },
+      };
     }
     if (typeof input.x === 'number' && typeof input.y === 'number') {
-      return `指针 ${action} (${Math.round(input.x)}, ${Math.round(input.y)})`;
+      const x = Math.round(input.x);
+      const y = Math.round(input.y);
+      return {
+        summary: `Pointer ${action} (${x}, ${y})`,
+        summaryI18n: { key: 'activity.tool.pointerCoords', params: { action, x, y } },
+      };
     }
-    return `指针 ${action}`;
+    return {
+      summary: `Pointer ${action}`,
+      summaryI18n: { key: 'activity.tool.pointerAction', params: { action } },
+    };
   }
   if (tool === 'ui_type') {
     const text = typeof input.text === 'string' ? input.text : '';
-    return `输入文本 (${text.length} 字符)`;
+    return {
+      summary: `Type text (${text.length} chars)`,
+      summaryI18n: { key: 'activity.tool.typeText', params: { count: text.length } },
+    };
   }
   if (tool === 'ui_screenshot') {
     const scope = typeof input.scope === 'string' ? input.scope : 'desktop';
-    const saveAs = typeof input.saveAs === 'string' && input.saveAs.trim() ? ` → ${input.saveAs.trim()}` : '';
-    return `截屏 (${scope})${saveAs}`;
+    const saveAs = typeof input.saveAs === 'string' && input.saveAs.trim() ? input.saveAs.trim() : '';
+    return saveAs
+      ? {
+          summary: `Screenshot (${scope}) → ${saveAs}`,
+          summaryI18n: { key: 'activity.tool.screenshotSave', params: { scope, path: saveAs } },
+        }
+      : {
+          summary: `Screenshot (${scope})`,
+          summaryI18n: { key: 'activity.tool.screenshot', params: { scope } },
+        };
   }
   if (tool === 'ui_wait') {
-    if (typeof input.text === 'string') return `等待文本「${truncateInline(input.text, 28)}」`;
-    if (typeof input.urlContains === 'string') return `等待 URL 包含 ${truncateInline(input.urlContains, 32)}`;
-    if (typeof input.window === 'string' || typeof input.app === 'string') {
-      return `等待窗口 ${String(input.window ?? input.app)}`;
+    if (typeof input.text === 'string') {
+      const text = truncateInline(input.text, 28);
+      return {
+        summary: `Wait for text "${text}"`,
+        summaryI18n: { key: 'activity.tool.waitText', params: { text } },
+      };
     }
-    return input.settled ? '等待界面稳定' : '等待条件完成';
+    if (typeof input.urlContains === 'string') {
+      const url = truncateInline(input.urlContains, 32);
+      return {
+        summary: `Wait for URL containing ${url}`,
+        summaryI18n: { key: 'activity.tool.waitUrl', params: { url } },
+      };
+    }
+    if (typeof input.window === 'string' || typeof input.app === 'string') {
+      const target = String(input.window ?? input.app);
+      return {
+        summary: `Wait for window ${target}`,
+        summaryI18n: { key: 'activity.tool.waitWindow', params: { target } },
+      };
+    }
+    return input.settled
+      ? {
+          summary: 'Wait for UI to settle',
+          summaryI18n: { key: 'activity.tool.waitSettled' },
+        }
+      : {
+          summary: 'Wait for condition',
+          summaryI18n: { key: 'activity.tool.waitCondition' },
+        };
   }
   if (tool === 'workspace_files') {
     const action = typeof input.action === 'string' ? input.action : 'list';
     const p = typeof input.path === 'string' && input.path.trim() ? input.path.trim() : '/workspace';
-    return `文件 ${action} · ${truncateInline(p, 48)}`;
+    const path = truncateInline(p, 48);
+    return {
+      summary: `File ${action} · ${path}`,
+      summaryI18n: { key: 'activity.tool.workspaceFiles', params: { action, path } },
+    };
   }
   if (tool === 'human_takeover') {
     const reason = typeof input.reason === 'string' ? truncateInline(input.reason, 48) : '';
-    return reason ? `请求人工接管 · ${reason}` : '请求人工接管';
+    return reason
+      ? {
+          summary: `Request takeover · ${reason}`,
+          summaryI18n: { key: 'activity.tool.takeoverReason', params: { reason } },
+        }
+      : {
+          summary: 'Request takeover',
+          summaryI18n: { key: 'activity.tool.takeover' },
+        };
   }
-  return String(tool);
+  return { summary: String(tool) };
+}
+
+export function summarizeMcpToolCall(
+  tool: McpToolName,
+  input: Record<string, unknown>,
+): string {
+  return describeMcpToolCall(tool, input).summary;
 }
 
 const MAX_SCAN_ENTRIES = 600;

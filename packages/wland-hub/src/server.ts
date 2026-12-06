@@ -136,12 +136,12 @@ import { AppleContainerInstaller } from './apple-container-installer.js';
 import { MacAppUpdater } from './app-updater.js';
 import { AppIconStore, isValidAppIconId } from './app-icons.js';
 import {
+  describeMcpToolCall,
   diffWorkspaceTree,
   inferActionTier,
   listRecentWorkspaceOutputs,
   resolveWorkspaceOpenTarget,
   snapshotWorkspaceTree,
-  summarizeMcpToolCall,
   type ActivityEntry,
   type ActivityStreamEvent,
   type OutputOwnerInfo,
@@ -1503,7 +1503,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     const tier = inferActionTier(tool, effectiveInput);
-    const summary = summarizeMcpToolCall(tool, effectiveInput);
+    const { summary, summaryI18n } = describeMcpToolCall(tool, effectiveInput);
     const client = recordMcpClient(
       meta?.client === 'hi0-builtin' ? 'hi0-builtin' : meta?.client || osUser.id,
     );
@@ -1517,6 +1517,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       tier,
       tool,
       summary,
+      ...(summaryI18n ? { summaryI18n } : {}),
       ...(tool === 'shell_exec' && typeof effectiveInput.command === 'string'
         ? {
             command: effectiveInput.command,
@@ -1611,6 +1612,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       tier,
       tool,
       summary,
+      ...(summaryI18n ? { summaryI18n } : {}),
     });
     broadcastActivityEvent({ type: 'activity.start', entry: { ...entry } });
 
@@ -1681,6 +1683,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             tier,
             tool,
             summary,
+            ...(summaryI18n ? { summaryI18n } : {}),
             highlight: hl,
           });
           broadcastActivityEvent({
@@ -1692,6 +1695,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             tier,
             tool,
             summary,
+            ...(summaryI18n ? { summaryI18n } : {}),
             highlight: hl,
           });
         },
@@ -1795,6 +1799,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         userColor: osUser.color,
         tool,
         summary,
+        ...(summaryI18n ? { summaryI18n } : {}),
         errorCode: 'HUMAN_IN_CONTROL',
         at: Date.now(),
       });

@@ -3,6 +3,7 @@ import type {
   ActionTier,
   ActivityHighlightKind,
   ActivityHighlightPoint,
+  ActivitySummaryI18n,
   ControlState,
   ErrorCode,
 } from '@hi0/protocol';
@@ -35,6 +36,7 @@ import { ArcBadge, ArcButton, ArcSegmentedControl } from './ui/arc';
 import { openInFinder } from './chat/space-types';
 import { MacScrollArea } from './components/MacScrollArea';
 import { t, useI18n, type LocaleId, type MessageKey } from './i18n';
+import { formatActivitySummary } from './lib/activity-summary';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from './onboarding/ai-agents';
 import {
   StarterPlaybookSheet,
@@ -60,6 +62,7 @@ export interface LiveActivityHighlight {
   tier?: ActionTier;
   tool?: string;
   summary?: string;
+  summaryI18n?: ActivitySummaryI18n;
 }
 
 export interface LiveActivityEntry {
@@ -71,6 +74,7 @@ export interface LiveActivityEntry {
   tier: ActionTier;
   tool: string;
   summary: string;
+  summaryI18n?: ActivitySummaryI18n;
   command?: string;
   cwd?: string;
   savedPath?: string;
@@ -107,6 +111,7 @@ export interface BlockedAgentNotice {
   userColor?: string;
   tool: string;
   summary: string;
+  summaryI18n?: ActivitySummaryI18n;
   at: number;
 }
 
@@ -331,7 +336,7 @@ function groupTimelineEntries(entries: LiveActivityEntry[], locale?: LocaleId): 
       } else if (ent.tool === 'app_list') {
         prev.summary = t('drawer.group.inspectWindows', { count: prev.items.length }, locale);
       } else {
-        prev.summary = `${prev.lead.summary} ×${prev.items.length}`;
+        prev.summary = `${formatActivitySummary(prev.lead, locale)} ×${prev.items.length}`;
       }
     } else {
       groups.push({
@@ -340,7 +345,7 @@ function groupTimelineEntries(entries: LiveActivityEntry[], locale?: LocaleId): 
         items: [ent],
         totalElapsedMs: ent.elapsedMs ?? 0,
         totalStrokes: ent.strokeCount ?? 0,
-        summary: ent.summary,
+        summary: formatActivitySummary(ent, locale),
       });
     }
   }
@@ -615,7 +620,7 @@ export function AgentActivityDrawer({
                 <span>{blockedNotice.userDisplayName || blockedNotice.client}</span>
               </span>
               <span className="hi0-island__summary">
-                {t('drawer.requestSummary', { summary: blockedNotice.summary })}
+                {t('drawer.requestSummary', { summary: formatActivitySummary(blockedNotice, locale) })}
               </span>
             </button>
             <div className="hi0-island__actions">
@@ -663,7 +668,7 @@ export function AgentActivityDrawer({
                     <AgentPillIcon userId={pillUser.id} color={pillUser.color} size={13} />
                     <span>{pillUser.label}</span>
                   </span>
-                  <span className="hi0-island__summary">{runningEntry.summary}</span>
+                  <span className="hi0-island__summary">{formatActivitySummary(runningEntry, locale)}</span>
                   <span className="hi0-island__elapsed">
                     {formatDuration(nowTick - runningEntry.startedAt)}
                   </span>
@@ -717,7 +722,7 @@ export function AgentActivityDrawer({
                       <span className="hi0-island__summary">
                         {agentStageActive
                           ? t('drawer.state.managing')
-                          : entries[0]?.summary ?? t('drawer.state.ready')}
+                          : formatActivitySummary(entries[0], locale) || t('drawer.state.ready')}
                       </span>
                       <span className="hi0-island__meta">
                         {tp('drawer.meta.steps', entries.length)}
@@ -1045,7 +1050,7 @@ export function AgentActivityDrawer({
                                 <ul className="hi0-flow-detail__sublist">
                                   {group.items.slice(0, 8).map((sub) => (
                                     <li key={sub.actionId} className="hi0-flow-detail__subitem">
-                                      <span>{sub.summary}</span>
+                                      <span>{formatActivitySummary(sub, locale)}</span>
                                       <span
                                         className="hi0-activity-item__elapsed"
                                         title={formatFullTimestamp(sub.startedAt)}

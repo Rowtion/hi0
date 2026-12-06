@@ -6,6 +6,7 @@ import test from 'node:test';
 import { WebSocket } from 'ws';
 import { createHubServer, filterViewerStreamMessage } from '../src/server.ts';
 import { computeCenteredStripLayout, ShadowCompositor } from '../src/shadow-compositor.ts';
+import { describeMcpToolCall, summarizeMcpToolCall } from '../src/activity.ts';
 
 function encodeCall(op: number, payload: Buffer = Buffer.alloc(0)): Buffer {
   const frame = Buffer.alloc(7 + payload.length);
@@ -411,4 +412,47 @@ test('ShadowCompositor preserves manual move/resize geometry across arrangeStrip
   // Explicit restore re-enables strip auto-arrangement for that window
   await shadow.windowAction({ windowId: 'c2s1' }, 'restore');
   assert.notEqual(winB.width, 620);
+});
+
+test('describeMcpToolCall emits structured i18n keys and English fallbacks with zero hardcoded Chinese', () => {
+  const cases = [
+    { tool: 'app_list' as const, input: {}, key: 'activity.tool.appList', summary: 'Check status & windows' },
+    { tool: 'app_launch' as const, input: { app: 'chromium' }, key: 'activity.tool.appLaunch', summary: 'Open chromium' },
+    { tool: 'ui_observe' as const, input: {}, key: 'activity.tool.observePage', summary: 'Inspect UI tree · page' },
+    { tool: 'ui_observe' as const, input: { app: 'gimp' }, key: 'activity.tool.observeTarget', summary: 'Inspect UI tree · gimp' },
+    {
+      tool: 'ui_pointer' as const,
+      input: { action: 'stroke', strokes: [[{ x: 1, y: 2 }], [{ x: 3, y: 4 }]] },
+      key: 'activity.tool.pointerStrokeCount',
+      summary: 'Canvas draw · 2 strokes',
+    },
+    {
+      tool: 'ui_screenshot' as const,
+      input: { scope: 'window', saveAs: '/workspace/out/a.png' },
+      key: 'activity.tool.screenshotSave',
+      summary: 'Screenshot (window) → /workspace/out/a.png',
+    },
+    { tool: 'ui_wait' as const, input: { settled: true }, key: 'activity.tool.waitSettled', summary: 'Wait for UI to settle' },
+    {
+      tool: 'workspace_files' as const,
+      input: { action: 'write', path: '/workspace/out/notes.md' },
+      key: 'activity.tool.workspaceFiles',
+      summary: 'File write · /workspace/out/notes.md',
+    },
+    {
+      tool: 'shell_exec' as const,
+      input: { jobAction: 'status', jobId: 'job-1' },
+      key: 'activity.tool.bgJobWithId',
+      summary: 'Background job status · job-1',
+    },
+    { tool: 'human_takeover' as const, input: { reason: 'CAPTCHA' }, key: 'activity.tool.takeoverReason', summary: 'Request takeover · CAPTCHA' },
+  ];
+
+  for (const c of cases) {
+    const desc = describeMcpToolCall(c.tool, c.input);
+    assert.equal(desc.summary, c.summary);
+    assert.equal(summarizeMcpToolCall(c.tool, c.input), c.summary);
+    assert.equal(desc.summaryI18n?.key, c.key);
+    assert.doesNotMatch(desc.summary, /[\u4e00-\u9fff]/);
+  }
 });

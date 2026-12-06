@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LiveActivityHighlight } from '../AgentActivityDrawer';
+import { useI18n } from '../i18n';
+import { formatActivitySummary } from '../lib/activity-summary';
 
 interface WindowRect {
   x: number;
@@ -75,6 +77,7 @@ export function AgentPointerOverlay({ highlight, win }: AgentPointerOverlayProps
   const winH = Math.max(1, win.height);
   const kind = highlight.kind ?? 'element';
   const accentColor = highlight.userColor || 'var(--hi0-accent)';
+  const { locale } = useI18n();
   const agentName = highlight.userDisplayName || 'Agent';
 
   // Unique gesture key so enriching userColor/userDisplayName for the same actionId never restarts motion
@@ -210,10 +213,11 @@ export function AgentPointerOverlay({ highlight, win }: AgentPointerOverlayProps
 
   const showDragTrail = Boolean(dragFromLocal && dragToLocal);
   const dragDone = showDragTrail && progress >= 0.98;
-  const shortSummary = highlight.summary
-    ? highlight.summary.length > 26
-      ? `${highlight.summary.slice(0, 25)}…`
-      : highlight.summary
+  const localizedSummary = formatActivitySummary(highlight, locale);
+  const shortSummary = localizedSummary
+    ? localizedSummary.length > 26
+      ? `${localizedSummary.slice(0, 25)}…`
+      : localizedSummary
     : '';
 
   return (

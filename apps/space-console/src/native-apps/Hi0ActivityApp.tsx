@@ -34,6 +34,7 @@ import { renderHighlightedCode, renderMarkdownDocument } from './editor-render';
 import { classifyWorkspaceFile } from './file-types';
 import { AppWelcomeGate } from '../components/AppWelcomeGate';
 import { useI18n, type MessageKey } from '../i18n';
+import { formatActivitySummary } from '../lib/activity-summary';
 
 export interface Hi0ActivityAppProps {
   entries: LiveActivityEntry[];
@@ -585,7 +586,8 @@ export function Hi0ActivityApp({
     if (!activeAction) {
       return <div className="hi0-act-empty">{t('activity.empty.terminal')}</div>;
     }
-    const cmdLine = activeAction.command || `${activeAction.tool} · ${activeAction.summary}`;
+    const localizedSummary = formatActivitySummary(activeAction, locale);
+    const cmdLine = activeAction.command || `${activeAction.tool} · ${localizedSummary}`;
     const ownerName = activeAction.userDisplayName || activeAction.client || 'Agent';
     return (
       <div className="hi0-act-term">
@@ -615,7 +617,7 @@ export function Hi0ActivityApp({
           </div>
         </div>
         <pre className="hi0-act-term__body">
-          {activeAction.outputTail || activeAction.errorMessage || activeAction.summary}
+          {activeAction.outputTail || activeAction.errorMessage || localizedSummary}
           {activeAction.status === 'running' ? <span className="hi0-act-cursor" /> : null}
         </pre>
       </div>
@@ -958,11 +960,12 @@ export function Hi0ActivityApp({
                   </div>
 
                   {(() => {
-                    const redundantCmd = isCommandRedundantWithSummary(entry.summary, entry.command);
+                    const localizedSummary = formatActivitySummary(entry, locale);
+                    const redundantCmd = isCommandRedundantWithSummary(localizedSummary, entry.command);
                     return (
                       <>
                         {!redundantCmd ? (
-                          <div className="hi0-act-entry__text">{entry.summary}</div>
+                          <div className="hi0-act-entry__text">{localizedSummary}</div>
                         ) : null}
                         {entry.command ? (
                           <div className="hi0-act-entry__cmd" title={entry.command}>

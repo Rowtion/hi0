@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ControlState, HubServerEvent } from '@hi0/protocol';
+import type { ActivitySummaryI18n, ControlState, HubServerEvent } from '@hi0/protocol';
 import type { WindowEntry, Wland } from 'wland/client';
 import {
   Download,
@@ -27,6 +27,7 @@ import {
 } from './ui/arc';
 import { MacScrollArea } from './components/MacScrollArea';
 import { DockOutputsStack } from './components/DockOutputsStack';
+import { formatActivitySummary, type LocalizableActivitySummary } from './lib/activity-summary';
 import {
   computeMaxOutputMtimeMs,
   countUnseenOutputs,
@@ -519,7 +520,7 @@ export function App() {
     },
     [],
   );
-  const [agentActivity, setAgentActivity] = useState<string | null>(null);
+  const [agentActivity, setAgentActivity] = useState<LocalizableActivitySummary | null>(null);
   const [activityEntries, setActivityEntries] = useState<LiveActivityEntry[]>([]);
   const [recentOutputs, setRecentOutputs] = useState<LiveWorkspaceOutput[]>([]);
   const [outputsSeenAtMs, setOutputsSeenAtMs] = useState<number | null>(() => readOutputsSeenAtMs());
@@ -1006,7 +1007,10 @@ export function App() {
               setBlockedNotice(null);
             }
           } else if (msg.type === 'action.intent') {
-            setAgentActivity(msg.summary || `Agent · ${msg.tool}`);
+            setAgentActivity({
+              summary: msg.summary || `Agent · ${msg.tool}`,
+              summaryI18n: msg.summaryI18n,
+            });
             if (msg.highlight) {
               const incoming: LiveActivityHighlight = {
                 ...msg.highlight,
@@ -1014,6 +1018,7 @@ export function App() {
                 tier: msg.tier,
                 tool: msg.tool,
                 summary: msg.summary,
+                summaryI18n: msg.summaryI18n,
               };
               setActionHighlight((prev) =>
                 prev?.actionId && prev.actionId === incoming.actionId
@@ -1115,6 +1120,7 @@ export function App() {
                 tier: LiveActivityHighlight['tier'];
                 tool: string;
                 summary: string;
+                summaryI18n?: ActivitySummaryI18n;
                 highlight: LiveActivityHighlight;
               }
             | { type: 'activity.done'; entry: LiveActivityEntry; recentOutputs?: LiveWorkspaceOutput[] }
@@ -1124,6 +1130,7 @@ export function App() {
                 client: string;
                 tool: string;
                 summary: string;
+                summaryI18n?: ActivitySummaryI18n;
                 at: number;
               }
             | {
@@ -1187,6 +1194,7 @@ export function App() {
               tier: msg.tier,
               tool: msg.tool,
               summary: msg.summary,
+              summaryI18n: msg.summaryI18n,
             };
             setActionHighlight((prev) =>
               prev?.actionId && prev.actionId === incoming.actionId
@@ -1215,6 +1223,7 @@ export function App() {
               client: msg.client,
               tool: msg.tool,
               summary: msg.summary,
+              summaryI18n: msg.summaryI18n,
               at: msg.at,
             });
           }
@@ -2585,14 +2594,17 @@ export function App() {
         : theme === 'light'
           ? '#1868c4'
           : '#3888f0';
-    const actionSummary = runningActivityEntry?.summary || agentActivity || undefined;
+    const actionSummary =
+      (runningActivityEntry ? formatActivitySummary(runningActivityEntry, locale) : '') ||
+      formatActivitySummary(agentActivity, locale) ||
+      undefined;
     return {
       label,
       color,
       actionSummary,
       working: agentWorking,
     };
-  }, [agentActive, latestActivityEntry, runningActivityEntry, actionHighlight?.userColor, agentActivity, agentWorking, theme]);
+  }, [agentActive, latestActivityEntry, runningActivityEntry, actionHighlight?.userColor, agentActivity, agentWorking, theme, locale]);
   const agentRecentSteps = useMemo(
     () =>
       activityEntries.slice(0, 3).map((ent) => ({
@@ -2604,11 +2616,11 @@ export function App() {
             : theme === 'light'
               ? '#1868c4'
               : '#3888f0',
-        summary: ent.summary,
+        summary: formatActivitySummary(ent, locale),
         status: ent.status,
         elapsedMs: ent.elapsedMs,
       })),
-    [activityEntries, theme],
+    [activityEntries, theme, locale],
   );
 
   return (
@@ -3027,7 +3039,7 @@ export function App() {
       {!handoffVisible && agentActivity && activityEntries.length === 0 ? (
         <div className="hi0-stage-pill" role="status">
           <span className="hi0-pill-dot hi0-pill-dot--agent" />
-          <span>{agentActivity}</span>
+          <span>{formatActivitySummary(agentActivity, locale)}</span>
         </div>
       ) : null}
 

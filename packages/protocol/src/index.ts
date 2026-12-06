@@ -78,6 +78,12 @@ export const ActivityHighlightSchema = z.object({
   durationMs: z.number().nonnegative().optional(),
 });
 
+export const ActivitySummaryI18nSchema = z.object({
+  key: z.string().min(1),
+  params: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+});
+export type ActivitySummaryI18n = z.infer<typeof ActivitySummaryI18nSchema>;
+
 export const HubServerEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('session.state'),
@@ -114,6 +120,7 @@ export const HubServerEventSchema = z.discriminatedUnion('type', [
     tool: z.string().min(1),
     windowId: z.string().min(1).optional(),
     summary: z.string(),
+    summaryI18n: ActivitySummaryI18nSchema.optional(),
     highlight: ActivityHighlightSchema.optional(),
   }),
   z.object({
