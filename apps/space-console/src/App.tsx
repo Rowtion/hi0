@@ -110,11 +110,7 @@ import {
   type TourCueId,
 } from './onboarding/first-run-tour';
 import { Hi0BootSplash } from './components/Hi0BootLogo';
-import {
-  UpdateAvailableModal,
-  UPDATE_DISMISSED_VERSION_KEY,
-  type Hi0UpdateInfo,
-} from './components/UpdateAvailableModal';
+import type { Hi0UpdateInfo } from './components/UpdateAvailableModal';
 import { DemoLiveDock } from './demo/DemoLiveDock';
 import { DemoPromoCard } from './demo/DemoPromoCard';
 import { DemoWelcomeWindow, type DemoWelcomeTab } from './demo/DemoWelcomeWindow';
@@ -297,8 +293,9 @@ export function App() {
     setDemoUnsupported({ open: true, reason: reason ?? null });
   }, []);
   const [updateInfo, setUpdateInfo] = useState<Hi0UpdateInfo | null>(null);
-  const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const updateCheckedOnBootRef = useRef(false);
+  const hasUpdateAvailable =
+    !demoMode && Boolean(updateInfo?.ok && updateInfo.updateAvailable && updateInfo.latestVersion);
 
   const [osOnboardingOpen, setOsOnboardingOpen] = useState<boolean>(() => {
     try {
@@ -370,7 +367,7 @@ export function App() {
   const [workspaceDir, setWorkspaceDir] = useState('');
   const [apps, setApps] = useState<GuestAppInfo[]>(DEFAULT_GUEST_APPS);
 
-  // Sync host Light/Dark theme live into the isolated Linux container (GTK3/GTK4/gsettings)
+  // Silently check for app updates on boot and surface a macOS-style red badge on Settings (never auto-popup).
   useEffect(() => {
     if (demoMode || osOnboardingOpen || postOnboardingBootOpen || updateCheckedOnBootRef.current) {
       return;
@@ -381,16 +378,8 @@ export function App() {
       void fetch('/api/system/update-check')
         .then((res) => (res.ok ? res.json() : null))
         .then((data: Hi0UpdateInfo | null) => {
-          if (cancelled || !data?.ok || !data.updateAvailable || !data.latestVersion) return;
+          if (cancelled || !data?.ok) return;
           setUpdateInfo(data);
-          try {
-            if (localStorage.getItem(UPDATE_DISMISSED_VERSION_KEY) === data.latestVersion) {
-              return;
-            }
-          } catch {
-            // Ignore storage errors
-          }
-          setUpdateModalOpen(true);
         })
         .catch(() => {
           // Ignore offline errors silently
@@ -3165,16 +3154,32 @@ export function App() {
           </button>
         </ArcTooltip>
 
-        <ArcTooltip content={t('catalog.app.settings')}>
+        <ArcTooltip
+          content={
+            hasUpdateAvailable && updateInfo?.latestVersion
+              ? `${t('catalog.app.settings')} · v${updateInfo.latestVersion}`
+              : t('catalog.app.settings')
+          }
+        >
           <button
             type="button"
             className="hi0-dock__item"
             data-open={settingsOpen}
             data-active={settingsOpen}
             aria-label={t('catalog.app.settings')}
-            onClick={() => setSettingsOpen((prev) => !prev)}
+            onClick={() => {
+              if (!settingsOpen && hasUpdateAvailable) {
+                setSettingsRequestedRoute({ route: 'general', seq: Date.now() });
+              }
+              setSettingsOpen((prev) => !prev);
+            }}
           >
             <SystemSettingsIcon size={34} />
+            {hasUpdateAvailable ? (
+              <span className="hi0-dock__badge" aria-hidden="true">
+                1
+              </span>
+            ) : null}
             <span className="hi0-dock__dot" data-open={settingsOpen} aria-hidden="true" />
           </button>
         </ArcTooltip>
@@ -3459,6 +3464,8 @@ export function App() {
             open={settingsOpen}
             onOpenChange={setSettingsOpen}
             requestedRoute={settingsRequestedRoute}
+            initialUpdateInfo={updateInfo}
+            onUpdateInfoChange={setUpdateInfo}
             builtinAgentEnabled={builtinAgentEnabled}
             demoMode={demoMode}
             theme={theme}
@@ -3645,21 +3652,6 @@ export function App() {
           open={demoUnsupported.open}
           reason={demoUnsupported.reason}
           onClose={() => setDemoUnsupported({ open: false, reason: null })}
-        />
-      ) : null}
-      {!demoMode ? (
-        <UpdateAvailableModal
-          open={updateModalOpen}
-          info={updateInfo}
-          onLater={() => setUpdateModalOpen(false)}
-          onSkipVersion={(ver) => {
-            try {
-              localStorage.setItem(UPDATE_DISMISSED_VERSION_KEY, ver);
-            } catch {
-              // Ignore storage errors
-            }
-            setUpdateModalOpen(false);
-          }}
         />
       ) : null}
 

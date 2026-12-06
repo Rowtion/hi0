@@ -419,6 +419,8 @@ export interface SettingsModalProps {
   gpu?: RuntimeGpuInfo | null;
   apps?: GuestAppInfo[];
   onAppsUpdated?: (nextApps?: GuestAppInfo[]) => void;
+  initialUpdateInfo?: Hi0UpdateInfo | null;
+  onUpdateInfoChange?: (info: Hi0UpdateInfo | null) => void;
 }
 
 export function SettingsModal({
@@ -461,6 +463,8 @@ export function SettingsModal({
   gpu = null,
   apps = [],
   onAppsUpdated,
+  initialUpdateInfo = null,
+  onUpdateInfoChange,
 }: SettingsModalProps) {
   const { t, tDynamic, locale, setLocale, locales } = useI18n();
   const getCapTitle = useCallback(
@@ -485,8 +489,15 @@ export function SettingsModal({
   const [linkedError, setLinkedError] = useState<string | null>(null);
   const [addingLinkedPath, setAddingLinkedPath] = useState(false);
   const [linkedPathDraft, setLinkedPathDraft] = useState('');
-  const [updateInfo, setUpdateInfo] = useState<Hi0UpdateInfo | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<Hi0UpdateInfo | null>(initialUpdateInfo);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  useEffect(() => {
+    if (initialUpdateInfo) {
+      setUpdateInfo((prev) => prev ?? initialUpdateInfo);
+    }
+  }, [initialUpdateInfo]);
+
   const {
     updater: inAppUpdater,
     canSelfUpdate: hubSelfUpdate,
@@ -502,13 +513,14 @@ export function SettingsModal({
       if (res.ok) {
         const data = (await res.json()) as Hi0UpdateInfo;
         setUpdateInfo(data);
+        onUpdateInfoChange?.(data);
       }
     } catch {
       // Ignore offline errors
     } finally {
       setCheckingUpdate(false);
     }
-  }, [demoMode]);
+  }, [demoMode, onUpdateInfoChange]);
 
   useEffect(() => {
     if (!open || demoMode || route !== 'general' || updateInfo) return;
@@ -1302,6 +1314,10 @@ export function SettingsModal({
                 <nav className="hi0-macset__nav" aria-label={t('settings.categoriesAria')}>
                   {visibleCategories.map((cat) => {
                     const selected = activeCategory === cat.id;
+                    const showUpdateBadge =
+                      cat.id === 'general' &&
+                      !demoMode &&
+                      Boolean(updateInfo?.ok && updateInfo.updateAvailable && updateInfo.latestVersion);
                     return (
                       <button
                         key={cat.id}
@@ -1315,6 +1331,11 @@ export function SettingsModal({
                           {cat.icon}
                         </span>
                         <span>{t(cat.labelKey)}</span>
+                        {showUpdateBadge ? (
+                          <span className="hi0-macset__nav-badge hi0-macset__nav-badge--alert" aria-hidden="true">
+                            1
+                          </span>
+                        ) : null}
                       </button>
                     );
                   })}
@@ -1542,66 +1563,77 @@ export function SettingsModal({
                                           ? `已是最新 v${updateInfo.currentVersion}`
                                           : `Up to date · v${updateInfo.currentVersion}`
                                         : `v${updateInfo?.currentVersion ?? '0.1.5'}`;
+                        const hasAvail = Boolean(updateInfo?.updateAvailable && updateInfo.latestVersion);
                         return (
-                          <div className="hi0-macset__row">
-                            <span className="hi0-macset__row-left">
-                              <span className="hi0-macset__cat-icon hi0-macset__cat-icon--blue">
-                                <RefreshCw size={13} aria-hidden="true" />
+                          <div className="hi0-macset__row hi0-macset__row--update">
+                            <div className="hi0-macset__update-main">
+                              <span className="hi0-macset__row-left">
+                                <span className="hi0-macset__cat-icon hi0-macset__cat-icon--blue">
+                                  <RefreshCw size={13} aria-hidden="true" />
+                                </span>
+                                <span className="hi0-macset__row-title">
+                                  {isZh ? '软件更新' : 'Software Update'}
+                                </span>
+                                {hasAvail ? (
+                                  <span className="hi0-macset__nav-badge hi0-macset__nav-badge--alert" style={{ marginLeft: 4 }} aria-hidden="true">
+                                    1
+                                  </span>
+                                ) : null}
                               </span>
-                              <span className="hi0-macset__row-title">
-                                {isZh ? '软件更新' : 'Software Update'}
-                              </span>
-                            </span>
-                            <span className="hi0-macset__row-right" style={{ gap: 10 }}>
-                              <span className="hi0-macset__mono" style={{ fontSize: 12 }}>
-                                {statusText}
-                              </span>
-                              {canSelf && upPhase === 'ready_to_restart' ? (
-                                <ArcButton
-                                  size="sm"
-                                  variant="primary"
-                                  onClick={() => void applyInAppUpdate()}
-                                >
-                                  {isZh ? '重启并更新' : 'Restart to Update'}
-                                </ArcButton>
-                              ) : updateInfo?.updateAvailable && updateInfo.latestVersion ? (
-                                canSelf ? (
+                              <span className="hi0-macset__row-right" style={{ gap: 10 }}>
+                                <span className="hi0-macset__mono" style={{ fontSize: 12 }}>
+                                  {statusText}
+                                </span>
+                                {canSelf && upPhase === 'ready_to_restart' ? (
                                   <ArcButton
                                     size="sm"
                                     variant="primary"
-                                    disabled={upBusy}
-                                    onClick={() => void startInAppUpdate(updateInfo)}
+                                    onClick={() => void applyInAppUpdate()}
                                   >
-                                    {upBusy
-                                      ? isZh
-                                        ? '更新中…'
-                                        : 'Updating…'
-                                      : isZh
-                                        ? '立即更新'
-                                        : 'Update Now'}
+                                    {isZh ? '重启并更新' : 'Restart to Update'}
                                   </ArcButton>
+                                ) : hasAvail && updateInfo ? (
+                                  canSelf ? (
+                                    <ArcButton
+                                      size="sm"
+                                      variant="primary"
+                                      disabled={upBusy}
+                                      onClick={() => void startInAppUpdate(updateInfo)}
+                                    >
+                                      {upBusy
+                                        ? isZh
+                                          ? '更新中…'
+                                          : 'Updating…'
+                                        : isZh
+                                          ? '立即更新'
+                                          : 'Update Now'}
+                                    </ArcButton>
+                                  ) : (
+                                    <ArcButton
+                                      size="sm"
+                                      variant="primary"
+                                      onClick={() =>
+                                        void openUpdateExternalUrl(updateInfo.downloadUrl || updateInfo.releaseUrl)
+                                      }
+                                    >
+                                      {isZh ? '下载更新' : 'Download'}
+                                    </ArcButton>
+                                  )
                                 ) : (
                                   <ArcButton
                                     size="sm"
-                                    variant="primary"
-                                    onClick={() =>
-                                      void openUpdateExternalUrl(updateInfo.downloadUrl || updateInfo.releaseUrl)
-                                    }
+                                    variant="secondary"
+                                    disabled={checkingUpdate}
+                                    onClick={() => void handleCheckUpdate(true)}
                                   >
-                                    {isZh ? '下载更新' : 'Download'}
+                                    {isZh ? '检查更新' : 'Check'}
                                   </ArcButton>
-                                )
-                              ) : (
-                                <ArcButton
-                                  size="sm"
-                                  variant="secondary"
-                                  disabled={checkingUpdate}
-                                  onClick={() => void handleCheckUpdate(true)}
-                                >
-                                  {isZh ? '检查更新' : 'Check'}
-                                </ArcButton>
-                              )}
-                            </span>
+                                )}
+                              </span>
+                            </div>
+                            {hasAvail && updateInfo?.notes ? (
+                              <div className="hi0-macset__update-notes">{updateInfo.notes}</div>
+                            ) : null}
                           </div>
                         );
                       })() : null}
