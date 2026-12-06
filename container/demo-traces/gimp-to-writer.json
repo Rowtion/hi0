@@ -7,7 +7,7 @@
   "agent": "Antigravity",
   "realDurationSec": 1162,
   "originalSteps": 107,
-  "replaySteps": 92,
+  "replaySteps": 93,
   "apps": [
     "gimp",
     "eog"
@@ -1202,6 +1202,26 @@
       "resolveWindow": {
         "appHint": "gimp",
         "titleHint": "Export Image"
+      }
+    },
+    {
+      "seq": 75,
+      "tool": "ui_act",
+      "input": {
+        "action": "fill",
+        "channel": "atspi",
+        "submit": false,
+        "text": "retouched.png"
+      },
+      "resolveWindow": {
+        "appHint": "gimp",
+        "titleHint": "Export Image"
+      },
+      "resolveRef": {
+        "role": "text",
+        "name": "",
+        "appHint": "gimp",
+        "windowTitle": "Export Image"
       }
     },
     {
