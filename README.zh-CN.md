@@ -29,7 +29,27 @@
 
 Hi0 在本机微虚拟机中为外部 AI Agent（Claude Code、Codex、Grok Build、Antigravity、OpenClaw 等 MCP 客户端）提供一套独立隔离的 Linux 图形桌面。Agent 不再抢占宿主机鼠标，也不必盲跑在无头脚本里：它直接操作隔离环境中的真实桌面软件，你可以在一旁实时围观，随时一键锁定或接管。
 
-> **免安装在线体验：** [**demo.hi0.app**](https://demo.hi0.app) — 在浏览器里观看 4 个真实应用的任务回放，或接入你自己的 MCP Agent 实测。
+> **免安装在线体验：** [**demo.hi0.app**](https://demo.hi0.app) — 直接接入你自己的 MCP Agent 实测云端隔离桌面，或在 [**hi0.app/#real-runs**](https://hi0.app/#real-runs) 观看零脚本真实桌面实操录像。
+
+## 真实 Agent 桌面实操（零脚本偷懒）
+
+以下两个案例均由干净的外部 MCP Agent（`Antigravity`）接到一句自然语言提示词后，全程在 Hi0 真实桌面软件内操作完成——**0 次 `shell_exec`、0 次 `curl` 或 Python 偷懒**，成片仅剪除模型思考停顿。复制下方原话即可用你自己的 AI 亲自复现：
+
+| 浏览器实操调研（`Chromium`） | 电子表格可见指针建模（`LibreOffice Calc`） |
+| :---: | :---: |
+| <a href="https://hi0.app/#real-runs"><img src="assets/demo-web-research.jpg" alt="Chromium 实时操作 GitHub Trending 筛选并生成交互对比页" width="100%" /></a> | <a href="https://hi0.app/#real-runs"><img src="assets/demo-calc-modeling.jpg" alt="LibreOffice Calc 可见指针建模、拖拽填充公式、插入图表并现场改数联动" width="100%" /></a> |
+| **57 步真实 MCP · 0 次 Shell**（真实 `8m 38s` → `34s` 精华） | **101 步真实 MCP · 45 次可见指针 · 0 次 Shell**（真实 `26m 06s` → `39s` 精华） |
+| 直接在 Chromium 打开 GitHub Trending，下拉筛选 `TypeScript · This week`，逐个点进 Top 3 仓库翻阅星标/提交/README，并在新标签页输出交互对比仪表盘。 | 直接在 Calc 录入 Q1–Q4 SaaS 渠道营收、拖填充柄拉满真实公式、点工具栏配色格式化、框选数据插柱状图并拖到表旁，最后现场改数验证公式与柱状图实时跳动。 |
+
+<details>
+<summary><strong>展开复制完整单句提示词</strong></summary>
+
+1. **浏览器实操调研**：
+   > `Use Hi0's Chromium browser directly (no curl or API calls) to browse GitHub Trending, filter by TypeScript for this week, click into the top 3 repositories to inspect their stars, licenses, recent activity, and READMEs in the browser, then open a polished interactive comparison page of those 3 projects in a new Chromium tab for me to review.`
+2. **Calc 可见指针建模**：
+   > `Use Hi0's LibreOffice Calc directly (no Python or script generation) to build a polished Q1–Q4 SaaS channel revenue model: type the 4 channels and quarterly figures into the sheet, enter real SUM, growth-rate, and share formulas and drag/fill them across rows, format headers and currency/percentage cells via the toolbar, drag-select the data range to insert a clean chart positioned neatly beside or below the table, and finish by editing one Q4 figure so I can watch the formulas and chart update live.`
+
+</details>
 
 ## 架构概览
 

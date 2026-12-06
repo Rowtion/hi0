@@ -3,8 +3,10 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Film,
   Globe,
   Minus,
+  Plug,
   X,
 } from 'lucide-react';
 import { useI18n, type LocaleId } from '../i18n';
@@ -17,7 +19,46 @@ import {
 } from './demo-helpers';
 import './demo-welcome.css';
 
-export type DemoWelcomeTab = 'connect';
+export type DemoWelcomeTab = 'connect' | 'runs';
+
+interface DemoShowcaseRun {
+  id: 'web-research' | 'calc-modeling';
+  titleEn: string;
+  titleZh: string;
+  badgeEn: string;
+  badgeZh: string;
+  apps: string;
+  prompt: string;
+  videoUrl: string;
+  posterUrl: string;
+}
+
+const DEMO_SHOWCASE_RUNS: readonly DemoShowcaseRun[] = [
+  {
+    id: 'web-research',
+    titleEn: 'Live Browser Research',
+    titleZh: '浏览器实操调研',
+    badgeEn: '57 MCP steps · 0 shell · 34s',
+    badgeZh: '57 步 MCP · 0 Shell · 34s',
+    apps: 'Chromium · GitHub Trending',
+    prompt:
+      "Use Hi0's Chromium browser directly (no curl or API calls) to browse GitHub Trending, filter by TypeScript for this week, click into the top 3 repositories to inspect their stars, licenses, recent activity, and READMEs in the browser, then open a polished interactive comparison page of those 3 projects in a new Chromium tab for me to review.",
+    videoUrl: 'https://hi0.app/media/demo-web-research.mp4',
+    posterUrl: 'https://hi0.app/media/demo-web-research-poster.jpg',
+  },
+  {
+    id: 'calc-modeling',
+    titleEn: 'Live Calc Pointer Modeling',
+    titleZh: 'Calc 指针建模与图表',
+    badgeEn: '101 MCP steps · 45 pointer ops · 39s',
+    badgeZh: '101 步 MCP · 45 次指针 · 39s',
+    apps: 'LibreOffice Calc · Direct Pointer',
+    prompt:
+      "Use Hi0's LibreOffice Calc directly (no Python or script generation) to build a polished Q1–Q4 SaaS channel revenue model: type the 4 channels and quarterly figures into the sheet, enter real SUM, growth-rate, and share formulas and drag/fill them across rows, format headers and currency/percentage cells via the toolbar, drag-select the data range to insert a clean chart positioned neatly beside or below the table, and finish by editing one Q4 figure so I can watch the formulas and chart update live.",
+    videoUrl: 'https://hi0.app/media/demo-calc-modeling.mp4',
+    posterUrl: 'https://hi0.app/media/demo-calc-modeling-poster.jpg',
+  },
+] as const;
 
 export interface DemoWelcomeWindowProps {
   open: boolean;
@@ -117,6 +158,8 @@ function AgentOrbMarqueeCompact() {
 
 export function DemoWelcomeWindow({
   open,
+  activeTab,
+  onTabChange,
   onClose,
   demoMcpUrl,
   activityEntries,
@@ -125,7 +168,11 @@ export function DemoWelcomeWindow({
   const { locale, setLocale, locales } = useI18n();
   const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
   const [langOpen, setLangOpen] = useState(false);
+  const [selectedRunId, setSelectedRunId] = useState<DemoShowcaseRun['id']>('web-research');
+  const [copiedRunPrompt, setCopiedRunPrompt] = useState(false);
   const langMenuRef = useRef<HTMLDivElement | null>(null);
+  const activeRun =
+    DEMO_SHOWCASE_RUNS.find((item) => item.id === selectedRunId) ?? DEMO_SHOWCASE_RUNS[0];
 
   const localeBadge = useMemo(() => {
     if (locale === 'zh-Hans') return '简';
@@ -244,6 +291,16 @@ export function DemoWelcomeWindow({
     }
   }, [demoMcpUrl]);
 
+  const handleCopyRunPrompt = useCallback(async (promptText: string) => {
+    try {
+      await navigator.clipboard.writeText(promptText);
+      setCopiedRunPrompt(true);
+      window.setTimeout(() => setCopiedRunPrompt(false), 2200);
+    } catch {
+      // Ignore clipboard failures
+    }
+  }, []);
+
   if (!open) return null;
 
   return (
@@ -286,6 +343,31 @@ export function DemoWelcomeWindow({
           <div className="hi0-dw-brand">
             <span className="hi0-dw-brand-dot" aria-hidden="true" />
             <span className="hi0-dw-brand-name">Hi0</span>
+          </div>
+
+          <div className="hi0-dw-tabs" role="tablist" aria-label={isZh ? '视图切换' : 'Views'}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'connect'}
+              className="hi0-dw-tab"
+              data-active={activeTab === 'connect' ? 'true' : undefined}
+              onClick={() => onTabChange('connect')}
+            >
+              <Plug size={12.5} aria-hidden="true" />
+              <span>{isZh ? '接入我的 AI' : 'Connect AI'}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'runs'}
+              className="hi0-dw-tab"
+              data-active={activeTab === 'runs' ? 'true' : undefined}
+              onClick={() => onTabChange('runs')}
+            >
+              <Film size={12.5} aria-hidden="true" />
+              <span>{isZh ? '真实实跑' : 'Real Runs'}</span>
+            </button>
           </div>
 
           <div className="hi0-dw-win-right">
@@ -351,7 +433,93 @@ export function DemoWelcomeWindow({
 
         {/* Window Body */}
         <div className="hi0-dw-body">
-          <div className="hi0-dw-pane" data-pane="connect">
+          {activeTab === 'runs' ? (
+            <div className="hi0-dw-pane" data-pane="runs">
+              <div className="hi0-dw-runs-head">
+                <div>
+                  <h1 className="hi0-dw-title">
+                    {isZh ? '零脚本真实桌面实操' : 'Real Zero-Script Agent Runs'}
+                  </h1>
+                  <p className="hi0-dw-sub">
+                    {isZh
+                      ? '干净外部 Agent 接到一句原话后全程在真软件内完成，0 次 Shell 偷懒。'
+                      : 'Executed end-to-end inside real desktop apps from one prompt — 0 shell shortcuts.'}
+                  </p>
+                </div>
+                <div className="hi0-dw-run-switch" role="tablist">
+                  {DEMO_SHOWCASE_RUNS.map((run) => {
+                    const selected = run.id === activeRun.id;
+                    return (
+                      <button
+                        key={run.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        className="hi0-dw-run-pill"
+                        data-active={selected ? 'true' : undefined}
+                        onClick={() => {
+                          setSelectedRunId(run.id);
+                          setCopiedRunPrompt(false);
+                        }}
+                      >
+                        {isZh ? run.titleZh : run.titleEn}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="hi0-dw-run-stage">
+                <video
+                  key={activeRun.id}
+                  className="hi0-dw-run-video"
+                  src={activeRun.videoUrl}
+                  poster={activeRun.posterUrl}
+                  autoPlay
+                  muted
+                  loop
+                  controls
+                  playsInline
+                  preload="metadata"
+                />
+              </div>
+
+              <div className="hi0-dw-run-foot">
+                <div className="hi0-dw-run-meta">
+                  <strong>{activeRun.apps}</strong>
+                  <span>·</span>
+                  <span>{isZh ? activeRun.badgeZh : activeRun.badgeEn}</span>
+                </div>
+                <div className="hi0-dw-run-actions">
+                  <button
+                    type="button"
+                    className="hi0-dw-watch-btn"
+                    onClick={() => void handleCopyRunPrompt(activeRun.prompt)}
+                  >
+                    {copiedRunPrompt ? <Check size={12.5} aria-hidden="true" /> : <Copy size={12.5} aria-hidden="true" />}
+                    <span>
+                      {copiedRunPrompt
+                        ? isZh
+                          ? '已复制原话'
+                          : 'Copied'
+                        : isZh
+                          ? '复制提示词'
+                          : 'Copy Prompt'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="hi0-dw-primary-btn"
+                    onClick={() => onTabChange('connect')}
+                  >
+                    <Plug size={12.5} aria-hidden="true" />
+                    <span>{isZh ? '接入 AI 亲自跑' : 'Connect AI to Try'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="hi0-dw-pane" data-pane="connect">
             <div className="hi0-dw-connect-head">
               <h1 className="hi0-dw-title">
                 {isZh ? '接入你的 AI' : 'Connect Your AI'}
@@ -449,6 +617,7 @@ export function DemoWelcomeWindow({
               )}
             </div>
           </div>
+          )}
         </div>
       </div>
     </div>

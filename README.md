@@ -29,7 +29,27 @@
 
 Hi0 gives external AI agents (Claude Code, Codex, Grok Build, Antigravity, OpenClaw, and other MCP clients) their own isolated Linux desktop inside a local micro-VM. Instead of hijacking your host cursor or running blind in headless scripts, agents work inside real Linux GUI apps while you watch live and click once to take over or lock input.
 
-> **Try it in your browser:** [**demo.hi0.app**](https://demo.hi0.app) — watch 4 real task replays running live on real apps, or connect your own MCP agent to an instant cloud sandbox.
+> **Try it in your browser:** [**demo.hi0.app**](https://demo.hi0.app) — connect your own MCP agent to an instant cloud sandbox, or watch real zero-script desktop runs at [**hi0.app/#real-runs**](https://hi0.app/#real-runs).
+
+## Real Agent Runs (Zero Shell Shortcuts)
+
+Both runs below were executed end-to-end inside real Linux desktop apps by a clean external MCP agent (`Antigravity`) from a single natural prompt — **0 `shell_exec` calls, 0 `curl` or Python shortcuts**, only idle model thinking pauses trimmed. Copy either prompt to test with your own agent.
+
+| Live Browser Research (`Chromium`) | Live Spreadsheet Modeling (`LibreOffice Calc`) |
+| :---: | :---: |
+| <a href="https://hi0.app/#real-runs"><img src="assets/demo-web-research.jpg" alt="Chromium browsing GitHub Trending and rendering an interactive Top 3 comparison dashboard" width="100%" /></a> | <a href="https://hi0.app/#real-runs"><img src="assets/demo-calc-modeling.jpg" alt="LibreOffice Calc SaaS revenue model with formulas, formatting, and live grouped column chart" width="100%" /></a> |
+| **57 MCP steps · 0 shell calls** (`8m 38s` → `34s` highlight) | **101 MCP steps · 45 visible pointer ops · 0 shell** (`26m 06s` → `39s` highlight) |
+| Filtered GitHub Trending (`TypeScript · This week`) live in Chromium, inspected the Top 3 repos & READMEs, and opened an interactive comparison dashboard in a new tab. | Typed Q1–Q4 SaaS revenue live in Calc, drag-filled `SUM` / growth / share formulas, styled via toolbar, drag-selected to insert a chart, and edited Q4 live to watch the chart jump. |
+
+<details>
+<summary><strong>Copy exact single-sentence prompts</strong></summary>
+
+1. **Live Browser Research**:
+   > `Use Hi0's Chromium browser directly (no curl or API calls) to browse GitHub Trending, filter by TypeScript for this week, click into the top 3 repositories to inspect their stars, licenses, recent activity, and READMEs in the browser, then open a polished interactive comparison page of those 3 projects in a new Chromium tab for me to review.`
+2. **Live Calc Modeling**:
+   > `Use Hi0's LibreOffice Calc directly (no Python or script generation) to build a polished Q1–Q4 SaaS channel revenue model: type the 4 channels and quarterly figures into the sheet, enter real SUM, growth-rate, and share formulas and drag/fill them across rows, format headers and currency/percentage cells via the toolbar, drag-select the data range to insert a clean chart positioned neatly beside or below the table, and finish by editing one Q4 figure so I can watch the formulas and chart update live.`
+
+</details>
 
 ## Architecture
 

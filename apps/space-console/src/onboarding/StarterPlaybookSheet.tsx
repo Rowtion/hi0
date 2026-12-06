@@ -8,13 +8,13 @@ import {
   Download,
   ExternalLink,
   Film,
+  Globe,
   Image as ImageIcon,
   Lightbulb,
   Palette,
   Play,
   Plug,
   Rocket,
-  Sparkles,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
@@ -81,8 +81,8 @@ export function renderScenarioIcon(icon: StarterScenarioIcon, size = 15): ReactN
       return <ImageIcon size={size} strokeWidth={1.9} aria-hidden="true" />;
     case 'chart':
       return <BarChart3 size={size} strokeWidth={1.9} aria-hidden="true" />;
-    case 'sparkles':
-      return <Sparkles size={size} strokeWidth={1.9} aria-hidden="true" />;
+    case 'globe':
+      return <Globe size={size} strokeWidth={1.9} aria-hidden="true" />;
   }
 }
 

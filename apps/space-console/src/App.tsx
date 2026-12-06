@@ -3629,7 +3629,7 @@ export function App() {
           hideTopPills={activityDrawerOpen || demoWelcomeOpen}
           onOpenScenarios={() => {
             setActivityDrawerOpen(false);
-            setDemoWelcomeTab('connect');
+            setDemoWelcomeTab('runs');
             setDemoWelcomeOpen(true);
           }}
           onTakeover={() => handleTakeover()}

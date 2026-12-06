@@ -1,4 +1,4 @@
-import { Plug } from 'lucide-react';
+import { Film, Plug } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { DemoDirectorState } from './demo-helpers';
 import './demo-overlay.css';
@@ -18,6 +18,7 @@ export interface DemoLiveDockProps {
 export function DemoLiveDock({
   starterOpen,
   hideTopPills = false,
+  onOpenScenarios,
   onOpenConnectMcp,
 }: DemoLiveDockProps) {
   const { locale } = useI18n();
@@ -32,10 +33,18 @@ export function DemoLiveDock({
       <div className="hi0-demo-live-pills">
         <button
           type="button"
+          className="hi0-demo-live-btn hi0-demo-live-btn--secondary"
+          onClick={onOpenScenarios}
+        >
+          <Film size={13} aria-hidden="true" />
+          <span>{isZh ? '真实实跑' : 'Real Runs'}</span>
+        </button>
+        <button
+          type="button"
           className="hi0-demo-live-btn hi0-demo-live-btn--primary"
           onClick={onOpenConnectMcp}
         >
-          <Plug size={12} aria-hidden="true" />
+          <Plug size={13} aria-hidden="true" />
           <span>{isZh ? '接入我的 AI' : 'Connect AI'}</span>
         </button>
       </div>

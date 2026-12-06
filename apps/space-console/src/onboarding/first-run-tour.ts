@@ -18,7 +18,7 @@ export type StarterScenarioIcon =
   | 'box'
   | 'image'
   | 'chart'
-  | 'sparkles';
+  | 'globe';
 
 export interface StarterScenarioDef {
   id: StarterScenarioId;
@@ -103,7 +103,7 @@ export const EXTRA_GUIDE_PROMPTS: readonly StarterScenarioDef[] = [
   },
   {
     id: 'starry-gallery',
-    icon: 'sparkles',
+    icon: 'globe',
     accent: '#6366f1',
     tagKey: 'tour.scenario.starryGallery.tag',
     titleKey: 'tour.scenario.starryGallery.title',
