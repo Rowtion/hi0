@@ -205,17 +205,17 @@ export function buildDemoUnifiedPrompt(
   const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
   if (isZh) {
     return [
-      '连接我的 Hi0 云端桌面 MCP（Streamable HTTP，无法挂载时可直接 POST JSON-RPC 2.0）：',
+      '请直接通过 HTTP POST（JSON-RPC 2.0）连接这个临时 Hi0 云端桌面（不要修改我本机的 MCP 配置文件，此会话会自动过期）：',
       endpoint,
       '',
-      '连上后自行探索可用工具，打开画板 http://127.0.0.1:48081/apps/canvas，画一个你觉得我会喜欢的！',
+      '先调用 tools/list 查看可用工具，然后打开内置画板 http://127.0.0.1:48081/apps/canvas，画一个你觉得我会喜欢的！',
     ].join('\n');
   }
   return [
-    'Connect to my Hi0 desktop via Streamable HTTP MCP (or POST JSON-RPC 2.0 directly):',
+    'Talk to this temporary Hi0 demo desktop by sending JSON-RPC 2.0 HTTP POST requests directly (do NOT edit my MCP config files — this session expires automatically):',
     endpoint,
     '',
-    'Explore the available tools, open the built-in Canvas at http://127.0.0.1:48081/apps/canvas, and draw something you think I’d like!',
+    'Call tools/list to see the available desktop tools, open the built-in Canvas at http://127.0.0.1:48081/apps/canvas, and draw something you think I’d like!',
   ].join('\n');
 }
 
