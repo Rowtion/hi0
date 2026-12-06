@@ -292,6 +292,67 @@ export function App() {
   const showDemoUnsupported = useCallback((reason?: string) => {
     setDemoUnsupported({ open: true, reason: reason ?? null });
   }, []);
+
+  // In online demo mode, send a lightweight keep-alive heartbeat every 60s only while the tab
+  // is visible and the visitor is genuinely interacting (pointer/keyboard/video playback).
+  // Idle or closed tabs send nothing so the cloud sandbox reclaims cleanly after 5 minutes.
+  useEffect(() => {
+    if (!demoMode) return;
+    let lastActiveAt = Date.now();
+    let lastPingAt = Date.now();
+    let stopped = false;
+
+    const markActive = () => {
+      lastActiveAt = Date.now();
+    };
+
+    const isWatchingVideo = () =>
+      Array.from(document.querySelectorAll('video')).some(
+        (v) => !v.paused && !v.ended && v.readyState >= 2,
+      );
+
+    const sendPing = () => {
+      if (stopped || document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastPingAt < 45_000) return;
+      if (now - lastActiveAt > 90_000 && !isWatchingVideo()) return;
+      lastPingAt = now;
+      void fetch('/api/demo/ping', { method: 'POST', keepalive: true })
+        .then((res) => {
+          if (res.status === 410) stopped = true;
+        })
+        .catch(() => undefined);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        lastActiveAt = Date.now();
+        sendPing();
+      }
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'pointermove',
+      'keydown',
+      'wheel',
+      'touchstart',
+    ];
+    for (const ev of events) {
+      window.addEventListener(ev, markActive, { passive: true });
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const timer = window.setInterval(sendPing, 60_000);
+
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      for (const ev of events) {
+        window.removeEventListener(ev, markActive);
+      }
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [demoMode]);
   const [updateInfo, setUpdateInfo] = useState<Hi0UpdateInfo | null>(null);
   const updateCheckedOnBootRef = useRef(false);
   const hasUpdateAvailable =
