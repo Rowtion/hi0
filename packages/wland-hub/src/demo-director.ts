@@ -126,6 +126,8 @@ export interface DemoDirectorDeps {
   handbackToAgent: () => void;
   yieldToHumanIdle: () => void;
   onStateChange?: (snapshot: DemoDirectorSnapshot) => void;
+  /** Optional silent window list provider so polling does not spam Activity entries */
+  listWindows?: () => Promise<AppListWindowLike[]>;
   /** Override wait durations in unit tests */
   fastMode?: boolean;
   /** Optional explicit directory containing exported real trace JSON files */
@@ -634,8 +636,14 @@ export class DemoDirector {
   ): Promise<string | null> {
     const deadline = Date.now() + (this.fast ? 50 : timeoutMs);
     while (Date.now() <= deadline) {
-      const res = await this.runTool('app_list', {}, signal, seq);
-      const wins = extractWindows(res);
+      let wins: AppListWindowLike[];
+      if (this.deps.listWindows) {
+        if (signal.aborted || this.runSeq !== seq) throw new Error('ABORTED');
+        wins = await this.deps.listWindows();
+      } else {
+        const res = await this.runTool('app_list', {}, signal, seq);
+        wins = extractWindows(res);
+      }
       let best: { id: string; score: number } | null = null;
       for (const w of wins) {
         const wid = w.windowId || w.id;
@@ -720,8 +728,9 @@ export class DemoDirector {
   private async closeExistingWindows(signal: AbortSignal, seq: number): Promise<void> {
     if (this.fast) return;
     try {
-      const res = await this.runTool('app_list', {}, signal, seq);
-      const wins = extractWindows(res);
+      const wins = this.deps.listWindows
+        ? await this.deps.listWindows()
+        : extractWindows(await this.runTool('app_list', {}, signal, seq));
       for (const w of wins) {
         const wid = w.windowId || w.id;
         if (wid) {

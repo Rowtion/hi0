@@ -1126,7 +1126,7 @@
 .hi0-dw-trace-thumb-wrap {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 16 / 8;
   background: #0d1117;
   overflow: hidden;
 }
@@ -1154,8 +1154,8 @@
 .hi0-dw-trace-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px 12px;
+  gap: 6px;
+  padding: 8px 11px 10px;
   flex: 1;
 }
 

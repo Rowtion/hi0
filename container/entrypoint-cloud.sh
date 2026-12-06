@@ -22,8 +22,7 @@ mkdir -p \
 
 chown -R guiuser:hi0ws /run/hi0-gui /var/lib/hi0-browser-profile /opt/hi0-apps /workspace
 chmod 0700 /run/hi0-gui /var/lib/hi0-browser-profile
-chmod 0755 /workspace
-chmod 0775 /workspace/input /workspace/downloads /workspace/out
+chmod 2775 /workspace /workspace/input /workspace/downloads /workspace/out
 chmod -R g+rwX /workspace/input /workspace/out 2>/dev/null || true
 
 link_persist_dir() {
@@ -149,4 +148,5 @@ export HI0_CONSOLE_DIST=/opt/hi0-console
 export HI0_ALLOWED_HOSTS="${HI0_ALLOWED_HOSTS:-*}"
 export HI0_ALLOWED_ORIGINS="${HI0_ALLOWED_ORIGINS:-.hi0.app,.workers.dev,localhost,127.0.0.1}"
 
+umask 002
 exec node /opt/hi0-hub/dist/cli.js

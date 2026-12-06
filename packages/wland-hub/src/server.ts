@@ -582,7 +582,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
   }
   const agentDir = options.agentDir ? resolve(options.agentDir) : null;
   const spaceConfig =
-    options.spaceConfig ?? (options.baseDataDir ? new SpaceConfigManager(options.baseDataDir) : null);
+    options.spaceConfig ??
+    (options.baseDataDir ? new SpaceConfigManager(options.baseDataDir, options.workspaceDir) : null);
 
   let currentSpaceState: SpaceState = spaceConfig
     ? spaceConfig.getState()
@@ -1414,6 +1415,17 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const demoDirector = demoMode
     ? new DemoDirector({
         runTool: (tool, input, meta) => runMcpTool(tool, input, meta),
+        listWindows: async () => {
+          const wins = shadow?.getSnapshot().windows ?? [];
+          return wins.map((w) => ({
+            windowId: w.id,
+            id: w.id,
+            appId: w.appId,
+            title: w.title,
+            focused: w.focused,
+            bounds: w.bounds,
+          }));
+        },
         getControlSnapshot: () => arbiter.getSnapshot(),
         handbackToAgent: () => {
           const holder = arbiter.getSnapshot().controllerClientId || lastHumanClientId;
