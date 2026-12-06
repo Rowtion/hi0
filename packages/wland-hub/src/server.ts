@@ -1416,14 +1416,15 @@ export async function createHubServer(options: HubServerOptions = {}) {
     ? new DemoDirector({
         runTool: (tool, input, meta) => runMcpTool(tool, input, meta),
         listWindows: async () => {
-          const wins = shadow?.getSnapshot().windows ?? [];
+          await shadow?.ensureConnected().catch(() => null);
+          const wins = shadow?.windows() ?? [];
           return wins.map((w) => ({
-            windowId: w.id,
-            id: w.id,
+            windowId: w.key,
+            id: w.key,
             appId: w.appId,
             title: w.title,
             focused: w.focused,
-            bounds: w.bounds,
+            bounds: { x: w.x, y: w.y, width: w.width, height: w.height },
           }));
         },
         getControlSnapshot: () => arbiter.getSnapshot(),
