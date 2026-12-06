@@ -2463,7 +2463,7 @@ export function App() {
       // Ignore storage errors
     }
     demoWelcomeAutoOpenedRef.current = true;
-    setDemoWelcomeTab('connect');
+    setDemoWelcomeTab('replays');
     setDemoWelcomeOpen(true);
   }, [demoMode, desktopTourReady, waylandReady, agentActive, demoSessionId]);
 
