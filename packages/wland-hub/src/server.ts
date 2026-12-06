@@ -4227,7 +4227,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       if (demoMode || !appUpdater.canSelfUpdate()) {
         sendJson(res, 400, {
           ok: false,
-          error: 'In-app self-update is only supported in the installed macOS Hi0.app',
+          error: 'In-app self-update is only supported in an installed Hi0 desktop app',
         });
         return;
       }
@@ -4267,7 +4267,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       if (demoMode || !appUpdater.canSelfUpdate()) {
         sendJson(res, 400, {
           ok: false,
-          error: 'In-app self-update is only supported in the installed macOS Hi0.app',
+          error: 'In-app self-update is only supported in an installed Hi0 desktop app',
         });
         return;
       }

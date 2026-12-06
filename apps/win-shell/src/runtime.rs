@@ -242,7 +242,17 @@ pub fn spawn_hub_process(
         .env("HI0_HUB_PORT", hub_port.to_string())
         .env("HI0_PARENT_STDIN_WATCH", "1")
         .env("HI0_APP_VERSION", env!("CARGO_PKG_VERSION"))
+        .env("HI0_SHELL_PID", std::process::id().to_string())
         .stdin(Stdio::piped());
+
+    // Expose installed app directory (containing Hi0.exe + runtime/) to enable Windows in-app self-update
+    if let Ok(exe_path) = env::current_exe() {
+        if let Some(install_dir) = exe_path.parent() {
+            if install_dir.join("runtime").is_dir() {
+                cmd.env("HI0_APP_BUNDLE_PATH", install_dir);
+            }
+        }
+    }
 
     if let Some(ref static_dir) = runtime.static_dir {
         cmd.env("HI0_CONSOLE_DIST", static_dir);

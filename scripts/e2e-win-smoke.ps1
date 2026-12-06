@@ -118,6 +118,12 @@ try {
   }
   Write-Host "  OK: Console HTML (200) + /api/system/bootstrap (engine=$($boot.runtimeEngine), format=$($boot.runtimeImageFormat), phase=$($boot.phase))"
 
+  $updResp = Invoke-RestMethod -Uri "http://127.0.0.1:$TestPort/api/system/update-status" -TimeoutSec 5
+  if ($updResp.ok -ne $true -or $updResp.canSelfUpdate -ne $true) {
+    throw "Expected Windows canSelfUpdate=true on installed Hi0, got: $($updResp | ConvertTo-Json -Compress)"
+  }
+  Write-Host "  OK: /api/system/update-status reports canSelfUpdate=true"
+
   # 3. Single-instance Named Mutex verification
   Write-Host '[3/6] Verifying single-instance Named Mutex...'
   $second = Start-Process -FilePath $Hi0Exe -PassThru

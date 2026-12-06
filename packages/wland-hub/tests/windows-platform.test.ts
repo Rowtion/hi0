@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import {
+  buildWindowsApplyUpdateScript,
+  isValidSelfUpdateTargetApp,
+  MacAppUpdater,
+  verifyWindowsInstallerSfx,
+} from '../src/app-updater.js';
 import { DockerVmDriver } from '../src/docker-vm-driver.js';
 import { HostMcpRegistry } from '../src/host-mcp.js';
 import {
@@ -509,6 +516,101 @@ test('buildWslInstallPowerShellScript builds offline DISM + global CDN fallback 
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('MacAppUpdater supports Windows in-app self-update with SHA-256, HI0SFX01 verification, and apply script', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hi0-win-updater-'));
+  const installDir = join(dir, 'Hi0');
+  const cacheDir = join(dir, 'cache');
+  mkdirSync(join(installDir, 'runtime'), { recursive: true });
+  writeFileSync(join(installDir, 'Hi0.exe'), 'MZ_DUMMY');
+
+  try {
+    assert.equal(isValidSelfUpdateTargetApp(installDir, 'win32'), true);
+    assert.equal(isValidSelfUpdateTargetApp(dir, 'win32'), false);
+
+    // Build a minimal valid PE + HI0SFX01 installer payload
+    const stub = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(64, 0x90)]);
+    const payload = Buffer.from('PK\x03\x04FAKE_ZIP_PAYLOAD_DATA');
+    const trailer = Buffer.alloc(24);
+    trailer.writeBigUInt64LE(BigInt(stub.length), 0);
+    trailer.writeBigUInt64LE(BigInt(payload.length), 8);
+    trailer.write('HI0SFX01', 16, 'ascii');
+    const sfxBytes = Buffer.concat([stub, payload, trailer]);
+    const sha256 = createHash('sha256').update(sfxBytes).digest('hex');
+
+    let spawnedScriptPath: string | null = null;
+    const updater = new MacAppUpdater({
+      cacheDir,
+      targetAppPath: installDir,
+      shellPid: 4321,
+      platform: 'win32',
+      fetchFn: async () =>
+        new Response(sfxBytes, {
+          status: 200,
+          headers: { 'content-length': String(sfxBytes.length) },
+        }),
+      spawnDetachedFn: (scriptPath) => {
+        spawnedScriptPath = scriptPath;
+      },
+    });
+
+    assert.equal(updater.canSelfUpdate(), true);
+
+    // Missing SHA-256 is rejected on Windows
+    const missingShaSnap = await updater.downloadAndStage({
+      version: '0.1.8',
+      url: 'https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-setup.exe',
+      sha256: null,
+    });
+    assert.equal(missingShaSnap.phase, 'error');
+    assert.match(missingShaSnap.error ?? '', /SHA-256/i);
+
+    // Valid Cloudflare R2 download + SHA-256 + HI0SFX01 verification succeeds
+    const readySnap = await updater.downloadAndStage({
+      version: '0.1.8',
+      url: 'https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-setup.exe',
+      sha256,
+      sizeBytes: sfxBytes.length,
+    });
+    assert.equal(readySnap.phase, 'ready_to_restart');
+    assert.ok(readySnap.stagedAppPath);
+    verifyWindowsInstallerSfx(readySnap.stagedAppPath!);
+
+    // Apply emits UTF-8 PowerShell script invoking /S /D=<installDir> --relaunch
+    const applyingSnap = updater.applyUpdateAndRestart();
+    assert.equal(applyingSnap.phase, 'applying');
+    assert.ok(spawnedScriptPath);
+    const psBody = readFileSync(spawnedScriptPath!, 'utf8');
+    assert.match(psBody, /--relaunch/);
+    assert.match(psBody, /\/S/);
+    assert.match(psBody, /-Verb RunAs -Wait/);
+
+    const customPs = buildWindowsApplyUpdateScript({
+      stagedExePath: "C:\\Temp\\O'Brien\\setup.exe",
+      targetInstallDir: 'C:\\Program Files\\Hi0',
+      stagingRootDir: 'C:\\Temp\\stage',
+      shellPid: 9999,
+    });
+    assert.ok(customPs.includes("O''Brien"));
+
+    if (process.platform === 'win32') {
+      const checkOut = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `$t = $null; $e = $null; [System.Management.Automation.Language.Parser]::ParseFile('${spawnedScriptPath!.replace(/'/g, "''")}', [ref]$t, [ref]$e) | Out-Null; if ($e.Count -gt 0) { $e | ForEach-Object { $_.Message }; exit 1 }`,
+        ],
+        { encoding: 'utf8' },
+      );
+      assert.equal(checkOut.trim(), '');
+    }
+    rmSync(spawnedScriptPath!, { force: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
