@@ -326,5 +326,21 @@
   "activity.tool.waitCondition": "Aguardar condição",
   "activity.tool.workspaceFiles": "Arquivo {{action}} · {{path}}",
   "activity.tool.takeoverReason": "Solicitar controle · {{reason}}",
-  "activity.tool.takeover": "Solicitar controle"
+  "activity.tool.takeover": "Solicitar controle",
+  "tour.scenario.starryNight.tag": "Arte digital",
+  "tour.scenario.starryNight.title": "A Noite Estrelada",
+  "tour.scenario.starryNight.desc": "Reprodução 1:1 na área de trabalho",
+  "tour.scenario.starryNight.prompt": "Use Hi0 to paint a 1:1 reproduction of Van Gogh's \"The Starry Night\" on the desktop.",
+  "tour.scenario.photoRetouch.tag": "Estúdio de foto",
+  "tour.scenario.photoRetouch.title": "Retoque de paisagem",
+  "tour.scenario.photoRetouch.desc": "Retoque pro + antes e depois",
+  "tour.scenario.photoRetouch.prompt": "Use Hi0 to find a high-quality, moody underexposed landscape photo, retouch it in a professional photo editor, and create a before-and-after comparison sheet for me to review.",
+  "tour.scenario.financialReport.tag": "Análise e relatório",
+  "tour.scenario.financialReport.title": "Modelo financeiro e relatório",
+  "tour.scenario.financialReport.desc": "Fórmulas reais, gráficos e doc",
+  "tour.scenario.financialReport.prompt": "Use Hi0 to build an analytical quarterly financial and channel-growth spreadsheet with real formulas for totals, growth rates, and rankings plus clean charts, then compile it into a document report for me to review.",
+  "tour.scenario.starryGallery.tag": "Web interativa",
+  "tour.scenario.starryGallery.title": "Galeria céu estrelado",
+  "tour.scenario.starryGallery.desc": "Galeria local instantânea sem CDN",
+  "tour.scenario.starryGallery.prompt": "Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done."
 }

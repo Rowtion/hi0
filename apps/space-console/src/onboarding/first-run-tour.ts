@@ -5,9 +5,20 @@ export type StarterScenarioId =
   | 'draw-guess'
   | 'science-video'
   | 'deploy-2048'
-  | 'blender-spaceship';
+  | 'blender-spaceship'
+  | 'starry-night'
+  | 'photo-retouch'
+  | 'financial-report'
+  | 'starry-gallery';
 
-export type StarterScenarioIcon = 'palette' | 'film' | 'rocket' | 'box';
+export type StarterScenarioIcon =
+  | 'palette'
+  | 'film'
+  | 'rocket'
+  | 'box'
+  | 'image'
+  | 'chart'
+  | 'sparkles';
 
 export interface StarterScenarioDef {
   id: StarterScenarioId;
@@ -60,6 +71,51 @@ export const STARTER_SCENARIOS: readonly StarterScenarioDef[] = [
     descKey: 'tour.scenario.blenderSpaceship.desc',
     promptKey: 'tour.scenario.blenderSpaceship.prompt',
   },
+] as const;
+
+export const EXTRA_GUIDE_PROMPTS: readonly StarterScenarioDef[] = [
+  {
+    id: 'starry-night',
+    icon: 'palette',
+    accent: '#2563eb',
+    tagKey: 'tour.scenario.starryNight.tag',
+    titleKey: 'tour.scenario.starryNight.title',
+    descKey: 'tour.scenario.starryNight.desc',
+    promptKey: 'tour.scenario.starryNight.prompt',
+  },
+  {
+    id: 'photo-retouch',
+    icon: 'image',
+    accent: '#0891b2',
+    tagKey: 'tour.scenario.photoRetouch.tag',
+    titleKey: 'tour.scenario.photoRetouch.title',
+    descKey: 'tour.scenario.photoRetouch.desc',
+    promptKey: 'tour.scenario.photoRetouch.prompt',
+  },
+  {
+    id: 'financial-report',
+    icon: 'chart',
+    accent: '#16a34a',
+    tagKey: 'tour.scenario.financialReport.tag',
+    titleKey: 'tour.scenario.financialReport.title',
+    descKey: 'tour.scenario.financialReport.desc',
+    promptKey: 'tour.scenario.financialReport.prompt',
+  },
+  {
+    id: 'starry-gallery',
+    icon: 'sparkles',
+    accent: '#6366f1',
+    tagKey: 'tour.scenario.starryGallery.tag',
+    titleKey: 'tour.scenario.starryGallery.title',
+    descKey: 'tour.scenario.starryGallery.desc',
+    promptKey: 'tour.scenario.starryGallery.prompt',
+  },
+] as const;
+
+/** Full built-in prompt collection displayed in Hi0 Tips -> Featured Prompts. */
+export const GUIDE_PROMPTS: readonly StarterScenarioDef[] = [
+  ...STARTER_SCENARIOS,
+  ...EXTRA_GUIDE_PROMPTS,
 ] as const;
 
 export type StarterCardStatus = 'open' | 'collapsed' | 'done' | 'dismissed';

@@ -326,5 +326,21 @@
   "activity.tool.waitCondition": "条件の完了を待機",
   "activity.tool.workspaceFiles": "ファイル {{action}} · {{path}}",
   "activity.tool.takeoverReason": "手動操作を要求 · {{reason}}",
-  "activity.tool.takeover": "手動操作を要求"
+  "activity.tool.takeover": "手動操作を要求",
+  "tour.scenario.starryNight.tag": "デジタル絵画",
+  "tour.scenario.starryNight.title": "ゴッホ『星月夜』",
+  "tour.scenario.starryNight.desc": "デスクトップで 1:1 模写",
+  "tour.scenario.starryNight.prompt": "Hi0 を使って、デスクトップ上でゴッホの『星月夜』を 1:1 で再現してください。",
+  "tour.scenario.photoRetouch.tag": "写真レタッチ",
+  "tour.scenario.photoRetouch.title": "風景写真レタッチ",
+  "tour.scenario.photoRetouch.desc": "本格補正＆ビフォーアフター比較",
+  "tour.scenario.photoRetouch.prompt": "Hi0 を使って露出不足で雰囲気のある高品質な風景写真を見つけ、プロ向け写真編集ソフトでレタッチし、編集前後の比較シートを作成して見せてください。",
+  "tour.scenario.financialReport.tag": "分析＆レポート",
+  "tour.scenario.financialReport.title": "財務モデル＆報告書",
+  "tour.scenario.financialReport.desc": "数式・グラフ＋経営レポート",
+  "tour.scenario.financialReport.prompt": "Hi0 を使って、合計・成長率・順位の本物の数式ときれいなグラフを備えた四半期財務・チャネル成長スプレッドシートを作成し、レビュー用の文書レポートにまとめて見せてください。",
+  "tour.scenario.starryGallery.tag": "インタラクティブ Web",
+  "tour.scenario.starryGallery.title": "星空スクロールギャラリー",
+  "tour.scenario.starryGallery.desc": "外部依存ゼロでローカル即起動",
+  "tour.scenario.starryGallery.prompt": "Hi0 を使って、満天の星空アニメーション背景と洗練されたスクロールギャラリーを備えた、ローカルで一瞬で開く高級感あふれるインタラクティブ Web ページを作り、完成したら見せてください。"
 }

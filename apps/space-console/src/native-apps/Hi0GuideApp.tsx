@@ -22,7 +22,7 @@ import { SystemLauncherIcon, SystemStoreIcon } from '../AppIcon';
 import { useI18n, type MessageKey } from '../i18n';
 import { getDemoCopy, isDemoUnsupportedScenario } from '../demo/demo-helpers';
 import {
-  STARTER_SCENARIOS,
+  GUIDE_PROMPTS,
   type StarterScenarioId,
 } from '../onboarding/first-run-tour';
 import { renderScenarioIcon } from '../onboarding/StarterPlaybookSheet';
@@ -546,7 +546,7 @@ export function Hi0GuideApp({ demoMode = false, onDemoUnsupported, onAction }: H
       | { kind: 'tip'; collection: GuideCollection; tip: GuideTip; index: number }
       | { kind: 'scenario'; id: StarterScenarioId; title: string; summary: string; accent: string }
     > = [];
-    for (const sc of STARTER_SCENARIOS) {
+    for (const sc of GUIDE_PROMPTS) {
       const title = t(sc.titleKey);
       const desc = t(sc.descKey);
       const prompt = t(sc.promptKey);
@@ -631,7 +631,7 @@ export function Hi0GuideApp({ demoMode = false, onDemoUnsupported, onAction }: H
                       <span className="hi0-guide-nav__text">
                         <strong>{t('guide.col.scenarios.title')}</strong>
                       </span>
-                      <span className="hi0-guide-nav__count">{STARTER_SCENARIOS.length}</span>
+                      <span className="hi0-guide-nav__count">{GUIDE_PROMPTS.length}</span>
                     </button>
                   ) : null}
                 </div>
@@ -723,7 +723,7 @@ export function Hi0GuideApp({ demoMode = false, onDemoUnsupported, onAction }: H
               </div>
 
               <div className="hi0-guide-prompt-list">
-                {STARTER_SCENARIOS.map((item) => {
+                {GUIDE_PROMPTS.map((item) => {
                   const prompt = t(item.promptKey);
                   const copied = copiedScenarioId === item.id;
                   return (

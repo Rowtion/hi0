@@ -326,5 +326,21 @@
   "activity.tool.waitCondition": "조건 완료 대기",
   "activity.tool.workspaceFiles": "파일 {{action}} · {{path}}",
   "activity.tool.takeoverReason": "수동 제어 요청 · {{reason}}",
-  "activity.tool.takeover": "수동 제어 요청"
+  "activity.tool.takeover": "수동 제어 요청",
+  "tour.scenario.starryNight.tag": "디지털 페인팅",
+  "tour.scenario.starryNight.title": "고흐 '별이 빛나는 밤'",
+  "tour.scenario.starryNight.desc": "데스크톱 1:1 재현",
+  "tour.scenario.starryNight.prompt": "Hi0을 사용해 데스크톱에서 반 고흐의 '별이 빛나는 밤'을 1:1로 그려줘.",
+  "tour.scenario.photoRetouch.tag": "전문 리터칭",
+  "tour.scenario.photoRetouch.title": "풍경 사진 보정",
+  "tour.scenario.photoRetouch.desc": "전문 보정 + 전후 비교 시트",
+  "tour.scenario.photoRetouch.prompt": "Hi0을 사용해 노출이 부족하고 분위기 있는 고화질 풍경 사진을 찾아 전문 사진 편집기에서 보정한 뒤, 보정 전후 비교 시트를 만들어 보여줘.",
+  "tour.scenario.financialReport.tag": "재무 분석 & 보고서",
+  "tour.scenario.financialReport.title": "재무 모델 & 보고서",
+  "tour.scenario.financialReport.desc": "실제 수식·차트 + 임원 보고서",
+  "tour.scenario.financialReport.prompt": "Hi0을 사용해 합계, 성장률, 순위를 실제 수식으로 계산하고 깔끔한 차트를 넣은 분기별 재무 및 채널 성장 스프레드시트를 만든 뒤, 검토용 문서 보고서로 정리해 보여줘.",
+  "tour.scenario.starryGallery.tag": "인터랙티브 웹",
+  "tour.scenario.starryGallery.title": "별빛 스크롤 갤러리",
+  "tour.scenario.starryGallery.desc": "외부 리소스 없이 로컬 즉시 실행",
+  "tour.scenario.starryGallery.prompt": "Hi0을 사용해 밤하늘 별빛 애니메이션 배경과 세련된 스크롤 갤러리가 담긴, 로컬에서 즉시 열리는 고급스러운 인터랙티브 웹페이지를 만들어 완성되면 보여줘."
 }

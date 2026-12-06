@@ -326,5 +326,21 @@
   "activity.tool.waitCondition": "等待條件完成",
   "activity.tool.workspaceFiles": "檔案 {{action}} · {{path}}",
   "activity.tool.takeoverReason": "請求人工接管 · {{reason}}",
-  "activity.tool.takeover": "請求人工接管"
+  "activity.tool.takeover": "請求人工接管",
+  "tour.scenario.starryNight.tag": "數位繪畫",
+  "tour.scenario.starryNight.title": "梵谷《星夜》",
+  "tour.scenario.starryNight.desc": "桌面一比一臨摹",
+  "tour.scenario.starryNight.prompt": "用 Hi0 幫我在桌面上 1:1 臨摹一幅梵谷的《星夜》。",
+  "tour.scenario.photoRetouch.tag": "專業修圖",
+  "tour.scenario.photoRetouch.title": "風景照片精修",
+  "tour.scenario.photoRetouch.desc": "精修 + 前後對比稿",
+  "tour.scenario.photoRetouch.prompt": "用 Hi0 幫我找一張欠曝偏暗的高質感風景照片，先在專業修圖軟體裡做精修，然後做一份修圖前 vs 修圖後對比稿給我看。",
+  "tour.scenario.financialReport.tag": "試算表與報告",
+  "tour.scenario.financialReport.title": "財務建模與報告",
+  "tour.scenario.financialReport.desc": "真實公式圖表 + 高階主管文件",
+  "tour.scenario.financialReport.prompt": "用 Hi0 幫我做一份有一定分析深度的季度財務與通路成長數據表，在試算表裡用真實公式計算彙總、增速與排名，配上美觀的圖表，再整理成一份文件報告給我看。",
+  "tour.scenario.starryGallery.tag": "互動網頁",
+  "tour.scenario.starryGallery.title": "互動星空畫廊",
+  "tour.scenario.starryGallery.desc": "本機秒開零外連特效",
+  "tour.scenario.starryGallery.prompt": "用 Hi0 幫我寫一個讓人一眼驚豔的互動式網頁，包含滿天星空動效背景與精緻的捲動畫廊，要求本機秒開、設計具高級感，寫完後給我看。"
 }

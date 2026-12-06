@@ -543,7 +543,7 @@
   "preview.openOnHost": "Открыть на Mac",
   "preview.videoUnsupported": "Этот формат видео не поддерживается во встроенном просмотре — открываем на Mac…",
   "guide.col.scenarios.title": "Подборка запросов",
-  "guide.col.scenarios.subtitle": "4 встроенных запроса — нажмите, чтобы скопировать в ИИ",
+  "guide.col.scenarios.subtitle": "8 встроенных запроса — нажмите, чтобы скопировать в ИИ",
   "guide.copyPromptBtn": "Копировать запрос",
   "guide.replayTourBtn": "Повторить обзор рабочего стола",
   "guide.replayBannerTitle": "Пройти стартовый обзор ещё раз?",

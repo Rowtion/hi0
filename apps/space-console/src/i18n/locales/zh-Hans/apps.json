@@ -525,7 +525,7 @@
   "preview.openOnHost": "在本机打开",
   "preview.videoUnsupported": "此视频格式暂不支持内嵌播放，正在通过本机播放器打开…",
   "guide.col.scenarios.title": "精选提示词",
-  "guide.col.scenarios.subtitle": "内置 4 组常用指令，点一下复制发给外部 AI",
+  "guide.col.scenarios.subtitle": "内置 8 组常用指令，点一下复制发给外部 AI",
   "guide.copyPromptBtn": "复制提示词",
   "guide.replayTourBtn": "重新体验桌面引导",
   "guide.replayBannerTitle": "想再看一遍桌面起步引导？",

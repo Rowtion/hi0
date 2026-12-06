@@ -14,6 +14,7 @@ import {
   Play,
   Plug,
   Rocket,
+  Sparkles,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
@@ -76,6 +77,12 @@ export function renderScenarioIcon(icon: StarterScenarioIcon, size = 15): ReactN
       return <Rocket size={size} strokeWidth={1.9} aria-hidden="true" />;
     case 'box':
       return <Box size={size} strokeWidth={1.9} aria-hidden="true" />;
+    case 'image':
+      return <ImageIcon size={size} strokeWidth={1.9} aria-hidden="true" />;
+    case 'chart':
+      return <BarChart3 size={size} strokeWidth={1.9} aria-hidden="true" />;
+    case 'sparkles':
+      return <Sparkles size={size} strokeWidth={1.9} aria-hidden="true" />;
   }
 }
 

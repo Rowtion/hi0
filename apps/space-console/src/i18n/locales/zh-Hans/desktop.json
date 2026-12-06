@@ -326,5 +326,21 @@
   "activity.tool.waitCondition": "等待条件完成",
   "activity.tool.workspaceFiles": "文件 {{action}} · {{path}}",
   "activity.tool.takeoverReason": "请求人工接管 · {{reason}}",
-  "activity.tool.takeover": "请求人工接管"
+  "activity.tool.takeover": "请求人工接管",
+  "tour.scenario.starryNight.tag": "数字绘画",
+  "tour.scenario.starryNight.title": "梵高《星月夜》",
+  "tour.scenario.starryNight.desc": "桌面一比一临摹",
+  "tour.scenario.starryNight.prompt": "用 Hi0 帮我在桌面上一比一临摹一幅梵高的《星月夜》。",
+  "tour.scenario.photoRetouch.tag": "专业修图",
+  "tour.scenario.photoRetouch.title": "风景照片精修",
+  "tour.scenario.photoRetouch.desc": "精修 + 前后对比稿",
+  "tour.scenario.photoRetouch.prompt": "用 Hi0 帮我找一张欠曝偏暗的高质感风景照片，先在专业修图软件里做精修，然后做一份修图前 vs 修图后对比稿给我看。",
+  "tour.scenario.financialReport.tag": "表格与报告",
+  "tour.scenario.financialReport.title": "财务建模与报告",
+  "tour.scenario.financialReport.desc": "真实公式图表 + 高管文档",
+  "tour.scenario.financialReport.prompt": "用 Hi0 帮我做一份有一定分析深度的季度财务与渠道增长数据表，在电子表格里用真实公式计算汇总、增速和排名，配上美观的图表，再整理成一份文档报告给我看。",
+  "tour.scenario.starryGallery.tag": "交互网页",
+  "tour.scenario.starryGallery.title": "交互星空画廊",
+  "tour.scenario.starryGallery.desc": "本地秒开零外链动效",
+  "tour.scenario.starryGallery.prompt": "用 Hi0 帮我写一个让人一眼惊艳的交互式网页，包含满天星空动效背景和精致的滚动画廊，要求本地秒开、设计有高级感，写完后给我看。"
 }
