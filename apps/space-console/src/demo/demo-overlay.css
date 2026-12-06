@@ -385,24 +385,40 @@
 }
 
 .hi0-demo-live-btn--secondary {
-  background: var(--hi0-control, #FFFFFF);
-  border-color: var(--hi0-border-strong, rgba(26, 48, 69, 0.16));
+  background: rgba(255, 255, 255, 0.9);
+  border-color: var(--hi0-border-strong, rgba(26, 48, 69, 0.18));
   color: var(--hi0-ink, #1A2B3C);
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
 }
 
 :root[data-theme="dark"] .hi0-demo-live-btn--secondary {
   background: rgba(18, 23, 32, 0.9);
-  border-color: rgba(196, 226, 248, 0.18);
+  border-color: rgba(196, 226, 248, 0.22);
   color: #EAF0F7;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
 }
 
 .hi0-demo-live-btn--secondary:hover {
-  background: var(--hi0-control-hover, #E3E9F2);
+  background: rgba(255, 255, 255, 0.98);
 }
 
 :root[data-theme="dark"] .hi0-demo-live-btn--secondary:hover {
-  background: rgba(30, 39, 54, 0.95);
+  background: rgba(30, 39, 54, 0.96);
+}
+
+.hi0-demo-live-btn--status {
+  cursor: default;
+  font-variant-numeric: tabular-nums;
+}
+
+.hi0-demo-live-btn--status:hover {
+  background: rgba(255, 255, 255, 0.9);
+}
+
+:root[data-theme="dark"] .hi0-demo-live-btn--status:hover {
+  background: rgba(18, 23, 32, 0.9);
 }
 
 .hi0-demo-live-btn--ghost {

@@ -40,16 +40,16 @@ export function DemoLiveDock({
       <div className="hi0-demo-live-pills">
         {isRunning ? (
           <>
-            <span className="hi0-demo-live-btn" aria-live="polite">
+            <span className="hi0-demo-live-btn hi0-demo-live-btn--secondary hi0-demo-live-btn--status" aria-live="polite">
               <span>
                 {isZh ? '回放中' : 'Replaying'} {state.stepIndex}/{state.totalSteps}
               </span>
             </span>
             <button type="button" className="hi0-demo-live-btn hi0-demo-live-btn--primary" onClick={onTakeover}>
-              <Hand size={12} aria-hidden="true" />
+              <Hand size={13} aria-hidden="true" />
               <span>{isZh ? '立即接管' : 'Take Over'}</span>
             </button>
-            <button type="button" className="hi0-demo-live-btn" onClick={onStop}>
+            <button type="button" className="hi0-demo-live-btn hi0-demo-live-btn--secondary" onClick={onStop}>
               <Square size={11} aria-hidden="true" />
               <span>{isZh ? '停止' : 'Stop'}</span>
             </button>
@@ -57,18 +57,18 @@ export function DemoLiveDock({
         ) : isTakeover ? (
           <>
             <button type="button" className="hi0-demo-live-btn hi0-demo-live-btn--primary" onClick={onContinue}>
-              <Play size={12} aria-hidden="true" />
+              <Play size={13} aria-hidden="true" />
               <span>{isZh ? '继续回放' : 'Resume Replay'}</span>
             </button>
-            <button type="button" className="hi0-demo-live-btn" onClick={onStop}>
+            <button type="button" className="hi0-demo-live-btn hi0-demo-live-btn--secondary" onClick={onStop}>
               <Square size={11} aria-hidden="true" />
               <span>{isZh ? '停止' : 'Stop'}</span>
             </button>
           </>
         ) : (
           <>
-            <button type="button" className="hi0-demo-live-btn" onClick={onOpenScenarios}>
-              <Film size={12} aria-hidden="true" />
+            <button type="button" className="hi0-demo-live-btn hi0-demo-live-btn--secondary" onClick={onOpenScenarios}>
+              <Film size={13} aria-hidden="true" />
               <span>{isZh ? '真实回放' : 'Real Runs'}</span>
             </button>
             <button
@@ -76,7 +76,7 @@ export function DemoLiveDock({
               className="hi0-demo-live-btn hi0-demo-live-btn--primary"
               onClick={onOpenConnectMcp}
             >
-              <Plug size={12} aria-hidden="true" />
+              <Plug size={13} aria-hidden="true" />
               <span>{isZh ? '接入我的 AI' : 'Connect AI'}</span>
             </button>
           </>
