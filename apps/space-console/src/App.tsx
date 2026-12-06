@@ -288,7 +288,7 @@ export function App() {
   });
   const [demoDirectorState, setDemoDirectorState] = useState<DemoDirectorState | null>(null);
   const [demoWelcomeOpen, setDemoWelcomeOpen] = useState(false);
-  const [demoWelcomeTab, setDemoWelcomeTab] = useState<DemoWelcomeTab>('replays');
+  const [demoWelcomeTab, setDemoWelcomeTab] = useState<DemoWelcomeTab>('connect');
   const showDemoUnsupported = useCallback((reason?: string) => {
     setDemoUnsupported({ open: true, reason: reason ?? null });
   }, []);
@@ -2384,27 +2384,10 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [demoMode, demoDirectorState?.status, refreshDemoDirector]);
 
-  const demoAutoOpenedDrawerRef = useRef(false);
-
-  // Automatically close the auto-opened Activity Drawer as soon as the first GUI window appears
-  // so viewers see every background MCP step AND then get an unobstructed 120 FPS desktop stage.
-  useEffect(() => {
-    if (!demoMode) return;
-    if (demoAutoOpenedDrawerRef.current && agentStageWindowCount > 0) {
-      demoAutoOpenedDrawerRef.current = false;
-      setActivityDrawerOpen(false);
-    }
-  }, [demoMode, agentStageWindowCount]);
-
   const handleRunDemoScenario = useCallback(
     async (id: DemoLiveScenarioId) => {
       if (!demoMode) return;
-      setDemoWelcomeOpen(false);
       updateFirstRunTour((prev) => ({ ...prev, starterStatus: 'collapsed' }));
-      if (agentStageWindowCount === 0) {
-        demoAutoOpenedDrawerRef.current = true;
-        setActivityDrawerOpen(true);
-      }
       try {
         const res = await fetch(`/api/demo/scenarios/${encodeURIComponent(id)}/run`, {
           method: 'POST',
@@ -2417,7 +2400,7 @@ export function App() {
         // Ignore network errors
       }
     },
-    [demoMode, updateFirstRunTour, agentStageWindowCount],
+    [demoMode, updateFirstRunTour],
   );
 
   const handleStopDemoScenario = useCallback(async () => {
@@ -2480,7 +2463,7 @@ export function App() {
       // Ignore storage errors
     }
     demoWelcomeAutoOpenedRef.current = true;
-    setDemoWelcomeTab('replays');
+    setDemoWelcomeTab('connect');
     setDemoWelcomeOpen(true);
   }, [demoMode, desktopTourReady, waylandReady, agentActive, demoSessionId]);
 
@@ -3643,10 +3626,10 @@ export function App() {
         <DemoLiveDock
           state={demoDirectorState}
           starterOpen={demoWelcomeOpen}
-          hideTopPills={demoWelcomeOpen || (activityDrawerOpen && demoDirectorState?.status !== 'running')}
+          hideTopPills={activityDrawerOpen || demoWelcomeOpen}
           onOpenScenarios={() => {
             setActivityDrawerOpen(false);
-            setDemoWelcomeTab('replays');
+            setDemoWelcomeTab('connect');
             setDemoWelcomeOpen(true);
           }}
           onTakeover={() => handleTakeover()}

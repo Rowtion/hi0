@@ -146,22 +146,23 @@ async function waitForCompletion(director: DemoDirector, timeoutMs = 4000) {
   return director.getSnapshot();
 }
 
-test('DemoDirector executes all 4 real recorded traces cleanly and yields control back to human', async () => {
+test('DemoDirector executes all 4 flagship scenarios cleanly and yields control back to human', async () => {
   const { director, calls, getYielded } = createMockDirector();
   for (const s of DEMO_SCENARIOS) {
     await director.start(s.id);
-    const done = await waitForCompletion(director, 8000);
+    const done = await waitForCompletion(director);
     assert.equal(done.status, 'completed', `scenario ${s.id} should complete cleanly (${done.error ?? ''})`);
     assert.ok(done.completedIds.includes(s.id));
   }
   assert.equal(director.getSnapshot().completedIds.length, 4);
   assert.ok(getYielded() >= 4);
-  assert.ok(calls.some((c) => c.tool === 'workspace_files' && String(c.input.path).includes('paint_starry_night.py')));
+  assert.ok(calls.some((c) => c.tool === 'app_launch' && String(c.input.app).includes('excalidraw.com')));
+  assert.ok(calls.some((c) => c.tool === 'ui_pointer' && c.input.action === 'drag'));
+  assert.ok(calls.some((c) => c.tool === 'ui_pointer' && c.input.action === 'stroke'));
   assert.ok(calls.some((c) => c.tool === 'app_launch' && c.input.app === 'gimp'));
   assert.ok(calls.some((c) => c.tool === 'app_launch' && c.input.app === 'libreoffice-calc'));
-  assert.ok(calls.some((c) => c.tool === 'app_launch' && c.input.app === 'libreoffice-writer'));
-  assert.ok(calls.some((c) => c.tool === 'workspace_files' && String(c.input.path).includes('render_plates.cpp')));
-  assert.ok(calls.some((c) => c.tool === 'app_launch' && String(c.input.app).includes('sidereal-gallery/index.html')));
+  assert.ok(calls.some((c) => c.tool === 'app_launch' && c.input.app === 'vscode'));
+  assert.ok(calls.some((c) => c.tool === 'app_launch' && String(c.input.app).includes('hi0-demo-app/index.html')));
 });
 
 test('DemoDirector.stop() cancels an in-flight tool immediately and never resumes', async () => {

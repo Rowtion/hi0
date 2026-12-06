@@ -29,21 +29,7 @@
 
 Hi0 在本机微虚拟机中为外部 AI Agent（Claude Code、Codex、Grok Build、Antigravity、OpenClaw 等 MCP 客户端）提供一套独立隔离的 Linux 图形桌面。Agent 不再抢占宿主机鼠标，也不必盲跑在无头脚本里：它直接操作隔离环境中的真实桌面软件，你可以在一旁实时围观，随时一键锁定或接管。
 
-> **免安装在线体验：** [**demo.hi0.app**](https://demo.hi0.app) — 观看 4 条真实单句提示词 Agent 实跑回放（零预设脚本），或直接接入你自己的 MCP Agent 实测云端隔离桌面。
-
-## 真实单句提示词实跑案例
-
-以下 4 个案例均由干净的外部 MCP Agent（`Antigravity`）接到**一句未经修饰的真实提示词**后在 Hi0 内从零完成，仅剪除模型思考等待帧。可前往 [**hi0.app/#real-runs**](https://hi0.app/#real-runs) 或 [**demo.hi0.app**](https://demo.hi0.app) 观看完整回放并一键复制原话自测：
-
-| 交互式星空画廊网页（`32` 步 MCP · `21m 38s`） | 梵高《星月夜》临摹（`72` 步 MCP · `19m 28s`） |
-| :---: | :---: |
-| [![SIDEREAL 交互星空画廊](assets/demo-starry-gallery.jpg)](https://hi0.app/#real-runs) | [![GIMP 3.0 中的《星月夜》](assets/demo-starry-night.jpg)](https://hi0.app/#real-runs) |
-| *"Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done."*<br/>**产出：** C++ OpenMP 光追渲染 7 张天体底片 + 零外链本地交互画廊 | *"Use Hi0 to paint a 1:1 reproduction of Van Gogh's "The Starry Night" on the desktop."*<br/>**产出：** 3 轮视觉自检厚涂笔触油画 + GIMP 3.0 实时落笔与窗口适配 |
-
-| 风景照精修与前后对比稿（`107` 步 MCP · `19m 22s`） | 季度财务与渠道建模 + 高管报告（`50` 步 MCP · `12m 55s`） |
-| :---: | :---: |
-| [![苏格兰高地精修对比稿](assets/demo-photo-retouch.jpg)](https://hi0.app/#real-runs) | [![FY2025 财务模型与高管报告](assets/demo-financial-report.jpg)](https://hi0.app/#real-runs) |
-| *"Use Hi0 to find a high-quality, moody underexposed landscape photo, retouch it in a professional photo editor, and create a before-and-after comparison sheet for me to review."*<br/>**产出：** GIMP 3.0 实时 5 步无损 GEGL 调色栈（`.xcf`）+ 2800×2140 专业对比稿 | *"Use Hi0 to build an analytical quarterly financial and channel-growth spreadsheet with real formulas for totals, growth rates, and rankings plus clean charts, then compile it into a document report for me to review."*<br/>**产出：** LibreOffice Calc 四表联动（`562` 条零错误公式）+ 4 页 Writer 高管报告 |
+> **免安装在线体验：** [**demo.hi0.app**](https://demo.hi0.app) — 在浏览器里观看 4 个真实应用的任务回放，或接入你自己的 MCP Agent 实测。
 
 ## 架构概览
 
@@ -129,7 +115,7 @@ pnpm hub:start                        # http://127.0.0.1:17700
 
 ```bash
 HI0_BUNDLE_RUNTIME=1 pnpm mac:build   # dist/Hi0.app
-pnpm mac:dmg                          # dist/Hi0-0.1.6.dmg
+pnpm mac:dmg                          # dist/Hi0-0.1.0-alpha.2-arm64.dmg
 ```
 
 运行类型检查、单元测试与设计系统校验：
