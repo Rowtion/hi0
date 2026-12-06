@@ -17,8 +17,9 @@ export interface HandoffBannerProps {
   handoff: HandoffState | null;
   takeoverReason?: string | null;
   externalClient?: { id: BuiltinClientId; name: string } | null;
+  externalWaiting?: boolean;
   onFocusTarget?: (appId: string) => void;
-  onResumed: (mode?: 'builtin_resumed' | 'external_ready') => void;
+  onResumed: (mode?: 'builtin_resumed' | 'external_ready' | 'external_resumed') => void;
 }
 
 export function HandoffBanner({
@@ -26,6 +27,7 @@ export function HandoffBanner({
   handoff,
   takeoverReason,
   externalClient = null,
+  externalWaiting = false,
   onFocusTarget,
   onResumed,
 }: HandoffBannerProps) {
@@ -53,7 +55,7 @@ export function HandoffBanner({
       });
       const data = (await res.json().catch(() => ({ ok: false }))) as {
         ok?: boolean;
-        mode?: 'builtin_resumed' | 'external_ready';
+        mode?: 'builtin_resumed' | 'external_ready' | 'external_resumed';
         error?: string;
       };
       if (!res.ok || !data.ok) {
@@ -75,7 +77,7 @@ export function HandoffBanner({
 
   const ctaLabel = resuming
     ? t('security.handoff.resuming')
-    : isExternalHandoff
+    : isExternalHandoff && !externalWaiting
       ? externalClient
         ? t('security.handoff.doneOpenClient', { name: externalClient.name })
         : t('security.handoff.doneExternal')
@@ -135,7 +137,7 @@ export function HandoffBanner({
           >
             {resuming ? <LoaderCircle size={12} className="hi0-spin" aria-hidden="true" /> : null}
             <span>{ctaLabel}</span>
-            {!resuming && isExternalHandoff && externalClient ? (
+            {!resuming && isExternalHandoff && !externalWaiting && externalClient ? (
               <ExternalLink size={11} aria-hidden="true" />
             ) : null}
           </ArcButton>

@@ -653,13 +653,99 @@ export async function createHubServer(options: HubServerOptions = {}) {
     externalAgentIdleTimer.unref?.();
   }
 
+  interface HandbackWaitResolution {
+    handedBack: boolean;
+    cancelled?: boolean;
+    note?: string;
+    clipboardCleared: boolean;
+  }
+  const handbackWaiters = new Set<{
+    resolve: (res: HandbackWaitResolution) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
+
+  function hasWaitingExternalTakeover(): boolean {
+    return handbackWaiters.size > 0;
+  }
+
+  async function wipeGuestClipboard(): Promise<boolean> {
+    if (!options.vm?.setGuestClipboard) return false;
+    try {
+      await options.vm.setGuestClipboard('');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function resolveHandbackWaiters(res: HandbackWaitResolution): void {
+    for (const waiter of [...handbackWaiters]) {
+      handbackWaiters.delete(waiter);
+      clearTimeout(waiter.timer);
+      waiter.resolve(res);
+    }
+  }
+
+  function waitForExternalHandback(timeoutMs: number): Promise<{
+    handedBack: boolean;
+    cancelled?: boolean;
+    elapsedMs: number;
+    note?: string;
+    state: ControlState;
+    epoch: number;
+    clipboardCleared: boolean;
+  }> {
+    const startedAt = Date.now();
+    return new Promise((resolve) => {
+      const waiter = {
+        resolve: (res: HandbackWaitResolution) => {
+          const snap = arbiter.getSnapshot();
+          resolve({
+            handedBack: res.handedBack,
+            ...(res.cancelled ? { cancelled: true } : {}),
+            elapsedMs: Date.now() - startedAt,
+            ...(res.note ? { note: res.note } : {}),
+            state: snap.state,
+            epoch: snap.epoch,
+            clipboardCleared: res.clipboardCleared,
+          });
+        },
+        timer: setTimeout(() => {
+          handbackWaiters.delete(waiter);
+          const snap = arbiter.getSnapshot();
+          resolve({
+            handedBack: false,
+            elapsedMs: Date.now() - startedAt,
+            state: snap.state,
+            epoch: snap.epoch,
+            clipboardCleared: false,
+          });
+        }, timeoutMs),
+      };
+      waiter.timer.unref?.();
+      handbackWaiters.add(waiter);
+    });
+  }
+
   function performHumanTakeover(clientId: string, locked: boolean | undefined): void {
     clearExternalAgentIdleTimer();
-    const prevState = arbiter.getSnapshot().state;
+    const prevSnap = arbiter.getSnapshot();
+    const prevState = prevSnap.state;
+    const effectiveLocked = locked ?? true;
+    // If human unlocks while an external agent is actively waiting in AWAITING_HUMAN,
+    // treat unlock as a full handback (wipes guest clipboard + wakes waiting agent).
+    if (!effectiveLocked && prevState === 'AWAITING_HUMAN' && hasWaitingExternalTakeover()) {
+      void performHumanHandback(clientId, true);
+      return;
+    }
     shadow?.disconnect();
     lastHumanClientId = clientId;
     agentRunner?.notifyHumanTakeover();
-    const effectiveLocked = locked ?? true;
+    if (!effectiveLocked && prevSnap.locked) {
+      void wipeGuestClipboard();
+    } else if (effectiveLocked && hasWaitingExternalTakeover()) {
+      resolveHandbackWaiters({ handedBack: false, cancelled: true, clipboardCleared: false });
+    }
     arbiter.takeover(clientId, { locked: effectiveLocked });
     if (prevState === 'AGENT_CONTROL') {
       const now = Date.now();
@@ -676,11 +762,20 @@ export async function createHubServer(options: HubServerOptions = {}) {
     broadcastControlEvent(makeStateEvent());
   }
 
-  function performHumanHandback(clientId: string, clearClipboard?: boolean): void {
+  async function performHumanHandback(
+    clientId: string,
+    clearClipboard?: boolean,
+    note?: string,
+  ): Promise<{ clipboardCleared: boolean }> {
     clearExternalAgentIdleTimer();
     const cur = arbiter.getSnapshot();
+    const shouldClear = clearClipboard !== false;
+    let clipboardCleared = false;
     if (cur.state === 'HUMAN_TAKEOVER' || cur.state === 'AWAITING_HUMAN') {
-      arbiter.handback(clientId, { clearClipboard });
+      if (shouldClear) {
+        clipboardCleared = await wipeGuestClipboard();
+      }
+      arbiter.handback(clientId, { clearClipboard: shouldClear });
       if (shadow) {
         void shadow.ensureConnected().catch(() => null);
       }
@@ -691,6 +786,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
     }
     broadcastControlEvent(makeStateEvent());
+    if (hasWaitingExternalTakeover()) {
+      resolveHandbackWaiters({ handedBack: true, note, clipboardCleared });
+    }
+    return { clipboardCleared };
   }
 
   let seq = 0;
@@ -1408,6 +1507,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         });
         broadcastControlEvent(makeStateEvent());
       },
+      waitForHandback: ({ timeoutMs }) => waitForExternalHandback(timeoutMs),
     });
 
   let mcpRuntime = buildMcpRuntime(currentSpaceState.spaceDir);
@@ -2195,6 +2295,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         ...(demoMcpUrl ? { demoMcpUrl } : {}),
         ...(demoSessionId ? { demoSessionId } : {}),
         control: arbiter.getSnapshot(),
+        waitingExternalTakeover: hasWaitingExternalTakeover(),
         vm,
         ...(options.bootstrap ? { bootstrap: options.bootstrap.getSnapshot() } : {}),
       });
@@ -2907,8 +3008,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     if (req.method === 'POST' && url.pathname === '/api/control/handback') {
       const snap = arbiter.getSnapshot();
-      performHumanHandback(snap.controllerClientId ?? lastHumanClientId, true);
-      sendJson(res, 200, { ok: true, control: arbiter.getSnapshot() });
+      const { clipboardCleared } = await performHumanHandback(
+        snap.controllerClientId ?? lastHumanClientId,
+        true,
+      );
+      sendJson(res, 200, { ok: true, clipboardCleared, control: arbiter.getSnapshot() });
       return;
     }
 
@@ -5128,7 +5232,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
       url.pathname !== '/api/agent/screenshot.png' &&
       url.pathname !== '/api/agent/stage' &&
       url.pathname !== '/api/agent/stage/focus' &&
-      url.pathname !== '/api/agent/window-preview.png'
+      url.pathname !== '/api/agent/window-preview.png' &&
+      url.pathname !== '/api/agent/handoff/resume'
     ) {
       if (demoMode && url.pathname.startsWith('/api/agent/vault')) {
         sendDemoModeLocked(res);
@@ -6351,42 +6456,68 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
         return;
       }
+    }
 
-      if (req.method === 'POST' && url.pathname === '/api/agent/handoff/resume') {
-        try {
-          const body = await readJsonBody(req);
-          const note = typeof body.note === 'string' ? body.note : undefined;
-          const requestedMode = body.mode === 'external_ready' ? 'external_ready' : 'builtin_resumed';
-          const snap = arbiter.getSnapshot();
-          const hasBuiltinHandoff = Boolean(agentRunner.getActiveHandoff());
-          if (requestedMode === 'external_ready' && !hasBuiltinHandoff) {
-            // External MCP agent (e.g. Cursor / Claude Code / Codex) requested human_takeover
-            // and ended its turn. Unlock the desktop so the live Wayland canvas stays intact
-            // (never blanking out into an idle AGENT_CONTROL stage) while allowing the external
-            // agent to seamlessly re-acquire control on its very next MCP tool call.
+    if (req.method === 'POST' && url.pathname === '/api/agent/handoff/resume') {
+      try {
+        const body = await readJsonBody(req);
+        const note = typeof body.note === 'string' ? body.note : undefined;
+        const requestedMode = body.mode === 'external_ready' ? 'external_ready' : 'builtin_resumed';
+        const snap = arbiter.getSnapshot();
+        const hasBuiltinHandoff = Boolean(agentRunner?.getActiveHandoff());
+        if (requestedMode === 'external_ready' && !hasBuiltinHandoff) {
+          const clientId = snap.controllerClientId ?? lastHumanClientId;
+          if (hasWaitingExternalTakeover()) {
+            // An external MCP agent (e.g. Grok Build / Claude Code / Codex / Cursor) is
+            // actively awaiting human_takeover: wipe guest clipboard first, return control,
+            // and immediately wake the blocked tool call so it resumes seamlessly.
+            const { clipboardCleared } = await performHumanHandback(clientId, true, note);
+            sendJson(res, 200, {
+              ok: true,
+              mode: 'external_resumed',
+              clipboardCleared,
+              control: arbiter.getSnapshot(),
+            });
+          } else {
+            // Non-blocking external takeover (agent already ended its turn): wipe guest
+            // clipboard and unlock desktop so its next MCP call seamlessly acquires control.
+            const clipboardCleared = await wipeGuestClipboard();
             if (snap.state === 'AWAITING_HUMAN' || (snap.state === 'HUMAN_TAKEOVER' && snap.locked)) {
-              const clientId = snap.controllerClientId ?? lastHumanClientId;
               arbiter.takeover(clientId, { locked: false });
               broadcastControlEvent(makeStateEvent());
             }
-            sendJson(res, 200, { ok: true, mode: 'external_ready', control: arbiter.getSnapshot() });
-          } else {
-            if (snap.state === 'HUMAN_TAKEOVER' || snap.state === 'AWAITING_HUMAN') {
-              const clientId = snap.controllerClientId ?? lastHumanClientId;
-              arbiter.handback(clientId, { clearClipboard: false });
-              if (shadow) {
-                void shadow.ensureConnected().catch(() => null);
-              }
-              broadcastControlEvent(makeStateEvent());
-            }
-            await agentRunner.resumeFromHandoff(note);
-            sendJson(res, 200, { ok: true, mode: 'builtin_resumed', control: arbiter.getSnapshot() });
+            sendJson(res, 200, {
+              ok: true,
+              mode: 'external_ready',
+              clipboardCleared,
+              control: arbiter.getSnapshot(),
+            });
           }
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
+        } else {
+          const clipboardCleared = await wipeGuestClipboard();
+          if (snap.state === 'HUMAN_TAKEOVER' || snap.state === 'AWAITING_HUMAN') {
+            const clientId = snap.controllerClientId ?? lastHumanClientId;
+            arbiter.handback(clientId, { clearClipboard: true });
+            if (shadow) {
+              void shadow.ensureConnected().catch(() => null);
+            }
+            broadcastControlEvent(makeStateEvent());
+          }
+          if (hasWaitingExternalTakeover()) {
+            resolveHandbackWaiters({ handedBack: true, note, clipboardCleared });
+          }
+          await agentRunner?.resumeFromHandoff(note);
+          sendJson(res, 200, {
+            ok: true,
+            mode: 'builtin_resumed',
+            clipboardCleared,
+            control: arbiter.getSnapshot(),
+          });
         }
-        return;
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
       }
+      return;
     }
 
 
@@ -6646,9 +6777,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
         if (parsed.type === 'control.takeover') {
           performHumanTakeover(parsed.clientId, parsed.locked);
         } else if (parsed.type === 'control.handback') {
-          performHumanHandback(parsed.clientId, parsed.clearClipboard);
+          await performHumanHandback(parsed.clientId, parsed.clearClipboard);
         } else if (parsed.type === 'control.pause') {
           shadow?.disconnect();
+          if (hasWaitingExternalTakeover()) {
+            resolveHandbackWaiters({ handedBack: false, cancelled: true, clipboardCleared: false });
+          }
           arbiter.pause();
           broadcastControlEvent(makeStateEvent());
         } else if (parsed.type === 'control.resume') {
@@ -6894,6 +7028,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         pending.secret = '';
       }
       pendingVaultCaptures.clear();
+      resolveHandbackWaiters({ handedBack: false, cancelled: true, clipboardCleared: false });
       for (const pending of pendingFolderLinkRequests.values()) {
         clearTimeout(pending.timer);
         pending.resolve({ approved: false, error: 'Hub server closing' });

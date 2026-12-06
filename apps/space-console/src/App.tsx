@@ -181,6 +181,7 @@ interface StatusResponse {
     epoch: number;
     locked?: boolean;
   };
+  waitingExternalTakeover?: boolean;
   vm: {
     runtime: string;
     vmName: string;
@@ -416,6 +417,7 @@ export function App() {
 
   const [controlState, setControlState] = useState<ControlState>('AGENT_CONTROL');
   const [controlLocked, setControlLocked] = useState<boolean>(false);
+  const [waitingExternalTakeover, setWaitingExternalTakeover] = useState<boolean>(false);
   const lastHumanInputAtRef = useRef<number>(Date.now());
   const [waylandReady, setWaylandReady] = useState(false);
   const [vmRunning, setVmRunning] = useState(false);
@@ -838,6 +840,7 @@ export function App() {
       }
       setControlState(data.control.state);
       setControlLocked(Boolean(data.control.locked));
+      setWaitingExternalTakeover(Boolean(data.waitingExternalTakeover));
       setVmRunning(data.vm.vmRunning);
       setWaylandReady(data.vm.waylandReady);
       if (
@@ -1047,8 +1050,12 @@ export function App() {
             setControlLocked(Boolean(msg.locked));
             if (msg.state !== 'AWAITING_HUMAN') {
               setTakeoverReason(null);
-            } else if (msg.takeover?.reason) {
-              setTakeoverReason(msg.takeover.reason);
+              setWaitingExternalTakeover(false);
+            } else {
+              if (msg.takeover?.reason) {
+                setTakeoverReason(msg.takeover.reason);
+              }
+              void refreshStatus();
             }
             if (msg.state !== 'AGENT_CONTROL') {
               setAgentActivity(null);
@@ -2876,6 +2883,7 @@ export function App() {
             handoff={handoffState}
             takeoverReason={takeoverReason}
             externalClient={recentExternalClient}
+            externalWaiting={waitingExternalTakeover}
             onFocusTarget={(appId) => {
               const targetInfo = apps.find((a) => a.id === appId);
               const matched = findMatchingWindows(windows, targetInfo ?? appId);

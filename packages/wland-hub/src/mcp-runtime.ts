@@ -15,6 +15,7 @@ import {
   TakeoverKindSchema,
   type ActivityHighlightKind,
   type ActivityHighlightPoint,
+  type ControlState,
   type ErrorCode,
   type McpToolName,
   type TakeoverKind,
@@ -410,13 +411,29 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'human_takeover',
     description:
-      'Pause agent actions and request human takeover for login, 2FA, captcha, or manual review.',
+      'Pause agent actions and request human takeover for login, 2FA, captcha, or manual review. By default blocks up to timeoutSeconds (default 45s) waiting for the human to finish and hand control back in Hi0, automatically wipes the guest clipboard on handback, and returns status="handed_back" so you can immediately continue. If status="still_waiting" is returned, call human_takeover({ action: "wait", reason }) to keep waiting.',
     inputSchema: {
       type: 'object',
       properties: {
         windowId: { type: 'string' },
         kind: { type: 'string', enum: ['login', '2fa', 'captcha', 'review'] },
         reason: { type: 'string' },
+        action: {
+          type: 'string',
+          enum: ['request', 'wait'],
+          description:
+            'Use "request" (default) to start human takeover, or "wait" to continue waiting after a still_waiting response.',
+        },
+        waitForHandback: {
+          type: 'boolean',
+          description:
+            'When true (default), wait up to timeoutSeconds for the human to hand control back before returning.',
+        },
+        timeoutSeconds: {
+          type: 'number',
+          description:
+            'Maximum seconds to block per call while waiting for handback (default 45, range 1..120).',
+        },
       },
       required: ['reason'],
     },
@@ -1399,6 +1416,15 @@ export function createMcpRuntime(options: {
     domain?: string;
   }>;
   onTakeoverRequested?: (req: { windowId: string; kind: TakeoverKind; reason: string }) => void;
+  waitForHandback?: (req: { timeoutMs: number; reason: string }) => Promise<{
+    handedBack: boolean;
+    cancelled?: boolean;
+    elapsedMs: number;
+    note?: string;
+    state: ControlState;
+    epoch: number;
+    clipboardCleared: boolean;
+  }>;
 }) {
   const { arbiter, vm, shadow } = options;
   const snapshots = new Map<string, SnapshotRecord>();
@@ -1916,9 +1942,8 @@ export function createMcpRuntime(options: {
 
     if (tool === 'human_takeover') {
       const snap = arbiter.getSnapshot();
-      if (snap.state !== 'AGENT_CONTROL') {
-        return makeFail('HUMAN_IN_CONTROL', `Cannot request takeover from state ${snap.state}.`);
-      }
+      const rawAction = typeof input.action === 'string' ? input.action.trim().toLowerCase() : 'request';
+      const action: 'request' | 'wait' = rawAction === 'wait' ? 'wait' : 'request';
       const parsedKind = TakeoverKindSchema.safeParse(input.kind ?? 'review');
       if (!parsedKind.success) {
         return makeFail(
@@ -1934,10 +1959,85 @@ export function createMcpRuntime(options: {
         typeof input.windowId === 'string' && input.windowId.trim()
           ? input.windowId.trim()
           : 'chromium';
-      arbiter.requestHumanTakeover({ windowId, kind: parsedKind.data, reason });
-      shadow?.disconnect();
-      options.onTakeoverRequested?.({ windowId, kind: parsedKind.data, reason });
-      return makeOk({ state: 'AWAITING_HUMAN', windowId, kind: parsedKind.data, reason });
+      const shouldWait = Boolean(options.waitForHandback) && input.waitForHandback !== false;
+      const rawTimeoutSec =
+        typeof input.timeoutSeconds === 'number' && Number.isFinite(input.timeoutSeconds)
+          ? input.timeoutSeconds
+          : 45;
+      const timeoutMs = Math.max(50, Math.min(120_000, Math.round(rawTimeoutSec * 1000)));
+
+      if (action === 'wait') {
+        if (snap.state === 'AGENT_CONTROL') {
+          return makeOk({
+            state: 'AGENT_CONTROL',
+            status: 'handed_back',
+            epoch: snap.epoch,
+            elapsedMs: 0,
+            clipboardCleared: true,
+            windowId,
+            kind: parsedKind.data,
+            reason,
+            nextAction:
+              'Human already handed control back. Call ui_observe first because the page changed and the session epoch incremented.',
+          });
+        }
+        if (snap.state !== 'AWAITING_HUMAN') {
+          return makeFail('HUMAN_IN_CONTROL', `Cannot wait for handback from state ${snap.state}.`);
+        }
+      } else {
+        if (snap.state === 'AGENT_CONTROL') {
+          arbiter.requestHumanTakeover({ windowId, kind: parsedKind.data, reason });
+          shadow?.disconnect();
+          options.onTakeoverRequested?.({ windowId, kind: parsedKind.data, reason });
+        } else if (snap.state === 'AWAITING_HUMAN' && shouldWait) {
+          // Agent re-called human_takeover while already waiting for human: seamlessly keep waiting.
+        } else {
+          return makeFail('HUMAN_IN_CONTROL', `Cannot request takeover from state ${snap.state}.`);
+        }
+      }
+
+      if (!shouldWait || !options.waitForHandback) {
+        return makeOk({
+          state: 'AWAITING_HUMAN',
+          status: 'awaiting_human',
+          windowId,
+          kind: parsedKind.data,
+          reason,
+        });
+      }
+
+      const waitRes = await options.waitForHandback({ timeoutMs, reason });
+      if (waitRes.handedBack) {
+        return makeOk({
+          state: waitRes.state,
+          status: 'handed_back',
+          epoch: waitRes.epoch,
+          elapsedMs: waitRes.elapsedMs,
+          clipboardCleared: waitRes.clipboardCleared,
+          ...(waitRes.note ? { note: waitRes.note } : {}),
+          windowId,
+          kind: parsedKind.data,
+          reason,
+          nextAction:
+            'Human completed the action and handed control back. Call ui_observe first because the page changed and the session epoch incremented.',
+        });
+      }
+      if (waitRes.cancelled) {
+        return makeFail(
+          'HUMAN_IN_CONTROL',
+          'Human kept manual control or paused the desktop instead of handing back.',
+        );
+      }
+      return makeOk({
+        state: 'AWAITING_HUMAN',
+        status: 'still_waiting',
+        elapsedMs: waitRes.elapsedMs,
+        windowId,
+        kind: parsedKind.data,
+        reason,
+        nextAction:
+          'Human is still completing the takeover in Hi0. Call human_takeover({ action: "wait", reason }) to continue waiting.',
+      });
     }
 
     const blocked = arbiter.guardMcpTool(tool, { ref });
