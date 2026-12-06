@@ -112,6 +112,7 @@ import {
 import { Hi0BootSplash } from './components/Hi0BootLogo';
 import type { Hi0UpdateInfo } from './components/UpdateAvailableModal';
 import { DemoLiveDock } from './demo/DemoLiveDock';
+import { DemoPromoCard } from './demo/DemoPromoCard';
 import { DemoWelcomeWindow, type DemoWelcomeTab } from './demo/DemoWelcomeWindow';
 import { DemoUnsupportedModal } from './demo/DemoUnsupportedModal';
 import type { DemoDirectorState, DemoLiveScenarioId } from './demo/demo-helpers';
@@ -3645,6 +3646,7 @@ export function App() {
           }}
         />
       ) : null}
+      {demoMode && !osOnboardingOpen ? <DemoPromoCard /> : null}
       {demoMode ? (
         <DemoUnsupportedModal
           open={demoUnsupported.open}
