@@ -779,7 +779,7 @@
 .hi0-dw-status-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 10px;
   padding: 9px 12px;
   border-radius: 9px;
@@ -790,6 +790,7 @@
 }
 
 .hi0-dw-status-bar[data-connected='true'] {
+  justify-content: space-between;
   background: rgba(16, 185, 129, 0.12);
   border-color: rgba(52, 211, 153, 0.32);
   color: #a7f3d0;

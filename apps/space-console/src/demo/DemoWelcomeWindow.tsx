@@ -625,19 +625,14 @@ export function DemoWelcomeWindow({
                   </button>
                 </>
               ) : (
-                <>
-                  <span className="hi0-dw-status-left">
-                    <span className="hi0-dw-pulse-dot" aria-hidden="true" />
-                    <span>
-                      {isZh
-                        ? '等待外部 AI 接入… 或直接关闭窗口试用桌面'
-                        : 'Listening for your AI… or close to explore the desktop'}
-                    </span>
+                <span className="hi0-dw-status-left">
+                  <span className="hi0-dw-pulse-dot" aria-hidden="true" />
+                  <span>
+                    {isZh
+                      ? '等待外部 AI 接入… 或直接关闭窗口试用桌面'
+                      : 'Listening for your AI… or close to explore the desktop'}
                   </span>
-                  <button type="button" className="hi0-dw-watch-btn" onClick={onClose}>
-                    {isZh ? '进入桌面' : 'Explore Desktop'}
-                  </button>
-                </>
+                </span>
               )}
             </div>
           </div>
