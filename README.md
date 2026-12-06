@@ -129,7 +129,7 @@ Hi0 is an early release (`v0.1.7`). Expect rapid changes and do not keep sensiti
 
 ## Build from source
 
-Requires Node.js `>= 22`, `pnpm@10`, plus Apple `container` + Xcode Command Line Tools (macOS), Docker/Podman (Linux), or WSL2 + Rust + NSIS (Windows).
+Requires Node.js `>= 22`, `pnpm@10`, plus Apple `container` + Xcode Command Line Tools (macOS), Docker/Podman (Linux), or WSL2 + Rust (Windows).
 
 ```bash
 pnpm install
@@ -151,6 +151,10 @@ Verify typecheck, unit tests, and design tokens:
 ```bash
 pnpm typecheck && pnpm test && pnpm design:check
 ```
+
+## Code Signing
+
+Free code signing for Windows releases is provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for our signing policy and build provenance details.
 
 ## License
 

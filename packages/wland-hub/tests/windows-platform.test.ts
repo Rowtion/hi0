@@ -530,14 +530,15 @@ test('MacAppUpdater supports Windows in-app self-update with SHA-256, HI0SFX01 v
     assert.equal(isValidSelfUpdateTargetApp(installDir, 'win32'), true);
     assert.equal(isValidSelfUpdateTargetApp(dir, 'win32'), false);
 
-    // Build a minimal valid PE + HI0SFX01 installer payload
+    // Build a minimal valid PE + HI0SFX01 installer payload + simulated 12 KB Authenticode signature tail
     const stub = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(64, 0x90)]);
     const payload = Buffer.from('PK\x03\x04FAKE_ZIP_PAYLOAD_DATA');
     const trailer = Buffer.alloc(24);
     trailer.writeBigUInt64LE(BigInt(stub.length), 0);
     trailer.writeBigUInt64LE(BigInt(payload.length), 8);
     trailer.write('HI0SFX01', 16, 'ascii');
-    const sfxBytes = Buffer.concat([stub, payload, trailer]);
+    const fakeAuthenticodeTail = Buffer.alloc(12_288, 0x30);
+    const sfxBytes = Buffer.concat([stub, payload, trailer, fakeAuthenticodeTail]);
     const sha256 = createHash('sha256').update(sfxBytes).digest('hex');
 
     let spawnedScriptPath: string | null = null;

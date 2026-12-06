@@ -122,16 +122,33 @@ export function verifyWindowsInstallerSfx(exePath: string): void {
     if (header[0] !== 0x4d || header[1] !== 0x5a) {
       throw new Error('Downloaded Windows installer is not a valid PE executable');
     }
-    const trailer = Buffer.alloc(24);
-    readSync(fd, trailer, 0, 24, size - 24);
-    if (trailer.subarray(16, 24).toString('ascii') !== 'HI0SFX01') {
-      throw new Error('Downloaded Windows installer is missing HI0SFX01 payload trailer');
+    // Scan up to the trailing 64 KB backwards so Authenticode / SignPath PKCS#7
+    // signatures appended after the HI0SFX01 trailer validate cleanly.
+    const scanLen = Math.min(size, 65_536);
+    const scanStart = size - scanLen;
+    const tail = Buffer.alloc(scanLen);
+    readSync(fd, tail, 0, scanLen, scanStart);
+    const magic = Buffer.from('HI0SFX01', 'ascii');
+    let searchFrom = scanLen - 8;
+    while (searchFrom >= 16) {
+      const idx = tail.lastIndexOf(magic, searchFrom);
+      if (idx < 16) break;
+      const trailerStart = idx - 16;
+      const trailerFilePos = scanStart + trailerStart;
+      const offset = Number(tail.readBigUInt64LE(trailerStart));
+      const len = Number(tail.readBigUInt64LE(trailerStart + 8));
+      if (
+        Number.isFinite(offset) &&
+        Number.isFinite(len) &&
+        offset > 0 &&
+        len > 0 &&
+        offset + len === trailerFilePos
+      ) {
+        return;
+      }
+      searchFrom = idx - 1;
     }
-    const offset = Number(trailer.readBigUInt64LE(0));
-    const len = Number(trailer.readBigUInt64LE(8));
-    if (!Number.isFinite(offset) || !Number.isFinite(len) || offset <= 0 || len <= 0 || offset + len > size - 24) {
-      throw new Error('Downloaded Windows installer payload bounds are invalid');
-    }
+    throw new Error('Downloaded Windows installer is missing a valid HI0SFX01 payload trailer');
   } finally {
     closeSync(fd);
   }
