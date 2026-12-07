@@ -123,6 +123,7 @@
   "drawer.action.expandTitle": "Aktivität in eigenem Fenster öffnen",
   "drawer.action.copyCommandAria": "Befehl kopieren",
   "drawer.state.locked": "Gesperrt",
+  "drawer.state.lockedBanner": "Gesperrt · Agent-Steuerung deaktiviert",
   "drawer.state.humanControl": "Manuelle Steuerung",
   "drawer.state.managing": "Aktiv",
   "drawer.state.ready": "Bereit",

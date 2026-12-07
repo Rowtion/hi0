@@ -123,6 +123,7 @@
   "drawer.action.expandTitle": "Open activity in a separate window",
   "drawer.action.copyCommandAria": "Copy command",
   "drawer.state.locked": "Locked",
+  "drawer.state.lockedBanner": "Locked · Agent control disabled",
   "drawer.state.humanControl": "Manual",
   "drawer.state.managing": "Active",
   "drawer.state.ready": "Idle",

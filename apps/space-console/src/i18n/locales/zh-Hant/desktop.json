@@ -123,6 +123,7 @@
   "drawer.action.expandTitle": "在獨立視窗中開啟活動檢視",
   "drawer.action.copyCommandAria": "複製指令",
   "drawer.state.locked": "已鎖定",
+  "drawer.state.lockedBanner": "已鎖定，禁止 Agent 操作",
   "drawer.state.humanControl": "手動中",
   "drawer.state.managing": "執行中",
   "drawer.state.ready": "閒置中",

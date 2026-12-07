@@ -1322,6 +1322,8 @@ export function App() {
   const handleTakeover = useCallback(
     (locked = true) => {
       lastHumanInputAtRef.current = Date.now();
+      setControlState('HUMAN_TAKEOVER');
+      setControlLocked(locked);
       const sent = sendControl({ type: 'control.takeover', clientId: 'local-console', locked });
       if (!sent) {
         void fetch('/api/control/takeover', {

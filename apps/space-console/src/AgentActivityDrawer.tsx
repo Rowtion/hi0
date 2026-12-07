@@ -783,8 +783,10 @@ export function AgentActivityDrawer({
       <div className="hi0-di-cluster">
         {/* Foreground Morphing Island + Detached Unlock Satellite Orb */}
         {!hideIslandShell ? (
+        <LayoutGroup id="hi0-di-row-morph">
         <div className="hi0-di-row">
         <motion.div
+          layout={!reducedMotion}
           className="hi0-di-shell"
           data-state={morphMode === 'alert' ? 'alert' : islandState}
           data-locked={isLockedMode ? 'true' : undefined}
@@ -799,7 +801,7 @@ export function AgentActivityDrawer({
           style={{
             maxWidth: 'calc(100vw - 28px)',
           }}
-          transition={diSpring}
+          transition={{ ...diSpring, layout: diSpring }}
         >
           <span className="hi0-island__rim" aria-hidden="true" />
 
@@ -841,11 +843,15 @@ export function AgentActivityDrawer({
                   <X size={13} aria-hidden="true" />
                 </button>
               </motion.div>
-            ) : morphMode === 'idle' ? (
+            ) : morphMode === 'idle' || morphMode === 'locked' ? (
               <motion.button
-                key="mode-idle"
+                key="mode-status-pill"
                 type="button"
-                className="hi0-di-pill-btn hi0-di-pill-btn--idle"
+                className={
+                  morphMode === 'locked'
+                    ? 'hi0-di-pill-btn hi0-di-pill-btn--locked'
+                    : 'hi0-di-pill-btn hi0-di-pill-btn--idle'
+                }
                 aria-expanded={false}
                 initial={{ opacity: 0, filter: contentBlurEnter }}
                 animate={{
@@ -858,39 +864,31 @@ export function AgentActivityDrawer({
               >
                 <span
                   className="hi0-di-status-dot"
-                  data-tone={isAgentMode ? 'ready' : 'idle'}
+                  data-tone={
+                    morphMode === 'locked' ? 'amber' : isAgentMode ? 'ready' : 'idle'
+                  }
                   aria-hidden="true"
                 />
-                <span className="hi0-di-pill-idle-text">
-                  {agentStageActive ? t('drawer.state.agentManaging') : t('drawer.state.hi0Ready')}
-                </span>
-                <ChevronDown size={12} style={{ opacity: 0.55, flexShrink: 0 }} aria-hidden="true" />
-              </motion.button>
-            ) : morphMode === 'locked' ? (
-              <motion.button
-                key="mode-locked"
-                type="button"
-                className="hi0-di-pill-btn hi0-di-pill-btn--locked"
-                aria-expanded={false}
-                initial={{ opacity: 0, filter: contentBlurEnter }}
-                animate={{
-                  opacity: 1,
-                  filter: 'blur(0px)',
-                  transition: { duration: 0.14 },
-                }}
-                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.07 } }}
-                onClick={() => onOpenChange(true)}
-              >
-                <span className="hi0-di-status-dot" data-tone="amber" aria-hidden="true" />
-                <span className="hi0-di-lock-pill__label">
-                  {controlState === 'AWAITING_HUMAN'
-                    ? t('desktop.control.awaitingHuman')
-                    : t('drawer.state.locked')}
-                </span>
-                {compactBadge ? (
+                <MorphingLabel
+                  text={
+                    morphMode === 'locked'
+                      ? controlState === 'AWAITING_HUMAN'
+                        ? t('desktop.control.awaitingHuman')
+                        : t('drawer.state.locked')
+                      : agentStageActive
+                        ? t('drawer.state.agentManaging')
+                        : t('drawer.state.hi0Ready')
+                  }
+                  className={
+                    morphMode === 'locked' ? 'hi0-di-lock-pill__label' : 'hi0-di-pill-idle-text'
+                  }
+                />
+                {morphMode === 'locked' && compactBadge ? (
                   <span className="hi0-di-lock-pill__badge">
                     <RollingNumber value={compactBadge} />
                   </span>
+                ) : morphMode === 'idle' ? (
+                  <ChevronDown size={12} style={{ opacity: 0.55, flexShrink: 0 }} aria-hidden="true" />
                 ) : null}
               </motion.button>
             ) : morphMode === 'compact' ? (
@@ -1126,25 +1124,12 @@ export function AgentActivityDrawer({
                           }
                         >
                           <div className="hi0-di-lock-banner" role="status">
-                            <div className="hi0-di-lock-banner__info">
-                              <span className="hi0-di-status-dot" data-tone="amber" aria-hidden="true" />
-                              <span className="hi0-di-lock-banner__title">
-                                {controlState === 'AWAITING_HUMAN'
-                                  ? t('desktop.control.awaitingHuman')
-                                  : t('drawer.state.locked')}
-                              </span>
-                              <span className="hi0-di-lock-banner__dot" aria-hidden="true">·</span>
-                              <span className="hi0-di-lock-banner__meta">
-                                {t('desktop.control.human')}
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              className="hi0-di-lock-banner__unlock"
-                              onClick={onUnlockHuman ?? onHandback}
-                            >
-                              {t('drawer.action.unlock')}
-                            </button>
+                            <span className="hi0-di-status-dot" data-tone="amber" aria-hidden="true" />
+                            <span className="hi0-di-lock-banner__title">
+                              {controlState === 'AWAITING_HUMAN'
+                                ? t('desktop.control.awaitingHuman')
+                                : t('drawer.state.lockedBanner')}
+                            </span>
                           </div>
                         </motion.div>
                       ) : null}
@@ -1540,7 +1525,7 @@ export function AgentActivityDrawer({
           </AnimatePresence>
         </motion.div>
 
-        <AnimatePresence initial={false}>
+        <AnimatePresence mode="popLayout" initial={false}>
           {morphMode === 'locked' ? (
             <motion.button
               key="unlock-orb"
@@ -1558,7 +1543,7 @@ export function AgentActivityDrawer({
               exit={
                 reducedMotion
                   ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.48, x: -14 }
+                  : { opacity: 0, scale: 0.42, x: -18 }
               }
               transition={
                 reducedMotion
@@ -1571,6 +1556,7 @@ export function AgentActivityDrawer({
           ) : null}
         </AnimatePresence>
         </div>
+        </LayoutGroup>
         ) : null}
 
         {/* Unified Dynamic Island Toast Capsules (emerge smoothly from beneath the island) */}

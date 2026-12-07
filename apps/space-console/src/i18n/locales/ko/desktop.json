@@ -123,6 +123,7 @@
   "drawer.action.expandTitle": "별도 창에서 활동 보기",
   "drawer.action.copyCommandAria": "명령 복사",
   "drawer.state.locked": "잠김",
+  "drawer.state.lockedBanner": "잠금됨 · Agent 조작 차단",
   "drawer.state.humanControl": "직접 제어 중",
   "drawer.state.managing": "작업 중",
   "drawer.state.ready": "준비됨",

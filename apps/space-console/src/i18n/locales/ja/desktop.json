@@ -123,6 +123,7 @@
   "drawer.action.expandTitle": "別ウィンドウでアクティビティを開く",
   "drawer.action.copyCommandAria": "コマンドをコピー",
   "drawer.state.locked": "ロック中",
+  "drawer.state.lockedBanner": "ロック中・Agent操作を停止",
   "drawer.state.humanControl": "手動操作",
   "drawer.state.managing": "実行中",
   "drawer.state.ready": "待機中",

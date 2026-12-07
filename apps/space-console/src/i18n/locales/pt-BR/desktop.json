@@ -123,6 +123,7 @@
   "drawer.action.expandTitle": "Abrir atividade em janela separada",
   "drawer.action.copyCommandAria": "Copiar comando",
   "drawer.state.locked": "Bloqueado",
+  "drawer.state.lockedBanner": "Bloqueado · Controle do agente desativado",
   "drawer.state.humanControl": "Controle manual",
   "drawer.state.managing": "Ativo",
   "drawer.state.ready": "Pronto",

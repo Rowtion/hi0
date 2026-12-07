@@ -131,6 +131,7 @@
   "drawer.action.expandTitle": "Открыть активность в отдельном окне",
   "drawer.action.copyCommandAria": "Копировать команду",
   "drawer.state.locked": "Заблокировано",
+  "drawer.state.lockedBanner": "Заблокировано · Действия агента запрещены",
   "drawer.state.humanControl": "Ручной режим",
   "drawer.state.managing": "В работе",
   "drawer.state.ready": "Готово",

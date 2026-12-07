@@ -123,6 +123,7 @@
   "drawer.action.expandTitle": "Ouvrir l’activité dans une fenêtre dédiée",
   "drawer.action.copyCommandAria": "Copier la commande",
   "drawer.state.locked": "Verrouillé",
+  "drawer.state.lockedBanner": "Verrouillé · Contrôle de l’agent désactivé",
   "drawer.state.humanControl": "Contrôle manuel",
   "drawer.state.managing": "Actif",
   "drawer.state.ready": "Prêt",
