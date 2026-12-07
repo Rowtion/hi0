@@ -8,6 +8,9 @@ import type {
   ErrorCode,
   McpToolName,
 } from '@hi0/protocol';
+import type { ShellRunRecord, ShellRunStatus } from './shell-stream.js';
+
+export type { ShellRunRecord, ShellRunStatus };
 
 export interface ActivityHighlight {
   x: number;
@@ -82,6 +85,7 @@ export type ActivityStreamEvent =
       recentOutputs: WorkspaceOutputItem[];
       recentClients: Array<{ name: string; lastSeenAt: number }>;
       pendingFolderLinkRequests?: PendingHostFolderLinkRequest[];
+      shellRuns?: ShellRunRecord[];
     }
   | {
       type: 'activity.start';
@@ -144,6 +148,20 @@ export type ActivityStreamEvent =
         addedAt: string;
         addedBy?: string;
       }>;
+    }
+  | {
+      type: 'shell.start';
+      run: ShellRunRecord;
+    }
+  | {
+      type: 'shell.chunk';
+      runId: string;
+      stream: 'stdout' | 'stderr';
+      chunk: string;
+    }
+  | {
+      type: 'shell.done';
+      run: ShellRunRecord;
     };
 
 function truncateInline(value: string, maxLen: number): string {

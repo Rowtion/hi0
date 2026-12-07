@@ -529,5 +529,14 @@
   "guide.copyPromptBtn": "Copiar prompt",
   "guide.replayTourBtn": "Repetir tour del escritorio",
   "guide.replayBannerTitle": "¿Quieres repetir el recorrido inicial?",
-  "guide.replayBannerDesc": "Vuelve a desplegar la tarjeta desde la Dynamic Island y revive las pistas en vivo."
+  "guide.replayBannerDesc": "Vuelve a desplegar la tarjeta desde la Dynamic Island y revive las pistas en vivo.",
+  "apps.shell": "Shell de Agent",
+  "shell.filter.all": "Todo",
+  "shell.filter.running": "Activos",
+  "shell.filter.background": "BG",
+  "shell.empty": "Aún no hay comandos",
+  "shell.autoOpen": "Autoabrir",
+  "shell.copy": "Copiar",
+  "shell.copied": "Copiado",
+  "shell.kill": "Detener"
 }

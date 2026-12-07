@@ -48,6 +48,8 @@ import {
   parseAllowedExternalHostUrl,
 } from './update-checker.js';
 import { DemoDirector, isDemoScenarioId } from './demo-director.js';
+import { redactSecretText } from './redaction.js';
+import { ShellRunRegistry } from './shell-stream.js';
 import {
   createMcpRuntime,
   MCP_TOOL_DEFINITIONS,
@@ -797,6 +799,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const agentClients = new Set<WebSocket>();
   const activityClients = new Set<WebSocket>();
   const activityLog: ActivityEntry[] = [];
+  const shellRuns = new ShellRunRegistry({
+    onEvent: (ev) => {
+      broadcastActivityEvent(ev);
+    },
+  });
   const recentMcpClients = new Map<string, number>();
   const httpMcpSessions = new Map<string, { clientName: string; userId: string }>();
   const MAX_HTTP_MCP_SESSIONS = 500;
@@ -1595,11 +1602,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
       userColor: osUser.color,
       tier,
       tool,
-      summary,
+      summary: tool === 'shell_exec' ? redactSecretText(summary) : summary,
       ...(summaryI18n ? { summaryI18n } : {}),
       ...(tool === 'shell_exec' && typeof effectiveInput.command === 'string'
         ? {
-            command: effectiveInput.command,
+            command: redactSecretText(effectiveInput.command),
             cwd:
               typeof effectiveInput.cwd === 'string' && effectiveInput.cwd.trim()
                 ? effectiveInput.cwd.trim()
@@ -1713,15 +1720,47 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
     };
 
-    const appendOutput = (stream: 'stdout' | 'stderr', chunk: string) => {
-      if (!chunk) return;
+    const appendOutput = (stream: 'stdout' | 'stderr', rawChunk: string) => {
+      if (!rawChunk) return;
+      const chunk = redactSecretText(rawChunk);
       entry.outputTail = (entry.outputTail + chunk).slice(-MAX_OUTPUT_TAIL_CHARS);
+      if (fgShellRunId) {
+        shellRuns.appendChunk(fgShellRunId, stream, rawChunk);
+      }
       if (stream === 'stdout') pendingOut += chunk;
       else pendingErr += chunk;
       if (!flushTimer) {
         flushTimer = setTimeout(flushChunks, 100);
       }
     };
+
+    const isForegroundShellCommand =
+      tool === 'shell_exec' &&
+      typeof effectiveInput.command === 'string' &&
+      effectiveInput.command.trim().length > 0 &&
+      effectiveInput.background !== true &&
+      !effectiveInput.jobAction;
+    const fgShellController = isForegroundShellCommand ? new AbortController() : null;
+    const fgShellRunId = isForegroundShellCommand ? actionId : null;
+    if (fgShellRunId && typeof effectiveInput.command === 'string') {
+      shellRuns.startRun(
+        {
+          runId: fgShellRunId,
+          actionId,
+          client,
+          userId: osUser.id,
+          userDisplayName: osUser.displayName,
+          userColor: osUser.color,
+          command: effectiveInput.command,
+          cwd:
+            typeof effectiveInput.cwd === 'string' && effectiveInput.cwd.trim()
+              ? effectiveInput.cwd.trim()
+              : '/workspace',
+          background: false,
+        },
+        fgShellController,
+      );
+    }
 
     const isBuiltinToolCall = meta?.client === 'hi0-builtin';
     if (autoYieldOnAgentTask && !isBuiltinToolCall) {
@@ -1750,6 +1789,31 @@ export async function createHubServer(options: HubServerOptions = {}) {
       result = await mcpRuntime.executeTool(tool, effectiveInput, {
         userId: osUser.id,
         onShellChunk: appendOutput,
+        ...(fgShellController ? { shellSignal: fgShellController.signal } : {}),
+        onShellBackgroundStart: (info) => {
+          shellRuns.startRun(
+            {
+              runId: info.jobId,
+              actionId,
+              jobId: info.jobId,
+              client,
+              userId: osUser.id,
+              userDisplayName: osUser.displayName,
+              userColor: osUser.color,
+              command: info.command,
+              cwd: info.cwd,
+              background: true,
+              logPath: info.logPath,
+            },
+            info.controller,
+          );
+        },
+        onShellBackgroundChunk: (jobId, stream, chunk) => {
+          shellRuns.appendChunk(jobId, stream, chunk);
+        },
+        onShellBackgroundDone: (jobId, info) => {
+          shellRuns.finishRun(jobId, info);
+        },
         onHighlight: (rect) => {
           const hl = { ...rect, space: 'viewport_logical' as const };
           entry.highlight = hl;
@@ -1833,20 +1897,40 @@ export async function createHubServer(options: HubServerOptions = {}) {
           entry.exitCode = sh.exitCode;
           if (sh.exitCode !== 0) entry.status = 'error';
         }
-        if (!entry.outputTail) {
-          const combined = [
-            typeof sh.stdout === 'string' ? sh.stdout : '',
-            typeof sh.stderr === 'string' ? sh.stderr : '',
-          ]
-            .filter(Boolean)
-            .join('\n');
-          if (combined) entry.outputTail = combined.slice(-MAX_OUTPUT_TAIL_CHARS);
+        const combined = [
+          typeof sh.stdout === 'string' ? sh.stdout : '',
+          typeof sh.stderr === 'string' ? sh.stderr : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        if (!entry.outputTail && combined) {
+          entry.outputTail = redactSecretText(combined).slice(-MAX_OUTPUT_TAIL_CHARS);
+        }
+        if (fgShellRunId) {
+          const exitCode = typeof sh.exitCode === 'number' ? sh.exitCode : 0;
+          const status = fgShellController?.signal.aborted
+            ? 'cancelled'
+            : exitCode === 0
+              ? 'completed'
+              : 'failed';
+          shellRuns.finishRun(fgShellRunId, {
+            status,
+            exitCode,
+            ...(combined ? { outputFallback: combined } : {}),
+          });
         }
       }
     } else {
       entry.errorCode = result.error?.code;
       entry.errorMessage = result.error?.message;
       entry.status = result.error?.code === 'HUMAN_IN_CONTROL' ? 'blocked' : 'error';
+      if (fgShellRunId) {
+        shellRuns.finishRun(fgShellRunId, {
+          status: fgShellController?.signal.aborted ? 'cancelled' : 'failed',
+          exitCode: fgShellController?.signal.aborted ? 130 : 1,
+          ...(result.error?.message ? { outputFallback: result.error.message } : {}),
+        });
+      }
     }
     if (workspaceDiff.length > 0) {
       entry.workspaceDiff = workspaceDiff;
@@ -3623,14 +3707,40 @@ export async function createHubServer(options: HubServerOptions = {}) {
       activityLog.length = 0;
       recentMcpClients.clear();
       outputOwners.clear();
+      shellRuns.clearFinished();
       const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
       broadcastActivityEvent({
         type: 'activity.snapshot',
         entries: [],
         recentOutputs: listOutputsWithOwners(wsRoot),
         recentClients: listRecentClients(),
+        shellRuns: shellRuns.listRuns(),
       });
       sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/shell/runs') {
+      sendJson(res, 200, {
+        ok: true,
+        runs: shellRuns.listRuns(),
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && /^\/api\/shell\/runs\/[^/]+\/cancel$/.test(url.pathname)) {
+      const encodedId = url.pathname.slice('/api/shell/runs/'.length, -'/cancel'.length);
+      const targetId = decodeURIComponent(encodedId);
+      const outcome = shellRuns.cancelRun(targetId);
+      if (!outcome.found) {
+        sendJson(res, 404, { ok: false, error: `Shell run not found: ${targetId}` });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        cancelled: outcome.cancelled,
+        run: outcome.run,
+      });
       return;
     }
 
@@ -6748,6 +6858,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         recentOutputs: listOutputsWithOwners(wsRoot),
         recentClients: listRecentClients(),
         pendingFolderLinkRequests: listPendingFolderLinkRequests(),
+        shellRuns: shellRuns.listRuns(),
       } satisfies ActivityStreamEvent),
     );
     ws.on('close', () => {
@@ -7040,6 +7151,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
       pendingFolderLinkRequests.clear();
       approvedGitCredentialHosts.clear();
+      shellRuns.dispose();
       mcpRuntime.close();
       await agentRunner?.close();
       shadow?.disconnect();

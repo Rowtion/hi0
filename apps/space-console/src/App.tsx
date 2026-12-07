@@ -77,6 +77,7 @@ import {
 } from './native-apps/NativeAppManager';
 import { classifyWorkspaceFile } from './native-apps/file-types';
 import type { GuideActionId } from './native-apps/Hi0GuideApp';
+import type { LiveShellRun } from './native-apps/Hi0ShellApp';
 import type { ThemePreference } from './onboarding/Hi0Onboarding';
 
 const SettingsModal = lazy(() =>
@@ -482,7 +483,25 @@ export function App() {
     passwords: { id: 'passwords', open: false, minimized: false, zIndex: 100 },
     activity: { id: 'activity', open: false, minimized: false, zIndex: 100 },
     agent: { id: 'agent', open: false, minimized: false, zIndex: 100 },
+    shell: { id: 'shell', open: false, minimized: false, zIndex: 100 },
   });
+  const [shellRuns, setShellRuns] = useState<LiveShellRun[]>([]);
+  const [shellAutoOpen, setShellAutoOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('hi0.shell.autoOpen') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const shellAutoOpenRef = useRef(shellAutoOpen);
+  useEffect(() => {
+    shellAutoOpenRef.current = shellAutoOpen;
+    try {
+      localStorage.setItem('hi0.shell.autoOpen', shellAutoOpen ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [shellAutoOpen]);
   const [agentRequestedRoute, setAgentRequestedRoute] = useState<{
     route: AgentAppRoute;
     seq: number;
@@ -516,6 +535,8 @@ export function App() {
     },
     [allocateWindowZ, demoMode],
   );
+  const openNativeAppRef = useRef(openNativeApp);
+  openNativeAppRef.current = openNativeApp;
 
   const focusNativeApp = useCallback(
     (id: NativeAppId) => {
@@ -1165,7 +1186,11 @@ export function App() {
                 recentOutputs: LiveWorkspaceOutput[];
                 recentClients: Array<{ name: string; lastSeenAt: number }>;
                 pendingFolderLinkRequests?: PendingHostFolderLinkRequest[];
+                shellRuns?: LiveShellRun[];
               }
+            | { type: 'shell.start'; run: LiveShellRun }
+            | { type: 'shell.chunk'; runId: string; stream: 'stdout' | 'stderr'; chunk: string }
+            | { type: 'shell.done'; run: LiveShellRun }
             | { type: 'activity.start'; entry: LiveActivityEntry }
             | { type: 'activity.chunk'; actionId: string; stream: 'stdout' | 'stderr'; chunk: string }
             | {
@@ -1215,6 +1240,24 @@ export function App() {
             if (Array.isArray(msg.pendingFolderLinkRequests)) {
               setPendingFolderLinks(msg.pendingFolderLinkRequests);
             }
+            if (Array.isArray(msg.shellRuns)) {
+              setShellRuns(msg.shellRuns);
+            }
+          } else if (msg.type === 'shell.start') {
+            setShellRuns((prev) => [msg.run, ...prev.filter((r) => r.runId !== msg.run.runId)].slice(0, 40));
+            if (shellAutoOpenRef.current) {
+              openNativeAppRef.current('shell', msg.run.runId);
+            }
+          } else if (msg.type === 'shell.chunk') {
+            setShellRuns((prev) =>
+              prev.map((r) =>
+                r.runId === msg.runId
+                  ? { ...r, output: `${r.output}${msg.chunk}`.slice(-65_536) }
+                  : r,
+              ),
+            );
+          } else if (msg.type === 'shell.done') {
+            setShellRuns((prev) => [msg.run, ...prev.filter((r) => r.runId !== msg.run.runId)].slice(0, 40));
           } else if (msg.type === 'space.folder_link.requested') {
             setPendingFolderLinks((prev) => [
               ...prev.filter((r) => r.id !== msg.request.id),
@@ -3038,6 +3081,12 @@ export function App() {
               setActivityDrawerOpen(false);
               openNativeApp('activity', initialView === 'gallery' ? '__gallery__' : null);
             }}
+            shellRunsCount={shellRuns.length}
+            runningShellCount={shellRuns.filter((r) => r.status === 'running').length}
+            onOpenShellWindow={() => {
+              setActivityDrawerOpen(false);
+              openNativeApp('shell', shellRuns.find((r) => r.status === 'running')?.runId ?? shellRuns[0]?.runId ?? null);
+            }}
             demoMode={demoMode}
             demoDirectorState={demoDirectorState}
             onRunDemoScenario={(id) => void handleRunDemoScenario(id)}
@@ -3511,6 +3560,14 @@ export function App() {
         apps={apps}
         recentOutputs={recentOutputs}
         activityEntries={activityEntries}
+        shellRuns={shellRuns}
+        shellAutoOpen={shellAutoOpen}
+        onShellAutoOpenChange={setShellAutoOpen}
+        onCancelShellRun={async (runId) => {
+          await fetch(`/api/shell/runs/${encodeURIComponent(runId)}/cancel`, {
+            method: 'POST',
+          }).catch(() => null);
+        }}
         vmResources={vmResources}
         agentController={builtinAgentEnabled ? systemAgent : null}
         agentRequestedRoute={agentRequestedRoute}

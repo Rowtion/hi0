@@ -529,5 +529,14 @@
   "guide.copyPromptBtn": "Copy prompt",
   "guide.replayTourBtn": "Replay Desktop Tour",
   "guide.replayBannerTitle": "Want to run the desktop tour again?",
-  "guide.replayBannerDesc": "Reopen the Dynamic Island quick-start card and replay all live contextual tips."
+  "guide.replayBannerDesc": "Reopen the Dynamic Island quick-start card and replay all live contextual tips.",
+  "apps.shell": "Agent Shell",
+  "shell.filter.all": "All",
+  "shell.filter.running": "Live",
+  "shell.filter.background": "BG",
+  "shell.empty": "No shell runs yet",
+  "shell.autoOpen": "Auto-open",
+  "shell.copy": "Copy",
+  "shell.copied": "Copied",
+  "shell.kill": "Kill"
 }

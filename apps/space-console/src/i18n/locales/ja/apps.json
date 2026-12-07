@@ -529,5 +529,14 @@
   "guide.copyPromptBtn": "プロンプトをコピー",
   "guide.replayTourBtn": "デスクトップ案内をもう一度",
   "guide.replayBannerTitle": "スタートガイドをもう一度体験しますか？",
-  "guide.replayBannerDesc": "ダイナミックアイランドからスタートカードを開き、状況別ヒントを最初から再生します。"
+  "guide.replayBannerDesc": "ダイナミックアイランドからスタートカードを開き、状況別ヒントを最初から再生します。",
+  "apps.shell": "Agent シェル",
+  "shell.filter.all": "すべて",
+  "shell.filter.running": "実行中",
+  "shell.filter.background": "BG",
+  "shell.empty": "コマンド履歴はまだありません",
+  "shell.autoOpen": "自動表示",
+  "shell.copy": "コピー",
+  "shell.copied": "コピー済",
+  "shell.kill": "停止"
 }

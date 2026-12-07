@@ -547,5 +547,14 @@
   "guide.copyPromptBtn": "Копировать запрос",
   "guide.replayTourBtn": "Повторить обзор рабочего стола",
   "guide.replayBannerTitle": "Пройти стартовый обзор ещё раз?",
-  "guide.replayBannerDesc": "Снова раскроет карточку под Dynamic Island и включит контекстные подсказки."
+  "guide.replayBannerDesc": "Снова раскроет карточку под Dynamic Island и включит контекстные подсказки.",
+  "apps.shell": "Терминал Agent",
+  "shell.filter.all": "Все",
+  "shell.filter.running": "Активные",
+  "shell.filter.background": "Фон",
+  "shell.empty": "Команды ещё не запускались",
+  "shell.autoOpen": "Автооткрытие",
+  "shell.copy": "Копировать",
+  "shell.copied": "Скопировано",
+  "shell.kill": "Остановить"
 }

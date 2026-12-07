@@ -529,5 +529,14 @@
   "guide.copyPromptBtn": "複製提示詞",
   "guide.replayTourBtn": "重新體驗桌面引導",
   "guide.replayBannerTitle": "想再看一遍桌面起步引導？",
-  "guide.replayBannerDesc": "重新從頂部靈動島拉下起步任務卡，並再次體驗即時情境提示。"
+  "guide.replayBannerDesc": "重新從頂部靈動島拉下起步任務卡，並再次體驗即時情境提示。",
+  "apps.shell": "Agent 終端",
+  "shell.filter.all": "全部",
+  "shell.filter.running": "執行中",
+  "shell.filter.background": "背景",
+  "shell.empty": "尚無終端命令",
+  "shell.autoOpen": "自動彈出",
+  "shell.copy": "複製",
+  "shell.copied": "已複製",
+  "shell.kill": "終止"
 }

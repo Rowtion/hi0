@@ -29,6 +29,7 @@ import {
   Play,
   ScrollText,
   Square,
+  Terminal,
   X,
   XCircle,
 } from 'lucide-react';
@@ -136,6 +137,9 @@ export interface AgentActivityDrawerProps {
   onOpenOutput: (path: string) => void;
   onViewOutputs?: () => void;
   onExpandWindow?: (initialView?: 'stream' | 'gallery') => void;
+  shellRunsCount?: number;
+  runningShellCount?: number;
+  onOpenShellWindow?: () => void;
   /** L1 First-Run Starter Playbook attached seamlessly beneath Dynamic Island */
   demoMode?: boolean;
   demoDirectorState?: DemoDirectorState | null;
@@ -373,6 +377,9 @@ export function AgentActivityDrawer({
   onOpenOutput,
   onViewOutputs,
   onExpandWindow,
+  shellRunsCount = 0,
+  runningShellCount = 0,
+  onOpenShellWindow,
   demoMode = false,
   demoDirectorState = null,
   onRunDemoScenario,
@@ -760,6 +767,20 @@ export function AgentActivityDrawer({
 
             {starterMode ? null : (
             <div className="hi0-island__actions">
+              {(runningShellCount > 0 || shellRunsCount > 0) && onOpenShellWindow ? (
+                <ArcButton
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="hi0-island__arc-btn hi0-island__btn--subtle hi0-island__btn--shell"
+                  onClick={onOpenShellWindow}
+                  title={t('apps.shell')}
+                >
+                  {runningShellCount > 0 ? <span className="hi0-island__shell-dot" aria-hidden="true" /> : null}
+                  <Terminal size={11} aria-hidden="true" />
+                  {runningShellCount > 0 ? <span>{runningShellCount}</span> : null}
+                </ArcButton>
+              ) : null}
               {isAgentMode || Boolean(runningEntry) ? (
                 <ArcButton
                   type="button"

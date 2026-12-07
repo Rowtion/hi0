@@ -31,8 +31,11 @@ const Hi0PasswordsApp = lazy(() =>
 const Hi0PreviewApp = lazy(() =>
   import('./Hi0PreviewApp').then((m) => ({ default: m.Hi0PreviewApp })),
 );
+const Hi0ShellApp = lazy(() =>
+  import('./Hi0ShellApp').then((m) => ({ default: m.Hi0ShellApp })),
+);
 
-export type NativeAppId = 'files' | 'notes' | 'preview' | 'guide' | 'passwords' | 'activity' | 'agent';
+export type NativeAppId = 'files' | 'notes' | 'preview' | 'guide' | 'passwords' | 'activity' | 'agent' | 'shell';
 
 export interface NativeAppWindowState {
   id: NativeAppId;
@@ -120,6 +123,16 @@ const APP_META: Record<
       height: Math.min(680, vh - 132),
     }),
   },
+  shell: {
+    titleKey: 'apps.shell',
+    iconId: 'terminal',
+    defaultRect: (vw, vh) => ({
+      x: Math.max(24, Math.round((vw - 840) / 2) + 24),
+      y: Math.max(58, Math.round((vh - 480) / 2) + 20),
+      width: Math.min(840, vw - 48),
+      height: Math.min(480, vh - 144),
+    }),
+  },
 };
 
 /**
@@ -148,6 +161,10 @@ export interface NativeAppManagerProps {
   apps?: GuestAppInfo[];
   recentOutputs: LiveWorkspaceOutput[];
   activityEntries?: LiveActivityEntry[];
+  shellRuns?: import('./Hi0ShellApp').LiveShellRun[];
+  shellAutoOpen?: boolean;
+  onShellAutoOpenChange?: (next: boolean) => void;
+  onCancelShellRun?: (runId: string) => Promise<void> | void;
   vmResources?: RuntimeResourcesInfo | null;
   agentController?: SystemAgentController | null;
   agentRequestedRoute?: { route: AgentAppRoute; seq: number } | null;
@@ -171,6 +188,10 @@ export function NativeAppManager({
   apps = [],
   recentOutputs,
   activityEntries = [],
+  shellRuns = [],
+  shellAutoOpen = false,
+  onShellAutoOpenChange,
+  onCancelShellRun,
   vmResources = null,
   agentController = null,
   agentRequestedRoute = null,
@@ -197,8 +218,8 @@ export function NativeAppManager({
         if (demoMode && id === 'passwords') return null;
         if (id === 'agent' && !agentController) return null;
         // During AGENT_CONTROL, keep the horizontal Agent Stage unobstructed by stepping back
-        // non-activity host windows (their state is preserved until control returns to human).
-        if (agentControlActive && id !== 'activity') return null;
+        // non-observability host windows (activity and transparent Agent Shell stay accessible).
+        if (agentControlActive && id !== 'activity' && id !== 'shell') return null;
         const meta = APP_META[id];
         const localizedMetaTitle = t(meta.titleKey);
         const title = id === 'agent' && agentController ? agentController.status.name : localizedMetaTitle;
@@ -211,7 +232,9 @@ export function NativeAppManager({
             <AppIcon app={{ id: meta.iconId, title: localizedMetaTitle, kind: 'builtin', installed: true }} size={18} />
           );
         const resolvedZIndex =
-          agentControlActive && id === 'activity' ? Math.max(st.zIndex, 4245) : st.zIndex;
+          agentControlActive && (id === 'activity' || id === 'shell')
+            ? Math.max(st.zIndex, id === 'shell' ? 4246 : 4245)
+            : st.zIndex;
         return (
           <Hi0NativeWindow
             key={id}
@@ -258,6 +281,14 @@ export function NativeAppManager({
                   recentOutputs={recentOutputs}
                   onOpenSettings={() => onOpenSettings?.()}
                   onOpenOutput={(p) => (onOpenOutput ? onOpenOutput(p) : onOpenFileInApp('preview', p))}
+                />
+              ) : id === 'shell' ? (
+                <Hi0ShellApp
+                  runs={shellRuns}
+                  selectedRunId={st.targetPath ?? null}
+                  autoOpen={shellAutoOpen}
+                  onAutoOpenChange={(next) => onShellAutoOpenChange?.(next)}
+                  onCancelRun={(runId) => onCancelShellRun?.(runId)}
                 />
               ) : (
                 <Hi0PreviewApp

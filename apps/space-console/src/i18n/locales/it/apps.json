@@ -529,5 +529,14 @@
   "guide.copyPromptBtn": "Copia prompt",
   "guide.replayTourBtn": "Ripeti tour desktop",
   "guide.replayBannerTitle": "Vuoi rifare il tour iniziale?",
-  "guide.replayBannerDesc": "Riapre la scheda sotto la Dynamic Island e ripropone i suggerimenti contestuali."
+  "guide.replayBannerDesc": "Riapre la scheda sotto la Dynamic Island e ripropone i suggerimenti contestuali.",
+  "apps.shell": "Shell Agent",
+  "shell.filter.all": "Tutti",
+  "shell.filter.running": "Attivi",
+  "shell.filter.background": "BG",
+  "shell.empty": "Nessun comando eseguito",
+  "shell.autoOpen": "Apri auto",
+  "shell.copy": "Copia",
+  "shell.copied": "Copiato",
+  "shell.kill": "Termina"
 }

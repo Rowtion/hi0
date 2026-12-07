@@ -22,6 +22,13 @@ import {
   type ToolDelta,
   type ToolResponse,
 } from '@hi0/protocol';
+import {
+  isSensitiveFieldMeta,
+  REDACTED_VALUE,
+  redactPngRegions,
+  redactSecretText,
+  type RedactRect,
+} from './redaction.js';
 
 export interface RuntimeHighlightPayload {
   x: number;
@@ -503,6 +510,7 @@ interface ObservedNodeRecord {
   selected?: boolean;
   disabled?: boolean;
   inViewport?: boolean;
+  redacted?: boolean;
   actions?: string[];
   atspiPath?: number[];
   windowKey?: string;
@@ -679,13 +687,57 @@ const OBSERVE_EXPRESSION = `(snapId, maxNodes, rawQuery) => {
     const disabled =
       Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true' ? true : undefined;
     const attrName = el.getAttribute('name') || undefined;
+    const accessibleName = resolveAccessibleName(el, tag);
+    const acVal = (el.getAttribute('autocomplete') || '').toLowerCase();
+    const acList = acVal ? acVal.split(/\\s+/) : [];
+    const dataSecret =
+      el.hasAttribute('data-hi0-secret') ||
+      (el.getAttribute('data-secret') || '').toLowerCase() === 'true';
+    const sensitiveNameRe =
+      /(^|[\\s_\\-./:])(pass(word|wd|code|phrase)?|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|cvv|cvc|otp|totp|pin)($|[\\s_\\-./:])/i;
+    const isEditableField =
+      (tag === 'input' &&
+        inputType !== 'button' &&
+        inputType !== 'submit' &&
+        inputType !== 'reset' &&
+        inputType !== 'checkbox' &&
+        inputType !== 'radio' &&
+        inputType !== 'file' &&
+        inputType !== 'hidden') ||
+      tag === 'textarea' ||
+      role === 'textbox' ||
+      role === 'searchbox';
+    const isSensitive =
+      dataSecret ||
+      inputType === 'password' ||
+      acList.some((tok) =>
+        tok === 'current-password' ||
+        tok === 'new-password' ||
+        tok === 'one-time-code' ||
+        tok === 'cc-number' ||
+        tok === 'cc-csc'
+      ) ||
+      (isEditableField &&
+        [attrName, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder'), accessibleName]
+          .filter(Boolean)
+          .some((s) => sensitiveNameRe.test(String(s))));
+    const rawValue = 'value' in el && typeof el.value === 'string' ? el.value : undefined;
     const node = {
       tag,
       role,
-      name: resolveAccessibleName(el, tag),
-      text: tag === 'canvas' || tag === 'svg' ? '' : cleanText(el.innerText || el.textContent).slice(0, 120),
+      name: accessibleName,
+      text: isSensitive || tag === 'canvas' || tag === 'svg' ? '' : cleanText(el.innerText || el.textContent).slice(0, 120),
       href: el instanceof HTMLAnchorElement ? el.href : undefined,
-      value: 'value' in el && typeof el.value === 'string' ? el.value.slice(0, 120) : undefined,
+      value: isSensitive
+        ? rawValue && rawValue.length > 0
+          ? '[redacted]'
+          : inputType === 'password'
+            ? '[redacted]'
+            : undefined
+        : rawValue !== undefined
+          ? rawValue.slice(0, 120)
+          : undefined,
+      ...(isSensitive ? { redacted: true } : {}),
       ...(inputType ? { inputType } : {}),
       ...(attrName ? { attrName } : {}),
       ...(checked !== undefined ? { checked } : {}),
@@ -1428,6 +1480,37 @@ export function createMcpRuntime(options: {
 }) {
   const { arbiter, vm, shadow } = options;
   const snapshots = new Map<string, SnapshotRecord>();
+  const sensitiveDesktopRectsByWindow = new Map<string, { epoch: number; rects: RedactRect[] }>();
+
+  function collectShadowSensitiveRects(
+    scope: 'desktop' | 'window',
+    winKey?: string,
+    winBounds?: { x: number; y: number; width: number; height: number },
+  ): RedactRect[] {
+    const currentEpoch = arbiter.getSnapshot().epoch;
+    const activeKeys = new Set((shadow?.windows() ?? []).map((w) => w.key));
+    const rects: RedactRect[] = [];
+    for (const [k, rec] of sensitiveDesktopRectsByWindow.entries()) {
+      if (rec.epoch !== currentEpoch || (activeKeys.size > 0 && !activeKeys.has(k))) {
+        sensitiveDesktopRectsByWindow.delete(k);
+        continue;
+      }
+      if (scope === 'window' && winKey && k !== winKey) continue;
+      for (const r of rec.rects) {
+        if (scope === 'window' && winBounds) {
+          rects.push({
+            x: r.x - winBounds.x,
+            y: r.y - winBounds.y,
+            width: r.width,
+            height: r.height,
+          });
+        } else {
+          rects.push(r);
+        }
+      }
+    }
+    return rects;
+  }
   const latestSnapByScope = new Map<string, string>();
   const lastClickAtByRef = new Map<string, number>();
   let snapSeq = 0;
@@ -1498,6 +1581,7 @@ export function createMcpRuntime(options: {
     const actions = filterAtspiActions(node.actions);
     if (actions) out.actions = actions;
     if (node.inViewport !== undefined) out.inViewport = node.inViewport;
+    if (node.redacted) out.redacted = true;
     if (node.x !== undefined) out.x = node.x;
     if (node.y !== undefined) out.y = node.y;
     if (node.left !== undefined) out.left = node.left;
@@ -1880,7 +1964,9 @@ export function createMcpRuntime(options: {
           actualScope = 'desktop';
         }
       }
-      const { png, width, height } = await shadow.screenshotPng(winRef);
+      const { png: rawPng, width, height } = await shadow.screenshotPng(winRef);
+      const maskRects = collectShadowSensitiveRects(actualScope, winRef, winBounds);
+      const { png, redactedCount } = redactPngRegions(rawPng, maskRects);
       return {
         ...res,
         data: {
@@ -1890,6 +1976,7 @@ export function createMcpRuntime(options: {
           screenshotScope: actualScope,
           screenshotWidth: width,
           screenshotHeight: height,
+          ...(redactedCount > 0 ? { redactedRegions: redactedCount } : {}),
           ...(winRef ? { screenshotWindowId: winRef } : {}),
           ...(winBounds ? { screenshotBounds: winBounds } : {}),
           ...(actualScope === 'window' && winRef
@@ -1909,6 +1996,23 @@ export function createMcpRuntime(options: {
     input: Record<string, unknown> = {},
     hooks?: {
       onShellChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+      shellSignal?: AbortSignal;
+      onShellBackgroundStart?: (info: {
+        jobId: string;
+        command: string;
+        cwd: string;
+        logPath: string | null;
+        controller: AbortController;
+      }) => void;
+      onShellBackgroundChunk?: (jobId: string, stream: 'stdout' | 'stderr', chunk: string) => void;
+      onShellBackgroundDone?: (
+        jobId: string,
+        info: {
+          status: 'completed' | 'failed' | 'cancelled';
+          exitCode: number | null;
+          outputFallback?: string;
+        },
+      ) => void;
       onHighlight?: (highlight: RuntimeHighlightPayload) => void;
       userId?: string;
     },
@@ -1934,6 +2038,23 @@ export function createMcpRuntime(options: {
     input: Record<string, unknown> = {},
     hooks?: {
       onShellChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+      shellSignal?: AbortSignal;
+      onShellBackgroundStart?: (info: {
+        jobId: string;
+        command: string;
+        cwd: string;
+        logPath: string | null;
+        controller: AbortController;
+      }) => void;
+      onShellBackgroundChunk?: (jobId: string, stream: 'stdout' | 'stderr', chunk: string) => void;
+      onShellBackgroundDone?: (
+        jobId: string,
+        info: {
+          status: 'completed' | 'failed' | 'cancelled';
+          exitCode: number | null;
+          outputFallback?: string;
+        },
+      ) => void;
       onHighlight?: (highlight: RuntimeHighlightPayload) => void;
       userId?: string;
     },
@@ -2461,6 +2582,7 @@ export function createMcpRuntime(options: {
           const winOriginX = origin.x;
           const winOriginY = origin.y;
 
+          const sensitiveRects: RedactRect[] = [];
           const nodes: ObservedNodeRecord[] = res.nodes.map((raw, idx) => {
             const nodeId = `n${idx + 1}`;
             const nodeRef = formatNodeRef(currentEpoch, snapId, nodeId);
@@ -2482,13 +2604,29 @@ export function createMcpRuntime(options: {
             const rawStates = Array.isArray(raw.states) ? raw.states : [];
             const stateAllowsViewport =
               rawStates.length === 0 || rawStates.includes('showing') || rawStates.includes('visible');
+            const isSensitive = isSensitiveFieldMeta({
+              role: raw.role,
+              name: raw.name,
+            });
+            if (isSensitive && hasValidBounds) {
+              sensitiveRects.push({
+                x: Math.round(winOriginX + rel!.x),
+                y: Math.round(winOriginY + rel!.y),
+                width: Math.round(rel!.width),
+                height: Math.round(rel!.height),
+              });
+            }
             const item: ObservedNodeRecord = {
               ref: nodeRef,
               channel: 'atspi',
               role: raw.role,
               name: raw.name,
-              text: raw.text,
-              ...(raw.value !== undefined && raw.value !== null ? { value: String(raw.value) } : {}),
+              text: isSensitive ? REDACTED_VALUE : raw.text,
+              ...(isSensitive
+                ? { value: REDACTED_VALUE, redacted: true }
+                : raw.value !== undefined && raw.value !== null
+                  ? { value: String(raw.value) }
+                  : {}),
               actions: raw.actions,
               atspiPath: raw.path,
               windowKey: matchedWin?.key,
@@ -2507,6 +2645,16 @@ export function createMcpRuntime(options: {
             nodeMap.set(nodeId, item);
             return item;
           });
+          if (matchedWin?.key) {
+            if (sensitiveRects.length > 0) {
+              sensitiveDesktopRectsByWindow.set(matchedWin.key, {
+                epoch: currentEpoch,
+                rects: sensitiveRects,
+              });
+            } else {
+              sensitiveDesktopRectsByWindow.delete(matchedWin.key);
+            }
+          }
 
           const atspiScopeKey = matchedWin?.key
             ? `atspi:${matchedWin.key}`
@@ -2618,17 +2766,52 @@ export function createMcpRuntime(options: {
         invalidateScopeSnapshots(cdpScopeKey);
 
         const nodeMap = new Map<string, ObservedNodeRecord>();
+        const cdpSensitiveDesktopRects: RedactRect[] = [];
         const nodes: ObservedNodeRecord[] = evaluated.value.nodes.map((raw, idx) => {
           const nodeId = `n${idx + 1}`;
           const nodeRef = formatNodeRef(currentEpoch, snapId, nodeId);
+          const isSensitive =
+            Boolean((raw as { redacted?: boolean }).redacted) ||
+            isSensitiveFieldMeta({
+              tag: raw.tag,
+              role: raw.role,
+              inputType: raw.inputType,
+              name: raw.name,
+              attrName: raw.attrName,
+            });
+          if (isSensitive && matchedWin && raw.width > 0 && raw.height > 0) {
+            cdpSensitiveDesktopRects.push({
+              x: Math.round(matchedWin.x + raw.x - raw.width / 2),
+              y: Math.round(matchedWin.y + raw.y - raw.height / 2),
+              width: Math.round(raw.width),
+              height: Math.round(raw.height),
+            });
+          }
           const item: ObservedNodeRecord = {
             ref: nodeRef,
             channel: 'cdp',
             ...raw,
+            ...(isSensitive
+              ? {
+                  text: '',
+                  value: raw.value || raw.inputType === 'password' ? REDACTED_VALUE : undefined,
+                  redacted: true,
+                }
+              : {}),
           };
           nodeMap.set(nodeId, item);
           return item;
         });
+        if (matchedWin?.key) {
+          if (cdpSensitiveDesktopRects.length > 0) {
+            sensitiveDesktopRectsByWindow.set(matchedWin.key, {
+              epoch: currentEpoch,
+              rects: cdpSensitiveDesktopRects,
+            });
+          } else {
+            sensitiveDesktopRectsByWindow.delete(matchedWin.key);
+          }
+        }
 
         snapshots.set(snapId, {
           epoch: currentEpoch,
@@ -2648,6 +2831,9 @@ export function createMcpRuntime(options: {
           compactObservedNode,
         );
 
+        const safeTextSample = evaluated.value.textSample
+          ? redactSecretText(evaluated.value.textSample)
+          : undefined;
         return makeOk({
           channel: 'cdp',
           coordinateSpace: 'viewport',
@@ -2657,7 +2843,7 @@ export function createMcpRuntime(options: {
           snapshotId: snapId,
           url: evaluated.value.url,
           title: effectiveTitle,
-          ...(evaluated.value.textSample ? { textSample: evaluated.value.textSample } : {}),
+          ...(safeTextSample ? { textSample: safeTextSample } : {}),
           viewport: evaluated.value.viewport,
           totalNodes: nodes.length,
           ...(reqQuery ? { query: reqQuery } : {}),
@@ -3839,7 +4025,9 @@ export function createMcpRuntime(options: {
             }
           }
           if (!fallbackToCdp) {
-            const { png, width, height } = await shadow.screenshotPng(winRef);
+            const { png: rawPng, width, height } = await shadow.screenshotPng(winRef);
+            const shadowMaskRects = collectShadowSensitiveRects(scope, winRef, winBounds);
+            const { png, redactedCount } = redactPngRegions(rawPng, shadowMaskRects);
             const dataBase64 = png.toString('base64');
             const savedPath =
               typeof input.saveAs === 'string' && input.saveAs.trim()
@@ -3860,6 +4048,7 @@ export function createMcpRuntime(options: {
               height,
               dataBase64,
               bytes: png.length,
+              ...(redactedCount > 0 ? { redactedRegions: redactedCount } : {}),
               ...(savedPath ? { savedPath } : {}),
             });
           }
@@ -3881,8 +4070,37 @@ export function createMcpRuntime(options: {
             targetId,
             shotCdpPort,
           ),
-          evalPage<{ width: number; height: number; dpr: number }>(
-            `(() => ({ width: window.innerWidth || 0, height: window.innerHeight || 0, dpr: window.devicePixelRatio || 1 }))()`,
+          evalPage<{
+            width: number;
+            height: number;
+            dpr: number;
+            sensitiveRects?: RedactRect[];
+          }>(
+            `(() => {
+              const dpr = window.devicePixelRatio || 1;
+              const re = /(^|[\\s_\\-./:])(pass(word|wd|code|phrase)?|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|cvv|cvc|otp|totp|pin)($|[\\s_\\-./:])/i;
+              const acSet = new Set(['current-password','new-password','one-time-code','cc-number','cc-csc']);
+              const rects = [];
+              const fullPage = ${Boolean(input.fullPage)};
+              const sx = fullPage ? (window.scrollX || 0) : 0;
+              const sy = fullPage ? (window.scrollY || 0) : 0;
+              for (const el of document.querySelectorAll('input,textarea,[data-hi0-secret],[data-secret="true"]')) {
+                const style = window.getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden') continue;
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                const tag = el.tagName.toLowerCase();
+                const t = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+                if (tag === 'input' && (t === 'button' || t === 'submit' || t === 'reset' || t === 'checkbox' || t === 'radio' || t === 'file' || t === 'hidden')) continue;
+                const ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
+                const dataSecret = el.hasAttribute('data-hi0-secret') || (el.getAttribute('data-secret') || '').toLowerCase() === 'true';
+                const hit = dataSecret || t === 'password' || ac.some((x) => acSet.has(x)) || [el.getAttribute('name'), el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder')].filter(Boolean).some((s) => re.test(String(s)));
+                if (hit) {
+                  rects.push({ x: (r.left + sx) * dpr, y: (r.top + sy) * dpr, width: r.width * dpr, height: r.height * dpr });
+                }
+              }
+              return { width: window.innerWidth || 0, height: window.innerHeight || 0, dpr, sensitiveRects: rects };
+            })()`,
             targetId,
             shotCdpPort,
           ).catch(() => null),
@@ -3890,7 +4108,11 @@ export function createMcpRuntime(options: {
         if (!shot.ok || !shot.result?.data) {
           return makeFail('SEMANTIC_UNAVAILABLE', shot.error ?? 'Failed to capture screenshot');
         }
-        const pngBuf = Buffer.from(shot.result.data, 'base64');
+        const rawPngBuf = Buffer.from(shot.result.data, 'base64');
+        const cdpSensitiveRects = Array.isArray(vpEval?.value?.sensitiveRects)
+          ? vpEval!.value.sensitiveRects
+          : [];
+        const { png: pngBuf, redactedCount } = redactPngRegions(rawPngBuf, cdpSensitiveRects);
         const savedPath =
           typeof input.saveAs === 'string' && input.saveAs.trim()
             ? await saveOutPng(pngBuf, input.saveAs)
@@ -3906,8 +4128,9 @@ export function createMcpRuntime(options: {
           ...(matchedShotWin
             ? { bounds: { x: matchedShotWin.x, y: matchedShotWin.y, width: matchedShotWin.width, height: matchedShotWin.height } }
             : {}),
-          dataBase64: shot.result.data,
+          dataBase64: pngBuf.toString('base64'),
           bytes: pngBuf.length,
+          ...(redactedCount > 0 ? { redactedRegions: redactedCount } : {}),
           ...(savedPath ? { savedPath } : {}),
         });
       }
@@ -4037,7 +4260,13 @@ export function createMcpRuntime(options: {
           if (jobAction === 'cancel') {
             if (job.status === 'running') {
               job.status = 'cancelled';
+              job.exitCode = 130;
+              job.finishedAt = Date.now();
               job.controller.abort();
+              hooks?.onShellBackgroundDone?.(job.jobId, {
+                status: 'cancelled',
+                exitCode: 130,
+              });
             }
             return makeOk({
               jobId: job.jobId,
@@ -4110,6 +4339,13 @@ export function createMcpRuntime(options: {
             controller,
           };
           backgroundJobs.set(jobId, job);
+          hooks?.onShellBackgroundStart?.({
+            jobId,
+            command,
+            cwd: job.cwd,
+            logPath,
+            controller,
+          });
 
           void vm
             .execShell(command, {
@@ -4129,7 +4365,7 @@ export function createMcpRuntime(options: {
                     // Ignore log write errors
                   }
                 }
-                hooks?.onShellChunk?.(stream, chunk);
+                hooks?.onShellBackgroundChunk?.(jobId, stream, chunk);
               },
             })
             .then((res) => {
@@ -4137,18 +4373,33 @@ export function createMcpRuntime(options: {
               if (!job.stderr && res.stderr) job.stderr = appendRing(job.stderr, res.stderr);
               job.exitCode = res.exitCode;
               job.finishedAt = Date.now();
-              if (job.status !== 'cancelled') {
+              const wasCancelled = job.status === 'cancelled' || controller.signal.aborted;
+              if (!wasCancelled) {
                 job.status = res.exitCode === 0 ? 'completed' : 'failed';
+              } else {
+                job.status = 'cancelled';
               }
+              const combinedFallback = [res.stdout, res.stderr].filter(Boolean).join('\n');
+              hooks?.onShellBackgroundDone?.(jobId, {
+                status: job.status,
+                exitCode: job.exitCode,
+                ...(combinedFallback ? { outputFallback: combinedFallback } : {}),
+              });
               pruneFinishedJobs();
             })
             .catch((err) => {
-              job.stderr = appendRing(job.stderr, `${(err as Error).message}\n`);
-              job.exitCode = 1;
+              const msg = `${(err as Error).message}\n`;
+              job.stderr = appendRing(job.stderr, msg);
+              job.exitCode = controller.signal.aborted ? 130 : 1;
               job.finishedAt = Date.now();
               if (job.status !== 'cancelled') {
-                job.status = 'failed';
+                job.status = controller.signal.aborted ? 'cancelled' : 'failed';
               }
+              hooks?.onShellBackgroundDone?.(jobId, {
+                status: job.status,
+                exitCode: job.exitCode,
+                outputFallback: msg,
+              });
               pruneFinishedJobs();
             });
 
@@ -4165,6 +4416,7 @@ export function createMcpRuntime(options: {
         const out = await vm.execShell(command, {
           cwd,
           timeoutMs,
+          signal: hooks?.shellSignal,
           onChunk: hooks?.onShellChunk,
         });
         const SPILL_THRESHOLD = 65_536;
