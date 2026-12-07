@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Globe,
-  PanelLeft,
   Plus,
   RotateCw,
   X,
@@ -71,10 +71,11 @@ function splitDisplayUrl(rawUrl: string): { host: string; path: string; editable
       };
     }
     const host = u.hostname.replace(/^www\./, '');
+    const portSuffix = u.port ? `:${u.port}` : '';
     const cleanPath = `${u.pathname === '/' ? '' : u.pathname}${u.search}`.replace(/^\/+/, '');
     return {
-      host: host || rawUrl,
-      path: cleanPath ? `/ ${decodeURIComponent(cleanPath)}` : '',
+      host: `${host}${portSuffix}` || rawUrl,
+      path: cleanPath ? `/${decodeURIComponent(cleanPath)}` : '',
       editable: rawUrl,
     };
   } catch {
@@ -87,7 +88,9 @@ function faviconUrlFor(rawUrl: string): string | null {
     !rawUrl ||
     rawUrl.startsWith('http://127.0.0.1:48081/browser/t/') ||
     rawUrl.startsWith('http://127.0.0.1:8081/browser/t/')
-  ) return null;
+  ) {
+    return null;
+  }
   try {
     const u = new URL(rawUrl);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
@@ -98,7 +101,7 @@ function faviconUrlFor(rawUrl: string): string | null {
   }
 }
 
-function TabFavicon({ url }: { url: string }) {
+function TabFavicon({ url, size = 13 }: { url: string; size?: number }) {
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
   const src = faviconUrlFor(url);
 
@@ -109,13 +112,13 @@ function TabFavicon({ url }: { url: string }) {
   if (!src || status === 'error') {
     return (
       <span className="hi0-browser-tab-icon" aria-hidden="true">
-        <Globe size={13} strokeWidth={1.85} />
+        <Globe size={size} strokeWidth={1.8} />
       </span>
     );
   }
   return (
     <span className="hi0-browser-tab-icon" aria-hidden="true">
-      {status !== 'loaded' && <Globe size={13} strokeWidth={1.85} />}
+      {status !== 'loaded' && <Globe size={size} strokeWidth={1.8} />}
       <img
         src={src}
         alt=""
@@ -150,16 +153,18 @@ export function Hi0BrowserWindow({
   onViewportResize,
 }: Hi0BrowserWindowProps) {
   const { t } = useI18n();
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [tabsOpen, setTabsOpen] = useState(false);
   const [editingUrl, setEditingUrl] = useState(false);
   const [draftUrl, setDraftUrl] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const tabsMenuRef = useRef<HTMLDivElement>(null);
 
-  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
+  const activeTab = tabs.find((item) => item.id === activeTabId) ?? tabs[0] ?? null;
   const display = splitDisplayUrl(activeTab?.url ?? '');
 
   useEffect(() => {
     if (editingUrl) {
+      setTabsOpen(false);
       setDraftUrl(display.editable);
       requestAnimationFrame(() => {
         inputRef.current?.focus();
@@ -168,12 +173,41 @@ export function Hi0BrowserWindow({
     }
   }, [editingUrl]);
 
-  // Cancel editing if user switches tabs
+  // Cancel editing if active tab changes
   useEffect(() => {
     setEditingUrl(false);
   }, [activeTab?.id]);
 
-  // Keep Chromium Wayland canvas tightly fitted to .hi0-browser-viewport without re-firing on unrelated renders
+  // Close tab popover on outside pointerdown or Escape
+  useEffect(() => {
+    if (!tabsOpen) return;
+    const onDown = (ev: PointerEvent) => {
+      if (tabsMenuRef.current && ev.target instanceof Node && tabsMenuRef.current.contains(ev.target)) {
+        return;
+      }
+      setTabsOpen(false);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setTabsOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [tabsOpen]);
+
+  // Auto-close popover if tabs shrink to 0
+  useEffect(() => {
+    if (tabs.length <= 1 && tabsOpen) {
+      setTabsOpen(false);
+    }
+  }, [tabs.length, tabsOpen]);
+
+  // Keep Chromium Wayland canvas tightly fitted to .hi0-browser-viewport
   const onViewportResizeRef = useRef(onViewportResize);
   onViewportResizeRef.current = onViewportResize;
   useEffect(() => {
@@ -231,19 +265,19 @@ export function Hi0BrowserWindow({
         ev.preventDefault();
         ev.stopPropagation();
         onCloseTab(activeTab.id);
-      } else if (k === '\\') {
+      } else if (k === '\\' && tabs.length > 1) {
         ev.preventDefault();
         ev.stopPropagation();
-        setSidebarOpen((v) => !v);
+        setTabsOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [focused, activeTab, onNewTab, onCloseTab]);
+  }, [focused, activeTab, tabs.length, onNewTab, onCloseTab]);
 
   const startDrag = (ev: React.PointerEvent) => {
     if (ev.button !== 0) return;
-    if ((ev.target as HTMLElement).closest('button, input, form')) return;
+    if ((ev.target as HTMLElement).closest('button, input, form, .hi0-browser-tabs-popover')) return;
     ev.preventDefault();
     ev.stopPropagation();
     onFocus();
@@ -289,15 +323,15 @@ export function Hi0BrowserWindow({
       const dy = mv.clientY - startY;
       let { x, y, width, height } = orig;
       if (edges.includes('e')) {
-        width = Math.max(540, Math.min(window.innerWidth - x - 8, orig.width + dx));
+        width = Math.max(380, Math.min(window.innerWidth - x - 8, orig.width + dx));
       }
       if (edges.includes('w')) {
-        const nextW = Math.max(540, orig.width - dx);
+        const nextW = Math.max(380, orig.width - dx);
         x = orig.x + (orig.width - nextW);
         width = nextW;
       }
       if (edges.includes('s')) {
-        height = Math.max(360, Math.min(window.innerHeight - y - 76, orig.height + dy));
+        height = Math.max(300, Math.min(window.innerHeight - y - 76, orig.height + dy));
       }
       onRectChange({ x, y, width, height });
     };
@@ -346,7 +380,6 @@ export function Hi0BrowserWindow({
       data-focused={String(focused)}
       data-maximized={String(maximized)}
       data-pinned={String(pinned)}
-      data-sidebar-open={String(sidebarOpen)}
       style={boxStyle}
       onPointerDownCapture={(ev) => {
         if ((ev.target as HTMLElement | null)?.closest('.hi0-win-ghost--minimize, .hi0-win-ghost--close')) {
@@ -355,39 +388,229 @@ export function Hi0BrowserWindow({
         onFocus();
       }}
     >
-      {/* Standard Hi0 34px window titlebar — identical to Files / Guide / system apps */}
+      {/* Ultra-thin 38px unified Agent-first Web Stage header */}
       <div
-        className="hi0-win-bar"
+        className="hi0-browser-stage-bar"
+        data-editing={String(editingUrl)}
         onPointerDown={startDrag}
         onDoubleClick={(ev) => {
-          if ((ev.target as HTMLElement).closest('button')) return;
+          if ((ev.target as HTMLElement).closest('button, input, form, .hi0-browser-tabs-popover')) return;
           onToggleMaximize();
         }}
       >
-        <span className="hi0-win-brand">
-          <span className="hi0-browser-bar-icon" aria-hidden="true">
+        {/* Left: compact brand mark + minimal navigation controls */}
+        <div className="hi0-browser-stage-left">
+          <button
+            type="button"
+            className="hi0-browser-brand-btn"
+            aria-label={t('stage.capsule.aria')}
+            title={t('stage.capsule.aria')}
+            onPointerDown={(ev) => ev.stopPropagation()}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              const btn = ev.currentTarget as HTMLButtonElement;
+              onOpenCapsule(btn.getBoundingClientRect());
+              btn.blur();
+            }}
+          >
             <AppIcon
               app={{ id: 'chromium', title: 'Chromium', kind: 'builtin', installed: true }}
-              size={18}
+              size={16}
             />
-          </span>
-          <span className="hi0-win-title">Chromium</span>
-        </span>
+          </button>
 
-        <button
-          type="button"
-          className="hi0-win-pill"
-          aria-label={t('stage.capsule.aria')}
-          title={t('stage.capsule.aria')}
-          onPointerDown={(ev) => ev.stopPropagation()}
-          onClick={(ev) => {
-            ev.stopPropagation();
-            const btn = ev.currentTarget as HTMLButtonElement;
-            onOpenCapsule(btn.getBoundingClientRect());
-            btn.blur();
-          }}
-        />
+          <button
+            type="button"
+            className="hi0-browser-nav-btn"
+            disabled={!activeTab?.canGoBack}
+            title={t('browser.back')}
+            aria-label={t('browser.back')}
+            onPointerDown={(ev) => ev.stopPropagation()}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              if (activeTab) onHistory(activeTab.id, 'back');
+            }}
+          >
+            <ChevronLeft size={14} strokeWidth={1.85} />
+          </button>
 
+          <button
+            type="button"
+            className="hi0-browser-nav-btn"
+            disabled={!activeTab?.canGoForward}
+            title={t('browser.forward')}
+            aria-label={t('browser.forward')}
+            onPointerDown={(ev) => ev.stopPropagation()}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              if (activeTab) onHistory(activeTab.id, 'forward');
+            }}
+          >
+            <ChevronRight size={14} strokeWidth={1.85} />
+          </button>
+
+          <button
+            type="button"
+            className="hi0-browser-nav-btn"
+            disabled={!activeTab}
+            title={t('common.refresh')}
+            aria-label={t('common.refresh')}
+            onPointerDown={(ev) => ev.stopPropagation()}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              if (activeTab) onHistory(activeTab.id, 'reload');
+            }}
+          >
+            <RotateCw size={12.5} strokeWidth={1.9} />
+          </button>
+        </div>
+
+        {/* Center: quiet domain/URL capsule + lightweight multi-tab pill */}
+        <div className="hi0-browser-stage-center" ref={tabsMenuRef}>
+          {editingUrl ? (
+            <form
+              className="hi0-browser-url-form"
+              onSubmit={handleSubmitUrl}
+              onPointerDown={(ev) => ev.stopPropagation()}
+            >
+              <input
+                ref={inputRef}
+                type="text"
+                className="hi0-browser-url-input"
+                value={draftUrl}
+                placeholder={t('browser.urlPlaceholder')}
+                aria-label={t('browser.enterUrl')}
+                onChange={(ev) => setDraftUrl(ev.target.value)}
+                onKeyDown={(ev) => {
+                  ev.stopPropagation();
+                  if (ev.key === 'Escape') {
+                    ev.preventDefault();
+                    setEditingUrl(false);
+                  }
+                }}
+                onKeyUp={(ev) => ev.stopPropagation()}
+                onBlur={() => setEditingUrl(false)}
+              />
+            </form>
+          ) : (
+            <div className="hi0-browser-omnibar">
+              <button
+                type="button"
+                className="hi0-browser-url-btn"
+                title={activeTab?.url || t('browser.enterUrl')}
+                onPointerDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  setEditingUrl(true);
+                }}
+              >
+                <TabFavicon url={activeTab?.url ?? ''} size={12} />
+                <span className="hi0-browser-url-host">{display.host}</span>
+                {display.path ? <span className="hi0-browser-url-path">{display.path}</span> : null}
+              </button>
+
+              {tabs.length > 1 ? (
+                <button
+                  type="button"
+                  className="hi0-browser-tab-count-btn"
+                  data-open={String(tabsOpen)}
+                  aria-expanded={tabsOpen}
+                  aria-label={t('browser.sidebarAria')}
+                  title={t('browser.sidebarAria')}
+                  onPointerDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    setTabsOpen((v) => !v);
+                  }}
+                >
+                  <span>{tabs.length}</span>
+                  <ChevronDown size={11} strokeWidth={2} aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="hi0-browser-newtab-icon"
+                  title={t('browser.newTab')}
+                  aria-label={t('browser.newTab')}
+                  onPointerDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    onNewTab();
+                  }}
+                >
+                  <Plus size={12.5} strokeWidth={1.9} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {tabsOpen && tabs.length > 1 ? (
+            <div
+              className="hi0-browser-tabs-popover"
+              role="menu"
+              aria-label={t('browser.sidebarAria')}
+              onPointerDown={(ev) => ev.stopPropagation()}
+            >
+              <div className="hi0-browser-tabs-popover-list">
+                {tabs.map((tab) => {
+                  const isActive = tab.id === activeTab?.id;
+                  return (
+                    <div
+                      key={tab.id}
+                      role="menuitem"
+                      tabIndex={0}
+                      className="hi0-browser-tab"
+                      data-active={String(isActive)}
+                      title={tab.title || tab.url}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        onSelectTab(tab.id);
+                        setTabsOpen(false);
+                      }}
+                      onKeyDown={(ev) => {
+                        if (ev.key === 'Enter' || ev.key === ' ') {
+                          ev.preventDefault();
+                          onSelectTab(tab.id);
+                          setTabsOpen(false);
+                        }
+                      }}
+                    >
+                      <TabFavicon url={tab.url} size={13} />
+                      <span className="hi0-browser-tab-title">{tab.title || t('browser.newTab')}</span>
+                      <button
+                        type="button"
+                        className="hi0-browser-tab-close"
+                        aria-label={t('browser.closeTabAria', { title: tab.title || t('browser.tabFallback') })}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          onCloseTab(tab.id);
+                        }}
+                      >
+                        <X size={11.5} strokeWidth={2} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="hi0-browser-tabs-popover-foot">
+                <button
+                  type="button"
+                  className="hi0-browser-newtab"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    setTabsOpen(false);
+                    onNewTab();
+                  }}
+                >
+                  <Plus size={13} strokeWidth={2} />
+                  <span>{t('browser.newTab')}</span>
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        {/* Right: standard Hi0 window controls */}
         <div className="hi0-win-controls">
           <button
             type="button"
@@ -450,181 +673,8 @@ export function Hi0BrowserWindow({
         </div>
       </div>
 
-      {/* Browser Body: Left Vertical Tab Sidebar + Right Inset Web Card */}
-      <div className="hi0-browser-body">
-        <aside className="hi0-browser-sidebar" aria-label={t('browser.sidebarAria')}>
-          <div className="hi0-browser-newtab-wrap">
-          <button
-            type="button"
-            className="hi0-browser-newtab"
-            onClick={(ev) => {
-              ev.stopPropagation();
-              onNewTab();
-            }}
-          >
-            <Plus size={14} strokeWidth={2} />
-            <span>{t('browser.newTab')}</span>
-          </button>
-        </div>
-
-        <div className="hi0-browser-tabs" role="tablist" aria-orientation="vertical">
-          {tabs.map((tab) => {
-            const isActive = tab.id === activeTab?.id;
-            return (
-              <div
-                key={tab.id}
-                role="tab"
-                aria-selected={isActive}
-                tabIndex={0}
-                className="hi0-browser-tab"
-                data-active={String(isActive)}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  onSelectTab(tab.id);
-                }}
-                onKeyDown={(ev) => {
-                  if (ev.key === 'Enter' || ev.key === ' ') {
-                    ev.preventDefault();
-                    onSelectTab(tab.id);
-                  }
-                }}
-                title={tab.title || tab.url}
-              >
-                <TabFavicon url={tab.url} />
-                <span className="hi0-browser-tab-title">{tab.title || t('browser.newTab')}</span>
-                <button
-                  type="button"
-                  className="hi0-browser-tab-close"
-                  aria-label={t('browser.closeTabAria', { title: tab.title || t('browser.tabFallback') })}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    onCloseTab(tab.id);
-                  }}
-                >
-                  <X size={12} strokeWidth={2} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      </aside>
-
-      {/* Right Inset Web Card */}
-      <div className="hi0-browser-main">
-        <div className="hi0-browser-card">
-          <div
-            className="hi0-browser-topbar"
-            data-editing={String(editingUrl)}
-            onPointerDown={startDrag}
-            onDoubleClick={(ev) => {
-              if ((ev.target as HTMLElement).closest('button, input, form')) return;
-              onToggleMaximize();
-            }}
-          >
-            <div className="hi0-browser-nav-left">
-              <button
-                type="button"
-                className="hi0-browser-nav-btn"
-                data-active={String(sidebarOpen)}
-                title={sidebarOpen ? t('browser.collapseSidebarTitle') : t('browser.expandSidebarTitle')}
-                aria-label={sidebarOpen ? t('browser.collapseSidebarAria') : t('browser.expandSidebarAria')}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  setSidebarOpen((v) => !v);
-                }}
-              >
-                <PanelLeft size={14} strokeWidth={1.85} />
-              </button>
-
-              <button
-                type="button"
-                className="hi0-browser-nav-btn"
-                disabled={!activeTab?.canGoBack}
-                title={t('browser.back')}
-                aria-label={t('browser.back')}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  if (activeTab) onHistory(activeTab.id, 'back');
-                }}
-              >
-                <ChevronLeft size={15} strokeWidth={1.85} />
-              </button>
-
-              <button
-                type="button"
-                className="hi0-browser-nav-btn"
-                disabled={!activeTab?.canGoForward}
-                title={t('browser.forward')}
-                aria-label={t('browser.forward')}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  if (activeTab) onHistory(activeTab.id, 'forward');
-                }}
-              >
-                <ChevronRight size={15} strokeWidth={1.85} />
-              </button>
-
-              <button
-                type="button"
-                className="hi0-browser-nav-btn"
-                disabled={!activeTab}
-                title={t('common.refresh')}
-                aria-label={t('common.refresh')}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  if (activeTab) onHistory(activeTab.id, 'reload');
-                }}
-              >
-                <RotateCw size={13} strokeWidth={1.9} />
-              </button>
-
-              {editingUrl ? (
-                <form
-                  className="hi0-browser-url-form"
-                  onSubmit={handleSubmitUrl}
-                  onPointerDown={(ev) => ev.stopPropagation()}
-                >
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    className="hi0-browser-url-input"
-                    value={draftUrl}
-                    placeholder={t('browser.urlPlaceholder')}
-                    aria-label={t('browser.enterUrl')}
-                    onChange={(ev) => setDraftUrl(ev.target.value)}
-                    onKeyDown={(ev) => {
-                      ev.stopPropagation();
-                      if (ev.key === 'Escape') {
-                        ev.preventDefault();
-                        setEditingUrl(false);
-                      }
-                    }}
-                    onKeyUp={(ev) => ev.stopPropagation()}
-                    onBlur={() => setEditingUrl(false)}
-                  />
-                </form>
-              ) : (
-                <button
-                  type="button"
-                  className="hi0-browser-url-btn"
-                  title={activeTab?.url || t('browser.enterUrl')}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    setEditingUrl(true);
-                  }}
-                >
-                  <span className="hi0-browser-url-host">{display.host}</span>
-                  {display.path && <span className="hi0-browser-url-path">{display.path}</span>}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Mounted live Chromium Wayland surface */}
-          <div ref={viewportRef} className="hi0-browser-viewport" />
-        </div>
-      </div>
-      </div>
+      {/* Direct edge-to-edge live Chromium Wayland surface */}
+      <div ref={viewportRef} className="hi0-browser-viewport" />
 
       {!maximized && (
         <>

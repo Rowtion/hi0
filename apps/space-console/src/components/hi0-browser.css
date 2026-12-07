@@ -1,4 +1,4 @@
-/* Hi0 Native Browser Window — HIG v2.0 Cloud & Abyss SSOT */
+/* Hi0 Agent-First Web Stage — Ultra-thin 38px Single-Bar Viewport (HIG v2.1 Cloud & Abyss) */
 
 .hi0-browser-win {
   position: absolute;
@@ -9,7 +9,7 @@
   pointer-events: auto;
   user-select: none;
   font-family: var(--font-ui);
-  background: var(--hi0-sidebar);
+  background: var(--hi0-canvas);
   color: var(--hi0-ink);
   border: 1px solid var(--hi0-border);
   box-shadow: var(--hi0-shadow-raised);
@@ -65,296 +65,58 @@
     0 34px 82px rgb(0 0 0 / 88%);
 }
 
-/* Standard Hi0 34px titlebar — matches Files / Guide / system windows pixel-for-pixel */
-.hi0-browser-win > .hi0-win-bar {
+/* Unified 38px single-bar chrome: navigation + domain capsule + window controls */
+.hi0-browser-stage-bar {
   position: relative;
-  top: 0;
-  left: 0;
-  right: 0;
+  height: 38px;
+  padding: 0 8px 0 10px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  clip-path: none;
   background: var(--hi0-chrome);
   border-bottom: 1px solid var(--hi0-border);
-}
-
-.hi0-browser-win > .hi0-win-bar > .hi0-win-pill,
-.hi0-browser-win > .hi0-win-bar > .hi0-win-pill:focus {
-  outline: none;
-}
-
-.hi0-browser-bar-icon {
-  width: 18px;
-  height: 18px;
-  display: inline-grid;
-  place-items: center;
-  flex-shrink: 0;
-}
-
-.hi0-browser-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: row;
-  overflow: hidden;
-}
-
-/* Left vertical tab sidebar — canonical 220px HIG skeleton */
-.hi0-browser-sidebar {
-  width: var(--hi0-sidebar-w, 220px);
-  min-width: var(--hi0-sidebar-w, 220px);
-  height: 100%;
-  padding-top: 8px;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--hi0-sidebar);
-  transition:
-    width 180ms var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1)),
-    min-width 180ms var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1)),
-    opacity 150ms ease;
-}
-
-.hi0-browser-win[data-sidebar-open='false'] .hi0-browser-sidebar {
-  width: 0;
-  min-width: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.hi0-browser-sidebar-head {
-  height: 40px;
-  padding: 6px 10px 2px 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   cursor: grab;
-  flex-shrink: 0;
+  z-index: 5;
 }
 
-.hi0-browser-sidebar-head:active {
+.hi0-browser-stage-bar:active {
   cursor: grabbing;
 }
 
-.hi0-browser-brand {
+.hi0-browser-stage-left {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  color: var(--hi0-ink-secondary);
-}
-
-.hi0-browser-brand img {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-}
-
-.hi0-browser-newtab-wrap {
-  padding: 2px 8px 6px;
-  flex-shrink: 0;
-}
-
-.hi0-browser-newtab {
-  width: 100%;
-  height: 32px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: var(--radius-sm, 8px);
-  background: transparent;
-  color: var(--hi0-ink-secondary);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background var(--duration-fast, 120ms) ease,
-    color var(--duration-fast, 120ms) ease;
-}
-
-.hi0-browser-newtab:hover {
-  background: var(--hi0-control-hover);
-  color: var(--hi0-ink-strong);
-}
-
-.hi0-browser-tabs {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 0 8px 10px;
-  display: flex;
-  flex-direction: column;
   gap: 2px;
-}
-
-.hi0-browser-tab {
-  position: relative;
-  width: 100%;
-  height: 34px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm, 8px);
-  background: transparent;
-  color: var(--hi0-ink-secondary);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  text-align: left;
-  cursor: pointer;
   flex-shrink: 0;
-  transition:
-    background var(--duration-fast, 120ms) ease,
-    color var(--duration-fast, 120ms) ease,
-    border-color var(--duration-fast, 120ms) ease,
-    box-shadow var(--duration-fast, 120ms) ease;
 }
 
-.hi0-browser-tab:hover {
-  background: var(--hi0-control-hover);
-  color: var(--hi0-ink-strong);
-}
-
-.hi0-browser-tab[data-active='true'] {
-  background: var(--hi0-control);
-  color: var(--hi0-ink-strong);
-  border-color: var(--hi0-border);
-  box-shadow: inset 0 1px 0 var(--hi0-rim);
-}
-
-.hi0-browser-tab-icon {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  color: var(--hi0-ink-tertiary);
-}
-
-.hi0-browser-tab-icon img {
-  width: 15px;
-  height: 15px;
-  object-fit: contain;
-  border-radius: 3px;
-}
-
-.hi0-browser-tab-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 460;
-  line-height: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent 100%);
-}
-
-.hi0-browser-tab[data-active='true'] .hi0-browser-tab-title {
-  font-weight: 520;
-}
-
-.hi0-browser-tab:hover .hi0-browser-tab-title {
-  padding-right: 18px;
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent calc(100% - 14px));
-  mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent calc(100% - 14px));
-}
-
-.hi0-browser-tab-close {
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 20px;
-  height: 20px;
+.hi0-browser-brand-btn {
+  width: 24px;
+  height: 24px;
+  margin-right: 2px;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-xs, 6px);
   background: transparent;
-  color: inherit;
-  opacity: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   cursor: pointer;
-  transition: opacity 110ms ease, background 110ms ease;
-}
-
-.hi0-browser-tab:hover .hi0-browser-tab-close,
-.hi0-browser-tab-close:focus-visible {
-  opacity: 0.68;
-}
-
-.hi0-browser-tab-close:hover {
-  opacity: 1 !important;
-  background: var(--hi0-control-active);
-}
-
-/* Right inset web card */
-.hi0-browser-main {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  padding: 6px 6px 6px 0;
-  display: flex;
-  transition: padding 180ms var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1));
-}
-
-.hi0-browser-win[data-sidebar-open='false'] .hi0-browser-main {
-  padding: 6px;
-}
-
-.hi0-browser-card {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  border-radius: var(--radius-md, 12px);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  background: var(--hi0-card);
-  border: 1px solid var(--hi0-border);
-  box-shadow: var(--hi0-shadow-resting);
-}
-
-/* Standard 44px navigation & address toolbar inside the right card */
-.hi0-browser-topbar {
-  position: relative;
-  height: var(--hi0-toolbar-h, 44px);
-  padding: 0 10px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
   flex-shrink: 0;
-  cursor: default;
-  background: var(--hi0-chrome);
-  border-bottom: 1px solid var(--hi0-border);
+  transition: background 110ms ease;
 }
 
-.hi0-browser-nav-left {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  flex: 1;
+.hi0-browser-brand-btn:hover {
+  background: var(--hi0-control-hover);
 }
 
 .hi0-browser-nav-btn {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-sm, 8px);
+  border-radius: var(--radius-xs, 6px);
   background: transparent;
   color: var(--hi0-ink-secondary);
   display: inline-flex;
@@ -370,36 +132,50 @@
   color: var(--hi0-ink-strong);
 }
 
-.hi0-browser-nav-btn[data-active='true'] {
-  background: var(--hi0-control-active);
-  color: var(--hi0-ink-strong);
-}
-
 .hi0-browser-nav-btn:disabled {
-  opacity: 0.32;
+  opacity: 0.28;
   cursor: default;
 }
 
-/* Minimal inline address readout & edit input */
+/* Centered domain omnibar & floating tab switcher */
+.hi0-browser-stage-center {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+.hi0-browser-omnibar {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: min(520px, 100%);
+  height: 26px;
+  padding: 0 3px 0 4px;
+  border-radius: 999px;
+  background: var(--hi0-control);
+  border: 1px solid var(--hi0-border);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.hi0-browser-omnibar:hover {
+  border-color: var(--hi0-border-strong);
+}
+
 .hi0-browser-url-btn {
-  margin-left: 4px;
-  height: 28px;
-  padding: 0 9px;
+  height: 24px;
+  padding: 0 8px 0 6px;
   border: 0;
-  border-radius: var(--radius-sm, 8px);
+  border-radius: 999px;
   background: transparent;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
   max-width: 100%;
-  font-size: 13px;
+  font-size: 12px;
   cursor: text;
-  transition: background 110ms ease;
-}
-
-.hi0-browser-url-btn:hover {
-  background: var(--hi0-control-hover);
 }
 
 .hi0-browser-url-host {
@@ -418,9 +194,57 @@
   min-width: 0;
 }
 
+.hi0-browser-tab-count-btn {
+  height: 20px;
+  padding: 0 6px;
+  margin-left: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--hi0-control-hover);
+  color: var(--hi0-ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.hi0-browser-tab-count-btn:hover,
+.hi0-browser-tab-count-btn[data-open='true'] {
+  background: var(--hi0-control-active);
+  color: var(--hi0-ink-strong);
+}
+
+.hi0-browser-newtab-icon {
+  width: 20px;
+  height: 20px;
+  margin-left: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--hi0-ink-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: opacity 110ms ease, background 110ms ease, color 110ms ease;
+}
+
+.hi0-browser-newtab-icon:hover {
+  opacity: 1;
+  background: var(--hi0-control-hover);
+  color: var(--hi0-ink-strong);
+}
+
 .hi0-browser-url-form {
-  margin-left: 4px;
-  flex: 1;
+  width: min(520px, 100%);
   min-width: 0;
   display: flex;
   align-items: center;
@@ -428,26 +252,167 @@
 
 .hi0-browser-url-input {
   width: 100%;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm, 8px);
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
   border: 1px solid var(--hi0-accent);
   background: var(--hi0-sunken);
   color: var(--hi0-ink-strong);
-  font-size: 13px;
+  font-size: 12px;
   font-family: inherit;
   outline: none;
 }
 
-/* Right window controls */
-.hi0-browser-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
+/* Lightweight floating tab switcher popover (only rendered when >1 tabs & clicked) */
+.hi0-browser-tabs-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(296px, calc(100vw - 48px));
+  border-radius: var(--radius-md, 12px);
+  background: var(--hi0-card);
+  border: 1px solid var(--hi0-border-strong);
+  box-shadow: var(--hi0-shadow-float);
+  overflow: hidden;
+  z-index: 30;
+  cursor: default;
 }
 
-/* Live Chromium Wayland canvas host */
+.hi0-browser-tabs-popover-list {
+  max-height: 260px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hi0-browser-tabs-popover-foot {
+  padding: 5px 6px 6px;
+  border-top: 1px solid var(--hi0-border);
+}
+
+.hi0-browser-tab {
+  position: relative;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: var(--hi0-ink-secondary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.hi0-browser-tab:hover {
+  background: var(--hi0-control-hover);
+  color: var(--hi0-ink-strong);
+}
+
+.hi0-browser-tab[data-active='true'] {
+  background: var(--hi0-control);
+  color: var(--hi0-ink-strong);
+  border-color: var(--hi0-border);
+}
+
+.hi0-browser-tab-icon {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: var(--hi0-ink-tertiary);
+}
+
+.hi0-browser-tab-icon img {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  border-radius: 3px;
+}
+
+.hi0-browser-tab-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 460;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hi0-browser-tab[data-active='true'] .hi0-browser-tab-title {
+  font-weight: 540;
+}
+
+.hi0-browser-tab:hover .hi0-browser-tab-title {
+  padding-right: 18px;
+}
+
+.hi0-browser-tab-close {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  color: inherit;
+  opacity: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: opacity 110ms ease, background 110ms ease;
+}
+
+.hi0-browser-tab:hover .hi0-browser-tab-close,
+.hi0-browser-tab-close:focus-visible {
+  opacity: 0.72;
+}
+
+.hi0-browser-tab-close:hover {
+  opacity: 1 !important;
+  background: var(--hi0-control-active);
+}
+
+.hi0-browser-newtab {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: var(--hi0-ink-secondary);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.hi0-browser-newtab:hover {
+  background: var(--hi0-control-hover);
+  color: var(--hi0-ink-strong);
+}
+
+/* Direct full-bleed live Chromium Wayland canvas host */
 .hi0-browser-viewport {
   position: relative;
   flex: 1;
@@ -518,7 +483,8 @@
 @media (prefers-reduced-motion: reduce) {
   .hi0-browser-tab,
   .hi0-browser-nav-btn,
-  .hi0-browser-url {
-    transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+  .hi0-browser-win,
+  .hi0-browser-omnibar {
+    transition: none;
   }
 }
