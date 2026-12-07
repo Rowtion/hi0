@@ -1,6 +1,7 @@
-# Persistent user-installed CLI tools, Linux apps & package ecosystems (/opt/hi0-apps/user)
+# Persistent Second-OS CLI tools, dev toolchains & package ecosystems (/opt/hi0-apps/user)
 export HI0_USER_APPS_DIR="/opt/hi0-apps/user"
 export NPM_CONFIG_PREFIX="$HI0_USER_APPS_DIR/npm-global"
+export PNPM_HOME="$HI0_USER_APPS_DIR/pnpm"
 export PIPX_HOME="$HI0_USER_APPS_DIR/pipx"
 export PIPX_BIN_DIR="$HI0_USER_APPS_DIR/bin"
 export UV_TOOL_DIR="$HI0_USER_APPS_DIR/uv/tools"
@@ -11,6 +12,23 @@ export PYTHONUSERBASE="$HI0_USER_APPS_DIR/python"
 export PIP_USER=1
 export PIP_BREAK_SYSTEM_PACKAGES=1
 export R_LIBS_USER="${R_LIBS_USER:-$HI0_USER_APPS_DIR/R/library}"
+export CARGO_HOME="$HI0_USER_APPS_DIR/cargo"
+export RUSTUP_HOME="$HI0_USER_APPS_DIR/rustup"
+export GOPATH="$HI0_USER_APPS_DIR/go"
+export GOMODCACHE="$HI0_USER_APPS_DIR/go/pkg/mod"
+export MISE_DATA_DIR="$HI0_USER_APPS_DIR/mise"
+export MISE_CACHE_DIR="$HI0_USER_APPS_DIR/mise/cache"
+export HISTFILE="$HI0_USER_APPS_DIR/dotfiles/bash_history"
+export HISTSIZE=10000
+export HISTFILESIZE=20000
+
+# Group-friendly umask so guiuser (desktop/VS Code) & shelluser (MCP shell_exec) share CLI auth seamlessly
+umask 0002
+
+# Automatically wire host Docker relay socket when enabled by Hi0 Hub
+if [ -S /run/hi0-docker/docker.sock ] && [ -z "${DOCKER_HOST:-}" ]; then
+  export DOCKER_HOST="unix:///run/hi0-docker/docker.sock"
+fi
 
 # Pure-Wayland / container-friendly GUI runtime hints for user-installed & Agent-built apps
 export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-GNOME}"
@@ -23,7 +41,7 @@ export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
 
 case ":$PATH:" in
   *":$HI0_USER_APPS_DIR/bin:"*) ;;
-  *) export PATH="$HI0_USER_APPS_DIR/bin:$PYTHONUSERBASE/bin:$NPM_CONFIG_PREFIX/bin:$BUN_INSTALL/bin:$HOME/.local/bin:$PATH" ;;
+  *) export PATH="$HI0_USER_APPS_DIR/bin:$PYTHONUSERBASE/bin:$NPM_CONFIG_PREFIX/bin:$PNPM_HOME:$BUN_INSTALL/bin:$CARGO_HOME/bin:$GOPATH/bin:$MISE_DATA_DIR/shims:$HOME/.local/bin:$PATH" ;;
 esac
 
 # WSL2 DirectX 12 vGPU & CUDA passthrough (/dev/dxg + /usr/lib/wsl/lib)

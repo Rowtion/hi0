@@ -5533,18 +5533,40 @@ class AtspiBridge:
                         continue
                     visited += 1
                     try:
-                        role = str(acc.get_role_name() or "")
-                        name = str(acc.get_name() or "")
-                        actions = self._safe_actions(acc)
-                        text = self._safe_text(acc)
                         states = self._safe_states(acc)
-                        bounds = self._safe_rect(acc, Atspi.CoordType.WINDOW)
-                        screen_bounds = self._safe_rect(acc, Atspi.CoordType.SCREEN)
+                        state_set = set(states)
+                        if "defunct" in state_set:
+                            continue
+                        role = str(acc.get_role_name() or "")
                     except Exception:
                         continue
 
-                    state_set = set(states)
-                    if "defunct" in state_set:
+                    # Skip collapsed menus before issuing further D-Bus calls on their metadata
+                    if not query_needle and _is_closed_menu_container(role, state_set, acc):
+                        continue
+
+                    is_visible_state = "showing" in state_set or "visible" in state_set
+                    # Fast-prune unshown non-interactive containers during unfiltered observe
+                    if not query_needle and not is_visible_state:
+                        try:
+                            cnt = acc.get_child_count()
+                        except Exception:
+                            cnt = 0
+                        for ci in range(min(cnt, 120)):
+                            ch = acc.get_child_at_index(ci)
+                            if ch is not None:
+                                queue.append((ch, [*path, ci], depth + 1))
+                        continue
+
+                    try:
+                        name = str(acc.get_name() or "")
+                        actions = self._safe_actions(acc)
+                        text = self._safe_text(acc)
+                        bounds = self._safe_rect(acc, Atspi.CoordType.WINDOW)
+                        # Under pure Wayland, SCREEN extents are unused (Hi0 fuses WINDOW bounds
+                        # with ShadowCompositor origin), saving one synchronous D-Bus IPC per node.
+                        screen_bounds = None
+                    except Exception:
                         continue
 
                     mapped = _has_mapped_bounds(bounds)
@@ -5877,6 +5899,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
+        if path == "/dev/ports":
+            try:
+                self._send_json(200, {"ok": True, "ports": discover_dev_ports()})
+            except Exception as err:
+                self._send_json(500, {"ok": False, "error": str(err), "ports": []})
+            return
         if path in ("/apps/canvas", "/apps/canvas/", "/apps/draw-guess", "/apps/draw-guess/"):
             html_path = _resolve_canvas_html_path()
             if not html_path:
@@ -6370,6 +6398,47 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"ok": False, "error": "Not found"})
 
+    def do_CONNECT(self) -> None:
+        """Loopback-only TCP tunnel (`CONNECT /dev/tunnel/<port>` or `CONNECT 127.0.0.1:<port>`)
+        allowing host wland-hub to proxy any guest dev server (HTTP, WebSocket HMR, DB)
+        over the existing launcherPort without container restarts."""
+        raw_target = (self.path or "").strip()
+        port_num: int | None = None
+        if raw_target.startswith("/dev/tunnel/"):
+            raw_port = raw_target[len("/dev/tunnel/") :].split("/", 1)[0].split("?", 1)[0].strip()
+            if raw_port.isdigit():
+                port_num = int(raw_port)
+        elif ":" in raw_target:
+            host_part, _, port_part = raw_target.rpartition(":")
+            if host_part in ("127.0.0.1", "localhost", "[::1]") and port_part.isdigit():
+                port_num = int(port_part)
+
+        if port_num is None or not _is_allowed_dev_port(port_num):
+            self.send_error(403, "Forbidden tunnel target")
+            return
+
+        upstream: socket.socket | None = None
+        try:
+            upstream = socket.create_connection(("127.0.0.1", port_num), timeout=5.0)
+            upstream.settimeout(None)
+        except OSError as err:
+            self.send_error(502, f"Cannot reach guest port {port_num}: {err}")
+            return
+
+        client_sock = self.connection
+        try:
+            client_sock.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            client_sock.settimeout(None)
+            _relay_bidirectional_sockets(client_sock, upstream)
+        except Exception:
+            pass
+        finally:
+            try:
+                upstream.close()
+            except Exception:
+                pass
+            self.close_connection = True
+
     def do_DELETE(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path != "/apps/uninstall":
@@ -6389,6 +6458,194 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200 if res.get("ok") else err_status, res)
         except Exception as exc:
             self._send_json(500, {"ok": False, "error": str(exc)})
+
+
+_DEV_PORT_RESERVED = {
+    48080,
+    48081,
+    int(os.environ.get("HI0_DISPLAY_PORT", "48080")),
+    LAUNCHER_PORT,
+}
+
+
+def _is_allowed_dev_port(port: int) -> bool:
+    if port in _DEV_PORT_RESERVED:
+        return False
+    if 9222 <= port <= 9299:
+        return False
+    return port in (80, 443) or (1024 <= port <= 65535)
+
+
+def _slugify_dev_alias(raw: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9-]+", "-", (raw or "").strip().lower()).strip("-")
+    if not cleaned:
+        return ""
+    return cleaned[:32].rstrip("-")
+
+
+def _parse_proc_net_listen_inodes() -> list[dict]:
+    """Parse /proc/net/tcp and /proc/net/tcp6 for listening TCP sockets."""
+    found: dict[int, dict] = {}
+    for proto_path, is_v6 in (("/proc/net/tcp", False), ("/proc/net/tcp6", True)):
+        if not os.path.isfile(proto_path):
+            continue
+        try:
+            with open(proto_path, "r", encoding="utf-8", errors="ignore") as f:
+                lines = f.readlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 10:
+                continue
+            state = parts[3]
+            if state != "0A":  # TCP_LISTEN
+                continue
+            local_addr = parts[1]
+            if ":" not in local_addr:
+                continue
+            hex_ip, hex_port = local_addr.split(":", 1)
+            try:
+                port = int(hex_port, 16)
+                inode = int(parts[9])
+            except ValueError:
+                continue
+            if not _is_allowed_dev_port(port):
+                continue
+            if is_v6:
+                bind = "::" if hex_ip == "00000000000000000000000000000000" else "::1"
+            else:
+                bind = "0.0.0.0" if hex_ip == "00000000" else "127.0.0.1"
+            prev = found.get(port)
+            if prev is None:
+                found[port] = {"port": port, "bind": bind, "inodes": {inode}}
+            else:
+                prev["inodes"].add(inode)
+                if bind in ("0.0.0.0", "::"):
+                    prev["bind"] = bind
+    return [found[p] for p in sorted(found.keys())]
+
+
+def _map_inodes_to_processes(target_inodes: set[int]) -> dict[int, dict]:
+    if not target_inodes:
+        return {}
+    mapping: dict[int, dict] = {}
+    try:
+        pids = [name for name in os.listdir("/proc") if name.isdigit()]
+    except OSError:
+        return mapping
+    for pid_str in pids:
+        fd_dir = f"/proc/{pid_str}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        matched: list[int] = []
+        for fd in fds:
+            try:
+                link = os.readlink(os.path.join(fd_dir, fd))
+            except OSError:
+                continue
+            if link.startswith("socket:[") and link.endswith("]"):
+                try:
+                    ino = int(link[8:-1])
+                except ValueError:
+                    continue
+                if ino in target_inodes:
+                    matched.append(ino)
+        if not matched:
+            continue
+        pid = int(pid_str)
+        comm = ""
+        cmdline = ""
+        cwd_name = ""
+        try:
+            with open(f"/proc/{pid_str}/comm", "r", encoding="utf-8", errors="ignore") as f:
+                comm = f.read().strip()
+        except OSError:
+            pass
+        try:
+            with open(f"/proc/{pid_str}/cmdline", "rb") as f:
+                raw = f.read().replace(b"\x00", b" ").decode("utf-8", errors="ignore").strip()
+                cmdline = raw[:200]
+        except OSError:
+            pass
+        try:
+            cwd_real = os.readlink(f"/proc/{pid_str}/cwd")
+            base = os.path.basename(cwd_real.rstrip("/"))
+            if base and base not in ("workspace", "projects", "guiuser", "shelluser", "root", ""):
+                cwd_name = base
+        except OSError:
+            pass
+        info = {"pid": pid, "process": comm, "cmdline": cmdline, "cwdName": cwd_name}
+        for ino in matched:
+            mapping[ino] = info
+    return mapping
+
+
+def discover_dev_ports() -> list[dict]:
+    entries = _parse_proc_net_listen_inodes()
+    if not entries:
+        return []
+    all_inodes: set[int] = set()
+    for e in entries:
+        all_inodes.update(e["inodes"])
+    proc_map = _map_inodes_to_processes(all_inodes)
+    used_names: set[str] = set()
+    result: list[dict] = []
+    for e in entries:
+        proc_info = None
+        for ino in e["inodes"]:
+            if ino in proc_map:
+                proc_info = proc_map[ino]
+                break
+        process = (proc_info or {}).get("process") or ""
+        cmdline = (proc_info or {}).get("cmdline") or ""
+        cwd_name = (proc_info or {}).get("cwdName") or ""
+        # Pick a clean portless-style suggested alias (project folder > framework > process > app-<port>)
+        lower_cmd = cmdline.lower()
+        framework = ""
+        for fw in ("vite", "next", "astro", "nuxt", "storybook", "uvicorn", "fastapi", "flask", "django", "jupyter", "marimo", "rails", "postgres", "redis"):
+            if fw in lower_cmd:
+                framework = fw
+                break
+        raw_alias = _slugify_dev_alias(cwd_name) or _slugify_dev_alias(framework) or _slugify_dev_alias(process)
+        if not raw_alias or raw_alias.isdigit() or raw_alias in used_names:
+            raw_alias = f"app-{e['port']}"
+        used_names.add(raw_alias)
+        result.append(
+            {
+                "port": e["port"],
+                "bind": e["bind"],
+                "protocol": "tcp",
+                "pid": (proc_info or {}).get("pid"),
+                "process": process,
+                "cmdline": cmdline,
+                "suggestedName": raw_alias,
+            }
+        )
+    return result
+
+
+def _relay_bidirectional_sockets(sock_a: socket.socket, sock_b: socket.socket) -> None:
+    import select as _select
+
+    sockets = [sock_a, sock_b]
+    try:
+        while True:
+            readable, _, exceptional = _select.select(sockets, [], sockets, 60.0)
+            if exceptional:
+                break
+            if not readable:
+                continue
+            for src in readable:
+                dst = sock_b if src is sock_a else sock_a
+                data = src.recv(65536)
+                if not data:
+                    return
+                dst.sendall(data)
+    except OSError:
+        pass
 
 
 def _start_orphan_reaper_thread() -> None:

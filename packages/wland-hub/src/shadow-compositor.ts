@@ -7,6 +7,7 @@ import {
   type Key,
   type WindowRef,
 } from 'wland/headless';
+import { cropRgbaImage, encodeJPEG, type CropRegion } from './image-codec.js';
 
 const KEY_ALIASES: Record<string, string> = {
   ctrl: 'ControlLeft',
@@ -306,6 +307,8 @@ export class ShadowCompositor {
   private synced = false;
   private lastCommitAt = 0;
   private commitSeq = 0;
+  private commitWaiters = new Set<() => void>();
+  private windowChangeWaiters = new Set<() => void>();
   private previewCache: { seq: number; at: number; png: Buffer } | null = null;
   private windowPreviewCache = new Map<string, { seq: number; at: number; png: Buffer }>();
   private stripOrder: string[] = [];
@@ -317,13 +320,72 @@ export class ShadowCompositor {
   private arranging = false;
   private arrangeTimer: ReturnType<typeof setTimeout> | null = null;
   private typeQueue: Promise<unknown> = Promise.resolve();
+  private readonly idleDisconnectMs: number;
+  private readonly frameIntervalMs: number;
+  private readonly isBusy?: () => boolean;
+  private lastActivityAt = Date.now();
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: {
     upstreamWsUrl: string;
     onWindowsSync?: (windows: HeadlessWindow[]) => void;
+    /** Auto-disconnect headless capture after this many ms of inactivity (default 45s; 0 disables). */
+    idleDisconnectMs?: number;
+    /** Headless frame tick interval in ms (default 33ms; explicit hl.tick() still runs before captures). */
+    frameIntervalMs?: number;
+    /** Optional predicate returning true while an agent tool or capture is actively in flight. */
+    isBusy?: () => boolean;
   }) {
     this.upstreamWsUrl = options.upstreamWsUrl;
     this.onWindowsSync = options.onWindowsSync;
+    this.idleDisconnectMs =
+      typeof options.idleDisconnectMs === 'number' && Number.isFinite(options.idleDisconnectMs)
+        ? Math.max(0, options.idleDisconnectMs)
+        : 45_000;
+    this.frameIntervalMs =
+      typeof options.frameIntervalMs === 'number' && Number.isFinite(options.frameIntervalMs)
+        ? Math.max(16, Math.min(250, Math.round(options.frameIntervalMs)))
+        : 33;
+    this.isBusy = options.isBusy;
+  }
+
+  touchActivity(): void {
+    this.lastActivityAt = Date.now();
+    this.scheduleIdleCheck();
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleCheck(): void {
+    this.clearIdleTimer();
+    if (this.idleDisconnectMs <= 0) return;
+    if (!this.headless && !this.connecting) return;
+    const elapsed = Date.now() - this.lastActivityAt;
+    const delay = Math.max(50, this.idleDisconnectMs - elapsed);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (!this.headless && !this.connecting) return;
+      if (
+        this.commitWaiters.size > 0 ||
+        this.windowChangeWaiters.size > 0 ||
+        this.isBusy?.()
+      ) {
+        this.lastActivityAt = Date.now();
+        this.scheduleIdleCheck();
+        return;
+      }
+      if (Date.now() - this.lastActivityAt >= this.idleDisconnectMs) {
+        this.disconnect();
+      } else {
+        this.scheduleIdleCheck();
+      }
+    }, delay);
+    this.idleTimer.unref?.();
   }
 
   setUpstreamWsUrl(url: string): void {
@@ -361,7 +423,37 @@ export class ShadowCompositor {
     return this.headless !== null && this.synced;
   }
 
+  getCommitSeq(): number {
+    return this.commitSeq;
+  }
+
+  /**
+   * Capture a compact JPEG ONLY if the headless compositor is already connected and synced.
+   * Never wakes an idle compositor or resets the idle-disconnect timer.
+   */
+  captureConnectedJpeg(
+    quality = 72,
+  ): { data: Buffer; width: number; height: number; commitSeq: number } | null {
+    if (!this.headless || !this.synced) return null;
+    try {
+      const visible = this.headless.windows().filter((w) => !w.minimized && !w.hidden);
+      if (visible.length === 0) return null;
+      const raw = this.headless.screenshot({ scale: 1 });
+      const clampedQ = Math.max(40, Math.min(90, Math.round(quality)));
+      const data = encodeJPEG(raw, clampedQ);
+      return {
+        data,
+        width: raw.width,
+        height: raw.height,
+        commitSeq: this.commitSeq,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async ensureConnected(timeoutMs = 5000): Promise<Headless> {
+    this.touchActivity();
     if (this.headless && this.synced) {
       return this.headless;
     }
@@ -398,21 +490,32 @@ export class ShadowCompositor {
         height: this.viewport.height,
         scale: 2,
         decorations: 'server',
-        frameInterval: 16,
+        frameInterval: this.frameIntervalMs,
         background: [0, 0, 0, 0],
         onWindowsChange: () => {
           this.scheduleStripArrange();
           if (hl) this.onWindowsSync?.(hl.windows());
+          if (this.windowChangeWaiters.size > 0) {
+            const list = Array.from(this.windowChangeWaiters);
+            this.windowChangeWaiters.clear();
+            for (const wake of list) wake();
+          }
         },
         onEvent: (ev) => {
           if (ev.type === 'synced') {
             this.synced = true;
             this.arrangeStrip();
+            this.touchActivity();
             clearTimeout(timer);
             resolveSync();
           } else if (ev.type === 'commit') {
             this.commitSeq += 1;
             this.lastCommitAt = Date.now();
+            if (this.commitWaiters.size > 0) {
+              const list = Array.from(this.commitWaiters);
+              this.commitWaiters.clear();
+              for (const wake of list) wake();
+            }
           } else if (ev.type === 'close') {
             this.synced = false;
             if (hl && this.headless === hl) {
@@ -458,6 +561,7 @@ export class ShadowCompositor {
   }
 
   disconnect(): void {
+    this.clearIdleTimer();
     if (this.arrangeTimer) {
       clearTimeout(this.arrangeTimer);
       this.arrangeTimer = null;
@@ -665,6 +769,7 @@ export class ShadowCompositor {
 
   getStageSnapshot(): AgentStageSnapshot | null {
     if (!this.headless || !this.synced) return null;
+    this.touchActivity();
     const slots = this.arrangeStrip();
     const byKey = new Map(this.headless.windows().map((w) => [w.key, w]));
     const windows: AgentStageWindowSnapshot[] = [];
@@ -697,6 +802,7 @@ export class ShadowCompositor {
 
   async getWindowPreviewPng(windowKey: string): Promise<Buffer | null> {
     if (!this.headless || !this.synced) return null;
+    this.touchActivity();
     const win = this.headless.window(windowKey);
     if (!win || win.minimized || win.hidden) return null;
     const now = Date.now();
@@ -772,10 +878,84 @@ export class ShadowCompositor {
     return false;
   }
 
+  /**
+   * Event-driven frame settle: wakes up early once a Wayland commit arrives and
+   * stays quiet for `quietMs`, instead of unconditionally sleeping `maxMs`.
+   */
+  async waitForFrameSettle(maxMs = 240, quietMs = 35): Promise<boolean> {
+    if (!this.headless || !this.synced) {
+      await new Promise((r) => setTimeout(r, Math.min(maxMs, 60)));
+      return false;
+    }
+    const startSeq = this.commitSeq;
+    const deadline = Date.now() + Math.max(0, maxMs);
+    const waitCommit = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (ms <= 0) {
+          resolve();
+          return;
+        }
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          this.commitWaiters.delete(finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, ms);
+        this.commitWaiters.add(finish);
+      });
+
+    while (Date.now() < deadline) {
+      const rem = deadline - Date.now();
+      if (this.commitSeq > startSeq) {
+        const sinceLast = Date.now() - this.lastCommitAt;
+        if (sinceLast >= quietMs) return true;
+        await waitCommit(Math.min(rem, quietMs - sinceLast));
+      } else {
+        await waitCommit(rem);
+      }
+    }
+    return this.commitSeq > startSeq;
+  }
+
+  /**
+   * Event-driven window change probe: wakes immediately when Wayland reports
+   * a window map/unmap/focus change instead of polling on a fixed timer.
+   */
+  async waitForWindowChange(maxMs = 150): Promise<boolean> {
+    if (!this.headless || !this.synced || maxMs <= 0) return false;
+    return await new Promise<boolean>((resolve) => {
+      let done = false;
+      const onChange = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.windowChangeWaiters.delete(onChange);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        this.windowChangeWaiters.delete(onChange);
+        resolve(false);
+      }, maxMs);
+      this.windowChangeWaiters.add(onChange);
+    });
+  }
+
   async windowAction(
     query: { windowId?: string; app?: string },
-    action: 'focus' | 'move' | 'resize' | 'maximize' | 'minimize' | 'restore' | 'close',
-    params: { x?: number; y?: number; width?: number; height?: number; maximized?: boolean } = {},
+    action: 'focus' | 'move' | 'resize' | 'maximize' | 'minimize' | 'restore' | 'close' | 'bounds',
+    params: {
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      maximized?: boolean;
+      layout?: 'maximize' | 'left' | 'right' | 'center';
+    } = {},
   ): Promise<HeadlessWindow> {
     const hl = await this.ensureConnected();
     const win = this.findWindow(query);
@@ -783,6 +963,21 @@ export class ShadowCompositor {
       throw new Error(`Window not found (${query.windowId ?? query.app ?? 'active'})`);
     }
     const ref: WindowRef = win.key;
+    const applyRect = async (rect: { x?: number; y?: number; width?: number; height?: number }) => {
+      this.manualGeometry.add(ref);
+      if (win.minimized) hl.restore(ref);
+      if (win.maximized) hl.setMaximized(ref, false);
+      hl.raise(ref);
+      if (rect.x !== undefined || rect.y !== undefined) {
+        hl.move(ref, Math.round(rect.x ?? win.x), Math.round(rect.y ?? win.y));
+      }
+      if (rect.width !== undefined || rect.height !== undefined) {
+        hl.resize(ref, Math.round(rect.width ?? win.width), Math.round(rect.height ?? win.height));
+        hl.tick();
+        await this.waitForFrameSettle(160, 30);
+      }
+    };
+
     if (action === 'focus') {
       if (win.minimized) hl.restore(ref);
       hl.raise(ref);
@@ -792,14 +987,52 @@ export class ShadowCompositor {
       hl.raise(ref);
       hl.move(ref, Math.round(params.x ?? win.x), Math.round(params.y ?? win.y));
     } else if (action === 'resize') {
-      this.manualGeometry.add(ref);
-      hl.raise(ref);
-      hl.resize(ref, Math.round(params.width ?? win.width), Math.round(params.height ?? win.height));
-      await new Promise((r) => setTimeout(r, 180));
+      await applyRect({
+        x: params.x,
+        y: params.y,
+        width: params.width ?? win.width,
+        height: params.height ?? win.height,
+      });
+    } else if (action === 'bounds') {
+      const vp = this.viewport;
+      const top = 36;
+      const bottom = 76;
+      const usableH = Math.max(240, vp.height - top - bottom);
+      if (params.layout === 'maximize') {
+        this.manualGeometry.add(ref);
+        if (win.minimized) hl.restore(ref);
+        hl.raise(ref);
+        hl.setMaximized(ref, true);
+        hl.tick();
+        await this.waitForFrameSettle(150, 30);
+      } else if (params.layout === 'left') {
+        const halfW = Math.floor((vp.width - 24) / 2);
+        await applyRect({ x: 8, y: top, width: halfW, height: usableH });
+      } else if (params.layout === 'right') {
+        const halfW = Math.floor((vp.width - 24) / 2);
+        await applyRect({ x: vp.width - halfW - 8, y: top, width: halfW, height: usableH });
+      } else if (params.layout === 'center') {
+        const cw = Math.round(vp.width * 0.86);
+        const ch = Math.round(usableH * 0.96);
+        await applyRect({
+          x: Math.round((vp.width - cw) / 2),
+          y: top + Math.round((usableH - ch) / 2),
+          width: cw,
+          height: ch,
+        });
+      } else {
+        await applyRect({
+          x: params.x,
+          y: params.y,
+          width: params.width,
+          height: params.height,
+        });
+      }
     } else if (action === 'maximize') {
       this.manualGeometry.add(ref);
       hl.setMaximized(ref, params.maximized ?? !win.maximized);
-      await new Promise((r) => setTimeout(r, 150));
+      hl.tick();
+      await this.waitForFrameSettle(150, 30);
     } else if (action === 'minimize') {
       hl.minimize(ref);
     } else if (action === 'restore') {
@@ -1060,8 +1293,72 @@ export class ShadowCompositor {
     };
   }
 
+  /**
+   * Capture an encoded screenshot (JPEG by default for 75-90% smaller LLM visual payloads,
+   * or lossless PNG when requested) with optional exact-pixel sub-region cropping.
+   */
+  async screenshotEncoded(
+    windowRef?: WindowRef,
+    opts?: {
+      scale?: number;
+      format?: 'jpeg' | 'png';
+      quality?: number;
+      region?: CropRegion;
+    },
+  ): Promise<{
+    data: Buffer;
+    mimeType: 'image/jpeg' | 'image/png';
+    width: number;
+    height: number;
+    fullWidth: number;
+    fullHeight: number;
+    croppedRegion?: CropRegion;
+  }> {
+    const hl = await this.ensureConnected();
+    hl.tick();
+    const scale = opts?.scale ?? 1;
+    const raw = hl.screenshot(windowRef ? { window: windowRef, scale } : { scale });
+    const fullWidth = raw.width;
+    const fullHeight = raw.height;
+    let targetImg = raw;
+    let croppedRegion: CropRegion | undefined;
+    if (opts?.region) {
+      const cropped = cropRgbaImage(raw, opts.region);
+      targetImg = cropped.image;
+      croppedRegion = cropped.applied;
+    }
+    const format = opts?.format === 'png' ? 'png' : 'jpeg';
+    if (format === 'png') {
+      const bytes = await encodePNG(targetImg);
+      return {
+        data: Buffer.from(bytes),
+        mimeType: 'image/png',
+        width: targetImg.width,
+        height: targetImg.height,
+        fullWidth,
+        fullHeight,
+        ...(croppedRegion ? { croppedRegion } : {}),
+      };
+    }
+    const quality =
+      typeof opts?.quality === 'number' && Number.isFinite(opts.quality)
+        ? Math.max(40, Math.min(95, Math.round(opts.quality)))
+        : 82;
+    const jpeg = encodeJPEG(targetImg, quality);
+    return {
+      data: jpeg,
+      mimeType: 'image/jpeg',
+      width: targetImg.width,
+      height: targetImg.height,
+      fullWidth,
+      fullHeight,
+      ...(croppedRegion ? { croppedRegion } : {}),
+    };
+  }
+
   async getPreviewPng(): Promise<Buffer | null> {
     if (!this.headless || !this.synced) return null;
+    this.touchActivity();
     const visibleWins = this.headless.windows().filter((w) => !w.minimized && !w.hidden);
     if (visibleWins.length === 0) return null;
     const now = Date.now();

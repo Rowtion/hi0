@@ -406,6 +406,27 @@ print(json.dumps({"ext": ext, "mime": mime_map.get(ext, "application/octet-strea
  * Shared HTTP guest-launcher + lifecycle base class for all Hi0 VM drivers
  * (Apple Container on macOS, WSL2 on Windows, Docker/Podman on Windows/Linux).
  */
+export function resolveAllowedShellCwd(requestedCwd?: string): string {
+  const requested = requestedCwd?.trim() ? requestedCwd.trim() : '/workspace';
+  const resolvedCwd = posix.resolve('/workspace', requested);
+  if (resolvedCwd === '/workspace' || resolvedCwd.startsWith('/workspace/')) {
+    return resolvedCwd;
+  }
+  if (resolvedCwd === '/projects' || resolvedCwd === '/host') {
+    return resolvedCwd;
+  }
+  for (const prefix of ['/projects/', '/host/'] as const) {
+    if (resolvedCwd.startsWith(prefix)) {
+      const rest = resolvedCwd.slice(prefix.length);
+      const mountName = rest.split('/')[0] ?? '';
+      if (/^[A-Za-z0-9._-]+$/.test(mountName) && mountName !== '.' && mountName !== '..') {
+        return resolvedCwd;
+      }
+    }
+  }
+  throw new Error(`Working directory must stay inside /workspace, /projects, or /host: ${resolvedCwd}`);
+}
+
 export abstract class BaseHttpGuestVmDriver {
   abstract readonly runtime: VmRuntimeKind;
   readonly imageFormat: 'oci' | 'wsl-rootfs' = 'oci';
@@ -501,6 +522,30 @@ export abstract class BaseHttpGuestVmDriver {
   protected abstract buildShellExecSpec(command: string, resolvedCwd: string): GuestExecSpec;
   protected abstract buildGuestPythonExecSpec(pyScript: string, arg: string): GuestExecSpec;
   abstract buildAgentBridgeSpawnSpec(cwd: string): GuestExecSpec;
+
+  buildDockerRelaySpawnSpec(): GuestExecSpec {
+    const spec = this.buildAgentBridgeSpawnSpec('/workspace');
+    return {
+      ...spec,
+      args: spec.args.map((arg) =>
+        arg === '/usr/local/lib/hi0/hi0_agent_bridge.py'
+          ? '/usr/local/lib/hi0/hi0_docker_proxy.py'
+          : arg,
+      ),
+    };
+  }
+
+  buildHostFsRelaySpawnSpec(): GuestExecSpec {
+    const spec = this.buildAgentBridgeSpawnSpec('/workspace');
+    return {
+      ...spec,
+      args: spec.args.map((arg) =>
+        arg === '/usr/local/lib/hi0/hi0_agent_bridge.py'
+          ? '/usr/local/lib/hi0/hi0_hostfs_fuse.py'
+          : arg,
+      ),
+    };
+  }
 
   async getEngineDiagnostics(): Promise<EngineDiagnostics> {
     const available = await this.checkContainerCli();
@@ -893,11 +938,7 @@ export abstract class BaseHttpGuestVmDriver {
       onChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
     } = {},
   ): Promise<ShellExecResult> {
-    const requested = options.cwd?.trim() ? options.cwd.trim() : '/workspace';
-    const resolvedCwd = posix.resolve('/workspace', requested);
-    if (resolvedCwd !== '/workspace' && !resolvedCwd.startsWith('/workspace/')) {
-      throw new Error(`Working directory must stay inside /workspace: ${resolvedCwd}`);
-    }
+    const resolvedCwd = resolveAllowedShellCwd(options.cwd);
     const timeoutMs = Math.max(500, Math.min(options.timeoutMs ?? 60_000, 3_600_000));
     const maxBytes = 4 * 1024 * 1024;
 
@@ -1348,6 +1389,8 @@ export class AppleContainerVmDriver extends BaseHttpGuestVmDriver {
       this.vmName,
       '--cap-add',
       'CAP_NET_ADMIN',
+      '--cap-add',
+      'CAP_SYS_ADMIN',
       '-c',
       String(this.cpus),
       '-m',

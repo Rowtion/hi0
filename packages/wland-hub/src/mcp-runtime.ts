@@ -54,6 +54,17 @@ function sampleStrokeHighlightPoints(
   return sampled;
 }
 import type { Button } from 'wland/headless';
+import {
+  applyTargetedFileEdits,
+  validateEditedFileSyntax,
+  type FileEditOperation,
+} from './file-edit.js';
+import {
+  mapHostPathToHarnessRoot,
+  resolveHarnessHostPath,
+  type HarnessRootEntry,
+} from './hostfs-relay.js';
+import type { CropRegion } from './image-codec.js';
 import { describeControlContext, type InputArbiter } from './index.js';
 import type { ShadowCompositor } from './shadow-compositor.js';
 import { STORE_CATALOG, type StoreAppSpecV2 } from './store-registry.js';
@@ -81,21 +92,86 @@ export interface McpToolSchemaDescriptor {
   inputSchema: Record<string, unknown>;
 }
 
-export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
+const TRACE_DECLARE_SCHEMA_PRIMARY = {
+  type: 'object',
+  description:
+    'Optional JSON work declaration sent once at the start of a new chat/turn (or when advancing a multi-step plan phase) to pin Hi0 Session, Turn, Plan, and Phase titles in the user language (subsequent tool calls inherit the pin automatically).',
+  properties: {
+    action: {
+      type: 'string',
+      enum: ['new_session', 'new_turn', 'continue_turn'],
+      description: 'Start a new Session, start a new Turn in sessionId, or continue/advance an existing Turn.',
+    },
+    sessionId: {
+      type: 'string',
+      description: 'Existing Hi0 sessionId (tr_...) returned by Hi0 or app_list recentSessions.',
+    },
+    sessionTitle: {
+      type: 'string',
+      description: 'Short human-readable Session topic in the user language (used on new_session).',
+    },
+    turnId: {
+      type: 'string',
+      description: 'Optional existing turnId (e.g. turn_2) when action="continue_turn".',
+    },
+    turnTitle: {
+      type: 'string',
+      description: 'Short human-readable goal for this user turn in the user language.',
+    },
+    plan: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Optional ordered checklist of 2-8 short high-level milestone titles for this turn (renders segmented progress in Hi0 Dynamic Island).',
+    },
+    stepIndex: {
+      type: 'number',
+      description: 'Optional 1-based current step index into plan (or totalSteps) when advancing to the next milestone.',
+    },
+    totalSteps: {
+      type: 'number',
+      description: 'Optional total planned steps (1-12) if plan[] was not supplied upfront.',
+    },
+    phaseTitle: {
+      type: 'string',
+      description: 'Optional short human-readable label for the current milestone phase (e.g. "Updating 5 test files").',
+    },
+  },
+} as const;
+
+const TRACE_DECLARE_SCHEMA_COMPACT = {
+  type: 'object',
+  description:
+    'Optional JSON work declaration { action: "new_session"|"new_turn"|"continue_turn", sessionId?, sessionTitle?, turnId?, turnTitle?, plan?, stepIndex?, totalSteps?, phaseTitle? } sent once per user turn or phase change (pinned automatically).',
+  properties: {
+    action: { type: 'string', enum: ['new_session', 'new_turn', 'continue_turn'] },
+    sessionId: { type: 'string' },
+    sessionTitle: { type: 'string' },
+    turnId: { type: 'string' },
+    turnTitle: { type: 'string' },
+    plan: { type: 'array', items: { type: 'string' } },
+    stepIndex: { type: 'number' },
+    totalSteps: { type: 'number' },
+    phaseTitle: { type: 'string' },
+  },
+} as const;
+
+const RAW_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'app_list',
     description:
-      'List live container apps, compositor Wayland window geometry (windowId, bounds, focused), CDP targets, AT-SPI apps, and current human/agent control state.',
+      'List live container apps, compositor Wayland window geometry (windowId, bounds, focused), CDP targets, AT-SPI apps, recent Hi0 Sessions (recentSessions), and current human/agent control state. Pass optional declare={...} on check-in to pin Session & Turn context.',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        declare: TRACE_DECLARE_SCHEMA_PRIMARY,
+      },
       additionalProperties: false,
     },
   },
   {
     name: 'app_launch',
     description:
-      'Launch any pure-Wayland GUI app: a registered app id (builtin, catalog, .desktop, or user/Agent-registered — pass installIfMissing: true to install verified Store desktop apps like gimp, inkscape, blender, vscode, or libreoffice-writer on demand), a direct http(s):// URL or /workspace/*.html (opens as a tab in Chromium), or a custom GUI script/binary under /workspace or /opt/hi0-apps/user. Note: Hi0 runs 100% pure Wayland (no XWayland) — X11-only GUI apps fail with WAYLAND_INCOMPATIBLE; prefer verified Store apps (hi0://store/catalog), Chromium browser tabs, local web services, or Wayland-native toolkits.',
+      'Launch any pure-Wayland GUI app, http(s):// URL, /workspace/*.html, or script. Pass layout ("maximize"|"left"|"right"|"center") or bounds ({x,y,width,height}) to position the window in the same turn, and includeScreenshot/includeObserve to avoid follow-up wait/list/screenshot turns. Pure Wayland only (no XWayland): X11-only GUI apps fail with WAYLAND_INCOMPATIBLE.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -106,6 +182,30 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
         },
         args: { type: 'array', items: { type: 'string' } },
         installIfMissing: { type: 'boolean' },
+        layout: {
+          type: 'string',
+          enum: ['maximize', 'left', 'right', 'center'],
+          description: 'Optional: arrange the launched window in one turn ("maximize", "left", "right", or "center").',
+        },
+        bounds: {
+          type: 'object',
+          description: 'Optional: exact window geometry { x, y, width, height } applied once mapped.',
+          properties: {
+            x: { type: 'number' },
+            y: { type: 'number' },
+            width: { type: 'number' },
+            height: { type: 'number' },
+          },
+        },
+        includeScreenshot: {
+          type: 'string',
+          enum: ['desktop', 'window'],
+          description: 'Optional: attach a post-launch screenshot in this same response.',
+        },
+        includeObserve: {
+          type: 'boolean',
+          description: 'Optional: attach a compact semantic ui_observe snapshot of the launched window.',
+        },
       },
       required: ['app'],
     },
@@ -113,7 +213,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'app_window',
     description:
-      'Focus, move, resize, maximize, minimize, restore, close, or navigate any Wayland window or Chromium CDP target.',
+      'Focus, layout, move, resize, maximize, minimize, restore, close, or navigate any Wayland window or Chromium CDP target. Use action="bounds" with layout ("maximize"|"left"|"right"|"center") or x/y/width/height to set geometry in a single turn instead of separate move+resize calls; action="resize" also honors optional x/y.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -137,11 +237,21 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
         cdpPort: { type: 'number' },
         app: { type: 'string' },
         url: { type: 'string' },
+        layout: {
+          type: 'string',
+          enum: ['maximize', 'left', 'right', 'center'],
+          description: 'One-turn preset layout applied with action="bounds".',
+        },
         x: { type: 'number' },
         y: { type: 'number' },
         width: { type: 'number' },
         height: { type: 'number' },
         maximized: { type: 'boolean' },
+        includeScreenshot: {
+          type: 'string',
+          enum: ['desktop', 'window'],
+          description: 'Optional: attach a post-action screenshot in this same response.',
+        },
       },
       required: ['action'],
     },
@@ -173,7 +283,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'ui_act',
     description:
-      'Execute semantic @e<epoch> ref, Tier-2.5 coordinate actions, atomic multi-step batch (action="batch" with steps[]), or zero-secret Hi0 Vault credential fill (action="fill_credential") across CDP, AT-SPI2, and wland Shadow compositor fallback. Coordinates default to desktop pixels (1280x800); pass coordinateSpace="window" with windowId when using coordinates measured on ui_screenshot(scope="window"). Pass includeScreenshot="desktop"|"window" to receive a post-action PNG in the same turn.',
+      'Execute semantic @e<epoch> ref, direct semantic query (query="Export" without a prior ui_observe turn), Tier-2.5 coordinate actions, atomic multi-step batch (action="batch" with steps[] including click/fill/type/press/wait/window), or zero-secret Hi0 Vault credential fill (action="fill_credential"). ALWAYS batch predictable multi-step flows (e.g. click -> fill -> wait -> press Enter) into one call. When a click opens a new dialog/window, Hi0 automatically attaches autoObserve nodes of the new dialog to save a follow-up ui_observe turn. Pass includeScreenshot="desktop"|"window" to inspect visuals in the same turn.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -182,6 +292,11 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
           enum: ['click', 'dblclick', 'fill', 'type', 'press', 'navigate', 'scroll', 'hover', 'fill_credential', 'batch'],
         },
         ref: { type: 'string' },
+        query: {
+          type: 'string',
+          description:
+            'Optional: directly locate and act on the best-matching semantic control (AT-SPI2 or CDP) by role/name/text substring without a separate ui_observe turn.',
+        },
         credentialId: {
           type: 'string',
           description: 'Authorized Hi0 Vault credential id from hi0://vault/credentials (used with action="fill_credential"; secrets are never exposed).',
@@ -207,17 +322,26 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
         returnDelta: { type: 'boolean' },
         steps: {
           type: 'array',
-          description: 'Ordered list of up to 12 ui_act step objects executed sequentially when action="batch" (inherits windowId/app/channel/coordinateSpace).',
+          description:
+            'Ordered list of up to 12 step objects executed sequentially when action="batch". Supports all ui_act actions plus { action: "wait", ms|text|window|settled } and { action: "window", windowAction: "focus"|"bounds"|"maximize"|"restore", ... }.',
           items: { type: 'object' },
         },
         stepDelayMs: {
           type: 'number',
           description: 'Optional settle delay between batch steps in ms (0-1000, default 120).',
         },
+        stopOnWindowChange: {
+          type: 'boolean',
+          description: 'When true in action="batch", stop remaining steps immediately if an unexpected new dialog/window opens and return its autoObserve nodes.',
+        },
+        includeObserve: {
+          type: 'boolean',
+          description: 'Optional: attach compact post-action ui_observe nodes (automatically enabled when a new dialog/window opens; pass false to suppress).',
+        },
         includeScreenshot: {
           type: 'string',
           enum: ['desktop', 'window'],
-          description: 'Optional: attach a post-action PNG screenshot ("desktop" or "window") in this tool response to save a separate ui_screenshot turn.',
+          description: 'Optional: attach a compact post-action screenshot ("desktop" or "window") in this tool response to save a separate ui_screenshot turn.',
         },
       },
       required: ['action'],
@@ -319,7 +443,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'ui_screenshot',
     description:
-      'Capture lossless PNG screenshot from Shadow compositor (full desktop or single window) or Chromium CDP, optionally saving into /workspace/out.',
+      'Capture a compact screenshot (default JPEG q=82 at native 1280x800 logical coordinates, or lossless PNG when format="png" or saveAs ends in .png) from Shadow compositor or Chromium CDP. Pass region=[x,y,width,height] to inspect dense toolbars/icons at 1:1 native detail with minimal image tokens.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -329,6 +453,18 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
         targetId: { type: 'string' },
         cdpPort: { type: 'number' },
         fullPage: { type: 'boolean' },
+        format: {
+          type: 'string',
+          enum: ['jpeg', 'png'],
+          description: 'Image format (default "jpeg" for fast LLM inspection; automatically "png" when saveAs ends with .png).',
+        },
+        quality: {
+          type: 'number',
+          description: 'JPEG quality 40-95 (default 82).',
+        },
+        region: {
+          description: 'Optional exact-pixel crop [x, y, width, height] or { x, y, width, height } for inspecting small UI controls.',
+        },
         saveAs: { type: 'string' },
       },
     },
@@ -336,7 +472,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'ui_wait',
     description:
-      'Wait for window map, page/AT-SPI text, URL substring, CSS selector, settled compositor damage, or fixed delay.',
+      'Wait for a UI condition (window map, page/AT-SPI text, URL substring, CSS selector, or settled compositor damage). NEVER call ui_wait with only { ms } just to pause for animations — embed { action: "wait", ms } inside ui_act(action="batch") instead.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -350,18 +486,22 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
         settled: { type: 'boolean' },
         ms: { type: 'number' },
         timeoutMs: { type: 'number' },
+        force: { type: 'boolean', description: 'Escape hatch to bypass consecutive bare-sleep protection when strictly required.' },
       },
     },
   },
   {
     name: 'shell_exec',
     description:
-      'Run an isolated /bin/bash -lc command as shelluser inside /workspace (physically isolated from guiuser GUI/CDP). Supports long-running background jobs via background=true and jobAction=status|log|cancel|list. Use `hi0-app install <pkg1> [pkg2 ...]` to batch-install APT packages without sudo password (or pass a .deb/.tar.gz/.zip/.AppImage), and `hi0-app register` to add apps to Hi0 Launcher. Pure Wayland ARM64 policy (no XWayland): do NOT install X11-only GUI apps (e.g. Blender GUI, ONLYOFFICE Desktop, WeChat/DingTalk native, Krita, VLC 3, JetBrains Swing, WPS, Bruno, RStudio, Xmind) — prefer Chromium browser tabs, verified Store apps (hi0://store/catalog), Wayland-native GUI apps, or headless CLI.',
+      'Run an isolated /bin/bash -lc command as shelluser inside /workspace or linked host folders (/projects/<name>) (physically isolated from guiuser GUI/CDP). Supports long-running background jobs via background=true and jobAction=status|log|cancel|list. Use `hi0-app install <pkg1> [pkg2 ...]` to batch-install APT packages without sudo password (or pass a .deb/.tar.gz/.zip/.AppImage), and `hi0-app register` to add apps to Hi0 Launcher. Pure Wayland ARM64 policy (no XWayland): do NOT install X11-only GUI apps (e.g. Blender GUI, ONLYOFFICE Desktop, WeChat/DingTalk native, Krita, VLC 3, JetBrains Swing, WPS, Bruno, RStudio, Xmind) — prefer Chromium browser tabs, verified Store apps (hi0://store/catalog), Wayland-native GUI apps, or headless CLI.',
     inputSchema: {
       type: 'object',
       properties: {
         command: { type: 'string' },
-        cwd: { type: 'string' },
+        cwd: {
+          type: 'string',
+          description: 'Working directory inside /workspace, auto-mounted harness root /host/<name>, or linked folder /projects/<name>.',
+        },
         timeoutMs: { type: 'number' },
         background: {
           type: 'boolean',
@@ -380,7 +520,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'workspace_files',
     description:
-      'List, read (text or inline image preview), stat, write, mkdir, or copy files inside /workspace or any linked host folder (/projects/<name>). Also supports action="resolve_host_path" and action="link_host_folder" to map or request one-click user approval to mount a host project directory into /projects/<name>.',
+      'List, read, stat, write, targeted edit (action="edit"), mkdir, or copy files inside /workspace or linked host folders (/projects/<name>). To modify an existing file, ALWAYS use action="edit" with oldText/newText or edits[] instead of rewriting the whole file with action="write" (overwriting existing >=8KB files is guarded unless forceOverwrite=true). Example: {"action":"edit","path":"/workspace/app.py","edits":[{"oldText":"x = 1","newText":"x = 2"}]}.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -391,6 +531,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
             'read',
             'stat',
             'write',
+            'edit',
             'mkdir',
             'copy',
             'resolve_host_path',
@@ -402,6 +543,26 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
         name: { type: 'string' },
         reason: { type: 'string' },
         content: { type: 'string' },
+        oldText: { type: 'string', description: 'Exact text to replace when using action="edit" (single edit shorthand).' },
+        newText: { type: 'string', description: 'Replacement text when using action="edit".' },
+        replaceAll: { type: 'boolean', description: 'Replace every occurrence of oldText when using action="edit".' },
+        edits: {
+          type: 'array',
+          description: 'Atomic list of { oldText, newText, replaceAll? } edits for action="edit".',
+          items: {
+            type: 'object',
+            properties: {
+              oldText: { type: 'string' },
+              newText: { type: 'string' },
+              replaceAll: { type: 'boolean' },
+            },
+            required: ['oldText', 'newText'],
+          },
+        },
+        forceOverwrite: {
+          type: 'boolean',
+          description: 'Explicitly allow action="write" to overwrite an existing >=8KB file in full.',
+        },
         append: { type: 'boolean' },
         maxBytes: { type: 'number' },
       },
@@ -422,6 +583,31 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
     },
   },
 ] as const;
+
+/**
+ * Frozen V1 12-tool definitions with optional `declare` work-context support on every tool
+ * so external agents can pin Session & Turn boundaries in 0 extra LLM round-trips.
+ */
+export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = RAW_MCP_TOOL_DEFINITIONS.map(
+  (def) => {
+    if (def.name === 'app_list') return def;
+    const schema = def.inputSchema;
+    const props =
+      schema.properties && typeof schema.properties === 'object'
+        ? (schema.properties as Record<string, unknown>)
+        : {};
+    return {
+      ...def,
+      inputSchema: {
+        ...schema,
+        properties: {
+          ...props,
+          declare: TRACE_DECLARE_SCHEMA_COMPACT,
+        },
+      },
+    };
+  },
+);
 
 export interface McpVmController {
   status(): Promise<VmStatus>;
@@ -806,8 +992,26 @@ function resolveSafeWorkspacePath(
   baseDir: string,
   relPath: string,
   linkedFolders: readonly LinkedHostFolder[] = [],
+  harnessRoots: readonly HarnessRootEntry[] = [],
 ): string {
   const trimmed = relPath.trim();
+  const normalized = trimmed.replace(/\\/g, '/');
+  if (normalized === '/host' || normalized.startsWith('/host/') || normalized.startsWith('host/')) {
+    const resolvedHost = resolveHarnessHostPath(normalized, harnessRoots);
+    if (resolvedHost) return resolvedHost;
+    throw new Error(`Dynamic harness root not found for path: ${trimmed}`);
+  }
+  if (
+    harnessRoots.length > 0 &&
+    !normalized.startsWith('/workspace') &&
+    !normalized.startsWith('/projects') &&
+    (trimmed.startsWith('~/') || trimmed.startsWith('/') || /^[A-Za-z]:[\\/]/.test(trimmed))
+  ) {
+    const harnessHit = mapHostPathToHarnessRoot(trimmed, harnessRoots);
+    if (harnessHit) {
+      return harnessHit.hostPath;
+    }
+  }
   if (trimmed.startsWith('~/') || /^\/(Users|home|Volumes|private|tmp)\//.test(trimmed)) {
     const mapped = resolveHostPathMapping(trimmed, baseDir, linkedFolders);
     if (mapped.linked && mapped.containerPath) {
@@ -1399,6 +1603,22 @@ export function createMcpRuntime(options: {
     domain?: string;
   }>;
   onTakeoverRequested?: (req: { windowId: string; kind: TakeoverKind; reason: string }) => void;
+  listDevPorts?: () => Promise<
+    Array<{
+      port: number;
+      process: string;
+      suggestedName: string;
+      alias?: string | null;
+      url: string;
+      hostForwardPort?: number | null;
+    }>
+  >;
+  getDockerRelayStatus?: () => {
+    enabled: boolean;
+    active: boolean;
+    guestSocketPath: string;
+  };
+  getHarnessRoots?: (sessionId?: string) => HarnessRootEntry[];
 }) {
   const { arbiter, vm, shadow } = options;
   const snapshots = new Map<string, SnapshotRecord>();
@@ -1821,6 +2041,126 @@ export function createMcpRuntime(options: {
     return { win };
   }
 
+  function parseRegionInput(raw: unknown): CropRegion | undefined {
+    if (Array.isArray(raw) && raw.length === 4) {
+      const nums = raw.map((v) => Number(v));
+      if (nums.every((n) => Number.isFinite(n)) && nums[2] > 0 && nums[3] > 0) {
+        return { x: nums[0], y: nums[1], width: nums[2], height: nums[3] };
+      }
+      return undefined;
+    }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const r = raw as Record<string, unknown>;
+      const x = Number(r.x);
+      const y = Number(r.y);
+      const width = Number(r.width ?? r.w);
+      const height = Number(r.height ?? r.h);
+      if ([x, y, width, height].every((n) => Number.isFinite(n)) && width > 0 && height > 0) {
+        return { x, y, width, height };
+      }
+    }
+    return undefined;
+  }
+
+  async function captureShadowImage(
+    winRef?: string,
+    opts?: {
+      format?: 'jpeg' | 'png';
+      quality?: number;
+      region?: CropRegion;
+    },
+  ): Promise<{
+    data: Buffer;
+    mimeType: 'image/jpeg' | 'image/png';
+    width: number;
+    height: number;
+    fullWidth: number;
+    fullHeight: number;
+    croppedRegion?: CropRegion;
+  }> {
+    if (!shadow) {
+      throw new Error('Shadow compositor is unavailable');
+    }
+    const shadowWithEncoded = shadow as ShadowCompositor & {
+      screenshotEncoded?: ShadowCompositor['screenshotEncoded'];
+    };
+    if (typeof shadowWithEncoded.screenshotEncoded === 'function') {
+      return await shadowWithEncoded.screenshotEncoded(winRef, {
+        format: opts?.format ?? 'jpeg',
+        quality: opts?.quality,
+        region: opts?.region,
+      });
+    }
+    const { png, width, height } = await shadow.screenshotPng(winRef);
+    return {
+      data: png,
+      mimeType: 'image/png',
+      width,
+      height,
+      fullWidth: width,
+      fullHeight: height,
+    };
+  }
+
+  async function waitForWindowDelta(
+    before: ReturnType<ShadowCompositor['windows']>,
+    maxMs = 150,
+  ): Promise<{
+    opened?: Array<{
+      windowId: string;
+      appId: string;
+      title: string;
+      bounds: { x: number; y: number; width: number; height: number };
+    }>;
+    closed?: string[];
+    focusedWindowId?: string | null;
+  } | undefined> {
+    if (!shadow) return undefined;
+    const beforeKeys = new Set(before.map((w) => w.key));
+    const beforeFocused = before.find((w) => w.focused)?.key ?? null;
+    const hasChanged = (list: ReturnType<ShadowCompositor['windows']>) =>
+      list.some((w) => !beforeKeys.has(w.key)) ||
+      before.some((w) => !list.some((a) => a.key === w.key)) ||
+      (list.find((w) => w.focused)?.key ?? null) !== beforeFocused;
+
+    let windowsAfter = shadow.windows();
+    if (!hasChanged(windowsAfter)) {
+      const shadowWithWait = shadow as ShadowCompositor & {
+        waitForWindowChange?: ShadowCompositor['waitForWindowChange'];
+      };
+      if (typeof shadowWithWait.waitForWindowChange === 'function') {
+        await shadowWithWait.waitForWindowChange(maxMs);
+        windowsAfter = shadow.windows();
+      } else {
+        const deadline = Date.now() + maxMs;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 45));
+          windowsAfter = shadow.windows();
+          if (hasChanged(windowsAfter)) break;
+        }
+      }
+    }
+    const afterKeys = new Set(windowsAfter.map((w) => w.key));
+    const opened = windowsAfter
+      .filter((w) => !beforeKeys.has(w.key))
+      .map((w) => ({
+        windowId: w.key,
+        appId: w.appId,
+        title: w.title,
+        bounds: { x: w.x, y: w.y, width: w.width, height: w.height },
+      }));
+    const closed = before.filter((w) => !afterKeys.has(w.key)).map((w) => w.key);
+    const afterFocused = windowsAfter.find((w) => w.focused)?.key ?? null;
+    if (opened.length > 0 || closed.length > 0 || afterFocused !== beforeFocused) {
+      return {
+        ...(opened.length > 0 ? { opened } : {}),
+        ...(closed.length > 0 ? { closed } : {}),
+        ...(afterFocused !== beforeFocused ? { focusedWindowId: afterFocused } : {}),
+      };
+    }
+    return undefined;
+  }
+
   async function attachPostActionScreenshot(
     res: ToolResponse<unknown>,
     rawMode: unknown,
@@ -1837,7 +2177,14 @@ export function createMcpRuntime(options: {
           : null;
     if (!mode) return res;
     try {
-      await new Promise((r) => setTimeout(r, 260));
+      const shadowWithSettle = shadow as ShadowCompositor & {
+        waitForFrameSettle?: ShadowCompositor['waitForFrameSettle'];
+      };
+      if (typeof shadowWithSettle.waitForFrameSettle === 'function') {
+        await shadowWithSettle.waitForFrameSettle(220, 35);
+      } else {
+        await new Promise((r) => setTimeout(r, 120));
+      }
       await shadow.ensureConnected().catch(() => null);
       let winRef: string | undefined;
       let winBounds: { x: number; y: number; width: number; height: number } | undefined;
@@ -1854,16 +2201,16 @@ export function createMcpRuntime(options: {
           actualScope = 'desktop';
         }
       }
-      const { png, width, height } = await shadow.screenshotPng(winRef);
+      const shot = await captureShadowImage(winRef, { format: 'jpeg', quality: 82 });
       return {
         ...res,
         data: {
           ...(res.data as Record<string, unknown>),
-          mimeType: 'image/png',
-          dataBase64: png.toString('base64'),
+          mimeType: shot.mimeType,
+          dataBase64: shot.data.toString('base64'),
           screenshotScope: actualScope,
-          screenshotWidth: width,
-          screenshotHeight: height,
+          screenshotWidth: shot.width,
+          screenshotHeight: shot.height,
           ...(winRef ? { screenshotWindowId: winRef } : {}),
           ...(winBounds ? { screenshotBounds: winBounds } : {}),
           ...(actualScope === 'window' && winRef
@@ -1878,6 +2225,50 @@ export function createMcpRuntime(options: {
     }
   }
 
+  async function attachPostActionObserve(
+    res: ToolResponse<unknown>,
+    hint: { windowId?: string; app?: string; targetId?: string; cdpPort?: number },
+    hooks?: {
+      onShellChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+      onHighlight?: (highlight: RuntimeHighlightPayload) => void;
+      userId?: string;
+    },
+  ): Promise<ToolResponse<unknown>> {
+    if (!res.ok || !res.data || typeof res.data !== 'object') return res;
+    try {
+      const obs = await executeToolInner(
+        'ui_observe',
+        {
+          ...(hint.windowId ? { windowId: hint.windowId } : {}),
+          ...(hint.app ? { app: hint.app } : {}),
+          ...(hint.targetId ? { targetId: hint.targetId } : {}),
+          ...(hint.cdpPort !== undefined ? { cdpPort: hint.cdpPort } : {}),
+          maxNodes: 35,
+          includeOffscreen: false,
+        },
+        hooks,
+      );
+      if (!obs.ok || !obs.data || typeof obs.data !== 'object') return res;
+      const obsData = obs.data as Record<string, unknown>;
+      return {
+        ...res,
+        data: {
+          ...(res.data as Record<string, unknown>),
+          autoObserve: {
+            channel: obsData.channel,
+            snapshotId: obsData.snapshotId,
+            windowId: obsData.windowId ?? null,
+            title: obsData.windowTitle ?? obsData.title ?? '',
+            totalNodes: obsData.totalNodes ?? 0,
+            nodes: obsData.nodes ?? [],
+          },
+        },
+      };
+    } catch {
+      return res;
+    }
+  }
+
   async function executeTool(
     tool: McpToolName,
     input: Record<string, unknown> = {},
@@ -1885,18 +2276,70 @@ export function createMcpRuntime(options: {
       onShellChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
       onHighlight?: (highlight: RuntimeHighlightPayload) => void;
       userId?: string;
+      sessionId?: string;
     },
   ): Promise<ToolResponse<unknown>> {
-    const res = await executeToolInner(tool, input, hooks);
+    let res = await executeToolInner(tool, input, hooks);
+
+    // Auto-Observe Delta: when ui_act opens a new dialog/window (or includeObserve=true),
+    // attach compact semantic nodes in the same turn to eliminate a follow-up ui_observe round-trip.
+    if (res.ok && res.data && typeof res.data === 'object' && input.includeObserve !== false) {
+      const dataObj = res.data as Record<string, unknown>;
+      const winDelta =
+        dataObj.windowDelta && typeof dataObj.windowDelta === 'object'
+          ? (dataObj.windowDelta as { opened?: Array<{ windowId?: string; appId?: string }> })
+          : undefined;
+      const firstOpened = Array.isArray(winDelta?.opened) ? winDelta.opened[0] : undefined;
+      const launchedWin =
+        tool === 'app_launch' && dataObj.window && typeof dataObj.window === 'object'
+          ? (dataObj.window as { windowId?: string; appId?: string })
+          : undefined;
+      const shouldAutoObserve =
+        (tool === 'ui_act' && (Boolean(firstOpened) || input.includeObserve === true)) ||
+        (tool === 'app_launch' && input.includeObserve === true);
+
+      if (shouldAutoObserve) {
+        res = await attachPostActionObserve(
+          res,
+          {
+            windowId:
+              firstOpened?.windowId ??
+              launchedWin?.windowId ??
+              (typeof input.windowId === 'string' ? input.windowId : undefined),
+            app:
+              firstOpened?.appId ??
+              launchedWin?.appId ??
+              (typeof input.app === 'string' ? input.app : undefined),
+            targetId: typeof input.targetId === 'string' ? input.targetId : undefined,
+            cdpPort: parseValidCdpPort(input.cdpPort),
+          },
+          hooks,
+        );
+      }
+    }
+
     if (
       res.ok &&
-      (tool === 'ui_act' || tool === 'ui_pointer' || tool === 'ui_type') &&
+      (tool === 'ui_act' ||
+        tool === 'ui_pointer' ||
+        tool === 'ui_type' ||
+        tool === 'app_launch' ||
+        tool === 'app_window') &&
       input.includeScreenshot !== undefined &&
       input.includeScreenshot !== false &&
       input.includeScreenshot !== 'none'
     ) {
-      return await attachPostActionScreenshot(res, input.includeScreenshot, {
-        windowId: typeof input.windowId === 'string' ? input.windowId : undefined,
+      const dataObj =
+        res.data && typeof res.data === 'object' ? (res.data as Record<string, unknown>) : null;
+      const launchedWinId =
+        dataObj?.window && typeof dataObj.window === 'object'
+          ? (dataObj.window as { windowId?: string }).windowId
+          : typeof dataObj?.windowId === 'string'
+            ? dataObj.windowId
+            : undefined;
+      res = await attachPostActionScreenshot(res, input.includeScreenshot, {
+        windowId:
+          launchedWinId ?? (typeof input.windowId === 'string' ? input.windowId : undefined),
         app: typeof input.app === 'string' ? input.app : undefined,
       });
     }
@@ -1910,6 +2353,7 @@ export function createMcpRuntime(options: {
       onShellChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
       onHighlight?: (highlight: RuntimeHighlightPayload) => void;
       userId?: string;
+      sessionId?: string;
     },
   ): Promise<ToolResponse<unknown>> {
     const ref = typeof input.ref === 'string' ? input.ref : undefined;
@@ -1948,10 +2392,11 @@ export function createMcpRuntime(options: {
     try {
       if (tool === 'app_list') {
         if (!vm) return makeFail('INTERNAL_ERROR', 'VM controller not configured');
-        const [st, targets, atspiApps] = await Promise.all([
+        const [st, targets, atspiApps, devPorts] = await Promise.all([
           vm.status(),
           vm.cdpTargets ? vm.cdpTargets().catch(() => []) : Promise.resolve([]),
           vm.atspiApps ? vm.atspiApps().catch(() => []) : Promise.resolve([]),
+          options.listDevPorts ? options.listDevPorts().catch(() => []) : Promise.resolve([]),
         ]);
         if (shadow) {
           await shadow.ensureConnected().catch(() => null);
@@ -2035,6 +2480,8 @@ export function createMcpRuntime(options: {
         });
         const controlSnap = arbiter.getSnapshot();
         const controlCtx = describeControlContext(controlSnap);
+        const dockerRelayStatus = options.getDockerRelayStatus?.();
+        const harnessRoots = options.getHarnessRoots?.(hooks?.sessionId) ?? [];
         return makeOk({
           vmRunning: st.vmRunning,
           waylandReady: st.waylandReady,
@@ -2050,6 +2497,35 @@ export function createMcpRuntime(options: {
             kind: controlSnap.takeover?.kind ?? null,
           },
           ...(st.resources ? { resources: st.resources } : {}),
+          ...(harnessRoots.length > 0
+            ? {
+                harnessRoots: harnessRoots.map((r) => ({
+                  name: r.name,
+                  mountName: r.mountName,
+                  containerPath: r.containerPath,
+                  readOnly: r.readOnly,
+                })),
+              }
+            : {}),
+          ...(devPorts.length > 0
+            ? {
+                devPorts: devPorts.map((p) => ({
+                  port: p.port,
+                  process: p.process,
+                  name: p.alias || p.suggestedName,
+                  url: p.url,
+                  ...(p.hostForwardPort ? { hostForwardUrl: `http://127.0.0.1:${p.hostForwardPort}` } : {}),
+                })),
+              }
+            : {}),
+          ...(dockerRelayStatus?.enabled
+            ? {
+                dockerRelay: {
+                  active: dockerRelayStatus.active,
+                  guestSocketPath: dockerRelayStatus.guestSocketPath,
+                },
+              }
+            : {}),
           apps: reconciledApps,
           windows,
           cdpTargets: targets,
@@ -2107,7 +2583,30 @@ export function createMcpRuntime(options: {
             args,
           }).catch(() => undefined);
           if (win) {
-            shadow.arrangeStrip(win.key);
+            const reqLayout =
+              input.layout === 'maximize' ||
+              input.layout === 'left' ||
+              input.layout === 'right' ||
+              input.layout === 'center'
+                ? input.layout
+                : undefined;
+            const reqBounds =
+              input.bounds && typeof input.bounds === 'object' && !Array.isArray(input.bounds)
+                ? (input.bounds as { x?: unknown; y?: unknown; width?: unknown; height?: unknown })
+                : undefined;
+            if (reqLayout || reqBounds) {
+              await shadow
+                .windowAction({ windowId: win.key }, 'bounds', {
+                  ...(reqLayout ? { layout: reqLayout } : {}),
+                  ...(typeof reqBounds?.x === 'number' ? { x: reqBounds.x } : {}),
+                  ...(typeof reqBounds?.y === 'number' ? { y: reqBounds.y } : {}),
+                  ...(typeof reqBounds?.width === 'number' ? { width: reqBounds.width } : {}),
+                  ...(typeof reqBounds?.height === 'number' ? { height: reqBounds.height } : {}),
+                })
+                .catch(() => null);
+            } else {
+              shadow.arrangeStrip(win.key);
+            }
             const settledWin = shadow.findWindow({ windowId: win.key }) ?? win;
             windowInfo = {
               windowId: settledWin.key,
@@ -2246,7 +2745,20 @@ export function createMcpRuntime(options: {
             action === 'bounds')
         ) {
           await shadow.ensureConnected();
-          if (action === 'bounds') {
+          const reqLayout =
+            input.layout === 'maximize' ||
+            input.layout === 'left' ||
+            input.layout === 'right' ||
+            input.layout === 'center'
+              ? input.layout
+              : undefined;
+          const hasExplicitBoundsWrite =
+            Boolean(reqLayout) ||
+            typeof input.x === 'number' ||
+            typeof input.y === 'number' ||
+            typeof input.width === 'number' ||
+            typeof input.height === 'number';
+          if (action === 'bounds' && !hasExplicitBoundsWrite) {
             const win = shadow.findWindow({ windowId, app });
             if (!win) return makeFail('WINDOW_NOT_FOUND', 'Window not found');
             return makeOk({
@@ -2269,6 +2781,7 @@ export function createMcpRuntime(options: {
               width: typeof input.width === 'number' ? input.width : undefined,
               height: typeof input.height === 'number' ? input.height : undefined,
               maximized: typeof input.maximized === 'boolean' ? input.maximized : undefined,
+              ...(reqLayout ? { layout: reqLayout } : {}),
             },
           );
           const isFocusAction = action === 'focus' || action === 'restore';
@@ -2588,10 +3101,13 @@ export function createMcpRuntime(options: {
             typeof input.stepDelayMs === 'number'
               ? Math.max(0, Math.min(Math.round(input.stepDelayMs), 1000))
               : 120;
+          const stopOnWindowChange = input.stopOnWindowChange === true;
           const batchWindowsBefore = shadow ? shadow.windows() : [];
           const batchBeforeKeys = new Set(batchWindowsBefore.map((w) => w.key));
           const batchBeforeFocused = batchWindowsBefore.find((w) => w.focused)?.key ?? null;
           const stepResults: Array<Record<string, unknown>> = [];
+          let stoppedEarly = false;
+          let stoppedReason: string | undefined;
 
           for (let i = 0; i < rawSteps.length; i += 1) {
             const rawStep = rawSteps[i];
@@ -2599,20 +3115,49 @@ export function createMcpRuntime(options: {
               return makeFail('ACTION_BLOCKED', `Batch step ${i + 1} must be an object`);
             }
             const stepObj = rawStep as Record<string, unknown>;
-            if (String(stepObj.action ?? '') === 'batch') {
+            const stepAction = String(stepObj.action ?? '');
+            if (stepAction === 'batch') {
               return makeFail('ACTION_BLOCKED', 'Nested batch inside batch is not allowed');
             }
-            const stepPayload: Record<string, unknown> = {
-              ...(reqWindowId ? { windowId: reqWindowId } : {}),
-              ...(reqApp ? { app: reqApp } : {}),
-              ...(reqChannel !== 'auto' ? { channel: reqChannel } : {}),
-              ...(typeof input.coordinateSpace === 'string' ? { coordinateSpace: input.coordinateSpace } : {}),
-              ...(targetId ? { targetId } : {}),
-              ...(reqCdpPort !== undefined ? { cdpPort: reqCdpPort } : {}),
-              ...stepObj,
-            };
-            delete stepPayload.includeScreenshot;
-            const stepRes = await executeToolInner('ui_act', stepPayload, hooks);
+
+            let stepRes: ToolResponse<unknown>;
+            if (stepAction === 'wait') {
+              const waitPayload: Record<string, unknown> = {
+                ...(reqApp ? { app: reqApp } : {}),
+                ...(targetId ? { targetId } : {}),
+                ...(reqCdpPort !== undefined ? { cdpPort: reqCdpPort } : {}),
+                ...stepObj,
+              };
+              delete waitPayload.action;
+              stepRes = await executeToolInner('ui_wait', waitPayload, hooks);
+            } else if (stepAction === 'window') {
+              const winPayload: Record<string, unknown> = {
+                ...(reqWindowId ? { windowId: reqWindowId } : {}),
+                ...(reqApp ? { app: reqApp } : {}),
+                ...(targetId ? { targetId } : {}),
+                ...(reqCdpPort !== undefined ? { cdpPort: reqCdpPort } : {}),
+                ...stepObj,
+                action: String(stepObj.windowAction ?? stepObj.subAction ?? 'focus'),
+              };
+              delete winPayload.windowAction;
+              delete winPayload.subAction;
+              delete winPayload.includeScreenshot;
+              stepRes = await executeToolInner('app_window', winPayload, hooks);
+            } else {
+              const stepPayload: Record<string, unknown> = {
+                ...(reqWindowId ? { windowId: reqWindowId } : {}),
+                ...(reqApp ? { app: reqApp } : {}),
+                ...(reqChannel !== 'auto' ? { channel: reqChannel } : {}),
+                ...(typeof input.coordinateSpace === 'string' ? { coordinateSpace: input.coordinateSpace } : {}),
+                ...(targetId ? { targetId } : {}),
+                ...(reqCdpPort !== undefined ? { cdpPort: reqCdpPort } : {}),
+                ...stepObj,
+              };
+              delete stepPayload.includeScreenshot;
+              delete stepPayload.includeObserve;
+              stepRes = await executeToolInner('ui_act', stepPayload, hooks);
+            }
+
             if (!stepRes.ok) {
               const stepRetry = stepRes.disposition?.retry === 'safe' ? 'safe' : 'reobserve_first';
               const stepDelivery =
@@ -2626,10 +3171,24 @@ export function createMcpRuntime(options: {
             }
             stepResults.push({
               step: i + 1,
-              action: String(stepObj.action ?? ''),
+              action: stepAction,
               data: stepRes.data ?? null,
             });
-            if (i < rawSteps.length - 1 && stepDelayMs > 0) {
+            if (stopOnWindowChange && shadow && i < rawSteps.length - 1) {
+              const stepWinDelta =
+                stepRes.data && typeof stepRes.data === 'object'
+                  ? (stepRes.data as { windowDelta?: { opened?: unknown[] } }).windowDelta
+                  : undefined;
+              const openedNow =
+                (Array.isArray(stepWinDelta?.opened) && stepWinDelta.opened.length > 0) ||
+                shadow.windows().some((w) => !batchBeforeKeys.has(w.key));
+              if (openedNow) {
+                stoppedEarly = true;
+                stoppedReason = 'window_opened';
+                break;
+              }
+            }
+            if (i < rawSteps.length - 1 && stepDelayMs > 0 && stepAction !== 'wait') {
               await new Promise((r) => setTimeout(r, stepDelayMs));
             }
           }
@@ -2668,6 +3227,7 @@ export function createMcpRuntime(options: {
               action: 'batch',
               completedSteps: stepResults.length,
               totalSteps: rawSteps.length,
+              ...(stoppedEarly ? { stoppedEarly: true, stoppedReason } : {}),
               results: stepResults,
               ...(batchWindowDelta ? { windowDelta: batchWindowDelta } : {}),
             },
@@ -2750,24 +3310,81 @@ export function createMcpRuntime(options: {
           );
         }
 
+        let effectiveRef = ref;
+        const reqQuery = typeof input.query === 'string' ? input.query.trim() : '';
+        if (
+          effectiveRef === undefined &&
+          reqQuery &&
+          (action === 'click' || action === 'dblclick' || action === 'fill' || action === 'hover')
+        ) {
+          const obsRes = await executeToolInner(
+            'ui_observe',
+            {
+              ...(reqApp ? { app: reqApp } : {}),
+              ...(reqWindowId ? { windowId: reqWindowId } : {}),
+              ...(targetId ? { targetId } : {}),
+              ...(reqCdpPort !== undefined ? { cdpPort: reqCdpPort } : {}),
+              ...(reqChannel === 'cdp' || reqChannel === 'atspi' ? { channel: reqChannel } : {}),
+              query: reqQuery,
+              maxNodes: 20,
+            },
+            hooks,
+          );
+          if (!obsRes.ok || !obsRes.data || typeof obsRes.data !== 'object') {
+            return makeFail(
+              'SEMANTIC_UNAVAILABLE',
+              `Direct query "${reqQuery}" failed to observe target: ${obsRes.error?.message ?? 'no semantic tree'}`,
+              'reobserve_first',
+            );
+          }
+          const obsNodes = Array.isArray((obsRes.data as { nodes?: unknown[] }).nodes)
+            ? ((obsRes.data as { nodes: Array<{ ref?: string; name?: string; text?: string; inViewport?: boolean }> }).nodes)
+            : [];
+          if (obsNodes.length === 0) {
+            return makeFail(
+              'SEMANTIC_UNAVAILABLE',
+              `No semantic control matched query "${reqQuery}". Call ui_observe without query or use coordinates.`,
+              'reobserve_first',
+            );
+          }
+          const needleLower = reqQuery.toLowerCase();
+          const picked =
+            obsNodes.find(
+              (n) =>
+                (n.name?.trim().toLowerCase() === needleLower ||
+                  n.text?.trim().toLowerCase() === needleLower) &&
+                n.inViewport !== false,
+            ) ??
+            obsNodes.find((n) => n.inViewport !== false) ??
+            obsNodes[0];
+          if (!picked?.ref) {
+            return makeFail(
+              'SEMANTIC_UNAVAILABLE',
+              `Matched node for "${reqQuery}" has no ref.`,
+              'reobserve_first',
+            );
+          }
+          effectiveRef = picked.ref;
+        }
+
         let cx = typeof input.x === 'number' ? input.x : undefined;
         let cy = typeof input.y === 'number' ? input.y : undefined;
         let resolvedNode: ObservedNodeRecord | undefined;
         let snapRecord: SnapshotRecord | undefined;
         let atspiDegraded = false;
 
-        if (ref !== undefined) {
-          const parsed = parseNodeRef(ref);
+        if (effectiveRef !== undefined) {
+          const parsed = parseNodeRef(effectiveRef);
           snapRecord = parsed ? snapshots.get(parsed.snapId) : undefined;
           const currentEpoch = arbiter.getSnapshot().epoch;
           if (!parsed || !snapRecord || snapRecord.epoch !== currentEpoch) {
-            return makeFail('STALE_REF', `Snapshot ref is missing or expired: ${ref}`, 'reobserve_first');
+            return makeFail('STALE_REF', `Snapshot ref is missing or expired: ${effectiveRef}`, 'reobserve_first');
           }
           const latestForScope = latestSnapByScope.get(snapRecord.scopeKey);
           if (latestForScope && latestForScope !== parsed.snapId) {
             return makeFail(
               'STALE_REF',
-              `Snapshot ref ${ref} was superseded by ${latestForScope}; call ui_observe again.`,
+              `Snapshot ref ${effectiveRef} was superseded by ${latestForScope}; call ui_observe again.`,
               'reobserve_first',
             );
           }
@@ -2786,12 +3403,12 @@ export function createMcpRuntime(options: {
 
           // Throttle rapid repeat clicks on GTK AT-SPI controls per frozen V1 rule (>= 260ms)
           if (action === 'click' && resolvedNode.channel === 'atspi') {
-            const last = lastClickAtByRef.get(ref) ?? 0;
+            const last = lastClickAtByRef.get(effectiveRef) ?? 0;
             const gap = Date.now() - last;
             if (gap < 260) {
               await new Promise((r) => setTimeout(r, 260 - gap));
             }
-            lastClickAtByRef.set(ref, Date.now());
+            lastClickAtByRef.set(effectiveRef, Date.now());
           }
 
           if (resolvedNode.channel === 'atspi' && reqChannel !== 'compositor') {
@@ -2805,17 +3422,18 @@ export function createMcpRuntime(options: {
                 await new Promise((r) => setTimeout(r, 20));
               }
               await shadow.pointerAction({ action: 'move', x: cx, y: cy });
-              return makeOk(
-                {
-                  action,
-                  channel: 'compositor',
-                  ref,
-                  x: cx,
-                  y: cy,
-                  targetLabel: resolvedNode.name,
-                },
-                { settled: true },
-              );
+                return makeOk(
+                  {
+                    action,
+                    channel: 'compositor',
+                    ref: effectiveRef,
+                    ...(reqQuery ? { matchedQuery: reqQuery } : {}),
+                    x: cx,
+                    y: cy,
+                    targetLabel: resolvedNode.name,
+                  },
+                  { settled: true },
+                );
             }
             if ((action === 'click' || action === 'hover') && atspiPath && vm?.atspiAct) {
               const atspiWindowsBefore = shadow ? shadow.windows() : [];
@@ -2859,7 +3477,8 @@ export function createMcpRuntime(options: {
                   {
                     action,
                     channel: 'atspi',
-                    ref,
+                    ref: effectiveRef,
+                    ...(reqQuery ? { matchedQuery: reqQuery } : {}),
                     method: res.method ?? 'atspi_do_action',
                     ...(res.actionName ? { actionUsed: res.actionName } : {}),
                     targetLabel: resolvedNode.name,
@@ -2880,7 +3499,8 @@ export function createMcpRuntime(options: {
                   {
                     action,
                     channel: 'atspi',
-                    ref,
+                    ref: effectiveRef,
+                    ...(reqQuery ? { matchedQuery: reqQuery } : {}),
                     method: res.method ?? 'atspi_editable_text',
                     actionUsed: res.actionName ?? 'set_text_contents',
                     ...(res.value !== undefined ? { value: res.value } : {}),
@@ -2917,7 +3537,7 @@ export function createMcpRuntime(options: {
             if (scrolled && scrolled.value === null) {
               return makeFail(
                 'STALE_REF',
-                `Referenced DOM element ${ref} is detached or no longer exists; call ui_observe again.`,
+                `Referenced DOM element ${effectiveRef} is detached or no longer exists; call ui_observe again.`,
                 'reobserve_first',
               );
             }
@@ -2929,7 +3549,7 @@ export function createMcpRuntime(options: {
                 const vh = scrolled.value.viewport?.height ?? 0;
                 return makeFail(
                   'ACTION_BLOCKED',
-                  `Element ${ref} at (${cx}, ${cy}) remains outside viewport (${vw}x${vh}) after scrollIntoView; scroll container first.`,
+                  `Element ${effectiveRef} at (${cx}, ${cy}) remains outside viewport (${vw}x${vh}) after scrollIntoView; scroll container first.`,
                   'reobserve_first',
                 );
               }
@@ -2950,18 +3570,18 @@ export function createMcpRuntime(options: {
           });
         }
 
-        if (shadow && ref === undefined && (reqWindowId || reqApp || reqChannel === 'auto')) {
+        if (shadow && effectiveRef === undefined && (reqWindowId || reqApp || reqChannel === 'auto')) {
           await shadow.ensureConnected().catch(() => null);
         }
         const matchedActWin =
-          ref === undefined
+          effectiveRef === undefined
             ? (findMatchingWindow({ windowId: reqWindowId, app: reqApp }) ??
               (shadow && !targetId && reqCdpPort === undefined
                 ? shadow.windows().find((w) => w.focused)
                 : undefined))
             : undefined;
         const actCdpRoute =
-          ref === undefined
+          effectiveRef === undefined
             ? resolveCdpRoute(reqApp, matchedActWin, reqCdpPort)
             : { useCdp: resolvedNode?.channel === 'cdp', cdpPort };
         if (cdpPort === undefined && actCdpRoute.cdpPort !== undefined) {
@@ -2975,7 +3595,7 @@ export function createMcpRuntime(options: {
           (reqChannel === 'compositor' ||
             resolvedNode?.channel === 'atspi' ||
             (reqChannel === 'auto' &&
-              ref === undefined &&
+              effectiveRef === undefined &&
               !targetId &&
               cdpPort === undefined &&
               !actCdpRoute.useCdp &&
@@ -2991,7 +3611,7 @@ export function createMcpRuntime(options: {
               snapRecord?.windowKey,
             app: reqApp ?? snapRecord?.appName,
           });
-          if (ref === undefined && reqCoordSpace === 'window') {
+          if (effectiveRef === undefined && reqCoordSpace === 'window') {
             const originRes = await resolveWindowOriginForCoords('window', {
               windowId: reqWindowId ?? snapRecord?.windowKey,
               app: reqApp ?? snapRecord?.appName,
@@ -3008,7 +3628,7 @@ export function createMcpRuntime(options: {
               reqWindowId || reqApp || resolvedNode?.windowKey || snapRecord?.windowKey,
             );
             const isPointerDesktopAction =
-              ref === undefined &&
+              effectiveRef === undefined &&
               cx !== undefined &&
               cy !== undefined &&
               (action === 'click' || action === 'dblclick' || action === 'hover' || action === 'scroll');
@@ -3019,8 +3639,6 @@ export function createMcpRuntime(options: {
             }
           }
           const windowsBefore = shadow.windows();
-          const beforeKeys = new Set(windowsBefore.map((w) => w.key));
-          const beforeFocused = windowsBefore.find((w) => w.focused)?.key ?? null;
 
           if (action === 'click' || action === 'dblclick') {
             if (cx === undefined || cy === undefined) {
@@ -3069,51 +3687,18 @@ export function createMcpRuntime(options: {
             return makeFail('ACTION_BLOCKED', `Unsupported compositor ui_act action: ${action}`);
           }
 
-          let windowDelta:
-            | {
-                opened?: Array<{ windowId: string; appId: string; title: string; bounds: { x: number; y: number; width: number; height: number } }>;
-                closed?: string[];
-                focusedWindowId?: string | null;
-              }
-            | undefined;
-          if (action === 'press' || action === 'click' || action === 'dblclick') {
-            // Poll briefly (up to 220ms) so newly mapped Wayland dialogs/panels (e.g. Inkscape XML Editor, LibreOffice Find) are captured
-            let windowsAfter = shadow.windows();
-            for (let attempt = 0; attempt < 4; attempt += 1) {
-              await new Promise((r) => setTimeout(r, 55));
-              windowsAfter = shadow.windows();
-              const changed =
-                windowsAfter.some((w) => !beforeKeys.has(w.key)) ||
-                windowsBefore.some((w) => !windowsAfter.some((a) => a.key === w.key)) ||
-                (windowsAfter.find((w) => w.focused)?.key ?? null) !== beforeFocused;
-              if (changed) break;
-            }
-            const afterKeys = new Set(windowsAfter.map((w) => w.key));
-            const opened = windowsAfter
-              .filter((w) => !beforeKeys.has(w.key))
-              .map((w) => ({
-                windowId: w.key,
-                appId: w.appId,
-                title: w.title,
-                bounds: { x: w.x, y: w.y, width: w.width, height: w.height },
-              }));
-            const closed = windowsBefore.filter((w) => !afterKeys.has(w.key)).map((w) => w.key);
-            const afterFocused = windowsAfter.find((w) => w.focused)?.key ?? null;
-            if (opened.length > 0 || closed.length > 0 || afterFocused !== beforeFocused) {
-              windowDelta = {
-                ...(opened.length > 0 ? { opened } : {}),
-                ...(closed.length > 0 ? { closed } : {}),
-                ...(afterFocused !== beforeFocused ? { focusedWindowId: afterFocused } : {}),
-              };
-            }
-          }
+          const windowDelta =
+            action === 'press' || action === 'click' || action === 'dblclick'
+              ? await waitForWindowDelta(windowsBefore, 140)
+              : undefined;
 
           return makeOk(
             {
               action,
               channel: 'compositor',
               ...(atspiDegraded ? { degradedFrom: 'atspi' } : {}),
-              ...(ref ? { ref } : {}),
+              ...(effectiveRef ? { ref: effectiveRef } : {}),
+              ...(reqQuery ? { matchedQuery: reqQuery } : {}),
               ...(cx !== undefined && cy !== undefined ? { x: cx, y: cy } : {}),
               ...(coordWinOrigin ? { coordinateSpace: 'window', windowOrigin: coordWinOrigin } : {}),
               ...(resolvedNode ? { targetLabel: resolvedNode.name } : {}),
@@ -3124,7 +3709,7 @@ export function createMcpRuntime(options: {
         }
 
         // T1 Chromium / WebApp / Multi-port Electron CDP action path
-        if (!targetId && ref === undefined) {
+        if (!targetId && effectiveRef === undefined) {
           targetId = await resolveCdpTargetId(targetId, actCdpRoute, {
             app: reqApp,
             win: matchedActWin,
@@ -3143,7 +3728,7 @@ export function createMcpRuntime(options: {
           if (cx === undefined || cy === undefined) {
             return makeFail('ACTION_BLOCKED', `${action} requires either a valid @e ref or numeric x/y coordinates`);
           }
-          if (ref === undefined) {
+          if (effectiveRef === undefined) {
             const vp = await evalPage<{ width: number; height: number }>(
               `(() => ({ width: window.innerWidth || 0, height: window.innerHeight || 0 }))()`,
               targetId,
@@ -3253,7 +3838,8 @@ export function createMcpRuntime(options: {
             channel: 'cdp',
             ...(cdpPort !== undefined ? { cdpPort } : {}),
             ...(targetId ? { targetId } : {}),
-            ...(ref ? { ref } : {}),
+            ...(effectiveRef ? { ref: effectiveRef } : {}),
+            ...(reqQuery ? { matchedQuery: reqQuery } : {}),
             ...(cx !== undefined && cy !== undefined ? { x: cx, y: cy } : {}),
             ...(resolvedNode ? { targetLabel: resolvedNode.name || resolvedNode.tag } : {}),
           },
@@ -3493,8 +4079,6 @@ export function createMcpRuntime(options: {
           }
           const trackDelta = action === 'click' || action === 'dblclick' || action === 'key';
           const ptrWindowsBefore = trackDelta ? shadow.windows() : [];
-          const ptrBeforeKeys = new Set(ptrWindowsBefore.map((w) => w.key));
-          const ptrBeforeFocused = ptrWindowsBefore.find((w) => w.focused)?.key ?? null;
 
           await shadow.pointerAction({
             action: action as 'move' | 'click' | 'dblclick' | 'down' | 'up' | 'wheel' | 'drag' | 'key',
@@ -3508,48 +4092,9 @@ export function createMcpRuntime(options: {
             key: typeof input.key === 'string' ? input.key : undefined,
           });
 
-          let ptrWindowDelta:
-            | {
-                opened?: Array<{
-                  windowId: string;
-                  appId: string;
-                  title: string;
-                  bounds: { x: number; y: number; width: number; height: number };
-                }>;
-                closed?: string[];
-                focusedWindowId?: string | null;
-              }
-            | undefined;
-          if (trackDelta) {
-            let ptrWindowsAfter = shadow.windows();
-            for (let attempt = 0; attempt < 4; attempt += 1) {
-              await new Promise((r) => setTimeout(r, 55));
-              ptrWindowsAfter = shadow.windows();
-              const changed =
-                ptrWindowsAfter.some((w) => !ptrBeforeKeys.has(w.key)) ||
-                ptrWindowsBefore.some((w) => !ptrWindowsAfter.some((a) => a.key === w.key)) ||
-                (ptrWindowsAfter.find((w) => w.focused)?.key ?? null) !== ptrBeforeFocused;
-              if (changed) break;
-            }
-            const afterKeys = new Set(ptrWindowsAfter.map((w) => w.key));
-            const opened = ptrWindowsAfter
-              .filter((w) => !ptrBeforeKeys.has(w.key))
-              .map((w) => ({
-                windowId: w.key,
-                appId: w.appId,
-                title: w.title,
-                bounds: { x: w.x, y: w.y, width: w.width, height: w.height },
-              }));
-            const closed = ptrWindowsBefore.filter((w) => !afterKeys.has(w.key)).map((w) => w.key);
-            const afterFocused = ptrWindowsAfter.find((w) => w.focused)?.key ?? null;
-            if (opened.length > 0 || closed.length > 0 || afterFocused !== ptrBeforeFocused) {
-              ptrWindowDelta = {
-                ...(opened.length > 0 ? { opened } : {}),
-                ...(closed.length > 0 ? { closed } : {}),
-                ...(afterFocused !== ptrBeforeFocused ? { focusedWindowId: afterFocused } : {}),
-              };
-            }
-          }
+          const ptrWindowDelta = trackDelta
+            ? await waitForWindowDelta(ptrWindowsBefore, 140)
+            : undefined;
 
           return makeOk({
             action,
@@ -3739,27 +4284,48 @@ export function createMcpRuntime(options: {
             }
           }
           if (!fallbackToCdp) {
-            const { png, width, height } = await shadow.screenshotPng(winRef);
-            const dataBase64 = png.toString('base64');
-            const savedPath =
-              typeof input.saveAs === 'string' && input.saveAs.trim()
-                ? await saveOutPng(png, input.saveAs)
+            const rawSaveAs = typeof input.saveAs === 'string' ? input.saveAs.trim() : '';
+            const explicitFormat =
+              input.format === 'png' || input.format === 'jpeg' ? input.format : undefined;
+            const wantsPng = explicitFormat === 'png' || rawSaveAs.toLowerCase().endsWith('.png');
+            const quality =
+              typeof input.quality === 'number' && Number.isFinite(input.quality)
+                ? Math.max(40, Math.min(95, Math.round(input.quality)))
+                : 82;
+            const region = parseRegionInput(input.region);
+            const shot = await captureShadowImage(winRef, {
+              format: wantsPng ? 'png' : 'jpeg',
+              quality,
+              region,
+            });
+            const dataBase64 = shot.data.toString('base64');
+            const savedPath = rawSaveAs ? await saveOutPng(shot.data, rawSaveAs) : undefined;
+            const regionHint = shot.croppedRegion
+              ? `Cropped region (${shot.croppedRegion.x}, ${shot.croppedRegion.y}, ${shot.croppedRegion.width}x${shot.croppedRegion.height}) from ${shot.fullWidth}x${shot.fullHeight}; add croppedRegion.x/y to translate coordinates back.`
+              : undefined;
+            const windowHint =
+              scope === 'window' && winRef
+                ? `Coordinates measured on this window image are window-relative; pass coordinateSpace="window" with windowId="${winRef}" in ui_pointer/ui_act, or add bounds.x/bounds.y for desktop coordinates.`
                 : undefined;
+            const coordinateHint = [windowHint, regionHint].filter(Boolean).join(' ') || undefined;
             return makeOk({
-              mimeType: 'image/png',
+              mimeType: shot.mimeType,
               scope,
               coordinateSpace: scope === 'window' ? 'window_pixels' : 'desktop_pixels',
               windowId: winRef ?? null,
               ...(winBounds ? { bounds: winBounds } : {}),
-              ...(scope === 'window' && winRef
+              ...(shot.croppedRegion
                 ? {
-                    coordinateHint: `Coordinates measured on this window image are window-relative; pass coordinateSpace="window" with windowId="${winRef}" in ui_pointer/ui_act, or add bounds.x/bounds.y for desktop coordinates.`,
+                    croppedRegion: shot.croppedRegion,
+                    fullWidth: shot.fullWidth,
+                    fullHeight: shot.fullHeight,
                   }
                 : {}),
-              width,
-              height,
+              ...(coordinateHint ? { coordinateHint } : {}),
+              width: shot.width,
+              height: shot.height,
               dataBase64,
-              bytes: png.length,
+              bytes: shot.data.length,
               ...(savedPath ? { savedPath } : {}),
             });
           }
@@ -3774,10 +4340,28 @@ export function createMcpRuntime(options: {
         const shotCdpPort = reqCdpPort ?? shotCdpRoute.cdpPort;
         targetId = await resolveCdpTargetId(targetId, shotCdpRoute, { app, win: matchedShotWin });
         const cdp = await requireCdp();
+        const rawCdpSaveAs = typeof input.saveAs === 'string' ? input.saveAs.trim() : '';
+        const cdpWantsPng =
+          input.format === 'png' ||
+          rawCdpSaveAs.toLowerCase().endsWith('.png') ||
+          (input.format === undefined && rawCdpSaveAs.length > 0 && !/\.jpe?g$/i.test(rawCdpSaveAs));
+        const cdpFormat: 'png' | 'jpeg' = cdpWantsPng ? 'png' : 'jpeg';
+        const cdpQuality =
+          typeof input.quality === 'number' && Number.isFinite(input.quality)
+            ? Math.max(40, Math.min(95, Math.round(input.quality)))
+            : 82;
+        const cdpRegion = parseRegionInput(input.region);
         const [shot, vpEval] = await Promise.all([
           cdp<{ data?: string }>(
             'Page.captureScreenshot',
-            { format: 'png', ...(input.fullPage ? { captureBeyondViewport: true } : {}) },
+            {
+              format: cdpFormat,
+              ...(cdpFormat === 'jpeg' ? { quality: cdpQuality } : {}),
+              ...(cdpRegion
+                ? { clip: { x: cdpRegion.x, y: cdpRegion.y, width: cdpRegion.width, height: cdpRegion.height, scale: 1 } }
+                : {}),
+              ...(input.fullPage ? { captureBeyondViewport: true } : {}),
+            },
             targetId,
             shotCdpPort,
           ),
@@ -3790,24 +4374,22 @@ export function createMcpRuntime(options: {
         if (!shot.ok || !shot.result?.data) {
           return makeFail('SEMANTIC_UNAVAILABLE', shot.error ?? 'Failed to capture screenshot');
         }
-        const pngBuf = Buffer.from(shot.result.data, 'base64');
-        const savedPath =
-          typeof input.saveAs === 'string' && input.saveAs.trim()
-            ? await saveOutPng(pngBuf, input.saveAs)
-            : undefined;
+        const imgBuf = Buffer.from(shot.result.data, 'base64');
+        const savedPath = rawCdpSaveAs ? await saveOutPng(imgBuf, rawCdpSaveAs) : undefined;
         const vp = vpEval?.value && vpEval.value.width > 0 ? vpEval.value : undefined;
         return makeOk({
-          mimeType: 'image/png',
+          mimeType: cdpFormat === 'jpeg' ? 'image/jpeg' : 'image/png',
           scope: 'cdp',
           coordinateSpace: input.fullPage ? 'cdp_full_page' : 'cdp_viewport',
           targetId: shot.targetId ?? targetId ?? null,
           ...(shotCdpPort !== undefined ? { cdpPort: shotCdpPort } : {}),
           ...(vp ? { viewport: { width: vp.width, height: vp.height }, devicePixelRatio: vp.dpr } : {}),
+          ...(cdpRegion ? { croppedRegion: cdpRegion } : {}),
           ...(matchedShotWin
             ? { bounds: { x: matchedShotWin.x, y: matchedShotWin.y, width: matchedShotWin.width, height: matchedShotWin.height } }
             : {}),
           dataBase64: shot.result.data,
-          bytes: pngBuf.length,
+          bytes: imgBuf.length,
           ...(savedPath ? { savedPath } : {}),
         });
       }
@@ -3958,6 +4540,9 @@ export function createMcpRuntime(options: {
             });
           }
           // status
+          const activeDevPorts = options.listDevPorts
+            ? await options.listDevPorts().catch(() => [])
+            : [];
           return makeOk({
             jobId: job.jobId,
             status: job.status,
@@ -3969,6 +4554,15 @@ export function createMcpRuntime(options: {
             stdoutTail: job.stdout.slice(-2048),
             stderrTail: job.stderr.slice(-2048),
             logPath: job.logPath,
+            ...(activeDevPorts.length > 0
+              ? {
+                  devPorts: activeDevPorts.map((p) => ({
+                    port: p.port,
+                    name: p.alias || p.suggestedName,
+                    url: p.url,
+                  })),
+                }
+              : {}),
           });
         }
 
@@ -4098,6 +4692,7 @@ export function createMcpRuntime(options: {
         const wsRoot = await resolveWorkspaceRoot();
         mkdirSync(wsRoot, { recursive: true });
         const linkedFolders = options.getLinkedFolders?.() ?? [];
+        const harnessRoots = options.getHarnessRoots?.(hooks?.sessionId) ?? [];
         const action = typeof input.action === 'string' ? input.action : 'list';
         const rel = typeof input.path === 'string' ? input.path : '';
 
@@ -4105,10 +4700,37 @@ export function createMcpRuntime(options: {
           if (!rel.trim()) {
             return makeFail('ACTION_BLOCKED', 'path is required for workspace_files resolve_host_path');
           }
+          const harnessHit = mapHostPathToHarnessRoot(rel, harnessRoots);
+          if (harnessHit) {
+            return makeOk({
+              linked: true,
+              alreadyInSpace: false,
+              dynamicHarnessRoot: true,
+              hostPath: harnessHit.hostPath,
+              containerPath: harnessHit.containerPath,
+              mainSpaceHostPath: wsRoot,
+              harnessRoots: harnessRoots.map((r) => ({
+                name: r.name,
+                mountName: r.mountName,
+                hostPath: r.hostPath,
+                containerPath: r.containerPath,
+              })),
+            });
+          }
           const mapped = resolveHostPathMapping(rel, wsRoot, linkedFolders);
           return makeOk({
             ...mapped,
             mainSpaceHostPath: wsRoot,
+            ...(harnessRoots.length > 0
+              ? {
+                  harnessRoots: harnessRoots.map((r) => ({
+                    name: r.name,
+                    mountName: r.mountName,
+                    hostPath: r.hostPath,
+                    containerPath: r.containerPath,
+                  })),
+                }
+              : {}),
             linkedFolders: linkedFolders.map((f) => ({
               id: f.id,
               name: f.name,
@@ -4121,6 +4743,19 @@ export function createMcpRuntime(options: {
         if (action === 'link_host_folder') {
           if (!rel.trim()) {
             return makeFail('ACTION_BLOCKED', 'path is required for workspace_files link_host_folder');
+          }
+          const harnessHit = mapHostPathToHarnessRoot(rel, harnessRoots);
+          if (harnessHit) {
+            return makeOk({
+              linked: true,
+              alreadyInSpace: false,
+              alreadyLinked: true,
+              dynamicHarnessRoot: true,
+              reloaded: false,
+              hostPath: harnessHit.hostPath,
+              containerPath: harnessHit.containerPath,
+              spaceRelPath: '',
+            });
           }
           const mapped = resolveHostPathMapping(rel, wsRoot, linkedFolders);
           if (mapped.linked && mapped.containerPath) {
@@ -4165,7 +4800,7 @@ export function createMcpRuntime(options: {
           });
         }
 
-        const target = resolveSafeWorkspacePath(wsRoot, rel, linkedFolders);
+        const target = resolveSafeWorkspacePath(wsRoot, rel, linkedFolders, harnessRoots);
 
         if (action === 'list') {
           const entries = readdirSync(target, { withFileTypes: true }).map((d) => ({
@@ -4226,8 +4861,35 @@ export function createMcpRuntime(options: {
               `File content exceeds 2MB limit (${buf.length} bytes)`,
             );
           }
-          mkdirSync(dirname(target), { recursive: true });
           const append = input.append === true;
+          const LARGE_FILE_GUARD_BYTES = 8 * 1024;
+          let overwroteLargeFile = false;
+          if (!append && existsSync(target)) {
+            try {
+              const existingStat = statSync(target);
+              if (existingStat.isFile() && existingStat.size >= LARGE_FILE_GUARD_BYTES) {
+                if (input.forceOverwrite !== true) {
+                  return makeFail(
+                    'ACTION_BLOCKED',
+                    `Blocked full overwrite of existing ${Math.round(existingStat.size / 1024)}KB file "${rel}". Full rewrites waste output tokens and latency.`,
+                    'safe',
+                    'not_delivered',
+                    {
+                      hint: `Use workspace_files({ action: "edit", path: ${JSON.stringify(rel)}, edits: [{ oldText: "...", newText: "..." }] }) for targeted changes, or pass forceOverwrite: true if a full rewrite is genuinely required.`,
+                      details: {
+                        reasonCode: 'FULL_REWRITE_GUARD',
+                        existingBytes: existingStat.size,
+                      },
+                    },
+                  );
+                }
+                overwroteLargeFile = true;
+              }
+            } catch {
+              // Ignore stat error and proceed
+            }
+          }
+          mkdirSync(dirname(target), { recursive: true });
           if (append) {
             appendFileSync(target, buf);
           } else {
@@ -4237,6 +4899,57 @@ export function createMcpRuntime(options: {
             path: rel,
             bytes: buf.length,
             appended: append,
+            ...(overwroteLargeFile ? { overwroteLargeFile: true } : {}),
+          });
+        }
+        if (action === 'edit') {
+          if (!rel.trim()) {
+            return makeFail('ACTION_BLOCKED', 'path is required for workspace_files edit');
+          }
+          if (!existsSync(target)) {
+            return makeFail('ACTION_BLOCKED', `Target file does not exist: ${rel}`);
+          }
+          const rawEdits: FileEditOperation[] = [];
+          if (Array.isArray(input.edits) && input.edits.length > 0) {
+            for (const item of input.edits) {
+              if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+              const obj = item as Record<string, unknown>;
+              rawEdits.push({
+                oldText: String(obj.oldText ?? obj.old_str ?? obj.target ?? ''),
+                newText: String(obj.newText ?? obj.new_str ?? obj.replacement ?? ''),
+                ...(obj.replaceAll === true ? { replaceAll: true } : {}),
+              });
+            }
+          } else if (typeof input.oldText === 'string' || typeof input.old_str === 'string') {
+            rawEdits.push({
+              oldText: String(input.oldText ?? input.old_str ?? ''),
+              newText: String(input.newText ?? input.new_str ?? ''),
+              ...(input.replaceAll === true ? { replaceAll: true } : {}),
+            });
+          }
+          if (rawEdits.length === 0) {
+            return makeFail(
+              'ACTION_BLOCKED',
+              'workspace_files edit requires edits: [{ oldText, newText }] or oldText/newText.',
+            );
+          }
+          const original = readFileSync(target, 'utf8');
+          const applied = applyTargetedFileEdits(original, rawEdits);
+          if (!applied.ok || applied.content === undefined) {
+            return makeFail('ACTION_BLOCKED', applied.error ?? 'Failed to apply file edits');
+          }
+          const syntaxErr = validateEditedFileSyntax(rel, applied.content);
+          if (syntaxErr) {
+            return makeFail('ACTION_BLOCKED', syntaxErr);
+          }
+          const outBuf = Buffer.from(applied.content, 'utf8');
+          writeFileSync(target, outBuf);
+          return makeOk({
+            path: rel,
+            edited: true,
+            appliedEdits: applied.appliedCount,
+            ...(applied.fuzzyMatches > 0 ? { fuzzyMatches: applied.fuzzyMatches } : {}),
+            bytes: outBuf.length,
           });
         }
         if (action === 'mkdir') {

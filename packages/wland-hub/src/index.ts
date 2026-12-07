@@ -276,12 +276,19 @@ export class InputArbiter {
 }
 
 export * from './capability-packs.js';
+export * from './dev-port-proxy.js';
+export * from './docker-relay.js';
 export * from './docker-vm-driver.js';
+export * from './hostfs-relay.js';
+export * from './mcp-behavior.js';
 export { HI0_AGENT_PROACTIVE_GUIDE, HI0_PURE_WAYLAND_POLICY_NOTE } from './mcp-extensions.js';
 export * from './mcp-runtime.js';
 export * from './platform.js';
 export * from './runtime-bootstrap.js';
 export * from './shadow-compositor.js';
+export * from './trace-phases.js';
+export * from './trace-player.js';
+export * from './trace-recorder.js';
 export * from './vm-driver.js';
 export * from './vm-driver-factory.js';
 export * from './wsl-vm-driver.js';

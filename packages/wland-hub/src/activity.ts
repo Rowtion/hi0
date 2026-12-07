@@ -8,6 +8,33 @@ import type {
   ErrorCode,
   McpToolName,
 } from '@hi0/protocol';
+import type { VisualTracePhase, VisualTracePhaseKind, VisualTracePlan } from './trace-phases.js';
+
+export interface ActivityLiveHierarchy {
+  /** Top-level User / Agent identity perspective */
+  userId?: string;
+  userDisplayName?: string;
+  userColor?: string;
+  client: string;
+  /** L1 Session layer */
+  sessionId?: string;
+  traceId: string;
+  traceTitle: string;
+  traceSource: 'explicit' | 'declared' | 'inferred';
+  /** L2 Turn / Subtask layer */
+  turnId: string;
+  turnIndex: number;
+  turnTitle: string;
+  turnStartedAt: number;
+  turnElapsedMs: number;
+  turnStatus: 'running' | 'ok' | 'error' | 'blocked';
+  plan?: VisualTracePlan;
+  /** L3 Aggregated Semantic Phases (default Dynamic Island milestone rows) */
+  phases: VisualTracePhase[];
+  activePhaseId?: string;
+  /** L4 Raw Step count (drill-down via GET /api/traces/:id or entry.phaseId) */
+  stepCount: number;
+}
 
 export interface ActivityHighlight {
   x: number;
@@ -28,6 +55,20 @@ export interface ActivityEntry {
   userId?: string;
   userDisplayName?: string;
   userColor?: string;
+  /** 4-tier execution hierarchy metadata for Dynamic Island (Session -> Turn -> Phase -> Step). */
+  sessionId?: string;
+  traceId?: string;
+  traceTitle?: string;
+  turnId?: string;
+  turnTitle?: string;
+  traceSource?: 'explicit' | 'declared' | 'inferred';
+  phaseId?: string;
+  phaseKind?: VisualTracePhaseKind;
+  phaseTitle?: string;
+  phaseStepCount?: number;
+  phaseElapsedMs?: number;
+  planStepIndex?: number;
+  planTotalSteps?: number;
   tier: ActionTier;
   tool: McpToolName;
   summary: string;
@@ -82,10 +123,12 @@ export type ActivityStreamEvent =
       recentOutputs: WorkspaceOutputItem[];
       recentClients: Array<{ name: string; lastSeenAt: number }>;
       pendingFolderLinkRequests?: PendingHostFolderLinkRequest[];
+      liveHierarchies?: ActivityLiveHierarchy[];
     }
   | {
       type: 'activity.start';
       entry: ActivityEntry;
+      liveHierarchy?: ActivityLiveHierarchy;
     }
   | {
       type: 'activity.chunk';
@@ -109,6 +152,7 @@ export type ActivityStreamEvent =
       type: 'activity.done';
       entry: ActivityEntry;
       recentOutputs?: WorkspaceOutputItem[];
+      liveHierarchy?: ActivityLiveHierarchy;
     }
   | {
       type: 'activity.blocked';

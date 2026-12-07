@@ -63,6 +63,7 @@ import {
   type HostMcpClientId,
 } from './host-mcp.js';
 import {
+  getDefaultBaseDataDir,
   getDefaultGuestArch,
   getHostPlatform,
   isUnsafeDirectOpenFile,
@@ -100,6 +101,23 @@ import {
   MCP_RESOURCE_TEMPLATES,
   readMcpResource,
 } from './mcp-extensions.js';
+import {
+  HI0_BEHAVIOR_CHARTER,
+  McpBehaviorGovernor,
+  type SessionBehaviorContext,
+} from './mcp-behavior.js';
+import {
+  DevPortProxyManager,
+  parsePortlessHost,
+  resolveDevPortsConfigPath,
+} from './dev-port-proxy.js';
+import { HostFsRelayManager, type HarnessRootInput } from './hostfs-relay.js';
+import {
+  HostDockerRelayManager,
+  resolveDockerRelayConfigPath,
+} from './docker-relay.js';
+import { renderVisualTracePlayerHtml } from './trace-player.js';
+import { parseTraceWorkDeclaration, VisualTraceRecorder } from './trace-recorder.js';
 import {
   OsUserManager,
   toPublicOsUser,
@@ -195,10 +213,13 @@ export type VmController = McpVmController & {
   cpus?: number;
   memory?: string;
   vmName?: string;
+  launcherPort?: number;
   runtime?: VmRuntimeKind;
   guestArch?: GuestArch;
   isVmRunning?: () => Promise<boolean>;
   buildAgentBridgeSpawnSpec?: (cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
+  buildDockerRelaySpawnSpec?: () => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
+  buildHostFsRelaySpawnSpec?: () => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   installWslEngine?: () => Promise<{ ok: boolean; needsReboot: boolean; output: string }>;
 };
 
@@ -207,6 +228,10 @@ export interface HubServerOptions {
   host?: string;
   staticDir?: string;
   baseDataDir?: string;
+  devPortProxy?: DevPortProxyManager;
+  dockerRelay?: HostDockerRelayManager;
+  hostFsRelay?: HostFsRelayManager;
+  traceRecorder?: VisualTraceRecorder;
   spaceConfig?: SpaceConfigManager;
   wallpaperDir?: string;
   agentDir?: string;
@@ -661,6 +686,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
     agentRunner?.notifyHumanTakeover();
     const effectiveLocked = locked ?? true;
     arbiter.takeover(clientId, { locked: effectiveLocked });
+    if (effectiveLocked) {
+      traceRecorderRef?.markTurnBoundary();
+    }
     if (prevState === 'AGENT_CONTROL') {
       const now = Date.now();
       for (const ent of activityLog) {
@@ -701,6 +729,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const recentMcpClients = new Map<string, number>();
   const httpMcpSessions = new Map<string, { clientName: string; userId: string }>();
   const MAX_HTTP_MCP_SESSIONS = 500;
+  const behaviorGovernor = new McpBehaviorGovernor();
+  let traceRecorderRef: VisualTraceRecorder | null = null;
+  let activeBuiltinTurn: { sessionId: string; turnId: string; turnTitle: string } | null = null;
+  let cachedBootApps: { at: number; apps: GuestAppInfo[] } | null = null;
   const MAX_ACTIVITY_ENTRIES = 500;
 
   const usersStorePath =
@@ -1050,7 +1082,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
   let actionSeq = 0;
   const SHADOW_CLIENT_ID = '__hi0_shadow__';
   const shadow = options.vm
-    ? new ShadowCompositor({ upstreamWsUrl: upstreamDisplayWsUrl })
+    ? new ShadowCompositor({
+        upstreamWsUrl: upstreamDisplayWsUrl,
+        isBusy: () => activeExternalAgentTools > 0 || builtinAgentHoldingControl,
+      })
     : undefined;
 
   const displayMux = new DisplayMux({
@@ -1380,6 +1415,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
     return { ...fillRes, domain: resolved.domain };
   }
 
+  let devPortProxyRef: DevPortProxyManager | null = null;
+  let dockerRelayRef: HostDockerRelayManager | null = null;
+  let hostFsRelayRef: HostFsRelayManager | null = null;
+
   const buildMcpRuntime = (workspaceDir?: string) =>
     createMcpRuntime({
       arbiter,
@@ -1387,6 +1426,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
       shadow,
       workspaceDir: workspaceDir || undefined,
       getLinkedFolders: () => currentSpaceState.linkedFolders,
+      getHarnessRoots: (sessionId) => {
+        if (!hostFsRelayRef) return [];
+        if (sessionId) {
+          return hostFsRelayRef.getSessionRoots(sessionId);
+        }
+        return hostFsRelayRef.getActiveRoots();
+      },
       requestHostFolderLink: (req) => requestHostFolderLinkFromMcp(req),
       onAgentAppLaunch: (app) => {
         if (app === 'canvas' || app === 'draw-guess' || app === 'webapp-draw-guess') {
@@ -1394,6 +1440,29 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
       },
       fillVaultCredential: (req) => fillVaultCredentialForMcp(req),
+      listDevPorts: async () => {
+        if (!devPortProxyRef) return [];
+        const list = await devPortProxyRef.listSharedPorts();
+        return list.map((p) => ({
+          port: p.port,
+          process: p.process,
+          suggestedName: p.suggestedName,
+          alias: p.alias,
+          url: p.portlessUrl,
+          hostForwardPort: p.hostForwardPort,
+        }));
+      },
+      getDockerRelayStatus: () => {
+        if (!dockerRelayRef) {
+          return { enabled: false, active: false, guestSocketPath: '/run/hi0-docker/docker.sock' };
+        }
+        const st = dockerRelayRef.getStatus();
+        return {
+          enabled: st.enabled,
+          active: st.running,
+          guestSocketPath: st.guestSocketPath,
+        };
+      },
       onTakeoverRequested: (takeoverReq) => {
         shadow?.disconnect();
         const snap = arbiter.getSnapshot();
@@ -1434,7 +1503,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
   async function runMcpTool(
     tool: McpToolName,
     input: Record<string, unknown>,
-    meta?: { client?: string; userId?: string; token?: string },
+    meta?: {
+      client?: string;
+      userId?: string;
+      token?: string;
+      sessionId?: string;
+      turnId?: string;
+      turnTitle?: string;
+    },
   ): Promise<ToolResponse<unknown>> {
     actionSeq += 1;
     const actionId = `act_${actionSeq}`;
@@ -1469,8 +1545,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
       enforceSingleDemoAgent(osUser.id);
     }
 
+    // Extract optional JSON work declaration (Option A: unified across all 12 MCP tools)
+    const workDeclaration = parseTraceWorkDeclaration(input.declare);
+
     // Apply per-user default working directory for shell_exec (users/<id> for agents, global for admin)
     const effectiveInput: Record<string, unknown> = { ...input };
+    delete effectiveInput.declare;
     if (
       tool === 'shell_exec' &&
       (typeof effectiveInput.cwd !== 'string' || !effectiveInput.cwd.trim())
@@ -1486,6 +1566,30 @@ export async function createHubServer(options: HubServerOptions = {}) {
     const client = recordMcpClient(
       meta?.client === 'hi0-builtin' ? 'hi0-builtin' : meta?.client || osUser.id,
     );
+    const sessionWorkspaceName = meta?.sessionId
+      ? hostFsRelayRef?.getSessionRoots(meta.sessionId)[0]?.name
+      : undefined;
+    const liveTracePreview = traceRecorderRef?.peekLiveMeta(
+      {
+        client,
+        userId: osUser.id,
+        userDisplayName: osUser.displayName,
+        userColor: osUser.color,
+        summary,
+        tool,
+        ...(tool === 'shell_exec' && typeof effectiveInput.command === 'string'
+          ? { command: effectiveInput.command }
+          : {}),
+      },
+      {
+        input: effectiveInput,
+        sessionId: meta?.sessionId,
+        turnId: meta?.turnId,
+        turnTitle: meta?.turnTitle,
+        workspaceName: sessionWorkspaceName,
+        now: startedAt,
+      },
+    );
 
     const entry: ActivityEntry = {
       actionId,
@@ -1493,6 +1597,29 @@ export async function createHubServer(options: HubServerOptions = {}) {
       userId: osUser.id,
       userDisplayName: osUser.displayName,
       userColor: osUser.color,
+      ...(liveTracePreview?.sessionId ?? meta?.sessionId
+        ? { sessionId: liveTracePreview?.sessionId ?? meta?.sessionId }
+        : {}),
+      ...(liveTracePreview?.traceId ? { traceId: liveTracePreview.traceId } : {}),
+      ...(liveTracePreview?.traceTitle ? { traceTitle: liveTracePreview.traceTitle } : {}),
+      ...(liveTracePreview?.turnId ? { turnId: liveTracePreview.turnId } : {}),
+      ...(liveTracePreview?.turnTitle ? { turnTitle: liveTracePreview.turnTitle } : {}),
+      ...(liveTracePreview?.traceSource ? { traceSource: liveTracePreview.traceSource } : {}),
+      ...(liveTracePreview?.phaseId ? { phaseId: liveTracePreview.phaseId } : {}),
+      ...(liveTracePreview?.phaseKind ? { phaseKind: liveTracePreview.phaseKind } : {}),
+      ...(liveTracePreview?.phaseTitle ? { phaseTitle: liveTracePreview.phaseTitle } : {}),
+      ...(typeof liveTracePreview?.phaseStepCount === 'number'
+        ? { phaseStepCount: liveTracePreview.phaseStepCount }
+        : {}),
+      ...(typeof liveTracePreview?.phaseElapsedMs === 'number'
+        ? { phaseElapsedMs: liveTracePreview.phaseElapsedMs }
+        : {}),
+      ...(typeof liveTracePreview?.planStepIndex === 'number'
+        ? { planStepIndex: liveTracePreview.planStepIndex }
+        : {}),
+      ...(typeof liveTracePreview?.planTotalSteps === 'number'
+        ? { planTotalSteps: liveTracePreview.planTotalSteps }
+        : {}),
       tier,
       tool,
       summary,
@@ -1572,6 +1699,64 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     osUsers.touch(osUser.id, true);
 
+    // Apply external agent JSON work declaration AFTER permission checks pass, BEFORE activity.start
+    let startLiveHierarchy = liveTracePreview?.liveHierarchy;
+    if (workDeclaration && traceRecorderRef) {
+      const declaredMeta = traceRecorderRef.applyDeclaration(workDeclaration, {
+        sessionId: meta?.sessionId,
+        client,
+        userId: osUser.id,
+        userDisplayName: osUser.displayName,
+        userColor: osUser.color,
+        workspaceName: sessionWorkspaceName,
+        now: startedAt,
+      });
+      if (declaredMeta) {
+        // Re-peek so the running L3 phase preview reflects the freshly declared Session/Turn/Plan
+        const postDeclarePreview = traceRecorderRef.peekLiveMeta(
+          {
+            client,
+            userId: osUser.id,
+            userDisplayName: osUser.displayName,
+            userColor: osUser.color,
+            summary,
+            tool,
+            ...(entry.command ? { command: entry.command } : {}),
+          },
+          {
+            input: effectiveInput,
+            sessionId: meta?.sessionId,
+            turnId: meta?.turnId,
+            turnTitle: meta?.turnTitle,
+            workspaceName: sessionWorkspaceName,
+            now: startedAt,
+          },
+        );
+        if (declaredMeta.sessionId) entry.sessionId = declaredMeta.sessionId;
+        entry.traceId = declaredMeta.traceId;
+        entry.traceTitle = declaredMeta.traceTitle;
+        entry.turnId = declaredMeta.turnId;
+        entry.turnTitle = declaredMeta.turnTitle;
+        entry.traceSource = declaredMeta.traceSource;
+        if (postDeclarePreview.phaseId) entry.phaseId = postDeclarePreview.phaseId;
+        if (postDeclarePreview.phaseKind) entry.phaseKind = postDeclarePreview.phaseKind;
+        if (postDeclarePreview.phaseTitle) entry.phaseTitle = postDeclarePreview.phaseTitle;
+        if (typeof postDeclarePreview.phaseStepCount === 'number') {
+          entry.phaseStepCount = postDeclarePreview.phaseStepCount;
+        }
+        if (typeof postDeclarePreview.phaseElapsedMs === 'number') {
+          entry.phaseElapsedMs = postDeclarePreview.phaseElapsedMs;
+        }
+        if (typeof declaredMeta.planStepIndex === 'number') {
+          entry.planStepIndex = declaredMeta.planStepIndex;
+        }
+        if (typeof declaredMeta.planTotalSteps === 'number') {
+          entry.planTotalSteps = declaredMeta.planTotalSteps;
+        }
+        startLiveHierarchy = postDeclarePreview.liveHierarchy ?? declaredMeta.liveHierarchy;
+      }
+    }
+
     const shouldDiffWorkspace =
       tool === 'shell_exec' ||
       tool === 'workspace_files' ||
@@ -1593,7 +1778,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
       summary,
       ...(summaryI18n ? { summaryI18n } : {}),
     });
-    broadcastActivityEvent({ type: 'activity.start', entry: { ...entry } });
+    broadcastActivityEvent({
+      type: 'activity.start',
+      entry: { ...entry },
+      ...(startLiveHierarchy ? { liveHierarchy: startLiveHierarchy } : {}),
+    });
 
     let pendingOut = '';
     let pendingErr = '';
@@ -1624,6 +1813,63 @@ export async function createHubServer(options: HubServerOptions = {}) {
     };
 
     const isBuiltinToolCall = meta?.client === 'hi0-builtin';
+    const isDemoDirectorCall = meta?.client === 'Hi0 Demo Agent' || meta?.userId === 'hi0-demo';
+    const sessionKey = (meta?.sessionId?.trim() || `user:${osUser.id}`).slice(0, 128);
+    const enableShaping = !isBuiltinToolCall && !isDemoDirectorCall;
+    let bootApps: GuestAppInfo[] | undefined;
+    if (enableShaping && options.vm && !behaviorGovernor.getScorecard(sessionKey)) {
+      const nowMs = Date.now();
+      if (cachedBootApps && nowMs - cachedBootApps.at < 15_000) {
+        bootApps = cachedBootApps.apps;
+      } else {
+        const vmSt = await options.vm.status().catch(() => null);
+        if (vmSt?.apps) {
+          cachedBootApps = { at: nowMs, apps: vmSt.apps };
+          bootApps = vmSt.apps;
+        }
+      }
+    }
+    const behaviorCtx: SessionBehaviorContext = {
+      sessionKey,
+      client,
+      userId: osUser.id,
+      workspaceDir: currentSpaceState.spaceDir || options.workspaceDir,
+      installedApps: bootApps,
+      viewport: shadow?.getViewport() ?? { width: 1280, height: 800 },
+      enableShaping,
+    };
+
+    const preGuard = behaviorGovernor.beforeCall(behaviorCtx, tool, effectiveInput, startedAt);
+    if (preGuard.blocked) {
+      const snap = arbiter.getSnapshot();
+      const blockedResult: ToolResponse<unknown> = {
+        ok: false,
+        epoch: snap.epoch,
+        controlState: snap.state,
+        error: {
+          code: 'ACTION_BLOCKED',
+          message: preGuard.message ?? 'Action blocked by Hi0 efficiency guard.',
+          ...(preGuard.hint ? { hint: preGuard.hint } : {}),
+          ...(preGuard.antiPattern ? { details: { reasonCode: preGuard.antiPattern } } : {}),
+        },
+        disposition: { delivery: 'not_delivered', retry: 'safe' },
+      };
+      const finishedAt = Date.now();
+      behaviorGovernor.afterCall(behaviorCtx, tool, effectiveInput, blockedResult, {
+        reqAt: startedAt,
+        resAt: finishedAt,
+        hardBlocked: true,
+        blockedPattern: preGuard.antiPattern,
+      });
+      entry.status = 'blocked';
+      entry.finishedAt = finishedAt;
+      entry.elapsedMs = finishedAt - startedAt;
+      entry.errorCode = 'ACTION_BLOCKED';
+      entry.errorMessage = blockedResult.error?.message;
+      broadcastActivityEvent({ type: 'activity.done', entry: { ...entry } });
+      return blockedResult;
+    }
+
     if (autoYieldOnAgentTask && !isBuiltinToolCall) {
       clearExternalAgentIdleTimer();
       activeExternalAgentTools += 1;
@@ -1645,10 +1891,50 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
     }
 
+    if (meta?.sessionId) {
+      hostFsRelayRef?.touchSession(meta.sessionId);
+    }
+
+    if (!demoMode) {
+      if (
+        (tool === 'shell_exec' || tool === 'workspace_files' || tool === 'app_launch') &&
+        hostFsRelayRef &&
+        hostFsRelayRef.getActiveRoots().length > 0 &&
+        !hostFsRelayRef.getStatus().running
+      ) {
+        const needsHostFsSync =
+          (tool === 'shell_exec' &&
+            typeof effectiveInput.cwd === 'string' &&
+            effectiveInput.cwd.trim().startsWith('/host')) ||
+          (tool === 'shell_exec' &&
+            typeof effectiveInput.command === 'string' &&
+            effectiveInput.command.includes('/host/'));
+        if (needsHostFsSync) {
+          await hostFsRelayRef.ensureStarted().catch(() => false);
+        } else {
+          void hostFsRelayRef.ensureStarted().catch(() => false);
+        }
+      }
+      if (
+        tool === 'shell_exec' &&
+        dockerRelayRef &&
+        dockerRelayRef.isEnabled() &&
+        !dockerRelayRef.getStatus().running
+      ) {
+        const cmdText = typeof effectiveInput.command === 'string' ? effectiveInput.command : '';
+        if (/\bdocker\b/i.test(cmdText)) {
+          await dockerRelayRef.ensureStarted().catch(() => false);
+        } else {
+          void dockerRelayRef.ensureStarted().catch(() => false);
+        }
+      }
+    }
+
     let result: ToolResponse<unknown>;
     try {
       result = await mcpRuntime.executeTool(tool, effectiveInput, {
         userId: osUser.id,
+        sessionId: meta?.sessionId,
         onShellChunk: appendOutput,
         onHighlight: (rect) => {
           const hl = { ...rect, space: 'viewport_logical' as const };
@@ -1702,7 +1988,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
       flushChunks();
     }
 
-    const elapsedMs = Date.now() - startedAt;
+    const resAt = Date.now();
+    result = behaviorGovernor.afterCall(behaviorCtx, tool, effectiveInput, result, {
+      reqAt: startedAt,
+      resAt,
+    });
+
+    const elapsedMs = resAt - startedAt;
     const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
     const workspaceDiff = wsBefore
       ? diffWorkspaceTree(wsBefore, snapshotWorkspaceTree(wsRoot))
@@ -1784,9 +2076,93 @@ export async function createHubServer(options: HubServerOptions = {}) {
       });
     }
 
+    const recordedMeta = traceRecorderRef?.recordCompletedActivity(entry, {
+      input: effectiveInput,
+      sessionId: meta?.sessionId,
+      turnId: meta?.turnId,
+      turnTitle: meta?.turnTitle,
+      workspaceName: sessionWorkspaceName,
+      resultTitle: result.delta?.titleChanged,
+      resultUrl: result.delta?.urlChanged,
+      scorecard: behaviorGovernor.getScorecard(behaviorCtx.sessionKey),
+    });
+    if (recordedMeta) {
+      if (recordedMeta.sessionId) entry.sessionId = recordedMeta.sessionId;
+      entry.traceId = recordedMeta.traceId;
+      entry.traceTitle = recordedMeta.traceTitle;
+      entry.turnId = recordedMeta.turnId;
+      entry.turnTitle = recordedMeta.turnTitle;
+      entry.traceSource = recordedMeta.traceSource;
+      if (recordedMeta.phaseId) entry.phaseId = recordedMeta.phaseId;
+      if (recordedMeta.phaseKind) entry.phaseKind = recordedMeta.phaseKind;
+      if (recordedMeta.phaseTitle) entry.phaseTitle = recordedMeta.phaseTitle;
+      if (typeof recordedMeta.phaseStepCount === 'number') {
+        entry.phaseStepCount = recordedMeta.phaseStepCount;
+      }
+      if (typeof recordedMeta.phaseElapsedMs === 'number') {
+        entry.phaseElapsedMs = recordedMeta.phaseElapsedMs;
+      }
+      if (typeof recordedMeta.planStepIndex === 'number') {
+        entry.planStepIndex = recordedMeta.planStepIndex;
+      }
+      if (typeof recordedMeta.planTotalSteps === 'number') {
+        entry.planTotalSteps = recordedMeta.planTotalSteps;
+      }
+    }
+
+    // Attach confirmed traceSession, app_list recentSessions, and one-time declaration reminder
+    if (
+      result.ok &&
+      result.data &&
+      typeof result.data === 'object' &&
+      !Array.isArray(result.data) &&
+      traceRecorderRef?.isEnabled()
+    ) {
+      const extras: Record<string, unknown> = {};
+      if (recordedMeta && (workDeclaration || tool === 'app_list')) {
+        extras.traceSession = {
+          sessionId: recordedMeta.traceId,
+          sessionTitle: recordedMeta.traceTitle,
+          turnId: recordedMeta.turnId,
+          turnTitle: recordedMeta.turnTitle,
+          source: recordedMeta.traceSource,
+          ...(recordedMeta.phaseId ? { phaseId: recordedMeta.phaseId } : {}),
+          ...(recordedMeta.phaseTitle ? { phaseTitle: recordedMeta.phaseTitle } : {}),
+          ...(typeof recordedMeta.planStepIndex === 'number'
+            ? { planStepIndex: recordedMeta.planStepIndex, planTotalSteps: recordedMeta.planTotalSteps }
+            : {}),
+        };
+      }
+      if (tool === 'app_list') {
+        extras.recentSessions = traceRecorderRef.listRecentSessions(5);
+      }
+      if (
+        enableShaping &&
+        !workDeclaration &&
+        traceRecorderRef.consumeDeclarationReminder({
+          sessionId: meta?.sessionId,
+          client,
+          userId: osUser.id,
+        })
+      ) {
+        extras._hi0TraceHint =
+          'No active Hi0 Session/Turn declared yet. Include declare={"action":"new_session","sessionTitle":"<topic in user language>","turnTitle":"<user goal>","plan":["<step 1>",...]} (or "new_turn"/"continue_turn" with sessionId from app_list recentSessions) once on your next call so Hi0 shows clear session/turn titles.';
+      }
+      if (Object.keys(extras).length > 0) {
+        result = {
+          ...result,
+          data: {
+            ...(result.data as Record<string, unknown>),
+            ...extras,
+          },
+        };
+      }
+    }
+
     broadcastActivityEvent({
       type: 'activity.done',
       entry: { ...entry },
+      ...(recordedMeta?.liveHierarchy ? { liveHierarchy: recordedMeta.liveHierarchy } : {}),
       ...(workspaceDiff.length > 0
         ? { recentOutputs: listOutputsWithOwners(wsRoot) }
         : {}),
@@ -2071,7 +2447,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
     return new Hi0AgentRunner({
       store: agentStore,
       toolDefinitions: MCP_TOOL_DEFINITIONS,
-      executeTool: (tool, input) => runMcpTool(tool, input, { client: 'hi0-builtin' }),
+      executeTool: (tool, input) =>
+        runMcpTool(tool, input, {
+          client: 'hi0-builtin',
+          sessionId: activeBuiltinTurn?.sessionId ?? 'hi0-builtin',
+          turnId: activeBuiltinTurn?.turnId,
+          turnTitle: activeBuiltinTurn?.turnTitle,
+        }),
       getControlState: () => arbiter.getSnapshot().state,
       ...(fxAcp ? { fxAcp, defaultApprovalPolicyMode: 'full-access' as const } : {}),
       acquireControl: async () => {
@@ -2114,7 +2496,80 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const agentRunner = createAgentRunner();
   let actualPort: number | null = null;
 
+  const devPortProxy =
+    options.devPortProxy ??
+    new DevPortProxyManager({
+      getLauncherPort: () =>
+        typeof options.vm?.launcherPort === 'number' && options.vm.launcherPort > 0
+          ? options.vm.launcherPort
+          : null,
+      getHubPort: () => actualPort ?? port,
+      configFilePath: options.baseDataDir
+        ? resolveDevPortsConfigPath(options.baseDataDir)
+        : undefined,
+    });
+  devPortProxyRef = devPortProxy;
+
+  const hostFsRelay =
+    options.hostFsRelay ??
+    new HostFsRelayManager({
+      mountpoint: '/host',
+      buildRelaySpawnSpec: () => options.vm?.buildHostFsRelaySpawnSpec?.() ?? null,
+      log: (msg) => console.log(msg),
+    });
+  hostFsRelayRef = hostFsRelay;
+
+  const dockerRelay =
+    options.dockerRelay ??
+    new HostDockerRelayManager({
+      configFilePath: resolveDockerRelayConfigPath(
+        options.baseDataDir ?? getDefaultBaseDataDir(),
+      ),
+      getPathMapping: () => ({
+        workspaceDir: currentSpaceState.spaceDir || options.workspaceDir || '',
+        linkedFolders: currentSpaceState.linkedFolders,
+        harnessRoots: hostFsRelay.getActiveRoots(),
+      }),
+      buildRelaySpawnSpec: () => options.vm?.buildDockerRelaySpawnSpec?.() ?? null,
+    });
+  dockerRelayRef = dockerRelay;
+
+  const traceRecorder =
+    options.traceRecorder ??
+    new VisualTraceRecorder({
+      getTracesDir: () => {
+        const ws = currentSpaceState.spaceDir || options.workspaceDir;
+        if (ws) return join(resolve(ws), '.hi0', 'traces');
+        if (options.baseDataDir) return join(resolve(options.baseDataDir), 'traces');
+        return null;
+      },
+      captureFrame: () => shadow?.captureConnectedJpeg(72) ?? null,
+      getViewport: () => shadow?.getViewport() ?? { width: 1280, height: 800 },
+      enabled: !demoMode,
+    });
+  traceRecorderRef = traceRecorder;
+
+  const healGuestRelaysAfterVmRestart = () => {
+    if (demoMode) return;
+    if (hostFsRelay.getActiveRoots().length > 0) {
+      void hostFsRelay.ensureStarted().catch(() => false);
+    }
+    if (dockerRelay.isEnabled()) {
+      void dockerRelay.ensureStarted().catch(() => false);
+    }
+  };
+
   const handleHttpRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    // Portless-style `<name|port>.hi0.localhost:<hubPort>` requests bypass Hub control APIs
+    // and proxy directly to the matching guest dev server over the loopback CONNECT tunnel.
+    if (!demoMode) {
+      const portlessTarget = parsePortlessHost(req.headers.host);
+      if (portlessTarget) {
+        await devPortProxy.handlePortlessHttp(req, res, portlessTarget);
+        return;
+      }
+    }
+
     if (
       !isAllowedHost(req.headers.host, extraAllowedHosts) ||
       !isAllowedOrigin(req.headers.origin, extraAllowedOrigins)
@@ -2534,6 +2989,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         options.bootstrap?.setVmReconfiguring?.(true);
         const vm = await options.vm.reset();
         appliedQuota = { ...systemPreferences.resourceQuota };
+        healGuestRelaysAfterVmRestart();
         sendJson(res, 200, { ok: true, vm, control: arbiter.getSnapshot() });
       } catch (err) {
         sendJson(res, 500, { ok: false, error: (err as Error).message });
@@ -2708,6 +3164,367 @@ export async function createHubServer(options: HubServerOptions = {}) {
         return;
       }
       sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/mcp/scorecard') {
+      const requestedSession = (url.searchParams.get('session') ?? '').trim();
+      if (requestedSession) {
+        const card = behaviorGovernor.getScorecard(requestedSession);
+        sendJson(res, card ? 200 : 404, card ? { ok: true, scorecard: card } : { ok: false, error: 'Session scorecard not found' });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        scorecards: behaviorGovernor.listScorecards(),
+      });
+      return;
+    }
+
+    if (req.method === 'DELETE' && url.pathname === '/api/mcp/scorecard') {
+      const requestedSession = (url.searchParams.get('session') ?? '').trim();
+      behaviorGovernor.resetSession(requestedSession || undefined);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // Second-OS Portless Dev Server Sharing APIs
+    if (req.method === 'GET' && url.pathname === '/api/dev-ports') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      const ports = await devPortProxy.listSharedPorts();
+      sendJson(res, 200, {
+        ok: true,
+        hubPort: actualPort ?? port,
+        ports,
+        aliases: devPortProxy.listAliases(),
+        forwards: devPortProxy.listHostForwards(),
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/dev-ports/alias') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const name = typeof body.name === 'string' ? body.name : '';
+      const targetPort = Number(body.port);
+      const outcome = devPortProxy.setAlias(name, targetPort);
+      sendJson(res, outcome.ok ? 200 : 400, {
+        ...outcome,
+        ...(outcome.ok && outcome.alias
+          ? { portlessUrl: `http://${outcome.alias}.hi0.localhost:${actualPort ?? port}` }
+          : {}),
+      });
+      return;
+    }
+
+    if (req.method === 'DELETE' && url.pathname === '/api/dev-ports/alias') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      const name = (url.searchParams.get('name') ?? '').trim();
+      const removed = devPortProxy.removeAlias(name);
+      sendJson(res, 200, { ok: true, removed });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/dev-ports/forward') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const guestPort = Number(body.guestPort ?? body.port);
+      const hostPort = body.hostPort !== undefined ? Number(body.hostPort) : undefined;
+      const outcome = await devPortProxy.startHostForward(guestPort, hostPort);
+      sendJson(res, outcome.ok ? 200 : 400, outcome);
+      return;
+    }
+
+    if (req.method === 'DELETE' && url.pathname === '/api/dev-ports/forward') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      const hostPort = Number(url.searchParams.get('hostPort') ?? url.searchParams.get('port'));
+      const stopped = Number.isInteger(hostPort) ? await devPortProxy.stopHostForward(hostPort) : false;
+      sendJson(res, 200, { ok: true, stopped });
+      return;
+    }
+
+    // Second-OS Host Docker Socket Relay APIs
+    if (req.method === 'GET' && url.pathname === '/api/docker-relay/status') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      sendJson(res, 200, { ok: true, ...dockerRelay.getStatus() });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/docker-relay/toggle') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const enabled = Boolean(body.enabled);
+      const status = await dockerRelay.setEnabled(enabled);
+      sendJson(res, 200, { ok: true, ...status });
+      return;
+    }
+
+    // Harness-Following Scoped HostFS Relay APIs (zero-restart, least-privilege workspace roots)
+    if (req.method === 'GET' && url.pathname === '/api/hostfs/status') {
+      sendJson(res, 200, { ok: true, ...hostFsRelay.getStatus(), sessions: hostFsRelay.listSessions() });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/mcp/session/roots') {
+      if (demoMode) {
+        sendJson(res, 200, { ok: true, roots: [], mountpoint: hostFsRelay.mountpoint });
+        return;
+      }
+      const bearerToken = extractBearerToken(req, url);
+      if (bearerToken && !osUsers.resolveByToken(bearerToken)) {
+        sendJson(res, 403, { ok: false, error: 'Invalid agent token' });
+        return;
+      }
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const sessionId =
+        (typeof body.sessionId === 'string' && body.sessionId.trim()) ||
+        (typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : '');
+      if (!sessionId || sessionId.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(sessionId)) {
+        sendJson(res, 400, { ok: false, error: 'Valid sessionId is required' });
+        return;
+      }
+      const rawRoots = Array.isArray(body.roots) ? (body.roots as HarnessRootInput[]) : [];
+      const source =
+        body.source === 'mcp_roots' ||
+        body.source === 'stdio_cwd' ||
+        body.source === 'http_header' ||
+        body.source === 'explicit'
+          ? body.source
+          : 'mcp_roots';
+      const active = hostFsRelay.setSessionRoots(sessionId, rawRoots, {
+        client: typeof body.client === 'string' ? body.client : undefined,
+        userId: typeof body.userId === 'string' ? body.userId : undefined,
+        source,
+      });
+      traceRecorder.onWorkspaceRootChanged(sessionId, active[0]?.name);
+      sendJson(res, 200, {
+        ok: true,
+        sessionId,
+        mountpoint: hostFsRelay.mountpoint,
+        roots: active,
+        fuseRunning: hostFsRelay.getStatus().running,
+      });
+      return;
+    }
+
+    if (req.method === 'DELETE' && url.pathname === '/api/mcp/session/roots') {
+      const sessionId =
+        url.searchParams.get('sessionId')?.trim() ||
+        (typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : '');
+      const cleared = sessionId ? hostFsRelay.clearSessionRoots(sessionId) : false;
+      if (sessionId) traceRecorder.endSessionBucket(sessionId);
+      sendJson(res, 200, { ok: true, cleared });
+      return;
+    }
+
+    // Visual Trace & Share APIs (for Activity Dynamic Island replay & standalone HTML export)
+    if (req.method === 'GET' && url.pathname === '/api/traces/live') {
+      sendJson(res, 200, {
+        ok: true,
+        enabled: traceRecorder.isEnabled(),
+        hierarchies: traceRecorder.getLiveHierarchies(),
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/traces') {
+      await traceRecorder.flush();
+      sendJson(res, 200, {
+        ok: true,
+        enabled: traceRecorder.isEnabled(),
+        activeTraceId: traceRecorder.getActiveTraceId(),
+        activeTraceIds: traceRecorder.getActiveTraceIds(),
+        traces: traceRecorder.listTraces(),
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/traces/toggle') {
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      traceRecorder.setEnabled(Boolean(body.enabled));
+      sendJson(res, 200, { ok: true, enabled: traceRecorder.isEnabled() });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/traces/new') {
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const title = typeof body.title === 'string' ? body.title : undefined;
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : undefined;
+      const out = traceRecorder.startNewRun(title, sessionId);
+      sendJson(res, 200, {
+        ok: true,
+        previousTraceId: out.previousTraceId,
+        activeTraceId: traceRecorder.getActiveTraceId(sessionId),
+        activeTraceIds: traceRecorder.getActiveTraceIds(),
+      });
+      return;
+    }
+
+    if (req.method === 'DELETE' && url.pathname === '/api/traces') {
+      await traceRecorder.flush();
+      const removed = traceRecorder.clearAllTraces();
+      sendJson(res, 200, { ok: true, removed });
+      return;
+    }
+
+    const traceFrameMatch = url.pathname.match(/^\/api\/traces\/([^/]+)\/frames\/([^/]+)$/);
+    if (req.method === 'GET' && traceFrameMatch) {
+      const traceId = decodeURIComponent(traceFrameMatch[1]);
+      const frameFile = decodeURIComponent(traceFrameMatch[2]);
+      const buf = traceRecorder.readTraceFrame(traceId, frameFile);
+      if (!buf) {
+        sendJson(res, 404, { ok: false, error: 'Trace frame not found' });
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Content-Length': buf.length,
+        'Cache-Control': 'public, max-age=3600',
+      });
+      res.end(buf);
+      return;
+    }
+
+    const tracePlayerMatch = url.pathname.match(/^\/api\/traces\/([^/]+)\/player$/);
+    if (req.method === 'GET' && tracePlayerMatch) {
+      await traceRecorder.flush();
+      const traceId = decodeURIComponent(tracePlayerMatch[1]);
+      const trace = traceRecorder.getTrace(traceId);
+      if (!trace) {
+        sendJson(res, 404, { ok: false, error: 'Trace not found' });
+        return;
+      }
+      const html = renderVisualTracePlayerHtml(trace, {
+        mode: 'local',
+        localFramesBaseUrl: `/api/traces/${encodeURIComponent(traceId)}/frames`,
+        localExportUrl: `/api/traces/${encodeURIComponent(traceId)}/export`,
+      });
+      const buf = Buffer.from(html, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': buf.length,
+        'Cache-Control': 'no-store',
+      });
+      res.end(buf);
+      return;
+    }
+
+    const traceExportMatch = url.pathname.match(/^\/api\/traces\/([^/]+)\/export$/);
+    if (req.method === 'POST' && traceExportMatch) {
+      await traceRecorder.flush();
+      const traceId = decodeURIComponent(traceExportMatch[1]);
+      if (!/^[a-z0-9][a-z0-9_-]{3,63}$/i.test(traceId)) {
+        sendJson(res, 400, { ok: false, error: 'Invalid trace id' });
+        return;
+      }
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const excludeSeqs = Array.isArray(body.excludeSeqs)
+        ? body.excludeSeqs.filter((n): n is number => typeof n === 'number' && Number.isInteger(n))
+        : undefined;
+      const turnIds = Array.isArray(body.turnIds)
+        ? body.turnIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : undefined;
+      const curated = traceRecorder.buildCuratedTrace(traceId, {
+        title: typeof body.title === 'string' ? body.title : undefined,
+        turnId: typeof body.turnId === 'string' ? body.turnId : undefined,
+        turnIds,
+        startSeq: typeof body.startSeq === 'number' ? body.startSeq : undefined,
+        endSeq: typeof body.endSeq === 'number' ? body.endSeq : undefined,
+        excludeSeqs,
+        includeOutputs: body.includeOutputs !== false,
+      });
+      if (!curated) {
+        sendJson(res, 404, { ok: false, error: 'Trace not found' });
+        return;
+      }
+      if (body.format === 'json') {
+        sendJson(res, 200, { ok: true, trace: curated.trace, framesBase64: curated.framesBase64 });
+        return;
+      }
+      const html = renderVisualTracePlayerHtml(curated.trace, {
+        mode: 'standalone',
+        framesBase64: curated.framesBase64,
+      });
+      if (body.saveToOut === true) {
+        const ws = currentSpaceState.spaceDir || options.workspaceDir;
+        if (!ws) {
+          sendJson(res, 400, { ok: false, error: 'Workspace directory not configured' });
+          return;
+        }
+        const outDir = join(resolve(ws), 'out');
+        mkdirSync(outDir, { recursive: true });
+        const fileName = `${traceId}.hi0-trace.html`;
+        writeFileSync(join(outDir, fileName), html, 'utf8');
+        sendJson(res, 200, {
+          ok: true,
+          savedPath: `/workspace/out/${fileName}`,
+          bytes: Buffer.byteLength(html, 'utf8'),
+          stepCount: curated.trace.stepCount,
+          frameCount: curated.trace.frameCount,
+        });
+        return;
+      }
+      const buf = Buffer.from(html, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': buf.length,
+        'Content-Disposition': `attachment; filename="${traceId}.hi0-trace.html"`,
+        'Cache-Control': 'no-store',
+      });
+      res.end(buf);
+      return;
+    }
+
+    const traceItemMatch = url.pathname.match(/^\/api\/traces\/([^/]+)$/);
+    if (traceItemMatch && (req.method === 'GET' || req.method === 'DELETE' || req.method === 'PATCH')) {
+      await traceRecorder.flush();
+      const traceId = decodeURIComponent(traceItemMatch[1]);
+      if (req.method === 'DELETE') {
+        const deleted = traceRecorder.deleteTrace(traceId);
+        sendJson(res, deleted ? 200 : 404, { ok: deleted });
+        return;
+      }
+      if (req.method === 'PATCH') {
+        const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+        const updated = traceRecorder.renameTrace(traceId, {
+          title: typeof body.title === 'string' ? body.title : undefined,
+          turnId: typeof body.turnId === 'string' ? body.turnId : undefined,
+          turnTitle: typeof body.turnTitle === 'string' ? body.turnTitle : undefined,
+        });
+        if (!updated) {
+          sendJson(res, 404, { ok: false, error: 'Trace not found' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, trace: updated });
+        return;
+      }
+      const trace = traceRecorder.getTrace(traceId);
+      if (!trace) {
+        sendJson(res, 404, { ok: false, error: 'Trace not found' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, trace });
       return;
     }
 
@@ -3129,7 +3946,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
     if (url.pathname === '/mcp' && req.method === 'DELETE') {
       const sessionHeader = req.headers['mcp-session-id'];
       const sid = typeof sessionHeader === 'string' ? sessionHeader.trim() : '';
-      if (sid) httpMcpSessions.delete(sid);
+      if (sid) {
+        httpMcpSessions.delete(sid);
+        hostFsRelay.clearSessionRoots(sid);
+        traceRecorder.endSessionBucket(sid);
+      }
       res.writeHead(204);
       res.end();
       return;
@@ -3218,12 +4039,54 @@ export async function createHubServer(options: HubServerOptions = {}) {
             clientName,
             userId: resolvedUser.id,
           });
+          if (!demoMode) {
+            const declaredHttpRoots: HarnessRootInput[] = [];
+            for (const qRoot of url.searchParams.getAll('root')) {
+              if (qRoot.trim()) declaredHttpRoots.push({ uri: qRoot.trim() });
+            }
+            const hdrRoots =
+              typeof req.headers['x-hi0-roots'] === 'string' ? req.headers['x-hi0-roots'].trim() : '';
+            if (hdrRoots) {
+              for (const part of hdrRoots.split(process.platform === 'win32' ? ';' : ',')) {
+                if (part.trim()) declaredHttpRoots.push({ uri: part.trim() });
+              }
+            }
+            const metaObj =
+              params._meta && typeof params._meta === 'object'
+                ? (params._meta as { roots?: unknown })
+                : null;
+            if (metaObj && Array.isArray(metaObj.roots)) {
+              for (const item of metaObj.roots) {
+                if (typeof item === 'string' && item.trim()) {
+                  declaredHttpRoots.push({ uri: item.trim() });
+                } else if (item && typeof item === 'object') {
+                  declaredHttpRoots.push(item as HarnessRootInput);
+                }
+              }
+            }
+            if (declaredHttpRoots.length > 0) {
+              hostFsRelay.setSessionRoots(sessionId, declaredHttpRoots, {
+                client: clientName,
+                userId: resolvedUser.id,
+                source: 'http_header',
+              });
+            }
+          }
           recordMcpClient(clientName);
           const vmSt = options.vm ? await options.vm.status().catch(() => null) : null;
           const resInfo = vmSt?.resources;
           const resourceSummary = resInfo
             ? ` Runtime resources: ${resInfo.cpuCores} vCPU, ${resInfo.memoryTotalMb} MB RAM (${resInfo.memoryAvailableMb} MB available), ${resInfo.diskFreeGb} GB free in /workspace.`
             : '';
+          const dockerRelaySt = dockerRelay.getStatus();
+          const sessionHarnessRoots = hostFsRelay.getSessionRoots(sessionId);
+          const harnessRootNote =
+            sessionHarnessRoots.length > 0
+              ? ` Harness roots mounted at: ${sessionHarnessRoots.map((r) => r.containerPath).join(', ')}.`
+              : '';
+          const devEnvNote = demoMode
+            ? ''
+            : ` Dev proxy: http://<port|alias>.hi0.localhost:${actualPort ?? port}.${harnessRootNote}${dockerRelaySt.running ? ` Host Docker active (${dockerRelaySt.guestSocketPath}).` : ''}`;
           const demoContextNote = demoMode
             ? ' Note: this is a temporary Hi0 Online Demo cloud sandbox (resets when idle); great for trying live workflows right now, and for persistent local workspaces & full speed the user can run Hi0 locally on macOS (https://hi0.app).'
             : '';
@@ -3234,7 +4097,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
               protocolVersion: clientVersion,
               capabilities: { tools: {}, resources: {}, prompts: {} },
               serverInfo: { name: 'hi0-runtime', version: '0.1.6' },
-              instructions: `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Your private home directory is ${osUsers.containerHomePath(resolvedUser)}; shared cross-agent directory is /workspace/global.${resourceSummary} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret saved logins usable via ui_act fill_credential), and hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`,
+              instructions: `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Private home: ${osUsers.containerHomePath(resolvedUser)}; shared dir: /workspace/global.${resourceSummary}${devEnvNote} ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec. Resources: hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret via ui_act fill_credential), hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`,
             },
           });
           res.writeHead(200, {
@@ -3431,6 +4294,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             client: clientName,
             userId: resolvedUserId,
             token: bearerToken,
+            sessionId: sessionId || undefined,
           });
           const dataObj =
             toolResult.data && typeof toolResult.data === 'object'
@@ -3524,6 +4388,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         entries: [],
         recentOutputs: listOutputsWithOwners(wsRoot),
         recentClients: listRecentClients(),
+        liveHierarchies: traceRecorderRef?.getLiveHierarchies() ?? [],
       });
       sendJson(res, 200, { ok: true });
       return;
@@ -3595,10 +4460,17 @@ export async function createHubServer(options: HubServerOptions = {}) {
               : undefined;
 
         const bearerToken = extractBearerToken(req, url);
+        const sessionHeader =
+          typeof req.headers['mcp-session-id'] === 'string'
+            ? req.headers['mcp-session-id'].trim()
+            : typeof body.sessionId === 'string'
+              ? body.sessionId.trim()
+              : undefined;
         const result = await runMcpTool(tool, input, {
           client: clientHeader,
           userId: userHeader,
           token: bearerToken,
+          sessionId: sessionHeader,
         });
         sendJson(res, 200, result);
       } catch (err) {
@@ -5380,6 +6252,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
             threadId,
             attachments,
           });
+          if (content.trim()) {
+            activeBuiltinTurn = {
+              sessionId: threadId ? `hi0-chat:${threadId}` : 'hi0-builtin',
+              turnId: result.userMessage?.id || `turn_${Date.now().toString(36)}`,
+              turnTitle: content.trim().slice(0, 72),
+            };
+          }
           sendJson(res, 200, {
             ok: true,
             queued: result.queued,
@@ -6611,6 +7490,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         recentOutputs: listOutputsWithOwners(wsRoot),
         recentClients: listRecentClients(),
         pendingFolderLinkRequests: listPendingFolderLinkRequests(),
+        liveHierarchies: traceRecorderRef?.getLiveHierarchies() ?? [],
       } satisfies ActivityStreamEvent),
     );
     ws.on('close', () => {
@@ -6687,6 +7567,15 @@ export async function createHubServer(options: HubServerOptions = {}) {
   });
 
   httpServer.on('upgrade', (req, socket, head) => {
+    // Route WebSocket upgrades (e.g. Vite / Next.js HMR) for `<name|port>.hi0.localhost` directly to guest dev server
+    if (!demoMode) {
+      const portlessTarget = parsePortlessHost(req.headers.host);
+      if (portlessTarget) {
+        void devPortProxy.handlePortlessUpgrade(req, socket, head, portlessTarget);
+        return;
+      }
+    }
+
     if (
       !isAllowedHost(req.headers.host, extraAllowedHosts) ||
       !isAllowedOrigin(req.headers.origin, extraAllowedOrigins)
@@ -6740,11 +7629,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
   actualPort = typeof addr === 'object' && addr ? addr.port : port;
 
   if (shadow) {
-    // Route ShadowCompositor through DisplayMux so wlandr's single upstream slot is never stolen (no 4000 takeover)
+    // Route ShadowCompositor through DisplayMux so wlandr's single upstream slot is never stolen (no 4000 takeover).
+    // Connect lazily on first MCP/stage demand (and auto-disconnect after idle) to avoid burning CPU when nobody is watching.
     shadow.setUpstreamWsUrl(`ws://${host}:${actualPort}/ws/display?clientId=${SHADOW_CLIENT_ID}`);
-    if (arbiter.getSnapshot().state === 'AGENT_CONTROL') {
-      void shadow.ensureConnected().catch(() => null);
-    }
+  }
+
+  if (!demoMode && dockerRelay.isEnabled()) {
+    void dockerRelay.ensureStarted().catch(() => false);
   }
 
   if (options.vm?.pollVaultEvents && agentRunner) {
@@ -6900,6 +7791,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
       pendingFolderLinkRequests.clear();
       approvedGitCredentialHosts.clear();
       mcpRuntime.close();
+      await devPortProxy.close();
+      await dockerRelay.stop();
+      await hostFsRelay.stop();
+      await traceRecorder.flush();
       await agentRunner?.close();
       shadow?.disconnect();
       displayMux.close();

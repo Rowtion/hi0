@@ -69,8 +69,10 @@ PY
   fi
 fi
 
-mkdir -p /run/hi0-gui /run/hi0-agent /var/lib/hi0-browser-profile /opt/hi0-apps /opt/hi0-apps/system-agent/fx-home /workspace/input /workspace/downloads /workspace/out
+mkdir -p /run/hi0-gui /run/hi0-agent /run/hi0-docker /host /var/lib/hi0-browser-profile /opt/hi0-apps /opt/hi0-apps/system-agent/fx-home /workspace/input /workspace/downloads /workspace/out
 chmod 0700 /run/hi0-agent /opt/hi0-apps/system-agent /opt/hi0-apps/system-agent/fx-home || true
+chown root:hi0ws /run/hi0-docker && chmod 0750 /run/hi0-docker || true
+chown guiuser:hi0ws /host && chmod 0755 /host || true
 mkdir -p \
   /opt/hi0-apps/opt \
   /opt/hi0-apps/user/bin \
@@ -79,18 +81,76 @@ mkdir -p \
   /opt/hi0-apps/user/icons \
   /opt/hi0-apps/user/debs \
   /opt/hi0-apps/user/npm-global/bin \
+  /opt/hi0-apps/user/pnpm \
   /opt/hi0-apps/user/pipx \
   /opt/hi0-apps/user/python/bin \
   /opt/hi0-apps/user/R/library \
   /opt/hi0-apps/user/uv/tools \
   /opt/hi0-apps/user/uv/cache \
   /opt/hi0-apps/user/bun/bin \
+  /opt/hi0-apps/user/cargo/bin \
+  /opt/hi0-apps/user/rustup \
+  /opt/hi0-apps/user/go/bin \
+  /opt/hi0-apps/user/go/pkg/mod \
+  /opt/hi0-apps/user/mise/shims \
+  /opt/hi0-apps/user/mise/cache \
+  /opt/hi0-apps/user/dotfiles/gh \
+  /opt/hi0-apps/user/dotfiles/ssh \
+  /opt/hi0-apps/user/dotfiles/kube \
+  /opt/hi0-apps/user/dotfiles/aws \
   /opt/hi0-apps/user/agents/claude \
   /opt/hi0-apps/user/agents/codex \
   /opt/hi0-apps/user/agents/openclaw \
   /opt/hi0-apps/user/agents/opencode \
   /opt/hi0-apps/user/agents/antigravity
-chown -R guiuser:hi0ws /run/hi0-gui /opt/hi0-apps/user /opt/hi0-apps/opt
+touch /opt/hi0-apps/user/dotfiles/gitconfig /opt/hi0-apps/user/dotfiles/npmrc /opt/hi0-apps/user/dotfiles/bash_history
+# Non-recursive ownership on skeleton dirs every boot (fast even with 100k+ files in cargo/go/pnpm caches).
+# Only run full recursive migration once per volume version stamp, plus always keep small dotfiles dir aligned.
+HI0_USER_PERMS_STAMP="/opt/hi0-apps/user/.hi0-perms-v2"
+chown guiuser:hi0ws \
+  /run/hi0-gui \
+  /opt/hi0-apps/opt \
+  /opt/hi0-apps/user \
+  /opt/hi0-apps/user/bin \
+  /opt/hi0-apps/user/apps \
+  /opt/hi0-apps/user/applications \
+  /opt/hi0-apps/user/icons \
+  /opt/hi0-apps/user/debs \
+  /opt/hi0-apps/user/npm-global \
+  /opt/hi0-apps/user/npm-global/bin \
+  /opt/hi0-apps/user/pnpm \
+  /opt/hi0-apps/user/pipx \
+  /opt/hi0-apps/user/python \
+  /opt/hi0-apps/user/python/bin \
+  /opt/hi0-apps/user/R \
+  /opt/hi0-apps/user/R/library \
+  /opt/hi0-apps/user/uv \
+  /opt/hi0-apps/user/uv/tools \
+  /opt/hi0-apps/user/uv/cache \
+  /opt/hi0-apps/user/bun \
+  /opt/hi0-apps/user/bun/bin \
+  /opt/hi0-apps/user/cargo \
+  /opt/hi0-apps/user/cargo/bin \
+  /opt/hi0-apps/user/rustup \
+  /opt/hi0-apps/user/go \
+  /opt/hi0-apps/user/go/bin \
+  /opt/hi0-apps/user/go/pkg \
+  /opt/hi0-apps/user/go/pkg/mod \
+  /opt/hi0-apps/user/mise \
+  /opt/hi0-apps/user/mise/shims \
+  /opt/hi0-apps/user/mise/cache \
+  /opt/hi0-apps/user/agents \
+  /opt/hi0-apps/user/agents/claude \
+  /opt/hi0-apps/user/agents/codex \
+  /opt/hi0-apps/user/agents/openclaw \
+  /opt/hi0-apps/user/agents/opencode \
+  /opt/hi0-apps/user/agents/antigravity || true
+chown -R guiuser:hi0ws /opt/hi0-apps/user/dotfiles || true
+if [ ! -f "$HI0_USER_PERMS_STAMP" ]; then
+  chown -R guiuser:hi0ws /opt/hi0-apps/user /opt/hi0-apps/opt || true
+  printf 'v2\n' > "$HI0_USER_PERMS_STAMP" 2>/dev/null || true
+  chown guiuser:hi0ws "$HI0_USER_PERMS_STAMP" 2>/dev/null || true
+fi
 # Re-link persisted static tarball apps from /opt/hi0-apps/opt/<appId> -> /opt/<appId>
 for opt_dir in /opt/hi0-apps/opt/*; do
   if [ -d "$opt_dir" ]; then
@@ -101,7 +161,9 @@ for opt_dir in /opt/hi0-apps/opt/*; do
   fi
 done
 chmod 0700 /run/hi0-gui /opt/hi0-apps/user/agents
-chmod 0775 /opt/hi0-apps/user /opt/hi0-apps/user/bin /opt/hi0-apps/user/apps /opt/hi0-apps/user/applications /opt/hi0-apps/user/icons /opt/hi0-apps/user/debs /opt/hi0-apps/user/npm-global /opt/hi0-apps/user/npm-global/bin /opt/hi0-apps/user/pipx /opt/hi0-apps/user/python /opt/hi0-apps/user/python/bin /opt/hi0-apps/user/R /opt/hi0-apps/user/R/library /opt/hi0-apps/user/uv /opt/hi0-apps/user/uv/tools /opt/hi0-apps/user/uv/cache /opt/hi0-apps/user/bun /opt/hi0-apps/user/bun/bin || true
+chmod 2775 /opt/hi0-apps/user /opt/hi0-apps/user/bin /opt/hi0-apps/user/apps /opt/hi0-apps/user/applications /opt/hi0-apps/user/icons /opt/hi0-apps/user/debs /opt/hi0-apps/user/npm-global /opt/hi0-apps/user/npm-global/bin /opt/hi0-apps/user/pnpm /opt/hi0-apps/user/pipx /opt/hi0-apps/user/python /opt/hi0-apps/user/python/bin /opt/hi0-apps/user/R /opt/hi0-apps/user/R/library /opt/hi0-apps/user/uv /opt/hi0-apps/user/uv/tools /opt/hi0-apps/user/uv/cache /opt/hi0-apps/user/bun /opt/hi0-apps/user/bun/bin /opt/hi0-apps/user/cargo /opt/hi0-apps/user/cargo/bin /opt/hi0-apps/user/rustup /opt/hi0-apps/user/go /opt/hi0-apps/user/go/bin /opt/hi0-apps/user/go/pkg /opt/hi0-apps/user/go/pkg/mod /opt/hi0-apps/user/mise /opt/hi0-apps/user/mise/shims /opt/hi0-apps/user/mise/cache /opt/hi0-apps/user/dotfiles /opt/hi0-apps/user/dotfiles/gh /opt/hi0-apps/user/dotfiles/kube /opt/hi0-apps/user/dotfiles/aws || true
+chmod 2770 /opt/hi0-apps/user/dotfiles/ssh || true
+chmod 0664 /opt/hi0-apps/user/dotfiles/gitconfig /opt/hi0-apps/user/dotfiles/npmrc /opt/hi0-apps/user/dotfiles/bash_history || true
 
 # Persist downloads, user .desktop apps/icons & in-container Agent configs across container resets
 link_persist_dir() {
@@ -119,6 +181,17 @@ link_persist_dir() {
     ln -s "$src" "$dst"
   fi
 }
+link_persist_file() {
+  src="$1"
+  dst="$2"
+  mkdir -p "$(dirname "$dst")"
+  if [ -L "$dst" ] || [ ! -e "$dst" ]; then
+    ln -sfn "$src" "$dst"
+  elif [ -f "$dst" ] && [ ! -s "$dst" ]; then
+    rm -f "$dst"
+    ln -sfn "$src" "$dst"
+  fi
+}
 link_persist_dir /workspace/downloads /home/guiuser/Downloads
 link_persist_dir /opt/hi0-apps/user/applications /home/guiuser/.local/share/applications
 link_persist_dir /opt/hi0-apps/user/icons /home/guiuser/.local/share/icons
@@ -127,7 +200,21 @@ link_persist_dir /opt/hi0-apps/user/agents/codex /home/guiuser/.codex
 link_persist_dir /opt/hi0-apps/user/agents/openclaw /home/guiuser/.openclaw
 link_persist_dir /opt/hi0-apps/user/agents/opencode /home/guiuser/.config/opencode
 link_persist_dir /opt/hi0-apps/user/agents/antigravity /home/guiuser/.config/Antigravity
-chown -h guiuser:hi0ws /home/guiuser/Downloads /home/guiuser/.local/share/applications /home/guiuser/.local/share/icons /home/guiuser/.claude /home/guiuser/.codex /home/guiuser/.openclaw /home/guiuser/.config/opencode /home/guiuser/.config/Antigravity 2>/dev/null || true
+
+# Second-OS developer dotfiles shared persistently across both guiuser (desktop/VS Code) and shelluser (MCP shell_exec)
+for dev_home in /home/guiuser /home/shelluser; do
+  link_persist_dir /opt/hi0-apps/user/dotfiles/gh "$dev_home/.config/gh"
+  link_persist_dir /opt/hi0-apps/user/dotfiles/ssh "$dev_home/.ssh"
+  link_persist_dir /opt/hi0-apps/user/dotfiles/kube "$dev_home/.kube"
+  link_persist_dir /opt/hi0-apps/user/dotfiles/aws "$dev_home/.aws"
+  link_persist_file /opt/hi0-apps/user/dotfiles/gitconfig "$dev_home/.gitconfig"
+  link_persist_file /opt/hi0-apps/user/dotfiles/npmrc "$dev_home/.npmrc"
+done
+chown -h guiuser:hi0ws /home/guiuser/Downloads /home/guiuser/.local/share/applications /home/guiuser/.local/share/icons /home/guiuser/.claude /home/guiuser/.codex /home/guiuser/.openclaw /home/guiuser/.config/opencode /home/guiuser/.config/Antigravity /home/guiuser/.config/gh /home/guiuser/.ssh /home/guiuser/.kube /home/guiuser/.aws /home/guiuser/.gitconfig /home/guiuser/.npmrc 2>/dev/null || true
+chown -h shelluser:hi0ws /home/shelluser/.config/gh /home/shelluser/.ssh /home/shelluser/.kube /home/shelluser/.aws /home/shelluser/.gitconfig /home/shelluser/.npmrc 2>/dev/null || true
+if [ -d /home/shelluser/.config ]; then
+  chown -R shelluser:hi0ws /home/shelluser/.config 2>/dev/null || true
+fi
 if [ -d /home/guiuser/.local ]; then
   chown -R guiuser:hi0ws /home/guiuser/.local || true
 fi
@@ -150,6 +237,10 @@ if [ -x /usr/local/bin/git-credential-hi0 ]; then
 fi
 
 if [ -d /home/guiuser/.config ]; then
+  mkdir -p /home/guiuser/.config/gtk-3.0
+  if [ ! -f /home/guiuser/.config/gtk-3.0/bookmarks ] || ! grep -qx 'file:///host Host Workspace' /home/guiuser/.config/gtk-3.0/bookmarks 2>/dev/null; then
+    printf 'file:///host Host Workspace\n' >> /home/guiuser/.config/gtk-3.0/bookmarks
+  fi
   chown -R guiuser:hi0ws /home/guiuser/.config || true
 fi
 
@@ -387,7 +478,13 @@ fi
 exec su -s /bin/sh guiuser -c '
   set -eu
   export HOME=/home/guiuser
-  export PATH="/opt/hi0-apps/user/bin:/opt/hi0-apps/user/npm-global/bin:/opt/hi0-apps/user/bun/bin:/home/guiuser/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/games"
+  export PATH="/opt/hi0-apps/user/bin:/opt/hi0-apps/user/python/bin:/opt/hi0-apps/user/npm-global/bin:/opt/hi0-apps/user/pnpm:/opt/hi0-apps/user/bun/bin:/opt/hi0-apps/user/cargo/bin:/opt/hi0-apps/user/go/bin:/opt/hi0-apps/user/mise/shims:/home/guiuser/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/games"
+  export CARGO_HOME=/opt/hi0-apps/user/cargo
+  export RUSTUP_HOME=/opt/hi0-apps/user/rustup
+  export GOPATH=/opt/hi0-apps/user/go
+  export GOMODCACHE=/opt/hi0-apps/user/go/pkg/mod
+  export PNPM_HOME=/opt/hi0-apps/user/pnpm
+  export MISE_DATA_DIR=/opt/hi0-apps/user/mise
   export XDG_CONFIG_HOME=/home/guiuser/.config
   export XDG_RUNTIME_DIR=/run/hi0-gui
   export XDG_SESSION_TYPE=wayland

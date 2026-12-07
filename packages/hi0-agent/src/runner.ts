@@ -1559,29 +1559,38 @@ export class Hi0AgentRunner {
           elapsedMs,
         });
 
-        if (def.name === 'ui_screenshot' && response.ok && response.data && typeof response.data === 'object') {
+        if (response.ok && response.data && typeof response.data === 'object') {
           const dataObj = response.data as Record<string, unknown>;
-          const base64 =
-            typeof dataObj.dataBase64 === 'string'
+          const mimeType = typeof dataObj.mimeType === 'string' ? dataObj.mimeType : '';
+          const isImageResponse =
+            def.name === 'ui_screenshot' ||
+            (def.name === 'workspace_files' && dataObj.kind === 'image') ||
+            mimeType.startsWith('image/');
+          const base64 = isImageResponse
+            ? typeof dataObj.dataBase64 === 'string'
               ? dataObj.dataBase64
               : typeof dataObj.base64 === 'string'
                 ? dataObj.base64
-                : '';
+                : ''
+            : '';
           if (base64) {
-            try {
-              const outDir = join(this.store.spaceDir, 'out');
-              mkdirSync(outDir, { recursive: true });
-              const ts = Date.now();
-              let fileName = `shot-${ts}.png`;
-              let suffix = 1;
-              while (existsSync(join(outDir, fileName))) {
-                suffix += 1;
-                fileName = `shot-${ts}-${suffix}.png`;
+            if (def.name === 'ui_screenshot') {
+              try {
+                const outDir = join(this.store.spaceDir, 'out');
+                mkdirSync(outDir, { recursive: true });
+                const ts = Date.now();
+                const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png';
+                let fileName = `shot-${ts}.${ext}`;
+                let suffix = 1;
+                while (existsSync(join(outDir, fileName))) {
+                  suffix += 1;
+                  fileName = `shot-${ts}-${suffix}.${ext}`;
+                }
+                writeFileSync(join(outDir, fileName), Buffer.from(base64, 'base64'));
+                this.collectSpaceAttachment(`out/${fileName}`, attachments);
+              } catch {
+                // Best-effort screenshot persistence
               }
-              writeFileSync(join(outDir, fileName), Buffer.from(base64, 'base64'));
-              this.collectSpaceAttachment(`out/${fileName}`, attachments);
-            } catch {
-              // Best-effort screenshot persistence
             }
 
             if (typeof dataObj.savedPath === 'string') {
@@ -1597,7 +1606,7 @@ export class Hi0AgentRunner {
               images: [
                 {
                   type: 'image',
-                  mimeType: typeof dataObj.mimeType === 'string' ? dataObj.mimeType : 'image/png',
+                  mimeType: mimeType || 'image/png',
                   data: base64,
                 },
               ],

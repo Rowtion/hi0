@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { createHubServer } from '@hi0/wland-hub/server';
 
 test('MCP stdio server speaks initialize, tools/list (12 tools), and tools/call against hub', async () => {
@@ -116,5 +117,140 @@ test('MCP stdio server speaks initialize, tools/list (12 tools), and tools/call 
     child.kill();
     await hub.close();
     rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('MCP stdio server queries client roots/list, syncs to Hub /host, and follows roots/list_changed live', async () => {
+  const baseTmp = mkdtempSync(join(tmpdir(), 'hi0-mcp-roots-'));
+  const wsDir = join(baseTmp, 'space');
+  const repoA = join(baseTmp, 'project-alpha');
+  const repoB = join(baseTmp, 'project-beta');
+  mkdirSync(wsDir, { recursive: true });
+  mkdirSync(repoA, { recursive: true });
+  mkdirSync(repoB, { recursive: true });
+  writeFileSync(join(repoA, 'a.txt'), 'from-alpha', 'utf8');
+  writeFileSync(join(repoB, 'b.txt'), 'from-beta', 'utf8');
+
+  const hub = await createHubServer({
+    port: 0,
+    workspaceDir: wsDir,
+    initialControlState: 'AGENT_CONTROL',
+  });
+
+  const child = spawn(
+    process.execPath,
+    ['--import', 'tsx', resolve('src/stdio.ts')],
+    {
+      env: { ...process.env, HI0_HUB_URL: hub.url },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    },
+  );
+
+  let currentRoots = [{ uri: pathToFileURL(repoA).href, name: 'project-alpha' }];
+  let rootsListRequests = 0;
+
+  const rl = createInterface({ input: child.stdout });
+  const pending = new Map<number, (msg: Record<string, unknown>) => void>();
+  rl.on('line', (line) => {
+    const msg = JSON.parse(line) as { id?: number | string; method?: string };
+    // Answer server-initiated roots/list request like Cursor / Claude Code / VS Code
+    if (msg.method === 'roots/list' && msg.id !== undefined) {
+      rootsListRequests += 1;
+      child.stdin.write(
+        JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { roots: currentRoots } }) + '\n',
+      );
+      return;
+    }
+    if (typeof msg.id === 'number') {
+      const resolveWaiter = pending.get(msg.id);
+      if (resolveWaiter) {
+        pending.delete(msg.id);
+        resolveWaiter(msg as Record<string, unknown>);
+      }
+    }
+  });
+
+  const rpc = (id: number, method: string, params?: Record<string, unknown>) =>
+    new Promise<Record<string, unknown>>((resolveMsg, rejectMsg) => {
+      pending.set(id, resolveMsg);
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      setTimeout(() => {
+        if (pending.delete(id)) rejectMsg(new Error(`Timeout waiting for ${method}`));
+      }, 5000);
+    });
+
+  const waitUntil = async (fn: () => Promise<boolean>, timeoutMs = 3000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await fn()) return;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    throw new Error('Condition timed out');
+  };
+
+  try {
+    await fetch(`${hub.url}/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'cursor-test', displayName: 'Cursor Test' }),
+    });
+
+    await rpc(1, 'initialize', {
+      protocolVersion: '2024-11-05',
+      clientInfo: { name: 'cursor-test' },
+      capabilities: { roots: { listChanged: true } },
+    });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+
+    await waitUntil(async () => {
+      const st = (await (await fetch(`${hub.url}/api/hostfs/status`)).json()) as {
+        activeRoots?: Array<{ mountName: string }>;
+      };
+      return Boolean(st.activeRoots?.some((r) => r.mountName === 'project-alpha'));
+    });
+    assert.equal(rootsListRequests, 1);
+
+    // Read file from project-alpha via /host/project-alpha/a.txt with zero manual folder linking!
+    const readA = (await rpc(2, 'tools/call', {
+      name: 'workspace_files',
+      arguments: { action: 'read', path: '/host/project-alpha/a.txt' },
+    })) as { result?: { isError: boolean; content: Array<{ text: string }> } };
+    assert.equal(readA.result?.isError, false);
+    assert.match(readA.result?.content[0]?.text ?? '', /from-alpha/);
+
+    // Switch workspace in IDE -> notifications/roots/list_changed -> project-beta replaces project-alpha!
+    currentRoots = [{ uri: pathToFileURL(repoB).href, name: 'project-beta' }];
+    child.stdin.write(
+      JSON.stringify({ jsonrpc: '2.0', method: 'notifications/roots/list_changed' }) + '\n',
+    );
+    await waitUntil(async () => {
+      const st = (await (await fetch(`${hub.url}/api/hostfs/status`)).json()) as {
+        activeRoots?: Array<{ mountName: string }>;
+      };
+      return (
+        Boolean(st.activeRoots?.some((r) => r.mountName === 'project-beta')) &&
+        !st.activeRoots?.some((r) => r.mountName === 'project-alpha')
+      );
+    });
+    assert.equal(rootsListRequests, 2);
+
+    // Old project-alpha is now blocked; project-beta is immediately readable!
+    const readOldA = (await rpc(3, 'tools/call', {
+      name: 'workspace_files',
+      arguments: { action: 'read', path: '/host/project-alpha/a.txt' },
+    })) as { result?: { isError: boolean } };
+    assert.equal(readOldA.result?.isError, true);
+
+    const readB = (await rpc(4, 'tools/call', {
+      name: 'workspace_files',
+      arguments: { action: 'read', path: '/host/project-beta/b.txt' },
+    })) as { result?: { isError: boolean; content: Array<{ text: string }> } };
+    assert.equal(readB.result?.isError, false);
+    assert.match(readB.result?.content[0]?.text ?? '', /from-beta/);
+  } finally {
+    rl.close();
+    child.kill();
+    await hub.close();
+    rmSync(baseTmp, { recursive: true, force: true });
   }
 });

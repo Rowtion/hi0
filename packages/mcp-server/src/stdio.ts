@@ -1,6 +1,11 @@
 #!/usr/bin/env node
+import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { HI0_AGENT_PROACTIVE_GUIDE, HI0_PURE_WAYLAND_POLICY_NOTE } from '@hi0/wland-hub';
+import {
+  HI0_AGENT_PROACTIVE_GUIDE,
+  HI0_BEHAVIOR_CHARTER,
+  HI0_PURE_WAYLAND_POLICY_NOTE,
+} from '@hi0/wland-hub';
 import { MCP_TOOL_CATALOG } from './index.js';
 
 interface JsonRpcRequest {
@@ -8,6 +13,8 @@ interface JsonRpcRequest {
   id?: string | number | null;
   method?: string;
   params?: Record<string, unknown>;
+  result?: unknown;
+  error?: unknown;
 }
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
@@ -33,6 +40,7 @@ async function handleToolCall(
   params: Record<string, unknown> | undefined,
   clientName: string,
   userId?: string,
+  sessionId?: string,
 ): Promise<{ content: Array<Record<string, unknown>>; isError: boolean }> {
   const name = typeof params?.name === 'string' ? params.name : '';
   const args =
@@ -62,6 +70,9 @@ async function handleToolCall(
     };
     if (userId) {
       headers['X-Hi0-User'] = userId;
+    }
+    if (sessionId) {
+      headers['Mcp-Session-Id'] = sessionId;
     }
     const res = await fetch(`${hubUrl}/api/mcp/call`, {
       method: 'POST',
@@ -122,30 +133,179 @@ async function handleToolCall(
   }
 }
 
+function isConcurrentReadOnlyRequest(msg: JsonRpcRequest): boolean {
+  const method = msg.method ?? '';
+  if (
+    method === 'ping' ||
+    method === 'tools/list' ||
+    method === 'resources/list' ||
+    method === 'resources/templates/list' ||
+    method === 'resources/read' ||
+    method === 'prompts/list' ||
+    method === 'prompts/get'
+  ) {
+    return true;
+  }
+  if (method === 'tools/call') {
+    const toolName = typeof msg.params?.name === 'string' ? msg.params.name : '';
+    if (toolName === 'app_list' || toolName === 'ui_observe' || toolName === 'ui_screenshot') {
+      return true;
+    }
+    if (toolName === 'workspace_files') {
+      const args =
+        msg.params?.arguments && typeof msg.params.arguments === 'object'
+          ? (msg.params.arguments as Record<string, unknown>)
+          : {};
+      const act = typeof args.action === 'string' ? args.action : 'list';
+      return act === 'list' || act === 'read' || act === 'stat' || act === 'resolve_host_path';
+    }
+  }
+  return false;
+}
+
 export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://127.0.0.1:17700'): void {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  let chain = Promise.resolve();
+  let writeChain = Promise.resolve();
   const explicitUser = (process.env.HI0_USER ?? '').trim().slice(0, 64);
   let clientName = explicitUser || 'mcp-stdio';
+  const stdioSessionId = `stdio_${randomUUID().slice(0, 12)}`;
+  let clientSupportsRoots = false;
+  let rootsSynced = false;
+  let serverReqSeq = 0;
+  const pendingClientResponses = new Map<
+    string,
+    { resolve: (msg: JsonRpcRequest) => void; timer: ReturnType<typeof setTimeout> }
+  >();
 
-  rl.on('line', (line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return;
+  const pushRootsToHub = async (
+    roots: Array<{ uri?: string; path?: string; name?: string }>,
+    source: 'mcp_roots' | 'stdio_cwd',
+  ): Promise<void> => {
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Hi0-Client': clientName,
+        'Mcp-Session-Id': stdioSessionId,
+      };
+      if (explicitUser || clientName) {
+        headers['X-Hi0-User'] = explicitUser || clientName;
+      }
+      await fetch(`${hubUrl}/api/mcp/session/roots`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          sessionId: stdioSessionId,
+          client: clientName,
+          userId: explicitUser || clientName,
+          source,
+          roots,
+        }),
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch {
+      // Non-fatal if Hub is still booting
+    }
+  };
 
-    chain = chain.then(async () => {
-      let msg: JsonRpcRequest;
-      try {
-        msg = JSON.parse(trimmed) as JsonRpcRequest;
-      } catch {
-        sendError(null, -32700, 'Parse error');
+  const clearRootsOnHub = (): void => {
+    void fetch(
+      `${hubUrl}/api/mcp/session/roots?sessionId=${encodeURIComponent(stdioSessionId)}`,
+      {
+        method: 'DELETE',
+        headers: { 'Mcp-Session-Id': stdioSessionId },
+        signal: AbortSignal.timeout(1_500),
+      },
+    ).catch(() => undefined);
+  };
+
+  const getFallbackCwdRoots = (): Array<{ path: string }> => {
+    const envRaw = (process.env.HI0_AGENT_ROOTS ?? '').trim();
+    if (envRaw) {
+      return envRaw
+        .split(process.platform === 'win32' ? ';' : ':')
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .map((p) => ({ path: p }));
+    }
+    try {
+      const cwd = process.cwd();
+      return cwd ? [{ path: cwd }] : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const queryClientRoots = (): Promise<Array<{ uri?: string; name?: string }> | null> => {
+    return new Promise((resolveQuery) => {
+      serverReqSeq += 1;
+      const reqId = `hi0-roots-${serverReqSeq}`;
+      const timer = setTimeout(() => {
+        pendingClientResponses.delete(reqId);
+        resolveQuery(null);
+      }, 2_500);
+      timer.unref?.();
+      pendingClientResponses.set(reqId, {
+        timer,
+        resolve: (resp) => {
+          const resultObj =
+            resp.result && typeof resp.result === 'object'
+              ? (resp.result as { roots?: unknown })
+              : null;
+          if (resultObj && Array.isArray(resultObj.roots)) {
+            const parsed = resultObj.roots
+              .filter((r): r is { uri?: string; name?: string } => Boolean(r && typeof r === 'object'))
+              .map((r) => ({
+                ...(typeof r.uri === 'string' ? { uri: r.uri } : {}),
+                ...(typeof r.name === 'string' ? { name: r.name } : {}),
+              }));
+            resolveQuery(parsed);
+          } else {
+            resolveQuery(null);
+          }
+        },
+      });
+      sendMessage({ jsonrpc: '2.0', id: reqId, method: 'roots/list', params: {} });
+    });
+  };
+
+  const syncHarnessRoots = async (): Promise<void> => {
+    rootsSynced = true;
+    if (clientSupportsRoots) {
+      const clientRoots = await queryClientRoots();
+      if (clientRoots && clientRoots.length > 0) {
+        await pushRootsToHub(clientRoots, 'mcp_roots');
         return;
       }
+      if (clientRoots && clientRoots.length === 0) {
+        // Client explicitly declared empty roots -> honor least privilege (clear roots)
+        await pushRootsToHub([], 'mcp_roots');
+        return;
+      }
+    }
+    const fallback = getFallbackCwdRoots();
+    if (fallback.length > 0) {
+      await pushRootsToHub(fallback, 'stdio_cwd');
+    }
+  };
 
+  const dispatchMessage = async (msg: JsonRpcRequest): Promise<void> => {
       const id = msg.id !== undefined ? msg.id : null;
       const hasId = msg.id !== undefined;
       const method = msg.method ?? '';
 
-      if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
+      if (method === 'notifications/initialized') {
+        if (!rootsSynced) {
+          void syncHarnessRoots();
+        }
+        return;
+      }
+
+      if (method === 'notifications/roots/list_changed') {
+        void syncHarnessRoots();
+        return;
+      }
+
+      if (method.startsWith('notifications/')) {
         return;
       }
 
@@ -158,12 +318,17 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
         if (typeof info?.name === 'string' && info.name.trim()) {
           clientName = info.name.trim().slice(0, 64);
         }
+        const caps = msg.params?.capabilities as { roots?: unknown } | undefined;
+        clientSupportsRoots = Boolean(caps && typeof caps === 'object' && caps.roots !== undefined);
         sendResult(id, {
           protocolVersion: clientVersion,
           capabilities: { tools: {}, resources: {}, prompts: {} },
           serverInfo: SERVER_INFO,
-          instructions: `Connected to Hi0 (isolated Linux ARM64 desktop). Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret saved logins usable via ui_act fill_credential), and hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}`,
+          instructions: `Connected to Hi0 (isolated Linux ARM64 desktop). ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret saved logins usable via ui_act fill_credential), and hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}`,
         });
+        if (!clientSupportsRoots) {
+          void syncHarnessRoots();
+        }
         return;
       }
 
@@ -294,6 +459,7 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
           msg.params,
           clientName,
           explicitUser || clientName,
+          stdioSessionId,
         );
         if (hasId) sendResult(id, result);
         return;
@@ -302,7 +468,44 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
       if (hasId) {
         sendError(id, -32601, `Method not found: ${method}`);
       }
-    });
+  };
+
+  rl.on('line', (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+
+    let msg: JsonRpcRequest;
+    try {
+      msg = JSON.parse(trimmed) as JsonRpcRequest;
+    } catch {
+      sendError(null, -32700, 'Parse error');
+      return;
+    }
+
+    // Handle JSON-RPC responses from the client to our server-initiated requests (e.g. roots/list)
+    if (!msg.method && msg.id !== undefined && msg.id !== null) {
+      const key = String(msg.id);
+      const pending = pendingClientResponses.get(key);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingClientResponses.delete(key);
+        pending.resolve(msg);
+      }
+      return;
+    }
+
+    // Run concurrent-safe read-only requests in parallel once prior mutating writes settle;
+    // keep mutating / GUI-driving calls strictly serialized in order.
+    if (isConcurrentReadOnlyRequest(msg)) {
+      const barrier = writeChain;
+      void barrier.then(() => dispatchMessage(msg));
+    } else {
+      writeChain = writeChain.then(() => dispatchMessage(msg));
+    }
+  });
+
+  rl.on('close', () => {
+    clearRootsOnHub();
   });
 }
 
