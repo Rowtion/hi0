@@ -150,8 +150,8 @@ jobs:
           bash scripts/export-runtime-image.sh
           cat dist/release/runtime/v1/manifest.json
 
-      - name: Publish amd64 runtime mirror on main
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      - name: Publish amd64 runtime mirror on manual dispatch
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
