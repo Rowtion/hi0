@@ -71,7 +71,7 @@ export function Tooltip({ content, children, side = "top" }: TooltipProps) {
     <TooltipPrimitive.Root open={open} delayDuration={isWarm ? 0 : DELAY} onOpenChange={next => { if (next) setInstant(warmth.get()); setOpen(next); }}>
       <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
       <TooltipPrimitive.Portal>
-        <TooltipPrimitive.Content className={`${styles.tooltip} arc-ui`} data-instant={instant || undefined} side={side} sideOffset={10} collisionPadding={12}>
+        <TooltipPrimitive.Content className={`${styles.tooltip} arc-ui`} data-instant={instant || undefined} side={side} sideOffset={6} collisionPadding={12}>
           {typeof content === "string" || typeof content === "number" ? <TooltipText text={String(content)}/> : content}
           <TooltipPrimitive.Arrow className={styles.arrow} width={10} height={5} />
         </TooltipPrimitive.Content>

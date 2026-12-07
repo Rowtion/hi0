@@ -26,7 +26,6 @@ import {
 } from './ui/arc';
 import { MacScrollArea } from './components/MacScrollArea';
 import { DockOutputsStack } from './components/DockOutputsStack';
-import { useDockProximity } from './components/MotionPrimitives';
 import { TraceReplayModal } from './components/TraceReplayModal';
 import { formatActivitySummary, type LocalizableActivitySummary } from './lib/activity-summary';
 import {
@@ -750,9 +749,7 @@ export function App() {
 
   const wlandRef = useRef<Wland | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const dockRef = useRef<HTMLElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  useDockProximity(dockRef);
   const handoffAutoRaisedRef = useRef(false);
 
   const refreshStatus = useCallback(async () => {
@@ -2978,9 +2975,8 @@ export function App() {
         </>
       ) : null}
 
-      {/* Layer 3: Centered Glass Bottom Dock with Cursor-Proximity Spring Wave (auto-hidden during Agent Stage) */}
+      {/* Layer 3: Centered Glass Bottom Dock with Crisp Tooltips (auto-hidden during Agent Stage) */}
       <nav
-        ref={dockRef}
         className="hi0-dock"
         aria-label={t('dock.navAria')}
         data-hidden={agentStageMode || (Boolean(fullscreenWindow) && !dockPeek)}

@@ -871,10 +871,7 @@
   color: rgb(235 240 245 / 0.86);
   background: transparent;
   border: 1px solid transparent;
-  transform-origin: center bottom;
-  transform: translateY(var(--dock-lift, 0px)) scale(var(--dock-scale, 1));
-  will-change: transform;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition: transform 150ms cubic-bezier(0.2, 0.9, 0.25, 1), background-color 140ms ease, border-color 140ms ease;
 }
 
 .hi0-dock__item[data-launching='true'] {
@@ -941,13 +938,23 @@
 }
 
 .hi0-dock__item:hover {
+  transform: translateY(-4px) scale(1.06);
   background: transparent;
   border-color: transparent;
 }
 
+.hi0-dock__item:active {
+  transform: translateY(-1px) scale(0.96);
+}
+
 :root[data-theme='light'] .hi0-dock__item:hover {
+  transform: translateY(-4px) scale(1.06);
   background: transparent;
   border-color: transparent;
+}
+
+.hi0-dock__item:active {
+  transform: translateY(-1px) scale(0.96);
 }
 
 .hi0-dock__item[data-active='true'],

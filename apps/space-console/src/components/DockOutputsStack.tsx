@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import type { LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import { useI18n } from '../i18n';
-import { ArcTooltip } from '../ui/arc';
 import { MacScrollArea } from './MacScrollArea';
 import { RollingNumber } from './MotionPrimitives';
 
@@ -326,26 +325,24 @@ export function DockOutputsStack({
         ) : null}
       </AnimatePresence>
 
-      <ArcTooltip content={t('dock.outputs.title')}>
-        <button
-          type="button"
-          className="hi0-dock__item hi0-dock__item--stack"
-          data-active={open}
-          aria-label={t('dock.outputs.title')}
-          aria-expanded={open}
-          onClick={() => onOpenChange(!open)}
-        >
-          <DockOutputsSculptedIcon
-            size={34}
-            thumbUrl={topImage ? buildThumbUrl(topImage) : null}
-          />
-          {unseenCount > 0 ? (
-            <span className="hi0-dock-stack-badge" aria-hidden="true">
-              <RollingNumber value={unseenCount > 99 ? '99+' : unseenCount} />
-            </span>
-          ) : null}
-        </button>
-      </ArcTooltip>
+      <button
+        type="button"
+        className="hi0-dock__item hi0-dock__item--stack"
+        data-active={open}
+        aria-label={t('dock.outputs.title')}
+        aria-expanded={open}
+        onClick={() => onOpenChange(!open)}
+      >
+        <DockOutputsSculptedIcon
+          size={34}
+          thumbUrl={topImage ? buildThumbUrl(topImage) : null}
+        />
+        {unseenCount > 0 ? (
+          <span className="hi0-dock-stack-badge" aria-hidden="true">
+            <RollingNumber value={unseenCount > 99 ? '99+' : unseenCount} />
+          </span>
+        ) : null}
+      </button>
     </div>
   );
 }
