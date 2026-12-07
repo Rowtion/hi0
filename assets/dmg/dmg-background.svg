@@ -1,122 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="660" height="400" viewBox="0 0 660 400" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="400" viewBox="0 0 660 400">
   <defs>
-    <!-- Luminous Cloud Sky-to-Horizon Canvas -->
-    <linearGradient id="sky-bg" x1="330" y1="0" x2="330" y2="400" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F7F9FD" />
-      <stop offset="52%" stop-color="#EEF3FA" />
-      <stop offset="100%" stop-color="#E2EAF4" />
+    <linearGradient id="bgA" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F8F9FA"/>
+      <stop offset="100%" stop-color="#EFF1F4"/>
     </linearGradient>
-
-    <!-- Soft atmospheric skylight glow -->
-    <radialGradient id="ambient-sky" cx="50%" cy="18%" r="58%">
-      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.14" />
-      <stop offset="52%" stop-color="#818CF8" stop-opacity="0.045" />
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    <radialGradient id="glowA" cx="50%" cy="0%" r="72%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
     </radialGradient>
-
-    <!-- Subtle aura beneath Applications -->
-    <radialGradient id="landing-aura" cx="470" cy="248" r="95" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.13" />
-      <stop offset="55%" stop-color="#6366F1" stop-opacity="0.04" />
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
-    </radialGradient>
-
-    <!-- Sweeping orbital trajectory arc gradient -->
-    <linearGradient id="orbit-arc" x1="244" y1="176" x2="412" y2="176" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.22" />
-      <stop offset="30%" stop-color="#3B82F6" stop-opacity="0.88" />
-      <stop offset="70%" stop-color="#8B5CF6" stop-opacity="0.92" />
-      <stop offset="100%" stop-color="#EC4899" stop-opacity="0.85" />
-    </linearGradient>
-
-    <!-- Soft ribbon glow under trajectory arc -->
-    <linearGradient id="orbit-glow" x1="244" y1="176" x2="412" y2="176" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0" />
-      <stop offset="45%" stop-color="#6366F1" stop-opacity="0.2" />
-      <stop offset="100%" stop-color="#C084FC" stop-opacity="0.15" />
-    </linearGradient>
-
-    <!-- Ground contact shadow beneath floating icons -->
-    <radialGradient id="floor-shadow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#1A3045" stop-opacity="0.13" />
-      <stop offset="55%" stop-color="#1A3045" stop-opacity="0.048" />
-      <stop offset="100%" stop-color="#1A3045" stop-opacity="0" />
-    </radialGradient>
-
-    <!-- Horizon mask for perspective spatial floor grid -->
-    <linearGradient id="floor-fade" x1="330" y1="226" x2="330" y2="400" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="white" stop-opacity="0" />
-      <stop offset="26%" stop-color="white" stop-opacity="0.72" />
-      <stop offset="78%" stop-color="white" stop-opacity="0.45" />
-      <stop offset="100%" stop-color="white" stop-opacity="0.12" />
-    </linearGradient>
-    <mask id="floor-mask">
-      <rect x="0" y="226" width="660" height="174" fill="url(#floor-fade)" />
-    </mask>
-
-    <filter id="arc-blur" x="-20%" y="-40%" width="140%" height="180%">
-      <feGaussianBlur stdDeviation="5" />
-    </filter>
   </defs>
 
-  <!-- Layer 0: Luminous Cloud Sky -->
-  <rect width="660" height="400" fill="url(#sky-bg)" />
-  <rect width="660" height="400" fill="url(#ambient-sky)" />
-  <rect width="660" height="400" fill="url(#landing-aura)" />
-  <line x1="0" y1="0.5" x2="660" y2="0.5" stroke="#FFFFFF" stroke-opacity="0.9" />
+  <rect width="660" height="400" fill="url(#bgA)"/>
+  <rect width="660" height="400" fill="url(#glowA)"/>
 
-  <!-- Layer 1: Minimal Perspective 2D Spatial Floor Plane -->
-  <g mask="url(#floor-mask)" stroke="#1A3045" stroke-opacity="0.09" stroke-width="1">
-    <line x1="0" y1="242" x2="660" y2="242" />
-    <line x1="0" y1="256" x2="660" y2="256" />
-    <line x1="0" y1="274" x2="660" y2="274" />
-    <line x1="0" y1="297" x2="660" y2="297" />
-    <line x1="0" y1="326" x2="660" y2="326" />
-    <line x1="0" y1="363" x2="660" y2="363" />
-
-    <line x1="330" y1="148" x2="-220" y2="400" />
-    <line x1="330" y1="148" x2="-90" y2="400" />
-    <line x1="330" y1="148" x2="30" y2="400" />
-    <line x1="330" y1="148" x2="135" y2="400" />
-    <line x1="330" y1="148" x2="235" y2="400" />
-    <line x1="330" y1="148" x2="330" y2="400" />
-    <line x1="330" y1="148" x2="425" y2="400" />
-    <line x1="330" y1="148" x2="525" y2="400" />
-    <line x1="330" y1="148" x2="630" y2="400" />
-    <line x1="330" y1="148" x2="750" y2="400" />
-    <line x1="330" y1="148" x2="880" y2="400" />
+  <!-- Precision minimalist arrow at exact midpoint (330, 176) -->
+  <g stroke="#969EA9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <line x1="304" y1="176" x2="354" y2="176"/>
+    <polyline points="345,168 355,176 345,184"/>
   </g>
 
-  <!-- Layer 2: Soft Ground Contact Shadows (zero rings, zero boxes) -->
-  <ellipse cx="190" cy="258" rx="58" ry="11" fill="url(#floor-shadow)" />
-  <ellipse cx="470" cy="258" rx="60" ry="11" fill="url(#floor-shadow)" />
-
-  <!-- Layer 3: Pure Sweeping Orbital Trajectory Arc (Hi0 -> Applications) -->
-  <path
-    d="M 246 178 C 284 128, 376 128, 412 176"
-    stroke="url(#orbit-glow)"
-    stroke-width="12"
-    stroke-linecap="round"
-    filter="url(#arc-blur)"
-  />
-  <path
-    d="M 248 184 C 288 142, 372 142, 408 182"
-    stroke="#1A3045"
-    stroke-opacity="0.1"
-    stroke-width="1"
-    stroke-dasharray="3 4"
-  />
-  <path
-    d="M 246 178 C 284 128, 376 128, 412 176"
-    stroke="url(#orbit-arc)"
-    stroke-width="2.4"
-    stroke-linecap="round"
-  />
-  <path
-    d="M 402 173 L 413 177.5 L 410.5 166"
-    stroke="#C084FC"
-    stroke-width="2.3"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
+  <!-- Quiet bottom caption -->
+  <text x="330" y="346" text-anchor="middle"
+        font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif"
+        font-size="12.5" font-weight="500" letter-spacing="0.2" fill="#848D9A">
+    Drag Hi0 to Applications
+  </text>
 </svg>
