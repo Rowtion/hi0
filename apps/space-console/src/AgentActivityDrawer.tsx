@@ -781,8 +781,9 @@ export function AgentActivityDrawer({
       onWheel={(ev) => ev.stopPropagation()}
     >
       <div className="hi0-di-cluster">
-        {/* Foreground Crisp Obsidian Morphing Island (smooth width + height + subtle radius, zero rubber-band distortion) */}
+        {/* Foreground Morphing Island + Detached Unlock Satellite Orb */}
         {!hideIslandShell ? (
+        <div className="hi0-di-row">
         <motion.div
           className="hi0-di-shell"
           data-state={morphMode === 'alert' ? 'alert' : islandState}
@@ -866,9 +867,11 @@ export function AgentActivityDrawer({
                 <ChevronDown size={12} style={{ opacity: 0.55, flexShrink: 0 }} aria-hidden="true" />
               </motion.button>
             ) : morphMode === 'locked' ? (
-              <motion.div
+              <motion.button
                 key="mode-locked"
-                className="hi0-di-lock-pill"
+                type="button"
+                className="hi0-di-pill-btn hi0-di-pill-btn--locked"
+                aria-expanded={false}
                 initial={{ opacity: 0, filter: contentBlurEnter }}
                 animate={{
                   opacity: 1,
@@ -876,48 +879,20 @@ export function AgentActivityDrawer({
                   transition: { duration: 0.14 },
                 }}
                 exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.07 } }}
+                onClick={() => onOpenChange(true)}
               >
-                <button
-                  type="button"
-                  className="hi0-di-lock-pill__main"
-                  aria-expanded={false}
-                  onClick={() => onOpenChange(true)}
-                >
-                  <motion.span
-                    className="hi0-di-lock-pill__icon"
-                    aria-hidden="true"
-                    initial={reducedMotion ? false : { scale: 0.72, rotate: -10 }}
-                    animate={{ scale: 1, rotate: 0 }}
-                    transition={
-                      reducedMotion
-                        ? { duration: 0 }
-                        : { type: 'spring', stiffness: 520, damping: 24 }
-                    }
-                  >
-                    <Lock size={11.5} strokeWidth={2.35} />
-                  </motion.span>
-                  <span className="hi0-di-lock-pill__label">
-                    {controlState === 'AWAITING_HUMAN'
-                      ? t('desktop.control.awaitingHuman')
-                      : t('drawer.state.locked')}
+                <span className="hi0-di-status-dot" data-tone="amber" aria-hidden="true" />
+                <span className="hi0-di-lock-pill__label">
+                  {controlState === 'AWAITING_HUMAN'
+                    ? t('desktop.control.awaitingHuman')
+                    : t('drawer.state.locked')}
+                </span>
+                {compactBadge ? (
+                  <span className="hi0-di-lock-pill__badge">
+                    <RollingNumber value={compactBadge} />
                   </span>
-                  {compactBadge ? (
-                    <span className="hi0-di-lock-pill__badge">
-                      <RollingNumber value={compactBadge} />
-                    </span>
-                  ) : null}
-                </button>
-                <span className="hi0-di-lock-pill__sep" aria-hidden="true" />
-                <button
-                  type="button"
-                  className="hi0-di-lock-pill__unlock"
-                  onClick={onUnlockHuman ?? onHandback}
-                  title={t('drawer.action.unlock')}
-                >
-                  <LockOpen size={11} strokeWidth={2.2} aria-hidden="true" />
-                  <span>{t('drawer.action.unlock')}</span>
-                </button>
-              </motion.div>
+                ) : null}
+              </motion.button>
             ) : morphMode === 'compact' ? (
               <motion.button
                 key="mode-compact"
@@ -1152,9 +1127,7 @@ export function AgentActivityDrawer({
                         >
                           <div className="hi0-di-lock-banner" role="status">
                             <div className="hi0-di-lock-banner__info">
-                              <span className="hi0-di-lock-banner__icon" aria-hidden="true">
-                                <Lock size={12} strokeWidth={2.3} />
-                              </span>
+                              <span className="hi0-di-status-dot" data-tone="amber" aria-hidden="true" />
                               <span className="hi0-di-lock-banner__title">
                                 {controlState === 'AWAITING_HUMAN'
                                   ? t('desktop.control.awaitingHuman')
@@ -1170,8 +1143,7 @@ export function AgentActivityDrawer({
                               className="hi0-di-lock-banner__unlock"
                               onClick={onUnlockHuman ?? onHandback}
                             >
-                              <LockOpen size={11} strokeWidth={2.2} aria-hidden="true" />
-                              <span>{t('drawer.action.unlock')}</span>
+                              {t('drawer.action.unlock')}
                             </button>
                           </div>
                         </motion.div>
@@ -1567,6 +1539,38 @@ export function AgentActivityDrawer({
             )}
           </AnimatePresence>
         </motion.div>
+
+        <AnimatePresence initial={false}>
+          {morphMode === 'locked' ? (
+            <motion.button
+              key="unlock-orb"
+              type="button"
+              className="hi0-di-lock-orb"
+              aria-label={t('drawer.action.unlock')}
+              title={t('drawer.action.unlock')}
+              onClick={onUnlockHuman ?? onHandback}
+              initial={
+                reducedMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, scale: 0.48, x: -16 }
+              }
+              animate={{ opacity: 1, scale: 1, x: 0 }}
+              exit={
+                reducedMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, scale: 0.48, x: -14 }
+              }
+              transition={
+                reducedMotion
+                  ? { duration: 0.1 }
+                  : { type: 'spring', stiffness: 460, damping: 32, mass: 0.72 }
+              }
+            >
+              <LockOpen size={14} strokeWidth={2.1} aria-hidden="true" />
+            </motion.button>
+          ) : null}
+        </AnimatePresence>
+        </div>
         ) : null}
 
         {/* Unified Dynamic Island Toast Capsules (emerge smoothly from beneath the island) */}

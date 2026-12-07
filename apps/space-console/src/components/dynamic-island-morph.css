@@ -22,12 +22,22 @@
   pointer-events: none;
 }
 
+.hi0-di-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
 /* Foreground crisp obsidian Dynamic Island Shell */
 .hi0-di-shell {
   position: relative;
   z-index: 2;
+  box-sizing: border-box;
   pointer-events: auto;
   overflow: hidden;
+  border: none;
   background:
     radial-gradient(75% 85% at 50% -18%, rgb(196 226 248 / 5.5%), transparent 70%),
     linear-gradient(180deg, #0e1219 0%, #090b0f 100%);
@@ -61,6 +71,12 @@
   --hi0-success: #34d399;
 }
 
+.hi0-di-shell svg,
+.hi0-di-lock-orb svg {
+  display: block;
+  flex-shrink: 0;
+}
+
 .hi0-di-shell[data-state='working'] {
   box-shadow:
     inset 0 1px 0 rgb(180 220 255 / 16%),
@@ -89,103 +105,60 @@
     0 0 26px rgb(245 158 11 / 14%);
 }
 
-/* Collapsed Locked Pill (centered, auto-fit, zero dead whitespace) */
-.hi0-di-lock-pill {
+/* Detached Unlock Satellite Orb (36×36 circle matching Dynamic Island height & material) */
+.hi0-di-lock-orb {
+  position: relative;
+  z-index: 2;
+  width: 36px;
   height: 36px;
-  padding: 0 6px 0 9px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  white-space: nowrap;
-}
-
-.hi0-di-lock-pill__main {
-  height: 28px;
-  padding: 0 2px;
+  padding: 0;
   border: none;
-  background: transparent;
-  color: inherit;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  cursor: pointer;
-  outline: none;
   border-radius: 999px;
-}
-
-.hi0-di-lock-pill__main:focus-visible {
-  box-shadow: 0 0 0 1.5px #fbbf24;
-}
-
-.hi0-di-lock-pill__icon {
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
+  box-sizing: border-box;
+  pointer-events: auto;
   display: grid;
   place-items: center;
-  flex-shrink: 0;
-  background: rgba(251, 191, 36, 0.18);
-  color: #fbbf24;
-  box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.34);
-}
-
-.hi0-di-lock-pill__label {
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: #fde68a;
-  white-space: nowrap;
-}
-
-.hi0-di-lock-pill__badge {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  color: #fcd34d;
-  padding: 1px 5.5px;
-  border-radius: 999px;
-  background: rgba(251, 191, 36, 0.14);
-}
-
-.hi0-di-lock-pill__sep {
-  width: 1px;
-  height: 14px;
-  background: rgba(251, 191, 36, 0.24);
-  flex-shrink: 0;
-}
-
-.hi0-di-lock-pill__unlock {
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid rgba(251, 191, 36, 0.32);
-  background: rgba(251, 191, 36, 0.14);
-  color: #fef3c7;
-  font-size: 11.5px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+  background:
+    radial-gradient(85% 92% at 50% -26%, rgb(251 191 36 / 16%), transparent 68%),
+    linear-gradient(180deg, #15120d 0%, #0b0a09 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(253 224 71 / 22%),
+    inset 0 0 0 1px rgb(251 191 36 / 38%),
+    0 0 0 0.5px rgb(0 0 0 / 82%),
+    0 10px 24px rgb(0 0 0 / 48%),
+    0 0 20px rgb(245 158 11 / 14%);
+  color: #fde68a;
+  transition: background-color 140ms ease, box-shadow 180ms ease, color 140ms ease, transform 120ms ease;
 }
 
-.hi0-di-lock-pill__unlock:hover {
-  background: rgba(251, 191, 36, 0.26);
-  border-color: rgba(251, 191, 36, 0.56);
+.hi0-di-lock-orb:hover {
   color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgb(254 240 138 / 32%),
+    inset 0 0 0 1px rgb(251 191 36 / 62%),
+    0 0 0 0.5px rgb(0 0 0 / 82%),
+    0 10px 26px rgb(0 0 0 / 52%),
+    0 0 24px rgb(251 191 36 / 24%);
 }
 
-.hi0-di-lock-pill__unlock:active {
-  transform: scale(0.95);
+.hi0-di-lock-orb:active {
+  transform: scale(0.92);
 }
 
-/* Compact / Idle Pill Inner Layout (strictly 2-3 balanced elements, never cramped) */
+.hi0-di-lock-orb:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1.5px #fbbf24,
+    0 10px 24px rgb(0 0 0 / 48%);
+}
+
+/* Compact / Idle / Locked Pill Inner Layout */
 .hi0-di-pill-btn {
   width: 100%;
-  height: 36px;
+  height: 100%;
+  box-sizing: border-box;
   padding: 0 13px;
   border: none;
   background: transparent;
@@ -204,11 +177,36 @@
   border-radius: 999px;
 }
 
-.hi0-di-pill-btn--idle {
+.hi0-di-pill-btn--idle,
+.hi0-di-pill-btn--locked {
   width: auto;
   justify-content: center;
   gap: 7px;
-  padding: 0 13px;
+  padding: 0 14px;
+}
+
+.hi0-di-lock-pill__label {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  color: #fde68a;
+  white-space: nowrap;
+}
+
+.hi0-di-lock-pill__badge {
+  height: 18px;
+  padding: 0 5.5px;
+  border-radius: 999px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: #fcd34d;
+  background: rgba(251, 191, 36, 0.14);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .hi0-di-pill-left {
@@ -255,6 +253,7 @@
 .hi0-di-pill-title {
   font-size: 12.5px;
   font-weight: 550;
+  line-height: 1;
   letter-spacing: -0.01em;
   color: #f1f5f9;
   overflow: hidden;
@@ -265,6 +264,7 @@
 .hi0-di-pill-idle-text {
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
   color: #cbd5e1;
   white-space: nowrap;
 }
@@ -549,12 +549,14 @@
 }
 
 .hi0-di-lock-banner {
+  height: 34px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 7px 6px 9px;
-  border-radius: 12px;
+  padding: 0 5px 0 12px;
+  border-radius: 11px;
   background: rgba(251, 191, 36, 0.1);
   border: 1px solid rgba(251, 191, 36, 0.24);
 }
@@ -562,36 +564,30 @@
 .hi0-di-lock-banner__info {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
-}
-
-.hi0-di-lock-banner__icon {
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  background: rgba(251, 191, 36, 0.2);
-  color: #fbbf24;
+  height: 100%;
 }
 
 .hi0-di-lock-banner__title {
   font-size: 12px;
-  font-weight: 620;
+  font-weight: 600;
+  line-height: 1;
   color: #fde68a;
   white-space: nowrap;
 }
 
 .hi0-di-lock-banner__dot {
   color: rgba(251, 191, 36, 0.5);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1;
   flex-shrink: 0;
 }
 
 .hi0-di-lock-banner__meta {
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 450;
+  line-height: 1;
   color: rgba(254, 243, 199, 0.78);
   white-space: nowrap;
   overflow: hidden;
@@ -600,16 +596,18 @@
 
 .hi0-di-lock-banner__unlock {
   height: 24px;
-  padding: 0 9px;
+  box-sizing: border-box;
+  padding: 0 11px;
   border-radius: 999px;
   border: 1px solid rgba(251, 191, 36, 0.36);
   background: rgba(251, 191, 36, 0.18);
   color: #fef3c7;
   font-size: 11.5px;
   font-weight: 600;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
@@ -703,9 +701,10 @@
 /* ── Light · Cloud Mode (first-class porcelain surface matching Hi0 Cloud Dock) ── */
 :root[data-theme='light'] .hi0-di-shell {
   background: #ffffff;
-  border: 1px solid rgb(26 48 69 / 6%);
+  border: none;
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 94%),
+    inset 0 0 0 1px rgb(26 48 69 / 7%),
     0 6px 18px rgb(26 48 69 / 7%),
     0 22px 54px rgb(26 48 69 / 11%);
   color: #1c1f26;
@@ -730,34 +729,47 @@
 }
 
 :root[data-theme='light'] .hi0-di-shell[data-state='working'] {
-  border-color: rgb(24 104 196 / 26%);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 95%),
+    inset 0 0 0 1px rgb(24 104 196 / 26%),
     0 6px 20px rgb(24 104 196 / 10%),
     0 20px 48px rgb(26 48 69 / 11%);
 }
 
 :root[data-theme='light'] .hi0-di-shell[data-state='alert'] {
   background: #fffdf7;
-  border-color: rgb(181 102 10 / 28%);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 92%),
+    inset 0 0 0 1px rgb(181 102 10 / 28%),
     0 8px 22px rgb(181 102 10 / 12%);
 }
 
 :root[data-theme='light'] .hi0-di-shell[data-locked='true'] {
   background: linear-gradient(180deg, #fffdf6 0%, #fff9eb 100%);
-  border-color: rgb(217 119 6 / 34%);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 95%),
+    inset 0 0 0 1px rgb(217 119 6 / 34%),
     0 6px 20px rgb(180 83 9 / 11%),
     0 20px 48px rgb(26 48 69 / 10%);
 }
 
-:root[data-theme='light'] .hi0-di-lock-pill__icon {
-  background: rgba(245, 158, 11, 0.16);
+:root[data-theme='light'] .hi0-di-lock-orb {
+  background: linear-gradient(180deg, #fffdf6 0%, #fff9eb 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 95%),
+    inset 0 0 0 1px rgb(217 119 6 / 34%),
+    0 6px 18px rgb(180 83 9 / 11%),
+    0 12px 28px rgb(26 48 69 / 8%);
   color: #b45309;
-  box-shadow: inset 0 0 0 1px rgba(217, 119, 6, 0.26);
+}
+
+:root[data-theme='light'] .hi0-di-lock-orb:hover {
+  background: #fef3c7;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 90%),
+    inset 0 0 0 1px rgb(180 83 9 / 48%),
+    0 8px 20px rgb(180 83 9 / 16%);
+  color: #78350f;
 }
 
 :root[data-theme='light'] .hi0-di-lock-pill__label {
@@ -767,23 +779,6 @@
 :root[data-theme='light'] .hi0-di-lock-pill__badge {
   color: #92400e;
   background: rgba(217, 119, 6, 0.12);
-}
-
-:root[data-theme='light'] .hi0-di-lock-pill__sep {
-  background: rgba(180, 83, 9, 0.18);
-}
-
-:root[data-theme='light'] .hi0-di-lock-pill__unlock {
-  border-color: rgba(217, 119, 6, 0.28);
-  background: rgba(255, 255, 255, 0.88);
-  color: #92400e;
-  box-shadow: 0 1px 2px rgba(180, 83, 9, 0.08);
-}
-
-:root[data-theme='light'] .hi0-di-lock-pill__unlock:hover {
-  background: #fef3c7;
-  border-color: rgba(217, 119, 6, 0.46);
-  color: #78350f;
 }
 
 :root[data-theme='light'] .hi0-di-pill-avatar {
@@ -898,11 +893,6 @@
 :root[data-theme='light'] .hi0-di-lock-banner {
   background: rgba(245, 158, 11, 0.09);
   border-color: rgba(217, 119, 6, 0.24);
-}
-
-:root[data-theme='light'] .hi0-di-lock-banner__icon {
-  background: rgba(245, 158, 11, 0.18);
-  color: #b45309;
 }
 
 :root[data-theme='light'] .hi0-di-lock-banner__title {

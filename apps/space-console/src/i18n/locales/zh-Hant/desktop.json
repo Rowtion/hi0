@@ -186,7 +186,7 @@
   "stage.status.reconnect": "重新接管畫面",
   "stage.status.reconnecting": "正在重新連線畫面…",
   "desktop.boot.welcomeAria": "歡迎進入 Hi0",
-  "desktop.control.human": "本機控制中",
+  "desktop.control.human": "人類控制中",
   "desktop.control.agent": "Agent 操作中",
   "desktop.control.paused": "已暫停",
   "desktop.control.awaitingHuman": "等待你操作",
