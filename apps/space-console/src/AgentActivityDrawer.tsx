@@ -30,8 +30,8 @@ import {
   Hand,
   LoaderCircle,
   Lock,
+  LockOpen,
   Maximize2,
-  Play,
   ScrollText,
   X,
   XCircle,
@@ -564,7 +564,8 @@ export function AgentActivityDrawer({
     !agentStageActive &&
     !runningEntry &&
     !isAgentMode &&
-    !isBlocked;
+    !isBlocked &&
+    !isLockedMode;
   const effectiveOpen = starterMode ? starterOpen : open;
 
   // Collapse expanded Dynamic Island on outside click or Escape
@@ -719,13 +720,15 @@ export function AgentActivityDrawer({
     liveHierarchies[0]?.phases[liveHierarchies[0].phases.length - 1]?.kind ??
     null;
 
-  const morphMode: 'idle' | 'compact' | 'expanded' | 'alert' = effectiveOpen
+  const morphMode: 'idle' | 'locked' | 'compact' | 'expanded' | 'alert' = effectiveOpen
     ? 'expanded'
     : isBlocked && blockedNotice
       ? 'alert'
-      : runningEntry || entries.length > 0 || isLockedMode || starterMode
-        ? 'compact'
-        : 'idle';
+      : isLockedMode && !runningEntry
+        ? 'locked'
+        : runningEntry || entries.length > 0 || starterMode
+          ? 'compact'
+          : 'idle';
 
   const targetWidth: number | 'auto' =
     morphMode === 'expanded'
@@ -783,6 +786,7 @@ export function AgentActivityDrawer({
         <motion.div
           className="hi0-di-shell"
           data-state={morphMode === 'alert' ? 'alert' : islandState}
+          data-locked={isLockedMode ? 'true' : undefined}
           data-mode={morphMode}
           data-open={effectiveOpen}
           initial={false}
@@ -861,6 +865,59 @@ export function AgentActivityDrawer({
                 </span>
                 <ChevronDown size={12} style={{ opacity: 0.55, flexShrink: 0 }} aria-hidden="true" />
               </motion.button>
+            ) : morphMode === 'locked' ? (
+              <motion.div
+                key="mode-locked"
+                className="hi0-di-lock-pill"
+                initial={{ opacity: 0, filter: contentBlurEnter }}
+                animate={{
+                  opacity: 1,
+                  filter: 'blur(0px)',
+                  transition: { duration: 0.14 },
+                }}
+                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.07 } }}
+              >
+                <button
+                  type="button"
+                  className="hi0-di-lock-pill__main"
+                  aria-expanded={false}
+                  onClick={() => onOpenChange(true)}
+                >
+                  <motion.span
+                    className="hi0-di-lock-pill__icon"
+                    aria-hidden="true"
+                    initial={reducedMotion ? false : { scale: 0.72, rotate: -10 }}
+                    animate={{ scale: 1, rotate: 0 }}
+                    transition={
+                      reducedMotion
+                        ? { duration: 0 }
+                        : { type: 'spring', stiffness: 520, damping: 24 }
+                    }
+                  >
+                    <Lock size={11.5} strokeWidth={2.35} />
+                  </motion.span>
+                  <span className="hi0-di-lock-pill__label">
+                    {controlState === 'AWAITING_HUMAN'
+                      ? t('desktop.control.awaitingHuman')
+                      : t('drawer.state.locked')}
+                  </span>
+                  {compactBadge ? (
+                    <span className="hi0-di-lock-pill__badge">
+                      <RollingNumber value={compactBadge} />
+                    </span>
+                  ) : null}
+                </button>
+                <span className="hi0-di-lock-pill__sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="hi0-di-lock-pill__unlock"
+                  onClick={onUnlockHuman ?? onHandback}
+                  title={t('drawer.action.unlock')}
+                >
+                  <LockOpen size={11} strokeWidth={2.2} aria-hidden="true" />
+                  <span>{t('drawer.action.unlock')}</span>
+                </button>
+              </motion.div>
             ) : morphMode === 'compact' ? (
               <motion.button
                 key="mode-compact"
@@ -1014,20 +1071,32 @@ export function AgentActivityDrawer({
                             <span>{t('drawer.action.takeover')}</span>
                           </button>
                         ) : isLockedMode ? (
-                          <button
+                          <motion.button
+                            key="lock-active"
                             type="button"
-                            className="hi0-di-control-btn hi0-di-control-btn--resume"
+                            className="hi0-di-lock-toggle"
+                            data-locked="true"
+                            aria-pressed={true}
+                            aria-label={t('drawer.action.unlock')}
+                            title={t('drawer.action.unlock')}
                             onClick={onUnlockHuman ?? onHandback}
-                            title={t('drawer.action.handback')}
+                            initial={reducedMotion ? false : { scale: 0.84 }}
+                            animate={{ scale: 1 }}
+                            transition={
+                              reducedMotion
+                                ? { duration: 0 }
+                                : { type: 'spring', stiffness: 540, damping: 24 }
+                            }
                           >
-                            <Play size={11} aria-hidden="true" />
-                            <span>{t('drawer.action.handback')}</span>
-                          </button>
+                            <Lock size={11.5} strokeWidth={2.35} aria-hidden="true" />
+                          </motion.button>
                         ) : onLockHuman ? (
                           <button
                             type="button"
-                            className="hi0-di-micro-btn"
-                            title={t('drawer.action.lock')}
+                            className="hi0-di-lock-toggle"
+                            data-locked="false"
+                            aria-pressed={false}
+                            title={t('drawer.action.lockTitle')}
                             aria-label={t('drawer.action.lock')}
                             onClick={onLockHuman}
                           >
@@ -1066,6 +1135,48 @@ export function AgentActivityDrawer({
                         </button>
                       </div>
                     </div>
+
+                    <AnimatePresence initial={false}>
+                      {isLockedMode ? (
+                        <motion.div
+                          key="locked-sync-banner"
+                          className="hi0-di-lock-banner-wrap"
+                          initial={reducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                          animate={reducedMotion ? { opacity: 1 } : { opacity: 1, height: 'auto' }}
+                          exit={reducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                          transition={
+                            reducedMotion
+                              ? { duration: 0.1 }
+                              : { type: 'spring', stiffness: 460, damping: 36, mass: 0.72 }
+                          }
+                        >
+                          <div className="hi0-di-lock-banner" role="status">
+                            <div className="hi0-di-lock-banner__info">
+                              <span className="hi0-di-lock-banner__icon" aria-hidden="true">
+                                <Lock size={12} strokeWidth={2.3} />
+                              </span>
+                              <span className="hi0-di-lock-banner__title">
+                                {controlState === 'AWAITING_HUMAN'
+                                  ? t('desktop.control.awaitingHuman')
+                                  : t('drawer.state.locked')}
+                              </span>
+                              <span className="hi0-di-lock-banner__dot" aria-hidden="true">·</span>
+                              <span className="hi0-di-lock-banner__meta">
+                                {t('desktop.control.human')}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="hi0-di-lock-banner__unlock"
+                              onClick={onUnlockHuman ?? onHandback}
+                            >
+                              <LockOpen size={11} strokeWidth={2.2} aria-hidden="true" />
+                              <span>{t('drawer.action.unlock')}</span>
+                            </button>
+                          </div>
+                        </motion.div>
+                      ) : null}
+                    </AnimatePresence>
 
                     {knownUsers.length > 1 && liveHierarchies.length === 0 ? (
                       <div className="hi0-island__user-filters" role="group" aria-label={t('drawer.filterByUserAria')}>
