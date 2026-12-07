@@ -156,10 +156,6 @@ pnpm mac:dmg                          # dist/Hi0-0.1.7.dmg
 pnpm typecheck && pnpm test && pnpm design:check
 ```
 
-## 代码签名
-
-Windows 发行版的免费代码签名由 [SignPath.io](https://about.signpath.io/) 提供，证书由 [SignPath Foundation](https://signpath.org/) 签发（Free code signing provided by SignPath.io, certificate by SignPath Foundation）。详见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)。
-
 ## 开源协议
 
 基于 [Apache-2.0](LICENSE) 发布。第三方开源组件归属与声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
