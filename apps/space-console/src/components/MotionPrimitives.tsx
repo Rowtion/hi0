@@ -132,7 +132,10 @@ export function PixelStatusMatrix({
       ctx.save();
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, size, size);
-      ctx.fillStyle = color;
+      const resolvedColor = color.startsWith('var(')
+        ? getComputedStyle(canvas).getPropertyValue(color.slice(4, -1).split(',')[0].trim()).trim() || '#60a5fa'
+        : color;
+      ctx.fillStyle = resolvedColor;
 
       for (let y = 0; y < grid; y += 1) {
         for (let x = 0; x < grid; x += 1) {

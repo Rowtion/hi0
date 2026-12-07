@@ -259,7 +259,7 @@ export function ActivityHierarchyPanel({
             <span className="hi0-hier__hero-icon" aria-hidden="true">
               <PixelStatusMatrix
                 variant={resolvePixelVariantForPhase(activePhase?.kind)}
-                color="#60a5fa"
+                color="var(--hi0-accent, #60a5fa)"
                 size={14}
               />
             </span>
@@ -387,7 +387,7 @@ export function ActivityHierarchyPanel({
                     {phaseRunning ? (
                       <PixelStatusMatrix
                         variant={resolvePixelVariantForPhase(phase.kind)}
-                        color="#60a5fa"
+                        color="var(--hi0-accent, #60a5fa)"
                         size={13}
                       />
                     ) : (

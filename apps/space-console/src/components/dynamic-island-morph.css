@@ -466,3 +466,167 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ── Light · Cloud Mode (first-class porcelain surface matching Hi0 Cloud Dock) ── */
+:root[data-theme='light'] .hi0-di-shell {
+  background: #ffffff;
+  border: 1px solid rgb(26 48 69 / 6%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 94%),
+    0 6px 18px rgb(26 48 69 / 7%),
+    0 22px 54px rgb(26 48 69 / 11%);
+  color: #1c1f26;
+
+  --hi0-card: #f5f6f8;
+  --hi0-overlay: #ffffff;
+  --hi0-sunken: #efeff2;
+  --hi0-control-hover: rgba(17, 19, 24, 0.06);
+  --hi0-ink: #1c1f26;
+  --hi0-ink-strong: #111318;
+  --hi0-ink-secondary: #525866;
+  --hi0-ink-tertiary: #616775;
+  --hi0-border-subtle: rgba(17, 19, 24, 0.06);
+  --hi0-border: rgba(17, 19, 24, 0.09);
+  --hi0-border-strong: rgba(17, 19, 24, 0.14);
+  --hi0-accent: #1868c4;
+  --hi0-accent-soft: rgba(24, 104, 196, 0.11);
+  --hi0-danger: #c93838;
+  --hi0-danger-soft: rgba(201, 56, 56, 0.11);
+  --hi0-warning: #b5660a;
+  --hi0-success: #16803f;
+}
+
+:root[data-theme='light'] .hi0-di-shell[data-state='working'] {
+  border-color: rgb(24 104 196 / 26%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 95%),
+    0 6px 20px rgb(24 104 196 / 10%),
+    0 20px 48px rgb(26 48 69 / 11%);
+}
+
+:root[data-theme='light'] .hi0-di-shell[data-state='alert'] {
+  background: #fffdf7;
+  border-color: rgb(181 102 10 / 28%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 92%),
+    0 8px 22px rgb(181 102 10 / 12%);
+}
+
+:root[data-theme='light'] .hi0-di-pill-avatar {
+  background: rgba(17, 19, 24, 0.055);
+}
+
+:root[data-theme='light'] .hi0-di-pill-avatar[data-working='true']::after {
+  border-top-color: #1868c4;
+  border-right-color: rgba(24, 104, 196, 0.3);
+}
+
+:root[data-theme='light'] .hi0-di-pill-title {
+  color: #111318;
+}
+
+:root[data-theme='light'] .hi0-di-pill-idle-text {
+  color: #3b4252;
+}
+
+:root[data-theme='light'] .hi0-di-pill-badge {
+  color: #525866;
+  background: rgba(17, 19, 24, 0.06);
+}
+
+:root[data-theme='light'] .hi0-di-alert__ring {
+  color: #d97706;
+}
+
+:root[data-theme='light'] .hi0-di-alert__text {
+  color: #92400e;
+}
+
+:root[data-theme='light'] .hi0-di-alert__cta {
+  background: #16803f;
+  color: #ffffff;
+}
+:root[data-theme='light'] .hi0-di-alert__cta:hover {
+  background: #15803d;
+}
+
+:root[data-theme='light'] .hi0-di-tabs {
+  background: #efeff2;
+}
+
+:root[data-theme='light'] .hi0-di-tab {
+  color: #525866;
+}
+
+:root[data-theme='light'] .hi0-di-tab[data-active='true'] {
+  color: #111318;
+}
+
+:root[data-theme='light'] .hi0-di-tab__thumb {
+  background: #ffffff;
+  box-shadow:
+    0 1px 3px rgba(17, 19, 24, 0.1),
+    0 0 0 0.5px rgba(17, 19, 24, 0.06);
+}
+
+:root[data-theme='light'] .hi0-di-micro-btn {
+  color: #525866;
+}
+:root[data-theme='light'] .hi0-di-micro-btn:hover {
+  background: rgba(17, 19, 24, 0.06);
+  color: #111318;
+}
+
+:root[data-theme='light'] .hi0-di-control-btn--stop {
+  background: #fef2f2;
+  border-color: rgba(201, 56, 56, 0.24);
+  color: #b91c1c;
+}
+:root[data-theme='light'] .hi0-di-control-btn--stop:hover {
+  background: #fee2e2;
+  border-color: rgba(201, 56, 56, 0.4);
+  color: #991b1b;
+}
+
+:root[data-theme='light'] .hi0-di-control-btn--resume {
+  background: #eff6ff;
+  border-color: rgba(24, 104, 196, 0.24);
+  color: #1868c4;
+}
+:root[data-theme='light'] .hi0-di-control-btn--resume:hover {
+  background: #dbeafe;
+  border-color: rgba(24, 104, 196, 0.4);
+  color: #1d4ed8;
+}
+
+:root[data-theme='light'] .hi0-di-toast {
+  background: #ffffff;
+  border: 1px solid rgb(26 48 69 / 6%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 94%),
+    0 8px 22px rgb(26 48 69 / 9%);
+  color: #1c1f26;
+}
+
+:root[data-theme='light'] .hi0-di-toast[data-tone='warning'] {
+  background: #fffdf7;
+  border-color: rgb(181 102 10 / 26%);
+}
+
+:root[data-theme='light'] .hi0-di-toast__dot {
+  background: #1868c4;
+}
+:root[data-theme='light'] .hi0-di-toast__dot[data-tone='success'] {
+  background: #16803f;
+}
+:root[data-theme='light'] .hi0-di-toast__dot[data-tone='warning'] {
+  background: #d97706;
+}
+
+:root[data-theme='light'] .hi0-di-toast__title {
+  color: #111318;
+}
+
+:root[data-theme='light'] .hi0-di-toast__body {
+  color: #525866;
+}

@@ -897,7 +897,7 @@ export function AgentActivityDrawer({
                   {runningEntry || isAgentMode ? (
                     <PixelStatusMatrix
                       variant={resolvePixelVariantForPhase(activePhaseKind)}
-                      color="#60a5fa"
+                      color="var(--hi0-accent, #60a5fa)"
                       size={14}
                     />
                   ) : compactBadge ? (
