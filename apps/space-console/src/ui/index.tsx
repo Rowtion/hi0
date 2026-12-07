@@ -111,3 +111,18 @@ export function EmptyState(props: ComponentProps<typeof BaseEmptyState>) {
     </div>
   );
 }
+
+// Next-gen `@hi0/ui` primitives (UI SDK behavior core + Cloud & Abyss tokens).
+export {
+  Button as Hi0Button,
+  ListGroup,
+  ListRow,
+  ListSection,
+  SearchField,
+  SegmentedControl as Hi0SegmentedControl,
+  Surface,
+  Switch as Hi0Switch,
+  agentTools,
+  createAgent,
+  registerTools,
+} from "@hi0/ui";
