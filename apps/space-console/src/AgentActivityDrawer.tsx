@@ -259,8 +259,7 @@ export interface AgentActivityDrawerProps {
 }
 
 const DRAWER_STREAM_PREVIEW_LIMIT = 8;
-const DRAWER_IMAGE_PREVIEW_LIMIT = 6;
-const DRAWER_FILE_PREVIEW_LIMIT = 6;
+const DRAWER_FILE_PREVIEW_LIMIT = 12;
 
 type ArtifactCategory = 'all' | 'images' | 'docs' | 'data' | 'code' | 'media' | 'logs' | 'other';
 
@@ -671,15 +670,6 @@ export function AgentActivityDrawer({
     if (outputFilter === 'all') return userScopedOutputs;
     return userScopedOutputs.filter((f) => classifyArtifact(f.name) === outputFilter);
   }, [userScopedOutputs, outputFilter]);
-
-  const imageOutputs = useMemo(
-    () => filteredOutputs.filter((f) => isImagePath(f.name)),
-    [filteredOutputs],
-  );
-  const fileOutputs = useMemo(
-    () => filteredOutputs.filter((f) => !isImagePath(f.name)),
-    [filteredOutputs],
-  );
 
   const okStepCount = useMemo(
     () => visibleEntries.filter((e) => e.status === 'ok').length,
@@ -1419,100 +1409,52 @@ export function AgentActivityDrawer({
                     onWheel={(ev) => ev.stopPropagation()}
                   >
                     <div className="hi0-outputs-body">
-                    {imageOutputs.length > 0 ? (
-                      <div className="hi0-outputs-gallery" aria-label={t('drawer.imageGalleryAria')}>
-                        {imageOutputs.slice(0, DRAWER_IMAGE_PREVIEW_LIMIT).map((file) => {
-                          const isFresh = latestChangedPaths.includes(file.path);
-                          return (
+                    <ul className="hi0-activity-outputs hi0-island__outputs-list">
+                      {filteredOutputs.slice(0, DRAWER_FILE_PREVIEW_LIMIT).map((file) => {
+                        const isFresh = latestChangedPaths.includes(file.path);
+                        const relForFinder = file.path.replace(/^\/workspace\/?/, '');
+                        return (
+                          <li key={file.path} className="hi0-activity-output" data-fresh={isFresh}>
                             <button
-                              key={file.path}
                               type="button"
-                              className="hi0-output-thumb-card"
-                              data-fresh={isFresh}
+                              className="hi0-activity-output__open"
                               title={t('drawer.openInHi0Title', { path: file.path })}
                               onClick={() => {
                                 onOpenChange(false);
                                 onOpenOutput(file.path);
                               }}
                             >
-                              <div className="hi0-output-thumb-card__media">
-                                <img
-                                  src={spaceThumbUrl(file.path, file.mtimeMs)}
-                                  alt={file.name}
-                                  loading="lazy"
-                                  decoding="async"
-                                  onLoad={(ev) => {
-                                    ev.currentTarget.dataset.loaded = 'true';
-                                  }}
-                                />
-                              </div>
-                              <div className="hi0-output-thumb-card__meta">
-                                {file.ownerColor ? (
+                              {outputIcon(file.name)}
+                              <span className="hi0-activity-output__name">{file.name}</span>
+                              {file.ownerDisplayName ? (
+                                <span className="hi0-user-pill hi0-user-pill--micro">
                                   <span
                                     className="hi0-user-pill__dot"
-                                    style={{ backgroundColor: file.ownerColor }}
-                                    title={file.ownerDisplayName}
+                                    style={{ backgroundColor: file.ownerColor || '#64748b' }}
                                     aria-hidden="true"
                                   />
-                                ) : null}
-                                <span className="hi0-output-thumb-card__name">{file.name}</span>
-                              </div>
+                                  <span>{file.ownerDisplayName}</span>
+                                </span>
+                              ) : null}
+                              <span className="hi0-activity-output__size">{formatBytes(file.size)}</span>
+                              <ExternalLink size={12} className="hi0-activity-output__ext" aria-hidden="true" />
                             </button>
-                          );
-                        })}
-                      </div>
-                    ) : null}
-
-                    {fileOutputs.length > 0 ? (
-                      <ul className="hi0-activity-outputs hi0-island__outputs-list">
-                        {fileOutputs.slice(0, DRAWER_FILE_PREVIEW_LIMIT).map((file) => {
-                          const isFresh = latestChangedPaths.includes(file.path);
-                          const relForFinder = file.path.replace(/^\/workspace\/?/, '');
-                          return (
-                            <li key={file.path} className="hi0-activity-output" data-fresh={isFresh}>
-                              <button
-                                type="button"
-                                className="hi0-activity-output__open"
-                                title={t('drawer.openInHi0Title', { path: file.path })}
-                                onClick={() => {
-                                  onOpenChange(false);
-                                  onOpenOutput(file.path);
-                                }}
-                              >
-                                {outputIcon(file.name)}
-                                <span className="hi0-activity-output__name">{file.name}</span>
-                                {file.ownerDisplayName ? (
-                                  <span className="hi0-user-pill hi0-user-pill--micro">
-                                    <span
-                                      className="hi0-user-pill__dot"
-                                      style={{ backgroundColor: file.ownerColor || '#64748b' }}
-                                      aria-hidden="true"
-                                    />
-                                    <span>{file.ownerDisplayName}</span>
-                                  </span>
-                                ) : null}
-                                <span className="hi0-activity-output__size">{formatBytes(file.size)}</span>
-                                <ExternalLink size={12} className="hi0-activity-output__ext" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                className="hi0-activity-output__finder"
-                                title={t('drawer.revealInFinder')}
-                                aria-label={t('drawer.revealInFinderAria', { name: file.name })}
-                                onClick={() => void openInFinder(relForFinder)}
-                              >
-                                <FolderOpen size={13} aria-hidden="true" />
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    ) : null}
+                            <button
+                              type="button"
+                              className="hi0-activity-output__finder"
+                              title={t('drawer.revealInFinder')}
+                              aria-label={t('drawer.revealInFinderAria', { name: file.name })}
+                              onClick={() => void openInFinder(relForFinder)}
+                            >
+                              <FolderOpen size={13} aria-hidden="true" />
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
 
                     {(() => {
-                      const shownCount =
-                        Math.min(imageOutputs.length, DRAWER_IMAGE_PREVIEW_LIMIT) +
-                        Math.min(fileOutputs.length, DRAWER_FILE_PREVIEW_LIMIT);
+                      const shownCount = Math.min(filteredOutputs.length, DRAWER_FILE_PREVIEW_LIMIT);
                       const hiddenCount = Math.max(0, filteredOutputs.length - shownCount);
                       if (!onExpandWindow || (hiddenCount === 0 && filteredOutputs.length < 3)) {
                         return null;
