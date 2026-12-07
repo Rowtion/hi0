@@ -529,5 +529,14 @@
   "guide.copyPromptBtn": "Copiar prompt",
   "guide.replayTourBtn": "Repetir tour da área de trabalho",
   "guide.replayBannerTitle": "Quer fazer o tour inicial novamente?",
-  "guide.replayBannerDesc": "Reabre o cartão na Dynamic Island e mostra novamente as dicas contextuais ao vivo."
+  "guide.replayBannerDesc": "Reabre o cartão na Dynamic Island e mostra novamente as dicas contextuais ao vivo.",
+  "apps.shell": "Shell do Agent",
+  "shell.filter.all": "Todos",
+  "shell.filter.running": "Ativos",
+  "shell.filter.background": "BG",
+  "shell.empty": "Nenhum comando executado",
+  "shell.autoOpen": "Abrir auto",
+  "shell.copy": "Copiar",
+  "shell.copied": "Copiado",
+  "shell.kill": "Parar"
 }

@@ -1,6 +1,7 @@
 import { StrictMode, Suspense, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/global.css';
+import '@hi0/ui/styles.css';
 import './console.css';
 import './chat/chat.css';
 import { App } from './App';

@@ -15,12 +15,20 @@ import {
   TakeoverKindSchema,
   type ActivityHighlightKind,
   type ActivityHighlightPoint,
+  type ControlState,
   type ErrorCode,
   type McpToolName,
   type TakeoverKind,
   type ToolDelta,
   type ToolResponse,
 } from '@hi0/protocol';
+import {
+  isSensitiveFieldMeta,
+  REDACTED_VALUE,
+  redactPngRegions,
+  redactSecretText,
+  type RedactRect,
+} from './redaction.js';
 
 export interface RuntimeHighlightPayload {
   x: number;
@@ -571,13 +579,29 @@ const RAW_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'human_takeover',
     description:
-      'Pause agent actions and request human takeover for login, 2FA, captcha, or manual review.',
+      'Pause agent actions and request human takeover for login, 2FA, captcha, or manual review. By default blocks up to timeoutSeconds (default 45s) waiting for the human to finish and hand control back in Hi0, automatically wipes the guest clipboard on handback, and returns status="handed_back" so you can immediately continue. If status="still_waiting" is returned, call human_takeover({ action: "wait", reason }) to keep waiting.',
     inputSchema: {
       type: 'object',
       properties: {
         windowId: { type: 'string' },
         kind: { type: 'string', enum: ['login', '2fa', 'captcha', 'review'] },
         reason: { type: 'string' },
+        action: {
+          type: 'string',
+          enum: ['request', 'wait'],
+          description:
+            'Use "request" (default) to start human takeover, or "wait" to continue waiting after a still_waiting response.',
+        },
+        waitForHandback: {
+          type: 'boolean',
+          description:
+            'When true (default), wait up to timeoutSeconds for the human to hand control back before returning.',
+        },
+        timeoutSeconds: {
+          type: 'number',
+          description:
+            'Maximum seconds to block per call while waiting for handback (default 45, range 1..120).',
+        },
       },
       required: ['reason'],
     },
@@ -672,6 +696,7 @@ interface ObservedNodeRecord {
   selected?: boolean;
   disabled?: boolean;
   inViewport?: boolean;
+  redacted?: boolean;
   actions?: string[];
   atspiPath?: number[];
   windowKey?: string;
@@ -848,13 +873,57 @@ const OBSERVE_EXPRESSION = `(snapId, maxNodes, rawQuery) => {
     const disabled =
       Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true' ? true : undefined;
     const attrName = el.getAttribute('name') || undefined;
+    const accessibleName = resolveAccessibleName(el, tag);
+    const acVal = (el.getAttribute('autocomplete') || '').toLowerCase();
+    const acList = acVal ? acVal.split(/\\s+/) : [];
+    const dataSecret =
+      el.hasAttribute('data-hi0-secret') ||
+      (el.getAttribute('data-secret') || '').toLowerCase() === 'true';
+    const sensitiveNameRe =
+      /(^|[\\s_\\-./:])(pass(word|wd|code|phrase)?|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|cvv|cvc|otp|totp|pin)($|[\\s_\\-./:])/i;
+    const isEditableField =
+      (tag === 'input' &&
+        inputType !== 'button' &&
+        inputType !== 'submit' &&
+        inputType !== 'reset' &&
+        inputType !== 'checkbox' &&
+        inputType !== 'radio' &&
+        inputType !== 'file' &&
+        inputType !== 'hidden') ||
+      tag === 'textarea' ||
+      role === 'textbox' ||
+      role === 'searchbox';
+    const isSensitive =
+      dataSecret ||
+      inputType === 'password' ||
+      acList.some((tok) =>
+        tok === 'current-password' ||
+        tok === 'new-password' ||
+        tok === 'one-time-code' ||
+        tok === 'cc-number' ||
+        tok === 'cc-csc'
+      ) ||
+      (isEditableField &&
+        [attrName, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder'), accessibleName]
+          .filter(Boolean)
+          .some((s) => sensitiveNameRe.test(String(s))));
+    const rawValue = 'value' in el && typeof el.value === 'string' ? el.value : undefined;
     const node = {
       tag,
       role,
-      name: resolveAccessibleName(el, tag),
-      text: tag === 'canvas' || tag === 'svg' ? '' : cleanText(el.innerText || el.textContent).slice(0, 120),
+      name: accessibleName,
+      text: isSensitive || tag === 'canvas' || tag === 'svg' ? '' : cleanText(el.innerText || el.textContent).slice(0, 120),
       href: el instanceof HTMLAnchorElement ? el.href : undefined,
-      value: 'value' in el && typeof el.value === 'string' ? el.value.slice(0, 120) : undefined,
+      value: isSensitive
+        ? rawValue && rawValue.length > 0
+          ? '[redacted]'
+          : inputType === 'password'
+            ? '[redacted]'
+            : undefined
+        : rawValue !== undefined
+          ? rawValue.slice(0, 120)
+          : undefined,
+      ...(isSensitive ? { redacted: true } : {}),
       ...(inputType ? { inputType } : {}),
       ...(attrName ? { attrName } : {}),
       ...(checked !== undefined ? { checked } : {}),
@@ -1619,9 +1688,49 @@ export function createMcpRuntime(options: {
     guestSocketPath: string;
   };
   getHarnessRoots?: (sessionId?: string) => HarnessRootEntry[];
+  waitForHandback?: (req: { timeoutMs: number; reason: string }) => Promise<{
+    handedBack: boolean;
+    cancelled?: boolean;
+    elapsedMs: number;
+    note?: string;
+    state: ControlState;
+    epoch: number;
+    clipboardCleared: boolean;
+  }>;
 }) {
   const { arbiter, vm, shadow } = options;
   const snapshots = new Map<string, SnapshotRecord>();
+  const sensitiveDesktopRectsByWindow = new Map<string, { epoch: number; rects: RedactRect[] }>();
+
+  function collectShadowSensitiveRects(
+    scope: 'desktop' | 'window',
+    winKey?: string,
+    winBounds?: { x: number; y: number; width: number; height: number },
+  ): RedactRect[] {
+    const currentEpoch = arbiter.getSnapshot().epoch;
+    const activeKeys = new Set((shadow?.windows() ?? []).map((w) => w.key));
+    const rects: RedactRect[] = [];
+    for (const [k, rec] of sensitiveDesktopRectsByWindow.entries()) {
+      if (rec.epoch !== currentEpoch || (activeKeys.size > 0 && !activeKeys.has(k))) {
+        sensitiveDesktopRectsByWindow.delete(k);
+        continue;
+      }
+      if (scope === 'window' && winKey && k !== winKey) continue;
+      for (const r of rec.rects) {
+        if (scope === 'window' && winBounds) {
+          rects.push({
+            x: r.x - winBounds.x,
+            y: r.y - winBounds.y,
+            width: r.width,
+            height: r.height,
+          });
+        } else {
+          rects.push(r);
+        }
+      }
+    }
+    return rects;
+  }
   const latestSnapByScope = new Map<string, string>();
   const lastClickAtByRef = new Map<string, number>();
   let snapSeq = 0;
@@ -1692,6 +1801,7 @@ export function createMcpRuntime(options: {
     const actions = filterAtspiActions(node.actions);
     if (actions) out.actions = actions;
     if (node.inViewport !== undefined) out.inViewport = node.inViewport;
+    if (node.redacted) out.redacted = true;
     if (node.x !== undefined) out.x = node.x;
     if (node.y !== undefined) out.y = node.y;
     if (node.left !== undefined) out.left = node.left;
@@ -2201,16 +2311,37 @@ export function createMcpRuntime(options: {
           actualScope = 'desktop';
         }
       }
-      const shot = await captureShadowImage(winRef, { format: 'jpeg', quality: 82 });
+      const maskRects = collectShadowSensitiveRects(actualScope, winRef, winBounds);
+      let shotData: Buffer;
+      let shotMime: 'image/jpeg' | 'image/png';
+      let shotWidth: number;
+      let shotHeight: number;
+      let redactedCount = 0;
+      if (maskRects.length > 0) {
+        const raw = await shadow.screenshotPng(winRef);
+        const redacted = redactPngRegions(raw.png, maskRects);
+        shotData = redacted.png;
+        shotMime = 'image/png';
+        shotWidth = raw.width;
+        shotHeight = raw.height;
+        redactedCount = redacted.redactedCount;
+      } else {
+        const shot = await captureShadowImage(winRef, { format: 'jpeg', quality: 82 });
+        shotData = shot.data;
+        shotMime = shot.mimeType;
+        shotWidth = shot.width;
+        shotHeight = shot.height;
+      }
       return {
         ...res,
         data: {
           ...(res.data as Record<string, unknown>),
-          mimeType: shot.mimeType,
-          dataBase64: shot.data.toString('base64'),
+          mimeType: shotMime,
+          dataBase64: shotData.toString('base64'),
           screenshotScope: actualScope,
-          screenshotWidth: shot.width,
-          screenshotHeight: shot.height,
+          screenshotWidth: shotWidth,
+          screenshotHeight: shotHeight,
+          ...(redactedCount > 0 ? { redactedRegions: redactedCount } : {}),
           ...(winRef ? { screenshotWindowId: winRef } : {}),
           ...(winBounds ? { screenshotBounds: winBounds } : {}),
           ...(actualScope === 'window' && winRef
@@ -2274,6 +2405,23 @@ export function createMcpRuntime(options: {
     input: Record<string, unknown> = {},
     hooks?: {
       onShellChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+      shellSignal?: AbortSignal;
+      onShellBackgroundStart?: (info: {
+        jobId: string;
+        command: string;
+        cwd: string;
+        logPath: string | null;
+        controller: AbortController;
+      }) => void;
+      onShellBackgroundChunk?: (jobId: string, stream: 'stdout' | 'stderr', chunk: string) => void;
+      onShellBackgroundDone?: (
+        jobId: string,
+        info: {
+          status: 'completed' | 'failed' | 'cancelled';
+          exitCode: number | null;
+          outputFallback?: string;
+        },
+      ) => void;
       onHighlight?: (highlight: RuntimeHighlightPayload) => void;
       userId?: string;
       sessionId?: string;
@@ -2351,6 +2499,23 @@ export function createMcpRuntime(options: {
     input: Record<string, unknown> = {},
     hooks?: {
       onShellChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+      shellSignal?: AbortSignal;
+      onShellBackgroundStart?: (info: {
+        jobId: string;
+        command: string;
+        cwd: string;
+        logPath: string | null;
+        controller: AbortController;
+      }) => void;
+      onShellBackgroundChunk?: (jobId: string, stream: 'stdout' | 'stderr', chunk: string) => void;
+      onShellBackgroundDone?: (
+        jobId: string,
+        info: {
+          status: 'completed' | 'failed' | 'cancelled';
+          exitCode: number | null;
+          outputFallback?: string;
+        },
+      ) => void;
       onHighlight?: (highlight: RuntimeHighlightPayload) => void;
       userId?: string;
       sessionId?: string;
@@ -2360,9 +2525,8 @@ export function createMcpRuntime(options: {
 
     if (tool === 'human_takeover') {
       const snap = arbiter.getSnapshot();
-      if (snap.state !== 'AGENT_CONTROL') {
-        return makeFail('HUMAN_IN_CONTROL', `Cannot request takeover from state ${snap.state}.`);
-      }
+      const rawAction = typeof input.action === 'string' ? input.action.trim().toLowerCase() : 'request';
+      const action: 'request' | 'wait' = rawAction === 'wait' ? 'wait' : 'request';
       const parsedKind = TakeoverKindSchema.safeParse(input.kind ?? 'review');
       if (!parsedKind.success) {
         return makeFail(
@@ -2378,10 +2542,85 @@ export function createMcpRuntime(options: {
         typeof input.windowId === 'string' && input.windowId.trim()
           ? input.windowId.trim()
           : 'chromium';
-      arbiter.requestHumanTakeover({ windowId, kind: parsedKind.data, reason });
-      shadow?.disconnect();
-      options.onTakeoverRequested?.({ windowId, kind: parsedKind.data, reason });
-      return makeOk({ state: 'AWAITING_HUMAN', windowId, kind: parsedKind.data, reason });
+      const shouldWait = Boolean(options.waitForHandback) && input.waitForHandback !== false;
+      const rawTimeoutSec =
+        typeof input.timeoutSeconds === 'number' && Number.isFinite(input.timeoutSeconds)
+          ? input.timeoutSeconds
+          : 45;
+      const timeoutMs = Math.max(50, Math.min(120_000, Math.round(rawTimeoutSec * 1000)));
+
+      if (action === 'wait') {
+        if (snap.state === 'AGENT_CONTROL') {
+          return makeOk({
+            state: 'AGENT_CONTROL',
+            status: 'handed_back',
+            epoch: snap.epoch,
+            elapsedMs: 0,
+            clipboardCleared: true,
+            windowId,
+            kind: parsedKind.data,
+            reason,
+            nextAction:
+              'Human already handed control back. Call ui_observe first because the page changed and the session epoch incremented.',
+          });
+        }
+        if (snap.state !== 'AWAITING_HUMAN') {
+          return makeFail('HUMAN_IN_CONTROL', `Cannot wait for handback from state ${snap.state}.`);
+        }
+      } else {
+        if (snap.state === 'AGENT_CONTROL') {
+          arbiter.requestHumanTakeover({ windowId, kind: parsedKind.data, reason });
+          shadow?.disconnect();
+          options.onTakeoverRequested?.({ windowId, kind: parsedKind.data, reason });
+        } else if (snap.state === 'AWAITING_HUMAN' && shouldWait) {
+          // Agent re-called human_takeover while already waiting for human: seamlessly keep waiting.
+        } else {
+          return makeFail('HUMAN_IN_CONTROL', `Cannot request takeover from state ${snap.state}.`);
+        }
+      }
+
+      if (!shouldWait || !options.waitForHandback) {
+        return makeOk({
+          state: 'AWAITING_HUMAN',
+          status: 'awaiting_human',
+          windowId,
+          kind: parsedKind.data,
+          reason,
+        });
+      }
+
+      const waitRes = await options.waitForHandback({ timeoutMs, reason });
+      if (waitRes.handedBack) {
+        return makeOk({
+          state: waitRes.state,
+          status: 'handed_back',
+          epoch: waitRes.epoch,
+          elapsedMs: waitRes.elapsedMs,
+          clipboardCleared: waitRes.clipboardCleared,
+          ...(waitRes.note ? { note: waitRes.note } : {}),
+          windowId,
+          kind: parsedKind.data,
+          reason,
+          nextAction:
+            'Human completed the action and handed control back. Call ui_observe first because the page changed and the session epoch incremented.',
+        });
+      }
+      if (waitRes.cancelled) {
+        return makeFail(
+          'HUMAN_IN_CONTROL',
+          'Human kept manual control or paused the desktop instead of handing back.',
+        );
+      }
+      return makeOk({
+        state: 'AWAITING_HUMAN',
+        status: 'still_waiting',
+        elapsedMs: waitRes.elapsedMs,
+        windowId,
+        kind: parsedKind.data,
+        reason,
+        nextAction:
+          'Human is still completing the takeover in Hi0. Call human_takeover({ action: "wait", reason }) to continue waiting.',
+      });
     }
 
     const blocked = arbiter.guardMcpTool(tool, { ref });
@@ -2874,6 +3113,7 @@ export function createMcpRuntime(options: {
           const winOriginX = origin.x;
           const winOriginY = origin.y;
 
+          const sensitiveRects: RedactRect[] = [];
           const nodes: ObservedNodeRecord[] = res.nodes.map((raw, idx) => {
             const nodeId = `n${idx + 1}`;
             const nodeRef = formatNodeRef(currentEpoch, snapId, nodeId);
@@ -2895,13 +3135,29 @@ export function createMcpRuntime(options: {
             const rawStates = Array.isArray(raw.states) ? raw.states : [];
             const stateAllowsViewport =
               rawStates.length === 0 || rawStates.includes('showing') || rawStates.includes('visible');
+            const isSensitive = isSensitiveFieldMeta({
+              role: raw.role,
+              name: raw.name,
+            });
+            if (isSensitive && hasValidBounds) {
+              sensitiveRects.push({
+                x: Math.round(winOriginX + rel!.x),
+                y: Math.round(winOriginY + rel!.y),
+                width: Math.round(rel!.width),
+                height: Math.round(rel!.height),
+              });
+            }
             const item: ObservedNodeRecord = {
               ref: nodeRef,
               channel: 'atspi',
               role: raw.role,
               name: raw.name,
-              text: raw.text,
-              ...(raw.value !== undefined && raw.value !== null ? { value: String(raw.value) } : {}),
+              text: isSensitive ? REDACTED_VALUE : raw.text,
+              ...(isSensitive
+                ? { value: REDACTED_VALUE, redacted: true }
+                : raw.value !== undefined && raw.value !== null
+                  ? { value: String(raw.value) }
+                  : {}),
               actions: raw.actions,
               atspiPath: raw.path,
               windowKey: matchedWin?.key,
@@ -2920,6 +3176,16 @@ export function createMcpRuntime(options: {
             nodeMap.set(nodeId, item);
             return item;
           });
+          if (matchedWin?.key) {
+            if (sensitiveRects.length > 0) {
+              sensitiveDesktopRectsByWindow.set(matchedWin.key, {
+                epoch: currentEpoch,
+                rects: sensitiveRects,
+              });
+            } else {
+              sensitiveDesktopRectsByWindow.delete(matchedWin.key);
+            }
+          }
 
           const atspiScopeKey = matchedWin?.key
             ? `atspi:${matchedWin.key}`
@@ -3031,17 +3297,52 @@ export function createMcpRuntime(options: {
         invalidateScopeSnapshots(cdpScopeKey);
 
         const nodeMap = new Map<string, ObservedNodeRecord>();
+        const cdpSensitiveDesktopRects: RedactRect[] = [];
         const nodes: ObservedNodeRecord[] = evaluated.value.nodes.map((raw, idx) => {
           const nodeId = `n${idx + 1}`;
           const nodeRef = formatNodeRef(currentEpoch, snapId, nodeId);
+          const isSensitive =
+            Boolean((raw as { redacted?: boolean }).redacted) ||
+            isSensitiveFieldMeta({
+              tag: raw.tag,
+              role: raw.role,
+              inputType: raw.inputType,
+              name: raw.name,
+              attrName: raw.attrName,
+            });
+          if (isSensitive && matchedWin && raw.width > 0 && raw.height > 0) {
+            cdpSensitiveDesktopRects.push({
+              x: Math.round(matchedWin.x + raw.x - raw.width / 2),
+              y: Math.round(matchedWin.y + raw.y - raw.height / 2),
+              width: Math.round(raw.width),
+              height: Math.round(raw.height),
+            });
+          }
           const item: ObservedNodeRecord = {
             ref: nodeRef,
             channel: 'cdp',
             ...raw,
+            ...(isSensitive
+              ? {
+                  text: '',
+                  value: raw.value || raw.inputType === 'password' ? REDACTED_VALUE : undefined,
+                  redacted: true,
+                }
+              : {}),
           };
           nodeMap.set(nodeId, item);
           return item;
         });
+        if (matchedWin?.key) {
+          if (cdpSensitiveDesktopRects.length > 0) {
+            sensitiveDesktopRectsByWindow.set(matchedWin.key, {
+              epoch: currentEpoch,
+              rects: cdpSensitiveDesktopRects,
+            });
+          } else {
+            sensitiveDesktopRectsByWindow.delete(matchedWin.key);
+          }
+        }
 
         snapshots.set(snapId, {
           epoch: currentEpoch,
@@ -3061,6 +3362,9 @@ export function createMcpRuntime(options: {
           compactObservedNode,
         );
 
+        const safeTextSample = evaluated.value.textSample
+          ? redactSecretText(evaluated.value.textSample)
+          : undefined;
         return makeOk({
           channel: 'cdp',
           coordinateSpace: 'viewport',
@@ -3070,7 +3374,7 @@ export function createMcpRuntime(options: {
           snapshotId: snapId,
           url: evaluated.value.url,
           title: effectiveTitle,
-          ...(evaluated.value.textSample ? { textSample: evaluated.value.textSample } : {}),
+          ...(safeTextSample ? { textSample: safeTextSample } : {}),
           viewport: evaluated.value.viewport,
           totalNodes: nodes.length,
           ...(reqQuery ? { query: reqQuery } : {}),
@@ -4287,21 +4591,63 @@ export function createMcpRuntime(options: {
             const rawSaveAs = typeof input.saveAs === 'string' ? input.saveAs.trim() : '';
             const explicitFormat =
               input.format === 'png' || input.format === 'jpeg' ? input.format : undefined;
-            const wantsPng = explicitFormat === 'png' || rawSaveAs.toLowerCase().endsWith('.png');
+            const shadowMaskRects = collectShadowSensitiveRects(scope, winRef, winBounds);
+            const wantsPng =
+              shadowMaskRects.length > 0 ||
+              explicitFormat === 'png' ||
+              rawSaveAs.toLowerCase().endsWith('.png');
             const quality =
               typeof input.quality === 'number' && Number.isFinite(input.quality)
                 ? Math.max(40, Math.min(95, Math.round(input.quality)))
                 : 82;
             const region = parseRegionInput(input.region);
-            const shot = await captureShadowImage(winRef, {
-              format: wantsPng ? 'png' : 'jpeg',
-              quality,
-              region,
-            });
-            const dataBase64 = shot.data.toString('base64');
-            const savedPath = rawSaveAs ? await saveOutPng(shot.data, rawSaveAs) : undefined;
-            const regionHint = shot.croppedRegion
-              ? `Cropped region (${shot.croppedRegion.x}, ${shot.croppedRegion.y}, ${shot.croppedRegion.width}x${shot.croppedRegion.height}) from ${shot.fullWidth}x${shot.fullHeight}; add croppedRegion.x/y to translate coordinates back.`
+            let finalData: Buffer;
+            let finalMime: 'image/jpeg' | 'image/png';
+            let finalWidth: number;
+            let finalHeight: number;
+            let croppedRegion: CropRegion | undefined;
+            let fullWidth: number | undefined;
+            let fullHeight: number | undefined;
+            let redactedCount = 0;
+            if (shadowMaskRects.length > 0 && !region) {
+              const raw = await shadow.screenshotPng(winRef);
+              const redacted = redactPngRegions(raw.png, shadowMaskRects);
+              finalData = redacted.png;
+              finalMime = 'image/png';
+              finalWidth = raw.width;
+              finalHeight = raw.height;
+              redactedCount = redacted.redactedCount;
+            } else {
+              const shot = await captureShadowImage(winRef, {
+                format: wantsPng ? 'png' : 'jpeg',
+                quality,
+                region,
+              });
+              finalData = shot.data;
+              finalMime = shot.mimeType;
+              finalWidth = shot.width;
+              finalHeight = shot.height;
+              croppedRegion = shot.croppedRegion;
+              fullWidth = shot.fullWidth;
+              fullHeight = shot.fullHeight;
+              if (shadowMaskRects.length > 0 && finalMime === 'image/png') {
+                const adjRects = croppedRegion
+                  ? shadowMaskRects.map((r) => ({
+                      x: r.x - croppedRegion!.x,
+                      y: r.y - croppedRegion!.y,
+                      width: r.width,
+                      height: r.height,
+                    }))
+                  : shadowMaskRects;
+                const redacted = redactPngRegions(finalData, adjRects);
+                finalData = redacted.png;
+                redactedCount = redacted.redactedCount;
+              }
+            }
+            const dataBase64 = finalData.toString('base64');
+            const savedPath = rawSaveAs ? await saveOutPng(finalData, rawSaveAs) : undefined;
+            const regionHint = croppedRegion
+              ? `Cropped region (${croppedRegion.x}, ${croppedRegion.y}, ${croppedRegion.width}x${croppedRegion.height}) from ${fullWidth}x${fullHeight}; add croppedRegion.x/y to translate coordinates back.`
               : undefined;
             const windowHint =
               scope === 'window' && winRef
@@ -4309,23 +4655,24 @@ export function createMcpRuntime(options: {
                 : undefined;
             const coordinateHint = [windowHint, regionHint].filter(Boolean).join(' ') || undefined;
             return makeOk({
-              mimeType: shot.mimeType,
+              mimeType: finalMime,
               scope,
               coordinateSpace: scope === 'window' ? 'window_pixels' : 'desktop_pixels',
               windowId: winRef ?? null,
               ...(winBounds ? { bounds: winBounds } : {}),
-              ...(shot.croppedRegion
+              ...(croppedRegion
                 ? {
-                    croppedRegion: shot.croppedRegion,
-                    fullWidth: shot.fullWidth,
-                    fullHeight: shot.fullHeight,
+                    croppedRegion,
+                    fullWidth,
+                    fullHeight,
                   }
                 : {}),
               ...(coordinateHint ? { coordinateHint } : {}),
-              width: shot.width,
-              height: shot.height,
+              width: finalWidth,
+              height: finalHeight,
               dataBase64,
-              bytes: shot.data.length,
+              bytes: finalData.length,
+              ...(redactedCount > 0 ? { redactedRegions: redactedCount } : {}),
               ...(savedPath ? { savedPath } : {}),
             });
           }
@@ -4365,8 +4712,37 @@ export function createMcpRuntime(options: {
             targetId,
             shotCdpPort,
           ),
-          evalPage<{ width: number; height: number; dpr: number }>(
-            `(() => ({ width: window.innerWidth || 0, height: window.innerHeight || 0, dpr: window.devicePixelRatio || 1 }))()`,
+          evalPage<{
+            width: number;
+            height: number;
+            dpr: number;
+            sensitiveRects?: RedactRect[];
+          }>(
+            `(() => {
+              const dpr = window.devicePixelRatio || 1;
+              const re = /(^|[\\s_\\-./:])(pass(word|wd|code|phrase)?|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|cvv|cvc|otp|totp|pin)($|[\\s_\\-./:])/i;
+              const acSet = new Set(['current-password','new-password','one-time-code','cc-number','cc-csc']);
+              const rects = [];
+              const fullPage = ${Boolean(input.fullPage)};
+              const sx = fullPage ? (window.scrollX || 0) : 0;
+              const sy = fullPage ? (window.scrollY || 0) : 0;
+              for (const el of document.querySelectorAll('input,textarea,[data-hi0-secret],[data-secret="true"]')) {
+                const style = window.getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden') continue;
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                const tag = el.tagName.toLowerCase();
+                const t = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+                if (tag === 'input' && (t === 'button' || t === 'submit' || t === 'reset' || t === 'checkbox' || t === 'radio' || t === 'file' || t === 'hidden')) continue;
+                const ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
+                const dataSecret = el.hasAttribute('data-hi0-secret') || (el.getAttribute('data-secret') || '').toLowerCase() === 'true';
+                const hit = dataSecret || t === 'password' || ac.some((x) => acSet.has(x)) || [el.getAttribute('name'), el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder')].filter(Boolean).some((s) => re.test(String(s)));
+                if (hit) {
+                  rects.push({ x: (r.left + sx) * dpr, y: (r.top + sy) * dpr, width: r.width * dpr, height: r.height * dpr });
+                }
+              }
+              return { width: window.innerWidth || 0, height: window.innerHeight || 0, dpr, sensitiveRects: rects };
+            })()`,
             targetId,
             shotCdpPort,
           ).catch(() => null),
@@ -4374,11 +4750,43 @@ export function createMcpRuntime(options: {
         if (!shot.ok || !shot.result?.data) {
           return makeFail('SEMANTIC_UNAVAILABLE', shot.error ?? 'Failed to capture screenshot');
         }
-        const imgBuf = Buffer.from(shot.result.data, 'base64');
-        const savedPath = rawCdpSaveAs ? await saveOutPng(imgBuf, rawCdpSaveAs) : undefined;
+        let cdpFinalFormat: 'png' | 'jpeg' = cdpFormat;
+        let finalImgBuf = Buffer.from(shot.result.data, 'base64');
+        const cdpSensitiveRects = Array.isArray(vpEval?.value?.sensitiveRects)
+          ? vpEval!.value.sensitiveRects
+          : [];
+        let redactedCount = 0;
+        if (cdpSensitiveRects.length > 0) {
+          // Ensure PNG bytes when redacting sensitive inputs so pixel masking is exact
+          let rawPngBuf = finalImgBuf;
+          if (cdpFinalFormat !== 'png') {
+            const pngRetry = await cdp<{ data?: string }>(
+              'Page.captureScreenshot',
+              {
+                format: 'png',
+                ...(cdpRegion
+                  ? { clip: { x: cdpRegion.x, y: cdpRegion.y, width: cdpRegion.width, height: cdpRegion.height, scale: 1 } }
+                  : {}),
+                ...(input.fullPage ? { captureBeyondViewport: true } : {}),
+              },
+              targetId,
+              shotCdpPort,
+            );
+            if (pngRetry.ok && pngRetry.result?.data) {
+              rawPngBuf = Buffer.from(pngRetry.result.data, 'base64');
+              cdpFinalFormat = 'png';
+            }
+          }
+          if (cdpFinalFormat === 'png') {
+            const redacted = redactPngRegions(rawPngBuf, cdpSensitiveRects);
+            finalImgBuf = redacted.png;
+            redactedCount = redacted.redactedCount;
+          }
+        }
+        const savedPath = rawCdpSaveAs ? await saveOutPng(finalImgBuf, rawCdpSaveAs) : undefined;
         const vp = vpEval?.value && vpEval.value.width > 0 ? vpEval.value : undefined;
         return makeOk({
-          mimeType: cdpFormat === 'jpeg' ? 'image/jpeg' : 'image/png',
+          mimeType: cdpFinalFormat === 'jpeg' ? 'image/jpeg' : 'image/png',
           scope: 'cdp',
           coordinateSpace: input.fullPage ? 'cdp_full_page' : 'cdp_viewport',
           targetId: shot.targetId ?? targetId ?? null,
@@ -4388,8 +4796,9 @@ export function createMcpRuntime(options: {
           ...(matchedShotWin
             ? { bounds: { x: matchedShotWin.x, y: matchedShotWin.y, width: matchedShotWin.width, height: matchedShotWin.height } }
             : {}),
-          dataBase64: shot.result.data,
-          bytes: imgBuf.length,
+          dataBase64: finalImgBuf.toString('base64'),
+          bytes: finalImgBuf.length,
+          ...(redactedCount > 0 ? { redactedRegions: redactedCount } : {}),
           ...(savedPath ? { savedPath } : {}),
         });
       }
@@ -4519,7 +4928,13 @@ export function createMcpRuntime(options: {
           if (jobAction === 'cancel') {
             if (job.status === 'running') {
               job.status = 'cancelled';
+              job.exitCode = 130;
+              job.finishedAt = Date.now();
               job.controller.abort();
+              hooks?.onShellBackgroundDone?.(job.jobId, {
+                status: 'cancelled',
+                exitCode: 130,
+              });
             }
             return makeOk({
               jobId: job.jobId,
@@ -4604,6 +5019,13 @@ export function createMcpRuntime(options: {
             controller,
           };
           backgroundJobs.set(jobId, job);
+          hooks?.onShellBackgroundStart?.({
+            jobId,
+            command,
+            cwd: job.cwd,
+            logPath,
+            controller,
+          });
 
           void vm
             .execShell(command, {
@@ -4623,7 +5045,7 @@ export function createMcpRuntime(options: {
                     // Ignore log write errors
                   }
                 }
-                hooks?.onShellChunk?.(stream, chunk);
+                hooks?.onShellBackgroundChunk?.(jobId, stream, chunk);
               },
             })
             .then((res) => {
@@ -4631,18 +5053,33 @@ export function createMcpRuntime(options: {
               if (!job.stderr && res.stderr) job.stderr = appendRing(job.stderr, res.stderr);
               job.exitCode = res.exitCode;
               job.finishedAt = Date.now();
-              if (job.status !== 'cancelled') {
+              const wasCancelled = job.status === 'cancelled' || controller.signal.aborted;
+              if (!wasCancelled) {
                 job.status = res.exitCode === 0 ? 'completed' : 'failed';
+              } else {
+                job.status = 'cancelled';
               }
+              const combinedFallback = [res.stdout, res.stderr].filter(Boolean).join('\n');
+              hooks?.onShellBackgroundDone?.(jobId, {
+                status: job.status,
+                exitCode: job.exitCode,
+                ...(combinedFallback ? { outputFallback: combinedFallback } : {}),
+              });
               pruneFinishedJobs();
             })
             .catch((err) => {
-              job.stderr = appendRing(job.stderr, `${(err as Error).message}\n`);
-              job.exitCode = 1;
+              const msg = `${(err as Error).message}\n`;
+              job.stderr = appendRing(job.stderr, msg);
+              job.exitCode = controller.signal.aborted ? 130 : 1;
               job.finishedAt = Date.now();
               if (job.status !== 'cancelled') {
-                job.status = 'failed';
+                job.status = controller.signal.aborted ? 'cancelled' : 'failed';
               }
+              hooks?.onShellBackgroundDone?.(jobId, {
+                status: job.status,
+                exitCode: job.exitCode,
+                outputFallback: msg,
+              });
               pruneFinishedJobs();
             });
 
@@ -4659,6 +5096,7 @@ export function createMcpRuntime(options: {
         const out = await vm.execShell(command, {
           cwd,
           timeoutMs,
+          signal: hooks?.shellSignal,
           onChunk: hooks?.onShellChunk,
         });
         const SPILL_THRESHOLD = 65_536;

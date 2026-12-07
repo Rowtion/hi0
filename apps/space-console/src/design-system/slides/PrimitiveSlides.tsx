@@ -19,6 +19,16 @@ import {
   Textarea,
   Tooltip,
 } from '../../ui';
+import {
+  Button as Hi0Button,
+  ListGroup,
+  ListRow,
+  ListSection,
+  SearchField,
+  SegmentedControl as Hi0SegmentedControl,
+  Surface,
+  Switch as Hi0Switch,
+} from '@hi0/ui';
 import { SlideFrame } from './SlideFrame';
 
 const RUNTIME_OPTIONS = [
@@ -38,7 +48,7 @@ export function Slide12PrimitivesDivider() {
           <span className="bb-muted">Primitives</span>
         </h2>
         <p className="bb-divider-list">
-          13 ACTIONS &amp; FEEDBACK &nbsp;/&nbsp; 14 FORM CONTROLS &nbsp;/&nbsp; 15 TOGGLES &amp; OVERLAYS &nbsp;/&nbsp; 16 WEBAPP SDK
+          13 ACTIONS &amp; FEEDBACK &nbsp;/&nbsp; 14 FORM CONTROLS &nbsp;/&nbsp; 15 TOGGLES &amp; OVERLAYS &nbsp;/&nbsp; 16 @HI0/UI PLAYGROUND &nbsp;/&nbsp; 17 WEBAPP SDK
         </p>
       </div>
     </SlideFrame>
@@ -308,6 +318,169 @@ export function Slide15OverlaysAndStates() {
   );
 }
 
+const HI0_UI_CODE_SNIPPET = `import {
+  Button,
+  ListGroup,
+  ListRow,
+  SearchField,
+  SegmentedControl,
+  Surface,
+  Switch,
+} from '@hi0/ui';
+import '@hi0/ui/styles.css';
+
+<Surface elevation="card" padding="md">
+  <SearchField aria-label="Filter agents" placeholder="Filter agents…" shortcutHint="⌘K" />
+  <SegmentedControl
+    aria-label="Scope"
+    defaultValue="connected"
+    options={[
+      { value: 'connected', label: 'Connected' },
+      { value: 'detected', label: 'Detected' },
+      { value: 'all', label: 'All' },
+    ]}
+  />
+  <ListGroup>
+    <ListRow
+      title="Agent Bridge"
+      subtitle="Expose UI SDK snapshot / act state"
+      trailing={<Switch defaultChecked aria-label="Agent Bridge" />}
+    />
+  </ListGroup>
+  <Button variant="primary" onClick={() => deployAsync()}>Sync</Button>
+</Surface>`;
+
+export function Slide16Hi0UiPlayground() {
+  const [tab, setTab] = useState<'preview' | 'code'>('preview');
+  const [scope, setScope] = useState<'connected' | 'detected' | 'all'>('connected');
+  const [query, setQuery] = useState('');
+  const [bridgeOn, setBridgeOn] = useState(true);
+  const [iridescentOn, setIridescentOn] = useState(true);
+  const [syncCount, setSyncCount] = useState(0);
+
+  const handleAsyncSync = () =>
+    new Promise<void>((resolve) => {
+      window.setTimeout(() => {
+        setSyncCount((c) => c + 1);
+        resolve();
+      }, 850);
+    });
+
+  return (
+    <SlideFrame page="16" section="PRIMITIVES · @HI0/UI" tagline="UI SDK 0.1.0-BETA.24 · HEADLESS BEHAVIORS + CLOUD & ABYSS">
+      <div className="bb-header-block" style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+        <h2 className="bb-slide-title">
+          <span className="bb-ink">@hi0/ui</span> <span className="bb-muted">Live Playground</span>
+        </h2>
+        <Hi0SegmentedControl
+          aria-label="Playground view"
+          size="sm"
+          pill
+          value={tab}
+          onValueChange={setTab}
+          options={[
+            { value: 'preview', label: 'Preview' },
+            { value: 'code', label: 'Code' },
+          ]}
+        />
+      </div>
+
+      {tab === 'code' ? (
+        <div className="bb-panel bb-code-panel" style={{ flex: 1 }}>
+          <div className="bb-panel-head">
+            <span className="bb-spec-key">PACKAGES/UI · @HI0/UI</span>
+            <span className="bb-mono-muted">ZERO TAILWIND · AGENT-BRIDGE READY</span>
+          </div>
+          <pre className="bb-code-specimen" style={{ margin: 0, overflow: 'auto' }}>
+            <code>{HI0_UI_CODE_SNIPPET}</code>
+          </pre>
+        </div>
+      ) : (
+        <div className="bb-form-grid">
+          <Surface elevation="card" padding="md" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="bb-panel-head">
+              <span className="bb-spec-key">A / SEARCHFIELD &amp; SEGMENTED</span>
+              <span className="bb-mono-muted">UI SDK INPUT + SLIDING INDICATOR</span>
+            </div>
+            <SearchField
+              aria-label="Search @hi0/ui components"
+              placeholder="Type to test clear & focus recovery…"
+              value={query}
+              onValueChange={(v) => setQuery(v)}
+              shortcutHint="⌘K"
+            />
+            <Hi0SegmentedControl
+              aria-label="Agent scope filter"
+              fullWidth
+              value={scope}
+              onValueChange={setScope}
+              options={[
+                { value: 'connected', label: 'Connected' },
+                { value: 'detected', label: 'Detected' },
+                { value: 'all', label: 'All' },
+              ]}
+            />
+            <span className="bb-mono-muted">
+              SCOPE: {scope.toUpperCase()} {query ? `· QUERY: "${query}"` : '· TRY ARROW KEYS'}
+            </span>
+          </Surface>
+
+          <Surface elevation="card" padding="md" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="bb-panel-head">
+              <span className="bb-spec-key">B / ASYNC BUTTON (SWITCH 2 RIM)</span>
+              <span className="bb-mono-muted">PROMISE-AWARE PENDING STATE</span>
+            </div>
+            <div className="bb-live-row" style={{ flexWrap: 'wrap' }}>
+              <Hi0Button variant="primary" onClick={handleAsyncSync}>
+                {syncCount > 0 ? `Synced (${syncCount})` : 'Async Sync'}
+              </Hi0Button>
+              <Hi0Button variant="secondary">Secondary</Hi0Button>
+              <Hi0Button variant="ghost">Ghost</Hi0Button>
+              <Hi0Button variant="danger" onClick={() => setSyncCount(0)}>
+                Reset
+              </Hi0Button>
+            </div>
+            <div className="bb-live-row">
+              <Hi0Button variant="secondary" size="sm" pill>sm · 28px</Hi0Button>
+              <Hi0Button variant="secondary" size="md" pill>md · 34px</Hi0Button>
+              <Hi0Button variant="secondary" size="lg" pill>lg · 40px</Hi0Button>
+            </div>
+          </Surface>
+
+          <div style={{ gridColumn: '1 / -1' }}>
+            <ListSection label="C / LISTGROUP, LISTROW & SWITCH (CLOUD & ABYSS SKELETON)">
+              <ListGroup>
+                <ListRow
+                  title="UI SDK Agent Bridge"
+                  subtitle="Expose structured snapshot / query / act state to connected agents"
+                  trailing={
+                    <Hi0Switch
+                      checked={bridgeOn}
+                      onCheckedChange={setBridgeOn}
+                      aria-label="UI SDK Agent Bridge"
+                    />
+                  }
+                />
+                <ListRow
+                  title="Hover-Only Iridescent Focus"
+                  subtitle="Controls stay quiet at rest and illuminate only on pointer hover or keyboard focus"
+                  trailing={
+                    <Hi0Switch
+                      checked={iridescentOn}
+                      onCheckedChange={setIridescentOn}
+                      aria-label="Hover-Only Iridescent Focus"
+                    />
+                  }
+                />
+              </ListGroup>
+            </ListSection>
+          </div>
+        </div>
+      )}
+    </SlideFrame>
+  );
+}
+
 export function Slide16SdkAndClosing() {
   const endpoints = [
     { href: '/sdk/hi0-app.css', label: '/sdk/hi0-app.css', desc: 'Zero-dependency WebApp SDK CSS' },
@@ -317,7 +490,7 @@ export function Slide16SdkAndClosing() {
   ];
 
   return (
-    <SlideFrame page="16" section="WEBAPP SDK & COLOPHON" tagline="SINGLE SOURCE OF TRUTH">
+    <SlideFrame page="17" section="WEBAPP SDK & COLOPHON" tagline="SINGLE SOURCE OF TRUTH">
       <div className="bb-header-block">
         <h2 className="bb-slide-title">
           <span className="bb-ink">WebApp SDK</span> <span className="bb-muted">&amp; Endpoints</span>

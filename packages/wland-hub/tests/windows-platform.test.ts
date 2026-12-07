@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import {
+  buildWindowsApplyUpdateScript,
+  isValidSelfUpdateTargetApp,
+  MacAppUpdater,
+  verifyWindowsInstallerSfx,
+} from '../src/app-updater.js';
 import { DockerVmDriver } from '../src/docker-vm-driver.js';
 import { HostMcpRegistry } from '../src/host-mcp.js';
 import {
@@ -25,6 +32,9 @@ import {
   parseWslInstallScriptResult,
   toWslDistroName,
   WSL2_KERNEL_UPDATE_MSI_URL,
+  WSL2_MODERN_MSI_GITHUB_URL,
+  WSL2_MODERN_MSI_MIRROR_URL,
+  WSL2_MODERN_MSI_SHA256,
   WslVmDriver,
 } from '../src/wsl-vm-driver.js';
 
@@ -293,6 +303,36 @@ test('WslVmDriver inspects distros, handles reboot diagnostics, imports rootfs, 
     });
     const missingDiag = await missingDriver.getEngineDiagnostics();
     assert.equal(missingDiag.available, false);
+
+    // Zero-popup pre-check: when WslService is absent on Win11 24H2/25H2, NEVER invoke wsl.exe
+    let zeroPopupWslCalled = false;
+    const zeroPopupDriver = new WslVmDriver({
+      baseDataDir: dir,
+      precheckWslRuntime: async () => ({
+        hasModernWsl: false,
+        hasLegacyWin10Kernel: false,
+      }),
+      execWsl: async () => {
+        zeroPopupWslCalled = true;
+        return { stdout: 'Default Version: 2\n', stderr: '' };
+      },
+    });
+    const zeroPopupDiag = await zeroPopupDriver.getEngineDiagnostics();
+    assert.equal(zeroPopupDiag.available, false);
+    assert.equal(zeroPopupWslCalled, false);
+
+    // Win11 25H2 inbox stub message with `wsl.exe --update`
+    const stub25h2Driver = new WslVmDriver({
+      baseDataDir: dir,
+      execWsl: async () => ({
+        stdout:
+          "Windows Subsystem for Linux must be updated to the latest version to proceed. You can update by running 'wsl.exe --update'.",
+        stderr: '',
+      }),
+    });
+    const stub25h2Diag = await stub25h2Driver.getEngineDiagnostics();
+    assert.equal(stub25h2Diag.available, false);
+    assert.equal(stub25h2Diag.needsKernelUpdate, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -464,7 +504,7 @@ test('HostMcpRegistry detects Windows npm shims and LocalAppData IDE binaries', 
   }
 });
 
-test('buildWslInstallPowerShellScript builds offline DISM + global CDN fallback script with valid PS syntax', () => {
+test('buildWslInstallPowerShellScript builds offline DISM + official WSL 2 MSI CDN script with valid PS syntax', () => {
   const script = buildWslInstallPowerShellScript({
     resultPath: "C:\\Users\\O'Brien\\AppData\\Local\\Temp\\hi0-wsl-result.json",
     msiTempPath: "C:\\Users\\O'Brien\\AppData\\Local\\Temp\\hi0-wsl-update.msi",
@@ -473,7 +513,11 @@ test('buildWslInstallPowerShellScript builds offline DISM + global CDN fallback 
   assert.match(script, /dism\.exe/);
   assert.match(script, /Microsoft-Windows-Subsystem-Linux/);
   assert.match(script, /VirtualMachinePlatform/);
-  assert.match(script, /--install.*--no-distribution/);
+  assert.ok(script.includes(WSL2_MODERN_MSI_MIRROR_URL));
+  assert.ok(script.includes(WSL2_MODERN_MSI_GITHUB_URL));
+  assert.ok(script.includes(WSL2_MODERN_MSI_SHA256));
+  assert.match(script, /Get-FileHash/);
+  assert.match(script, /msiexec\.exe/);
   assert.match(script, /--web-download/);
   assert.ok(script.includes(WSL2_KERNEL_UPDATE_MSI_URL));
   assert.ok(script.includes("O''Brien"));
@@ -509,6 +553,102 @@ test('buildWslInstallPowerShellScript builds offline DISM + global CDN fallback 
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('MacAppUpdater supports Windows in-app self-update with SHA-256, HI0SFX01 verification, and apply script', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hi0-win-updater-'));
+  const installDir = join(dir, 'Hi0');
+  const cacheDir = join(dir, 'cache');
+  mkdirSync(join(installDir, 'runtime'), { recursive: true });
+  writeFileSync(join(installDir, 'Hi0.exe'), 'MZ_DUMMY');
+
+  try {
+    assert.equal(isValidSelfUpdateTargetApp(installDir, 'win32'), true);
+    assert.equal(isValidSelfUpdateTargetApp(dir, 'win32'), false);
+
+    // Build a minimal valid PE + HI0SFX01 installer payload + simulated 12 KB Authenticode signature tail
+    const stub = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(64, 0x90)]);
+    const payload = Buffer.from('PK\x03\x04FAKE_ZIP_PAYLOAD_DATA');
+    const trailer = Buffer.alloc(24);
+    trailer.writeBigUInt64LE(BigInt(stub.length), 0);
+    trailer.writeBigUInt64LE(BigInt(payload.length), 8);
+    trailer.write('HI0SFX01', 16, 'ascii');
+    const fakeAuthenticodeTail = Buffer.alloc(12_288, 0x30);
+    const sfxBytes = Buffer.concat([stub, payload, trailer, fakeAuthenticodeTail]);
+    const sha256 = createHash('sha256').update(sfxBytes).digest('hex');
+
+    let spawnedScriptPath: string | null = null;
+    const updater = new MacAppUpdater({
+      cacheDir,
+      targetAppPath: installDir,
+      shellPid: 4321,
+      platform: 'win32',
+      fetchFn: async () =>
+        new Response(sfxBytes, {
+          status: 200,
+          headers: { 'content-length': String(sfxBytes.length) },
+        }),
+      spawnDetachedFn: (scriptPath) => {
+        spawnedScriptPath = scriptPath;
+      },
+    });
+
+    assert.equal(updater.canSelfUpdate(), true);
+
+    // Missing SHA-256 is rejected on Windows
+    const missingShaSnap = await updater.downloadAndStage({
+      version: '0.1.8',
+      url: 'https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-setup.exe',
+      sha256: null,
+    });
+    assert.equal(missingShaSnap.phase, 'error');
+    assert.match(missingShaSnap.error ?? '', /SHA-256/i);
+
+    // Valid Cloudflare R2 download + SHA-256 + HI0SFX01 verification succeeds
+    const readySnap = await updater.downloadAndStage({
+      version: '0.1.8',
+      url: 'https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-setup.exe',
+      sha256,
+      sizeBytes: sfxBytes.length,
+    });
+    assert.equal(readySnap.phase, 'ready_to_restart');
+    assert.ok(readySnap.stagedAppPath);
+    verifyWindowsInstallerSfx(readySnap.stagedAppPath!);
+
+    // Apply emits UTF-8 PowerShell script invoking /S /D=<installDir> --relaunch
+    const applyingSnap = updater.applyUpdateAndRestart();
+    assert.equal(applyingSnap.phase, 'applying');
+    assert.ok(spawnedScriptPath);
+    const psBody = readFileSync(spawnedScriptPath!, 'utf8');
+    assert.match(psBody, /--relaunch/);
+    assert.match(psBody, /\/S/);
+    assert.match(psBody, /-Verb RunAs -Wait/);
+
+    const customPs = buildWindowsApplyUpdateScript({
+      stagedExePath: "C:\\Temp\\O'Brien\\setup.exe",
+      targetInstallDir: 'C:\\Program Files\\Hi0',
+      stagingRootDir: 'C:\\Temp\\stage',
+      shellPid: 9999,
+    });
+    assert.ok(customPs.includes("O''Brien"));
+
+    if (process.platform === 'win32') {
+      const checkOut = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `$t = $null; $e = $null; [System.Management.Automation.Language.Parser]::ParseFile('${spawnedScriptPath!.replace(/'/g, "''")}', [ref]$t, [ref]$e) | Out-Null; if ($e.Count -gt 0) { $e | ForEach-Object { $_.Message }; exit 1 }`,
+        ],
+        { encoding: 'utf8' },
+      );
+      assert.equal(checkOut.trim(), '');
+    }
+    rmSync(spawnedScriptPath!, { force: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

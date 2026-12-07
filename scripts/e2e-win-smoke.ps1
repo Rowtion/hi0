@@ -70,8 +70,10 @@ Write-Host "  OK: Installed to $InstallDir (version $($reg.DisplayVersion))"
 Write-Host "[2/6] Launching installed Hi0.exe on port $TestPort..."
 $prevPort = $env:HI0_HUB_PORT
 $prevVault = $env:HI0_VAULT_KEYFILE_ONLY
+$prevDisableUpdate = $env:HI0_DISABLE_UPDATE_CHECK
 $env:HI0_HUB_PORT = "$TestPort"
 $env:HI0_VAULT_KEYFILE_ONLY = '0'
+$env:HI0_DISABLE_UPDATE_CHECK = '1'
 
 $hi0Proc = $null
 try {
@@ -117,6 +119,12 @@ try {
     throw "Unexpected bootstrap payload: $($bootResp | ConvertTo-Json -Compress)"
   }
   Write-Host "  OK: Console HTML (200) + /api/system/bootstrap (engine=$($boot.runtimeEngine), format=$($boot.runtimeImageFormat), phase=$($boot.phase))"
+
+  $updResp = Invoke-RestMethod -Uri "http://127.0.0.1:$TestPort/api/system/update-status" -TimeoutSec 5
+  if ($updResp.ok -ne $true -or $updResp.canSelfUpdate -ne $true) {
+    throw "Expected Windows canSelfUpdate=true on installed Hi0, got: $($updResp | ConvertTo-Json -Compress)"
+  }
+  Write-Host "  OK: /api/system/update-status reports canSelfUpdate=true"
 
   # 3. Single-instance Named Mutex verification
   Write-Host '[3/6] Verifying single-instance Named Mutex...'
@@ -201,6 +209,7 @@ const rpc = (id, method, params) => new Promise((resolve, reject) => {
   }
   $env:HI0_HUB_PORT = $prevPort
   $env:HI0_VAULT_KEYFILE_ONLY = $prevVault
+  $env:HI0_DISABLE_UPDATE_CHECK = $prevDisableUpdate
 }
 
 # 6. Silent NSIS Uninstall

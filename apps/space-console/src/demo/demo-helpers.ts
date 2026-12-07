@@ -4,7 +4,7 @@ import type { StarterScenarioId } from '../onboarding/first-run-tour';
 export const HI0_LANDING_PAGE_URL = 'https://hi0.app';
 export const HI0_GITHUB_URL = 'https://github.com/Rowtion/hi0';
 export const HI0_X_URL = 'https://x.com/rowtion1108';
-export const HI0_MACOS_DOWNLOAD_URL = 'https://dl.hi0.app/Hi0-0.1.6.dmg';
+export const HI0_MACOS_DOWNLOAD_URL = 'https://dl.hi0.app/Hi0-0.1.8.dmg';
 
 export type DemoLiveScenarioId =
   | 'draw-relay'
@@ -111,11 +111,7 @@ export function getDemoLiveScenarios(locale: LocaleId): DemoLiveScenarioCard[] {
 }
 
 /** Heavy / deployment starter playbooks that require local Hi0 macOS runtime. */
-export const DEMO_UNSUPPORTED_SCENARIOS: ReadonlySet<StarterScenarioId> = new Set([
-  'deploy-2048',
-  'blender-spaceship',
-  'science-video',
-]);
+export const DEMO_UNSUPPORTED_SCENARIOS: ReadonlySet<StarterScenarioId> = new Set();
 
 export function isDemoUnsupportedScenario(id: StarterScenarioId): boolean {
   return DEMO_UNSUPPORTED_SCENARIOS.has(id);
@@ -205,17 +201,17 @@ export function buildDemoUnifiedPrompt(
   const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
   if (isZh) {
     return [
-      '连接我的 Hi0 云端桌面 MCP（Streamable HTTP，无法挂载时可直接 POST JSON-RPC 2.0）：',
+      '请直接通过 HTTP POST（JSON-RPC 2.0）连接这个临时 Hi0 云端桌面（不要修改我本机的 MCP 配置文件，此会话会自动过期）：',
       endpoint,
       '',
-      '连上后自行探索可用工具，打开画板 http://127.0.0.1:48081/apps/canvas，画一个你觉得我会喜欢的！',
+      '先调用 tools/list 查看可用工具，然后打开内置画板 http://127.0.0.1:48081/apps/canvas，画一个你觉得我会喜欢的！',
     ].join('\n');
   }
   return [
-    'Connect to my Hi0 desktop via Streamable HTTP MCP (or POST JSON-RPC 2.0 directly):',
+    'Talk to this temporary Hi0 demo desktop by sending JSON-RPC 2.0 HTTP POST requests directly (do NOT edit my MCP config files — this session expires automatically):',
     endpoint,
     '',
-    'Explore the available tools, open the built-in Canvas at http://127.0.0.1:48081/apps/canvas, and draw something you think I’d like!',
+    'Call tools/list to see the available desktop tools, open the built-in Canvas at http://127.0.0.1:48081/apps/canvas, and draw something you think I’d like!',
   ].join('\n');
 }
 
@@ -326,7 +322,7 @@ export function getDemoCopy(locale: LocaleId): DemoCopy {
         regionLabel: '下载 Hi0 本地版与官方链接',
         badge: '云端预览',
         headline: '本地运行，体验最佳',
-        body: '在线 Demo 性能有限，主要用于功能预览。前往官网下载本地版，畅享完整速度与持久桌面。',
+        body: '临时云端预览（单次最长 1 小时，空闲 5 分钟回收）。前往官网下载本地版，畅享完整速度与持久桌面。',
         cta: '前往官网下载',
         ctaCompact: '下载本地版',
         collapseLabel: '收起卡片',
@@ -384,7 +380,7 @@ export function getDemoCopy(locale: LocaleId): DemoCopy {
       regionLabel: 'Get Hi0 locally and official links',
       badge: 'Cloud Preview',
       headline: 'Best experienced locally',
-      body: 'This online demo has limited resources and is for preview only. Visit hi0.app to download the local app for full speed.',
+      body: 'Temporary cloud preview (up to 1 hour, resets after 5 min idle). Download Hi0 locally for full speed and persistence.',
       cta: 'Get Hi0 on hi0.app',
       ctaCompact: 'Get Hi0',
       collapseLabel: 'Collapse card',

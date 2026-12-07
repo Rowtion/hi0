@@ -25,14 +25,14 @@ const BASE_SIGNALS: TourRuntimeSignals = {
 test('STARTER_SCENARIOS exposes the 4 flagship prompts cleanly across locales', async () => {
   assert.deepEqual(
     STARTER_SCENARIOS.map((s) => s.id),
-    ['draw-guess', 'science-video', 'deploy-2048', 'blender-spaceship'],
+    ['calc-modeling', 'inkscape-diagram', 'web-research', 'vscode-ide-loop'],
   );
 
   await setLocale('zh-Hans', { persist: false });
-  assert.match(t('tour.scenario.drawGuess.prompt'), /你先画/);
-  assert.match(t('tour.scenario.scienceVideo.prompt'), /60 秒.*为什么睡觉会做梦/);
-  assert.match(t('tour.scenario.deploy2048.prompt'), /gabrielecirulli\/2048/);
-  assert.match(t('tour.scenario.blenderSpaceship.prompt'), /Three\.js.*爆炸图/);
+  assert.match(t('tour.scenario.calcModeling.prompt'), /LibreOffice Calc/);
+  assert.match(t('tour.scenario.inkscapeDiagram.prompt'), /Inkscape/);
+  assert.match(t('tour.scenario.webResearch.prompt'), /GitHub Trending/);
+  assert.match(t('tour.scenario.vscodeIdeLoop.prompt'), /VS Code.*Chromium/);
 
   await setLocale('en', { persist: false });
   for (const s of STARTER_SCENARIOS) {

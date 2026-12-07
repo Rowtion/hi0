@@ -794,23 +794,29 @@
       }
 
       function renderPalette() {
-        colorGroup.innerHTML = '';
         const names = L().colors;
+        if (colorGroup.children.length !== PALETTE_BASE.length) {
+          colorGroup.innerHTML = '';
+          PALETTE_BASE.forEach((item) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = item.isDark ? 'swatch swatch--dark' : 'swatch';
+            btn.style.backgroundColor = item.hex;
+            btn.addEventListener('click', () => {
+              state.color = item.hex;
+              state.tool = 'pen';
+              updateToolButtons();
+            });
+            colorGroup.appendChild(btn);
+          });
+        }
         PALETTE_BASE.forEach((item, idx) => {
+          const btn = colorGroup.children[idx];
+          if (!btn) return;
           const name = names[idx] || '';
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = item.isDark ? 'swatch swatch--dark' : 'swatch';
-          btn.style.backgroundColor = item.hex;
           btn.setAttribute('aria-label', fmt('colorAria', { name }));
           btn.setAttribute('title', name);
           btn.setAttribute('aria-pressed', String(state.tool === 'pen' && state.color === item.hex));
-          btn.addEventListener('click', () => {
-            state.color = item.hex;
-            state.tool = 'pen';
-            updateToolButtons();
-          });
-          colorGroup.appendChild(btn);
         });
       }
 

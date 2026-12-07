@@ -15,6 +15,10 @@ pub struct PayloadMeta {
     pub len: u64,
 }
 
+/// Maximum trailing bytes scanned backwards to locate `HI0SFX01` even after an
+/// Authenticode / SignPath PKCS#7 certificate table (typically 8-16 KB) is appended to the PE file.
+pub const SFX_TAIL_SCAN_LIMIT: u64 = 65_536;
+
 pub fn read_payload_meta(exe_path: &Path) -> io::Result<PayloadMeta> {
     let mut file = File::open(exe_path)?;
     let total_len = file.metadata()?.len();
@@ -24,24 +28,38 @@ pub fn read_payload_meta(exe_path: &Path) -> io::Result<PayloadMeta> {
             "Installer binary is too small to contain payload trailer",
         ));
     }
-    file.seek(SeekFrom::End(-(SFX_TRAILER_LEN as i64)))?;
-    let mut trailer = [0u8; 24];
-    file.read_exact(&mut trailer)?;
-    if &trailer[16..24] != SFX_MAGIC {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "No embedded Hi0 installer payload found",
-        ));
+    let scan_len = total_len.min(SFX_TAIL_SCAN_LIMIT);
+    let scan_start = total_len - scan_len;
+    file.seek(SeekFrom::Start(scan_start))?;
+    let mut tail = vec![0u8; scan_len as usize];
+    file.read_exact(&mut tail)?;
+
+    // Scan backwards so the rightmost valid HI0SFX01 trailer wins even when
+    // Authenticode signing appends a certificate table after the trailer.
+    let mut idx = tail.len().saturating_sub(SFX_MAGIC.len());
+    loop {
+        if &tail[idx..idx + SFX_MAGIC.len()] == SFX_MAGIC && idx >= 16 {
+            let trailer_start = idx - 16;
+            let trailer_file_pos = scan_start + trailer_start as u64;
+            let offset = u64::from_le_bytes(tail[trailer_start..trailer_start + 8].try_into().unwrap());
+            let len = u64::from_le_bytes(tail[trailer_start + 8..trailer_start + 16].try_into().unwrap());
+            if offset > 0
+                && len > 0
+                && offset.checked_add(len).map_or(false, |end| end == trailer_file_pos)
+            {
+                return Ok(PayloadMeta { offset, len });
+            }
+        }
+        if idx == 0 {
+            break;
+        }
+        idx -= 1;
     }
-    let offset = u64::from_le_bytes(trailer[0..8].try_into().unwrap());
-    let len = u64::from_le_bytes(trailer[8..16].try_into().unwrap());
-    if len == 0 || offset.checked_add(len).map_or(true, |end| end > total_len - SFX_TRAILER_LEN) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Embedded payload bounds are invalid",
-        ));
-    }
-    Ok(PayloadMeta { offset, len })
+
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "No embedded Hi0 installer payload found",
+    ))
 }
 
 struct SectionReader {
@@ -233,6 +251,17 @@ mod tests {
         let meta = read_payload_meta(&sfx_path).unwrap();
         assert_eq!(meta.offset, fake_stub.len() as u64);
         assert_eq!(meta.len, zip_buf.len() as u64);
+
+        // Appending a simulated 12 KB Authenticode / SignPath signature block after HI0SFX01
+        // must still locate and extract the exact embedded ZIP payload cleanly.
+        let signed_sfx_path = dir.join("Hi0Setup-signed.exe");
+        fs::copy(&sfx_path, &signed_sfx_path).unwrap();
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&signed_sfx_path).unwrap();
+            f.write_all(&vec![0x30u8; 12_288]).unwrap();
+        }
+        let signed_meta = read_payload_meta(&signed_sfx_path).unwrap();
+        assert_eq!(signed_meta, meta);
 
         let extract_dir = dir.join("installed");
         let mut seen = Vec::new();

@@ -179,8 +179,14 @@ fn main() {
             }
             return;
         }
+        let relaunch = args.iter().any(|a| a.eq_ignore_ascii_case("--relaunch"));
         match run_install_pipeline(&initial_dir, true, true, &strings, |_, _| {}) {
-            Ok(_) => return,
+            Ok(_) => {
+                if relaunch {
+                    launch_hi0_de_elevated(&initial_dir);
+                }
+                return;
+            }
             Err(err) => {
                 eprintln!("{err}");
                 std::process::exit(1);

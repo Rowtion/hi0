@@ -529,5 +529,14 @@
   "guide.copyPromptBtn": "Copier le prompt",
   "guide.replayTourBtn": "Rejouer le guide bureau",
   "guide.replayBannerTitle": "Revoir le guide de démarrage ?",
-  "guide.replayBannerDesc": "Déploie à nouveau la carte sous la Dynamic Island et rejoue les astuces contextuelles."
+  "guide.replayBannerDesc": "Déploie à nouveau la carte sous la Dynamic Island et rejoue les astuces contextuelles.",
+  "apps.shell": "Shell Agent",
+  "shell.filter.all": "Tout",
+  "shell.filter.running": "Actifs",
+  "shell.filter.background": "BG",
+  "shell.empty": "Aucune commande exécutée",
+  "shell.autoOpen": "Auto-ouvrir",
+  "shell.copy": "Copier",
+  "shell.copied": "Copié",
+  "shell.kill": "Arrêter"
 }

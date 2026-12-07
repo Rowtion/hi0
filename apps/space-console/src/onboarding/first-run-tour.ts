@@ -2,10 +2,10 @@ import type { MessageKey } from '../i18n';
 import type { BuiltinClientId } from './ai-agents';
 
 export type StarterScenarioId =
-  | 'draw-guess'
-  | 'science-video'
-  | 'deploy-2048'
-  | 'blender-spaceship'
+  | 'calc-modeling'
+  | 'inkscape-diagram'
+  | 'web-research'
+  | 'vscode-ide-loop'
   | 'starry-night'
   | 'photo-retouch'
   | 'financial-report'
@@ -18,7 +18,8 @@ export type StarterScenarioIcon =
   | 'box'
   | 'image'
   | 'chart'
-  | 'sparkles';
+  | 'globe'
+  | 'code';
 
 export interface StarterScenarioDef {
   id: StarterScenarioId;
@@ -36,40 +37,40 @@ export interface StarterScenarioDef {
  */
 export const STARTER_SCENARIOS: readonly StarterScenarioDef[] = [
   {
-    id: 'draw-guess',
+    id: 'calc-modeling',
+    icon: 'chart',
+    accent: '#1fa854',
+    tagKey: 'tour.scenario.calcModeling.tag',
+    titleKey: 'tour.scenario.calcModeling.title',
+    descKey: 'tour.scenario.calcModeling.desc',
+    promptKey: 'tour.scenario.calcModeling.prompt',
+  },
+  {
+    id: 'inkscape-diagram',
     icon: 'palette',
     accent: '#2885f0',
-    tagKey: 'tour.scenario.drawGuess.tag',
-    titleKey: 'tour.scenario.drawGuess.title',
-    descKey: 'tour.scenario.drawGuess.desc',
-    promptKey: 'tour.scenario.drawGuess.prompt',
+    tagKey: 'tour.scenario.inkscapeDiagram.tag',
+    titleKey: 'tour.scenario.inkscapeDiagram.title',
+    descKey: 'tour.scenario.inkscapeDiagram.desc',
+    promptKey: 'tour.scenario.inkscapeDiagram.prompt',
   },
   {
-    id: 'science-video',
-    icon: 'film',
+    id: 'web-research',
+    icon: 'globe',
     accent: '#e07a52',
-    tagKey: 'tour.scenario.scienceVideo.tag',
-    titleKey: 'tour.scenario.scienceVideo.title',
-    descKey: 'tour.scenario.scienceVideo.desc',
-    promptKey: 'tour.scenario.scienceVideo.prompt',
+    tagKey: 'tour.scenario.webResearch.tag',
+    titleKey: 'tour.scenario.webResearch.title',
+    descKey: 'tour.scenario.webResearch.desc',
+    promptKey: 'tour.scenario.webResearch.prompt',
   },
   {
-    id: 'deploy-2048',
-    icon: 'rocket',
-    accent: '#1fa854',
-    tagKey: 'tour.scenario.deploy2048.tag',
-    titleKey: 'tour.scenario.deploy2048.title',
-    descKey: 'tour.scenario.deploy2048.desc',
-    promptKey: 'tour.scenario.deploy2048.prompt',
-  },
-  {
-    id: 'blender-spaceship',
-    icon: 'box',
+    id: 'vscode-ide-loop',
+    icon: 'code',
     accent: '#7c5cff',
-    tagKey: 'tour.scenario.blenderSpaceship.tag',
-    titleKey: 'tour.scenario.blenderSpaceship.title',
-    descKey: 'tour.scenario.blenderSpaceship.desc',
-    promptKey: 'tour.scenario.blenderSpaceship.prompt',
+    tagKey: 'tour.scenario.vscodeIdeLoop.tag',
+    titleKey: 'tour.scenario.vscodeIdeLoop.title',
+    descKey: 'tour.scenario.vscodeIdeLoop.desc',
+    promptKey: 'tour.scenario.vscodeIdeLoop.prompt',
   },
 ] as const;
 
@@ -103,7 +104,7 @@ export const EXTRA_GUIDE_PROMPTS: readonly StarterScenarioDef[] = [
   },
   {
     id: 'starry-gallery',
-    icon: 'sparkles',
+    icon: 'globe',
     accent: '#6366f1',
     tagKey: 'tour.scenario.starryGallery.tag',
     titleKey: 'tour.scenario.starryGallery.title',

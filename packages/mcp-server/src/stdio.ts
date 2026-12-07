@@ -20,7 +20,7 @@ interface JsonRpcRequest {
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = {
   name: 'hi0-runtime',
-  version: '0.1.6',
+  version: '0.1.8',
 };
 
 function sendMessage(payload: Record<string, unknown>): void {

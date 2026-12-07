@@ -170,7 +170,10 @@ test('hub /api/mcp/tools and /api/mcp/call enforce HUMAN_IN_CONTROL, STALE_EPOCH
     const takeoverRes = await fetch(`${hub.url}/api/mcp/call`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tool: 'human_takeover', input: { kind: 'login', reason: 'Need login' } }),
+      body: JSON.stringify({
+        tool: 'human_takeover',
+        input: { kind: 'login', reason: 'Need login', waitForHandback: false },
+      }),
     });
     const takeoverBody = (await takeoverRes.json()) as { ok: boolean; data?: { state: string } };
     assert.equal(takeoverBody.ok, true);
@@ -512,4 +515,136 @@ test('ShadowCompositor.setViewport resizes output and keeps strip windows within
   assert.deepEqual(snap?.viewport, { width: 1100, height: 650 });
   // Duplicate call with identical rounded dimensions is a no-op
   assert.equal(shadow.setViewport(1100, 650), false);
+});
+
+test('blocking human_takeover waits for human handback, wipes guest clipboard, and supports still_waiting + wait continuation', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'hi0-handover-'));
+  const clipboardWrites: string[] = [];
+  const stubVm = {
+    async status() {
+      return {
+        runtime: 'apple-container' as const,
+        vmName: 'hi0-test',
+        image: 'hi0-runtime:v1',
+        vmRunning: true,
+        waylandReady: true,
+        firewallActive: true,
+        blockedCidrs: ['10.0.0.0/8'],
+        workspaceDir: wsDir,
+        apps: [],
+      };
+    },
+    async ensureRunning() {
+      return this.status();
+    },
+    async launchApp() {
+      return { ok: true, pid: 1 };
+    },
+    async installApp() {
+      return { ok: true };
+    },
+    async reset() {
+      return this.status();
+    },
+    async setGuestClipboard(text: string) {
+      clipboardWrites.push(text);
+    },
+  };
+
+  const hub = await createHubServer({
+    port: 0,
+    workspaceDir: wsDir,
+    vm: stubVm,
+    initialControlState: 'AGENT_CONTROL',
+  });
+
+  try {
+    // 1. Start blocking human_takeover in background
+    const takeoverPromise = fetch(`${hub.url}/api/mcp/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tool: 'human_takeover',
+        input: { kind: 'login', reason: 'Sign in to GitHub', timeoutSeconds: 5 },
+      }),
+    }).then((r) => r.json() as Promise<{ ok: boolean; data?: Record<string, unknown> }>);
+
+    // Wait briefly until hub transitions to AWAITING_HUMAN with waitingExternalTakeover = true
+    let statusBody: { control?: { state: string; epoch: number }; waitingExternalTakeover?: boolean } = {};
+    for (let i = 0; i < 30; i += 1) {
+      const stRes = await fetch(`${hub.url}/api/status`);
+      statusBody = (await stRes.json()) as typeof statusBody;
+      if (statusBody.control?.state === 'AWAITING_HUMAN' && statusBody.waitingExternalTakeover) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(statusBody.control?.state, 'AWAITING_HUMAN');
+    assert.equal(statusBody.waitingExternalTakeover, true);
+    const epochBefore = statusBody.control?.epoch ?? 0;
+
+    // 2. Human clicks "Done, Hand Back" in HandoffBanner -> POST /api/agent/handoff/resume
+    const resumeRes = await fetch(`${hub.url}/api/agent/handoff/resume`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'external_ready', note: 'Logged in' }),
+    });
+    const resumeBody = (await resumeRes.json()) as {
+      ok: boolean;
+      mode?: string;
+      clipboardCleared?: boolean;
+    };
+    assert.equal(resumeBody.ok, true);
+    assert.equal(resumeBody.mode, 'external_resumed');
+    assert.equal(resumeBody.clipboardCleared, true);
+
+    // 3. Blocked human_takeover resolves immediately with handed_back + clipboardCleared + bumped epoch
+    const takeoverBody = await takeoverPromise;
+    assert.equal(takeoverBody.ok, true);
+    assert.equal(takeoverBody.data?.status, 'handed_back');
+    assert.equal(takeoverBody.data?.state, 'AGENT_CONTROL');
+    assert.equal(takeoverBody.data?.clipboardCleared, true);
+    assert.equal(takeoverBody.data?.note, 'Logged in');
+    assert.equal(takeoverBody.data?.epoch, epochBefore + 1);
+    assert.deepEqual(clipboardWrites, ['']);
+
+    // 4. Short timeout returns still_waiting cleanly, then action="wait" blocks until /api/control/handback
+    const timeoutRes = await fetch(`${hub.url}/api/mcp/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tool: 'human_takeover',
+        input: { kind: '2fa', reason: 'Enter 2FA code', timeoutSeconds: 0.08 },
+      }),
+    });
+    const timeoutBody = (await timeoutRes.json()) as { ok: boolean; data?: Record<string, unknown> };
+    assert.equal(timeoutBody.ok, true);
+    assert.equal(timeoutBody.data?.status, 'still_waiting');
+    assert.equal(timeoutBody.data?.state, 'AWAITING_HUMAN');
+
+    const waitPromise = fetch(`${hub.url}/api/mcp/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tool: 'human_takeover',
+        input: { action: 'wait', reason: 'Enter 2FA code', timeoutSeconds: 5 },
+      }),
+    }).then((r) => r.json() as Promise<{ ok: boolean; data?: Record<string, unknown> }>);
+
+    await new Promise((r) => setTimeout(r, 40));
+    const handbackRes = await fetch(`${hub.url}/api/control/handback`, { method: 'POST' });
+    const handbackBody = (await handbackRes.json()) as { ok: boolean; clipboardCleared?: boolean };
+    assert.equal(handbackBody.ok, true);
+    assert.equal(handbackBody.clipboardCleared, true);
+
+    const waitBody = await waitPromise;
+    assert.equal(waitBody.ok, true);
+    assert.equal(waitBody.data?.status, 'handed_back');
+    assert.equal(waitBody.data?.state, 'AGENT_CONTROL');
+    assert.equal(waitBody.data?.clipboardCleared, true);
+    assert.deepEqual(clipboardWrites, ['', '']);
+  } finally {
+    await hub.close();
+    rmSync(wsDir, { recursive: true, force: true });
+  }
 });

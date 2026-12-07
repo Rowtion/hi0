@@ -77,6 +77,7 @@ import {
 } from './native-apps/NativeAppManager';
 import { classifyWorkspaceFile } from './native-apps/file-types';
 import type { GuideActionId } from './native-apps/Hi0GuideApp';
+import type { LiveShellRun } from './native-apps/Hi0ShellApp';
 import type { ThemePreference } from './onboarding/Hi0Onboarding';
 
 const SettingsModal = lazy(() =>
@@ -181,6 +182,7 @@ interface StatusResponse {
     epoch: number;
     locked?: boolean;
   };
+  waitingExternalTakeover?: boolean;
   vm: {
     runtime: string;
     vmName: string;
@@ -292,6 +294,67 @@ export function App() {
   const showDemoUnsupported = useCallback((reason?: string) => {
     setDemoUnsupported({ open: true, reason: reason ?? null });
   }, []);
+
+  // In online demo mode, send a lightweight keep-alive heartbeat every 60s only while the tab
+  // is visible and the visitor is genuinely interacting (pointer/keyboard/video playback).
+  // Idle or closed tabs send nothing so the cloud sandbox reclaims cleanly after 5 minutes.
+  useEffect(() => {
+    if (!demoMode) return;
+    let lastActiveAt = Date.now();
+    let lastPingAt = Date.now();
+    let stopped = false;
+
+    const markActive = () => {
+      lastActiveAt = Date.now();
+    };
+
+    const isWatchingVideo = () =>
+      Array.from(document.querySelectorAll('video')).some(
+        (v) => !v.paused && !v.ended && v.readyState >= 2,
+      );
+
+    const sendPing = () => {
+      if (stopped || document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastPingAt < 45_000) return;
+      if (now - lastActiveAt > 90_000 && !isWatchingVideo()) return;
+      lastPingAt = now;
+      void fetch('/api/demo/ping', { method: 'POST', keepalive: true })
+        .then((res) => {
+          if (res.status === 410) stopped = true;
+        })
+        .catch(() => undefined);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        lastActiveAt = Date.now();
+        sendPing();
+      }
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'pointermove',
+      'keydown',
+      'wheel',
+      'touchstart',
+    ];
+    for (const ev of events) {
+      window.addEventListener(ev, markActive, { passive: true });
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const timer = window.setInterval(sendPing, 60_000);
+
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      for (const ev of events) {
+        window.removeEventListener(ev, markActive);
+      }
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [demoMode]);
   const [updateInfo, setUpdateInfo] = useState<Hi0UpdateInfo | null>(null);
   const updateCheckedOnBootRef = useRef(false);
   const hasUpdateAvailable =
@@ -355,6 +418,7 @@ export function App() {
 
   const [controlState, setControlState] = useState<ControlState>('AGENT_CONTROL');
   const [controlLocked, setControlLocked] = useState<boolean>(false);
+  const [waitingExternalTakeover, setWaitingExternalTakeover] = useState<boolean>(false);
   const lastHumanInputAtRef = useRef<number>(Date.now());
   const [waylandReady, setWaylandReady] = useState(false);
   const [vmRunning, setVmRunning] = useState(false);
@@ -419,7 +483,25 @@ export function App() {
     passwords: { id: 'passwords', open: false, minimized: false, zIndex: 100 },
     activity: { id: 'activity', open: false, minimized: false, zIndex: 100 },
     agent: { id: 'agent', open: false, minimized: false, zIndex: 100 },
+    shell: { id: 'shell', open: false, minimized: false, zIndex: 100 },
   });
+  const [shellRuns, setShellRuns] = useState<LiveShellRun[]>([]);
+  const [shellAutoOpen, setShellAutoOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('hi0.shell.autoOpen') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const shellAutoOpenRef = useRef(shellAutoOpen);
+  useEffect(() => {
+    shellAutoOpenRef.current = shellAutoOpen;
+    try {
+      localStorage.setItem('hi0.shell.autoOpen', shellAutoOpen ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [shellAutoOpen]);
   const [agentRequestedRoute, setAgentRequestedRoute] = useState<{
     route: AgentAppRoute;
     seq: number;
@@ -453,6 +535,8 @@ export function App() {
     },
     [allocateWindowZ, demoMode],
   );
+  const openNativeAppRef = useRef(openNativeApp);
+  openNativeAppRef.current = openNativeApp;
 
   const focusNativeApp = useCallback(
     (id: NativeAppId) => {
@@ -777,6 +861,7 @@ export function App() {
       }
       setControlState(data.control.state);
       setControlLocked(Boolean(data.control.locked));
+      setWaitingExternalTakeover(Boolean(data.waitingExternalTakeover));
       setVmRunning(data.vm.vmRunning);
       setWaylandReady(data.vm.waylandReady);
       if (
@@ -986,8 +1071,12 @@ export function App() {
             setControlLocked(Boolean(msg.locked));
             if (msg.state !== 'AWAITING_HUMAN') {
               setTakeoverReason(null);
-            } else if (msg.takeover?.reason) {
-              setTakeoverReason(msg.takeover.reason);
+              setWaitingExternalTakeover(false);
+            } else {
+              if (msg.takeover?.reason) {
+                setTakeoverReason(msg.takeover.reason);
+              }
+              void refreshStatus();
             }
             if (msg.state !== 'AGENT_CONTROL') {
               setAgentActivity(null);
@@ -1097,7 +1186,11 @@ export function App() {
                 recentOutputs: LiveWorkspaceOutput[];
                 recentClients: Array<{ name: string; lastSeenAt: number }>;
                 pendingFolderLinkRequests?: PendingHostFolderLinkRequest[];
+                shellRuns?: LiveShellRun[];
               }
+            | { type: 'shell.start'; run: LiveShellRun }
+            | { type: 'shell.chunk'; runId: string; stream: 'stdout' | 'stderr'; chunk: string }
+            | { type: 'shell.done'; run: LiveShellRun }
             | { type: 'activity.start'; entry: LiveActivityEntry }
             | { type: 'activity.chunk'; actionId: string; stream: 'stdout' | 'stderr'; chunk: string }
             | {
@@ -1147,6 +1240,24 @@ export function App() {
             if (Array.isArray(msg.pendingFolderLinkRequests)) {
               setPendingFolderLinks(msg.pendingFolderLinkRequests);
             }
+            if (Array.isArray(msg.shellRuns)) {
+              setShellRuns(msg.shellRuns);
+            }
+          } else if (msg.type === 'shell.start') {
+            setShellRuns((prev) => [msg.run, ...prev.filter((r) => r.runId !== msg.run.runId)].slice(0, 40));
+            if (shellAutoOpenRef.current) {
+              openNativeAppRef.current('shell', msg.run.runId);
+            }
+          } else if (msg.type === 'shell.chunk') {
+            setShellRuns((prev) =>
+              prev.map((r) =>
+                r.runId === msg.runId
+                  ? { ...r, output: `${r.output}${msg.chunk}`.slice(-65_536) }
+                  : r,
+              ),
+            );
+          } else if (msg.type === 'shell.done') {
+            setShellRuns((prev) => [msg.run, ...prev.filter((r) => r.runId !== msg.run.runId)].slice(0, 40));
           } else if (msg.type === 'space.folder_link.requested') {
             setPendingFolderLinks((prev) => [
               ...prev.filter((r) => r.id !== msg.request.id),
@@ -2815,6 +2926,7 @@ export function App() {
             handoff={handoffState}
             takeoverReason={takeoverReason}
             externalClient={recentExternalClient}
+            externalWaiting={waitingExternalTakeover}
             onFocusTarget={(appId) => {
               const targetInfo = apps.find((a) => a.id === appId);
               const matched = findMatchingWindows(windows, targetInfo ?? appId);
@@ -2968,6 +3080,12 @@ export function App() {
             onExpandWindow={(initialView) => {
               setActivityDrawerOpen(false);
               openNativeApp('activity', initialView === 'gallery' ? '__gallery__' : null);
+            }}
+            shellRunsCount={shellRuns.length}
+            runningShellCount={shellRuns.filter((r) => r.status === 'running').length}
+            onOpenShellWindow={() => {
+              setActivityDrawerOpen(false);
+              openNativeApp('shell', shellRuns.find((r) => r.status === 'running')?.runId ?? shellRuns[0]?.runId ?? null);
             }}
             demoMode={demoMode}
             demoDirectorState={demoDirectorState}
@@ -3442,6 +3560,14 @@ export function App() {
         apps={apps}
         recentOutputs={recentOutputs}
         activityEntries={activityEntries}
+        shellRuns={shellRuns}
+        shellAutoOpen={shellAutoOpen}
+        onShellAutoOpenChange={setShellAutoOpen}
+        onCancelShellRun={async (runId) => {
+          await fetch(`/api/shell/runs/${encodeURIComponent(runId)}/cancel`, {
+            method: 'POST',
+          }).catch(() => null);
+        }}
         vmResources={vmResources}
         agentController={builtinAgentEnabled ? systemAgent : null}
         agentRequestedRoute={agentRequestedRoute}
@@ -3629,7 +3755,7 @@ export function App() {
           hideTopPills={activityDrawerOpen || demoWelcomeOpen}
           onOpenScenarios={() => {
             setActivityDrawerOpen(false);
-            setDemoWelcomeTab('connect');
+            setDemoWelcomeTab('runs');
             setDemoWelcomeOpen(true);
           }}
           onTakeover={() => handleTakeover()}

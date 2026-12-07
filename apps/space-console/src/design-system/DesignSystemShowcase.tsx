@@ -23,6 +23,7 @@ import {
   Slide13ActionsAndFeedback,
   Slide14FormControls,
   Slide15OverlaysAndStates,
+  Slide16Hi0UiPlayground,
   Slide16SdkAndClosing,
 } from './slides/PrimitiveSlides';
 import type { SlideMeta } from './slides/SlideFrame';
@@ -48,7 +49,8 @@ const SLIDES: readonly SlideMeta[] = [
   { index: 12, page: '13', slug: 'actions', section: 'PRIMITIVES', group: '03 Primitives', title: 'Actions & Feedback' },
   { index: 13, page: '14', slug: 'forms', section: 'PRIMITIVES', group: '03 Primitives', title: 'Form Controls' },
   { index: 14, page: '15', slug: 'overlays', section: 'PRIMITIVES', group: '03 Primitives', title: 'Toggles, Overlays & States' },
-  { index: 15, page: '16', slug: 'sdk', section: 'WEBAPP SDK', group: '04 SDK & Colophon', title: 'WebApp SDK & Endpoints' },
+  { index: 15, page: '16', slug: 'hi0-ui', section: 'PRIMITIVES', group: '03 Primitives', title: '@hi0/ui Live Playground' },
+  { index: 16, page: '17', slug: 'sdk', section: 'WEBAPP SDK', group: '04 SDK & Colophon', title: 'WebApp SDK & Endpoints' },
 ];
 
 const SLIDE_GROUPS = Array.from(
@@ -121,6 +123,8 @@ function renderSlideByIndex(index: number, theme: ThemeMode) {
     case 14:
       return <Slide15OverlaysAndStates />;
     case 15:
+      return <Slide16Hi0UiPlayground />;
+    case 16:
       return <Slide16SdkAndClosing />;
     default:
       return <Slide01Cover />;
@@ -176,7 +180,6 @@ export function DesignSystemShowcase({ standalone = false }: DesignSystemShowcas
 
   // Sync theme to document root & <meta name="color-scheme">
   useEffect(() => {
-    if (!standalone) return;
     const prevTheme = document.documentElement.dataset.theme;
     document.documentElement.dataset.theme = theme;
     const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
@@ -188,7 +191,7 @@ export function DesignSystemShowcase({ standalone = false }: DesignSystemShowcas
         delete document.documentElement.dataset.theme;
       }
     };
-  }, [standalone, theme]);
+  }, [theme]);
 
   // Sync document title
   useEffect(() => {

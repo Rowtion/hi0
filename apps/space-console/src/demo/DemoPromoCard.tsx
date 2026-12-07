@@ -149,12 +149,7 @@ export function DemoPromoCard() {
               <XSocialIcon size={11.5} />
             </a>
           </div>
-        ) : (
-          <span className="hi0-demo-promo__badge">
-            <span className="hi0-demo-promo__badge-dot" aria-hidden="true" />
-            <span>{copy.promo.badge}</span>
-          </span>
-        )}
+        ) : null}
 
         <button
           type="button"

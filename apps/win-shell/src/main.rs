@@ -68,6 +68,8 @@ enum IpcMessage {
     SetLocale { locale: String },
     #[serde(rename = "retry")]
     Retry,
+    #[serde(rename = "quitForUpdate")]
+    QuitForUpdate,
     #[serde(rename = "log")]
     Log { message: String },
 }
@@ -118,7 +120,8 @@ const NATIVE_BRIDGE_INIT_SCRIPT: &str = r#"
       if (typeof locale === 'string' && locale) {
         post({ type: 'setLocale', locale: locale });
       }
-    }
+    },
+    quitForUpdate: function() { post({ type: 'quitForUpdate' }); }
   };
   var origErr = console.error;
   console.error = function() {
@@ -609,6 +612,17 @@ fn main() {
                             Arc::clone(&locale_ref),
                             Arc::clone(&terminating),
                         );
+                    }
+                    IpcMessage::QuitForUpdate => {
+                        log_shell("quitting for in-app update");
+                        terminating.store(true, Ordering::SeqCst);
+                        let mut g = hub_state.lock().unwrap();
+                        if let Some(ref mut ch) = g.child {
+                            let _ = ch.kill();
+                            let _ = ch.wait();
+                        }
+                        g.child = None;
+                        *control_flow = ControlFlow::Exit;
                     }
                     IpcMessage::Log { message } => {
                         log_shell(&format!("js {message}"));

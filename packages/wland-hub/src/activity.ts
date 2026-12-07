@@ -9,6 +9,9 @@ import type {
   McpToolName,
 } from '@hi0/protocol';
 import type { VisualTracePhase, VisualTracePhaseKind, VisualTracePlan } from './trace-phases.js';
+import type { ShellRunRecord, ShellRunStatus } from './shell-stream.js';
+
+export type { ShellRunRecord, ShellRunStatus };
 
 export interface ActivityLiveHierarchy {
   /** Top-level User / Agent identity perspective */
@@ -124,6 +127,7 @@ export type ActivityStreamEvent =
       recentClients: Array<{ name: string; lastSeenAt: number }>;
       pendingFolderLinkRequests?: PendingHostFolderLinkRequest[];
       liveHierarchies?: ActivityLiveHierarchy[];
+      shellRuns?: ShellRunRecord[];
     }
   | {
       type: 'activity.start';
@@ -188,6 +192,20 @@ export type ActivityStreamEvent =
         addedAt: string;
         addedBy?: string;
       }>;
+    }
+  | {
+      type: 'shell.start';
+      run: ShellRunRecord;
+    }
+  | {
+      type: 'shell.chunk';
+      runId: string;
+      stream: 'stdout' | 'stderr';
+      chunk: string;
+    }
+  | {
+      type: 'shell.done';
+      run: ShellRunRecord;
     };
 
 function truncateInline(value: string, maxLen: number): string {

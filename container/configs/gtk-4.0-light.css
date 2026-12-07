@@ -4,7 +4,7 @@
  */
 
 /* Hi0 Matte Precision GTK4 / libadwaita Theme (light)
- * Matches Hi0 outer window chrome (#EBF0F6) so outer frame and inner
+ * Matches Hi0 outer window chrome (#F4F4F6) so outer frame and inner
  * GTK4 headerbar fuse seamlessly in light mode.
  */
 
@@ -24,46 +24,46 @@
 @define-color warning_fg_color #ffffff;
 @define-color warning_color #B5660A;
 
-@define-color window_bg_color #F2F5F9;
-@define-color window_fg_color #1A2B3C;
+@define-color window_bg_color #F9F9FA;
+@define-color window_fg_color #1C1F26;
 
-@define-color view_bg_color #F2F5F9;
-@define-color view_fg_color #1A2B3C;
+@define-color view_bg_color #F9F9FA;
+@define-color view_fg_color #1C1F26;
 
-@define-color headerbar_bg_color #EBF0F6;
-@define-color headerbar_fg_color #1A2B3C;
-@define-color headerbar_border_color rgba(26, 48, 69, 0.075);
-@define-color headerbar_backdrop_color #EBF0F6;
+@define-color headerbar_bg_color #F4F4F6;
+@define-color headerbar_fg_color #1C1F26;
+@define-color headerbar_border_color rgba(17, 19, 24, 0.085);
+@define-color headerbar_backdrop_color #F4F4F6;
 @define-color headerbar_shade_color rgba(17, 19, 24, 0.08);
 @define-color headerbar_darker_shade_color rgba(17, 19, 24, 0.14);
 
-@define-color sidebar_bg_color #EDF1F7;
-@define-color sidebar_fg_color #1A2B3C;
-@define-color sidebar_backdrop_color #EDF1F7;
+@define-color sidebar_bg_color #F5F5F7;
+@define-color sidebar_fg_color #1C1F26;
+@define-color sidebar_backdrop_color #F5F5F7;
 @define-color sidebar_shade_color rgba(17, 19, 24, 0.08);
-@define-color sidebar_border_color rgba(26, 48, 69, 0.075);
+@define-color sidebar_border_color rgba(17, 19, 24, 0.085);
 
-@define-color secondary_sidebar_bg_color #EDF1F7;
-@define-color secondary_sidebar_fg_color #4E5E70;
-@define-color secondary_sidebar_backdrop_color #EDF1F7;
+@define-color secondary_sidebar_bg_color #F5F5F7;
+@define-color secondary_sidebar_fg_color #525866;
+@define-color secondary_sidebar_backdrop_color #F5F5F7;
 @define-color secondary_sidebar_shade_color rgba(17, 19, 24, 0.08);
 
 @define-color card_bg_color #FFFFFF;
-@define-color card_fg_color #1A2B3C;
+@define-color card_fg_color #1C1F26;
 @define-color card_shade_color rgba(17, 19, 24, 0.08);
 
 @define-color dialog_bg_color #FFFFFF;
-@define-color dialog_fg_color #1A2B3C;
+@define-color dialog_fg_color #1C1F26;
 
 @define-color popover_bg_color #FFFFFF;
-@define-color popover_fg_color #1A2B3C;
+@define-color popover_fg_color #1C1F26;
 @define-color popover_shade_color rgba(17, 19, 24, 0.14);
 
-@define-color thumbnail_bg_color #E7ECF3;
-@define-color thumbnail_fg_color #1A2B3C;
+@define-color thumbnail_bg_color #EFEFF2;
+@define-color thumbnail_fg_color #1C1F26;
 
 @define-color shade_color rgba(17, 19, 24, 0.08);
-@define-color scrollbar_outline_color rgba(26, 48, 69, 0.035);
+@define-color scrollbar_outline_color rgba(17, 19, 24, 0.045);
 
 window,
 window.csd,
@@ -88,17 +88,17 @@ headerbar.top,
 .top-bar {
   min-height: 40px;
   padding: 2px 8px;
-  background-color: #EBF0F6;
+  background-color: #F4F4F6;
   background-image: none;
   border-top-left-radius: 0;
   border-top-right-radius: 0;
-  border-bottom: 1px solid rgba(26, 48, 69, 0.075);
+  border-bottom: 1px solid rgba(17, 19, 24, 0.085);
   box-shadow: none;
 }
 
 headerbar:backdrop,
 .titlebar:backdrop {
-  background-color: #EBF0F6;
+  background-color: #F4F4F6;
 }
 
 windowcontrols,
@@ -116,7 +116,7 @@ headerbar windowcontrols,
 .navigation-sidebar,
 placessidebar,
 placessidebar listview {
-  background-color: #EDF1F7;
+  background-color: #F5F5F7;
   padding: 6px 4px;
 }
 
@@ -125,17 +125,17 @@ placessidebar row {
   border-radius: 8px;
   margin: 1px 4px;
   min-height: 32px;
-  color: #1A2B3C;
+  color: #1C1F26;
 }
 
 .navigation-sidebar row:hover,
 placessidebar row:hover {
-  background-color: #E3E9F2;
+  background-color: #EAEAEF;
 }
 
 .navigation-sidebar row:selected,
 placessidebar row:selected {
-  background-color: #EBF2FE;
+  background-color: #EDF4FE;
   color: #1868C4;
 }
 
@@ -151,9 +151,9 @@ textview {
 }
 
 entry {
-  background-color: #E7ECF3;
-  border: 1px solid rgba(26, 48, 69, 0.075);
-  color: #1A2B3C;
+  background-color: #EFEFF2;
+  border: 1px solid rgba(17, 19, 24, 0.085);
+  color: #1C1F26;
 }
 
 entry:focus-within {
@@ -162,14 +162,14 @@ entry:focus-within {
 
 popover > contents {
   background-color: #FFFFFF;
-  border: 1px solid rgba(26, 48, 69, 0.075);
+  border: 1px solid rgba(17, 19, 24, 0.085);
   border-radius: 12px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 12px 28px rgba(26, 48, 69, 0.06), 0 36px 84px rgba(26, 48, 69, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 12px 28px rgba(17, 19, 24, 0.07), 0 32px 72px rgba(17, 19, 24, 0.10);
 }
 
 scrollbar slider {
   min-width: 5px;
   min-height: 5px;
   border-radius: 999px;
-  background-color: rgba(26, 48, 69, 0.16);
+  background-color: rgba(17, 19, 24, 0.16);
 }

@@ -1,0 +1,375 @@
+import { deflateSync, inflateSync } from 'node:zlib';
+
+export const REDACTED_VALUE = '[redacted]';
+
+export interface SensitiveFieldMeta {
+  tag?: string;
+  role?: string;
+  inputType?: string;
+  autocomplete?: string;
+  name?: string;
+  attrName?: string;
+  id?: string;
+  ariaLabel?: string;
+  placeholder?: string;
+  dataSecret?: boolean;
+}
+
+export interface RedactRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const SENSITIVE_AUTOCOMPLETE = new Set([
+  'current-password',
+  'new-password',
+  'one-time-code',
+  'cc-number',
+  'cc-csc',
+]);
+
+const SENSITIVE_FIELD_RE =
+  /(^|[\s_\-./:])(pass(word|wd|code|phrase)?|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|cvv|cvc|otp|totp|pin)($|[\s_\-./:])/i;
+
+export function isSensitiveFieldMeta(meta: SensitiveFieldMeta): boolean {
+  if (meta.dataSecret) return true;
+  const inputType = (meta.inputType ?? '').toLowerCase().trim();
+  if (inputType === 'password') return true;
+
+  const role = (meta.role ?? '').toLowerCase().trim();
+  if (role === 'password text' || role === 'password-text' || role === 'password') {
+    return true;
+  }
+
+  const acTokens = (meta.autocomplete ?? '')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (acTokens.some((tok) => SENSITIVE_AUTOCOMPLETE.has(tok))) {
+    return true;
+  }
+
+  const tag = (meta.tag ?? '').toLowerCase().trim();
+  const isEditableField =
+    tag === 'input' ||
+    tag === 'textarea' ||
+    role === 'textbox' ||
+    role === 'text' ||
+    role === 'entry' ||
+    role === 'searchbox' ||
+    role === 'combobox';
+
+  if (!isEditableField) return false;
+  if (
+    tag === 'input' &&
+    (inputType === 'button' ||
+      inputType === 'submit' ||
+      inputType === 'reset' ||
+      inputType === 'checkbox' ||
+      inputType === 'radio' ||
+      inputType === 'file' ||
+      inputType === 'hidden')
+  ) {
+    return false;
+  }
+
+  const labels = [meta.attrName, meta.id, meta.ariaLabel, meta.placeholder, meta.name].filter(
+    (s): s is string => typeof s === 'string' && s.trim().length > 0,
+  );
+  return labels.some((label) => SENSITIVE_FIELD_RE.test(label));
+}
+
+const PRIVATE_KEY_BLOCK_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+
+const HIGH_CONFIDENCE_SECRET_PATTERNS: ReadonlyArray<{
+  pattern: RegExp;
+  replace: string;
+}> = [
+  { pattern: PRIVATE_KEY_BLOCK_RE, replace: '[redacted-private-key]' },
+  // OpenAI / Anthropic / Stripe secret keys
+  {
+    pattern: /\bsk-(?:proj-|ant-api\d+-|svcacct-|live-|test-)?[A-Za-z0-9_-]{20,}\b/g,
+    replace: REDACTED_VALUE,
+  },
+  // GitHub classic & fine-grained personal access tokens
+  {
+    pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})\b/g,
+    replace: REDACTED_VALUE,
+  },
+  // Google API keys
+  {
+    pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g,
+    replace: REDACTED_VALUE,
+  },
+  // Slack tokens
+  {
+    pattern: /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g,
+    replace: REDACTED_VALUE,
+  },
+  // AWS access key IDs
+  {
+    pattern: /\bAKIA[0-9A-Z]{16}\b/g,
+    replace: REDACTED_VALUE,
+  },
+  // HTTP Authorization headers
+  {
+    pattern: /(\bAuthorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s'"`]+)/gi,
+    replace: `$1${REDACTED_VALUE}`,
+  },
+  // High-confidence secret env assignments
+  {
+    pattern:
+      /(\b(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET_KEY|PGPASSWORD|MYSQL_PWD|REDIS_PASSWORD|SECRET_KEY|API_SECRET|ACCESS_TOKEN|PRIVATE_KEY|DB_PASSWORD)\s*=\s*['"]?)([^\s'"`\r\n]{6,})/g,
+    replace: `$1${REDACTED_VALUE}`,
+  },
+];
+
+export function redactSecretText(text: string): string {
+  if (!text) return text;
+  let out = text;
+  for (const { pattern, replace } of HIGH_CONFIDENCE_SECRET_PATTERNS) {
+    out = out.replace(pattern, replace);
+  }
+  return out;
+}
+
+const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c = CRC32_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type: string, data: Buffer): Buffer {
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, 'ascii');
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function bytesPerPixelForColorType(colorType: number): number | null {
+  if (colorType === 0) return 1; // Grayscale
+  if (colorType === 2) return 3; // RGB
+  if (colorType === 4) return 2; // Grayscale + Alpha
+  if (colorType === 6) return 4; // RGBA
+  return null;
+}
+
+/**
+ * Masks sensitive rectangular regions directly inside a PNG buffer using pure Node.js zlib
+ * (zero native C++ dependencies). Returns the original PNG untouched when no regions overlap
+ * or if the input PNG uses an unsupported color/interlace format.
+ */
+export function redactPngRegions(
+  png: Buffer,
+  regions: readonly RedactRect[],
+  options: { pad?: number } = {},
+): { png: Buffer; redactedCount: number } {
+  if (regions.length === 0 || png.length < 33 || !png.subarray(0, 8).equals(PNG_SIG)) {
+    return { png, redactedCount: 0 };
+  }
+
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let compression = 0;
+  let filterMethod = 0;
+  let interlace = 0;
+  const idatChunks: Buffer[] = [];
+  let ihdrData: Buffer | null = null;
+
+  let offset = 8;
+  while (offset + 12 <= png.length) {
+    const length = png.readUInt32BE(offset);
+    const type = png.subarray(offset + 4, offset + 8).toString('ascii');
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > png.length) break;
+    const data = png.subarray(dataStart, dataEnd);
+    if (type === 'IHDR' && data.length >= 13) {
+      ihdrData = Buffer.from(data);
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8]!;
+      colorType = data[9]!;
+      compression = data[10]!;
+      filterMethod = data[11]!;
+      interlace = data[12]!;
+    } else if (type === 'IDAT') {
+      idatChunks.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+
+  const bpp = bytesPerPixelForColorType(colorType);
+  if (
+    !ihdrData ||
+    width <= 0 ||
+    height <= 0 ||
+    bitDepth !== 8 ||
+    bpp === null ||
+    compression !== 0 ||
+    filterMethod !== 0 ||
+    interlace !== 0 ||
+    idatChunks.length === 0
+  ) {
+    return { png, redactedCount: 0 };
+  }
+
+  const pad = Math.max(0, Math.round(options.pad ?? 2));
+  const clampedRects: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+  for (const r of regions) {
+    if (!Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.width) || !Number.isFinite(r.height)) {
+      continue;
+    }
+    if (r.width <= 0 || r.height <= 0) continue;
+    const x0 = Math.max(0, Math.floor(r.x) - pad);
+    const y0 = Math.max(0, Math.floor(r.y) - pad);
+    const x1 = Math.min(width, Math.ceil(r.x + r.width) + pad);
+    const y1 = Math.min(height, Math.ceil(r.y + r.height) + pad);
+    if (x1 > x0 && y1 > y0) {
+      clampedRects.push({ x0, y0, x1, y1 });
+    }
+  }
+  if (clampedRects.length === 0) {
+    return { png, redactedCount: 0 };
+  }
+
+  let inflated: Buffer;
+  try {
+    inflated = inflateSync(Buffer.concat(idatChunks));
+  } catch {
+    return { png, redactedCount: 0 };
+  }
+
+  const stride = width * bpp;
+  const expectedLen = height * (1 + stride);
+  if (inflated.length < expectedLen) {
+    return { png, redactedCount: 0 };
+  }
+
+  const pixels = Buffer.allocUnsafe(height * stride);
+  for (let y = 0; y < height; y += 1) {
+    const srcRowStart = y * (1 + stride);
+    const filterType = inflated[srcRowStart]!;
+    const dstRowStart = y * stride;
+    for (let i = 0; i < stride; i += 1) {
+      const raw = inflated[srcRowStart + 1 + i]!;
+      const left = i >= bpp ? pixels[dstRowStart + i - bpp]! : 0;
+      const up = y > 0 ? pixels[dstRowStart - stride + i]! : 0;
+      const upLeft = y > 0 && i >= bpp ? pixels[dstRowStart - stride + i - bpp]! : 0;
+      let val: number;
+      switch (filterType) {
+        case 0:
+          val = raw;
+          break;
+        case 1:
+          val = (raw + left) & 0xff;
+          break;
+        case 2:
+          val = (raw + up) & 0xff;
+          break;
+        case 3:
+          val = (raw + ((left + up) >>> 1)) & 0xff;
+          break;
+        case 4:
+          val = (raw + paethPredictor(left, up, upLeft)) & 0xff;
+          break;
+        default:
+          return { png, redactedCount: 0 };
+      }
+      pixels[dstRowStart + i] = val;
+    }
+  }
+
+  const writePixel = (x: number, y: number, r: number, g: number, b: number) => {
+    const idx = y * stride + x * bpp;
+    if (bpp === 4) {
+      pixels[idx] = r;
+      pixels[idx + 1] = g;
+      pixels[idx + 2] = b;
+      pixels[idx + 3] = 255;
+    } else if (bpp === 3) {
+      pixels[idx] = r;
+      pixels[idx + 1] = g;
+      pixels[idx + 2] = b;
+    } else if (bpp === 2) {
+      pixels[idx] = r;
+      pixels[idx + 1] = 255;
+    } else {
+      pixels[idx] = r;
+    }
+  };
+
+  for (const rect of clampedRects) {
+    const rw = rect.x1 - rect.x0;
+    const rh = rect.y1 - rect.y0;
+    const barY0 = rect.y0 + Math.floor(rh / 2) - 1;
+    const barY1 = Math.min(rect.y1 - 2, barY0 + 2);
+    const barX0 = rect.x0 + Math.max(4, Math.floor(rw * 0.25));
+    const barX1 = rect.x1 - Math.max(4, Math.floor(rw * 0.25));
+    for (let y = rect.y0; y < rect.y1; y += 1) {
+      const isBorderY = y === rect.y0 || y === rect.y1 - 1;
+      for (let x = rect.x0; x < rect.x1; x += 1) {
+        const isBorder = isBorderY || x === rect.x0 || x === rect.x1 - 1;
+        if (isBorder) {
+          writePixel(x, y, 51, 65, 85); // #334155 subtle border
+        } else if (rw >= 16 && rh >= 10 && y >= barY0 && y <= barY1 && x >= barX0 && x <= barX1) {
+          writePixel(x, y, 100, 116, 139); // #64748b minimal redaction bar
+        } else {
+          writePixel(x, y, 17, 24, 39); // #111827 privacy shield fill
+        }
+      }
+    }
+  }
+
+  const rawOut = Buffer.allocUnsafe(height * (1 + stride));
+  for (let y = 0; y < height; y += 1) {
+    const dst = y * (1 + stride);
+    rawOut[dst] = 0; // Filter type 0 (None)
+    pixels.copy(rawOut, dst + 1, y * stride, (y + 1) * stride);
+  }
+
+  const compressed = deflateSync(rawOut, { level: 6 });
+  const encoded = Buffer.concat([
+    PNG_SIG,
+    makePngChunk('IHDR', ihdrData),
+    makePngChunk('IDAT', compressed),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
+
+  return { png: encoded, redactedCount: clampedRects.length };
+}

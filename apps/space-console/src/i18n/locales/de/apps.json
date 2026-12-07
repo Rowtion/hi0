@@ -529,5 +529,14 @@
   "guide.copyPromptBtn": "Prompt kopieren",
   "guide.replayTourBtn": "Desktop-Tour wiederholen",
   "guide.replayBannerTitle": "Desktop-Tour noch einmal starten?",
-  "guide.replayBannerDesc": "Öffnet die Schnellstart-Karte an der Dynamic Island und zeigt alle Live-Hinweise erneut."
+  "guide.replayBannerDesc": "Öffnet die Schnellstart-Karte an der Dynamic Island und zeigt alle Live-Hinweise erneut.",
+  "apps.shell": "Agent-Shell",
+  "shell.filter.all": "Alle",
+  "shell.filter.running": "Aktiv",
+  "shell.filter.background": "BG",
+  "shell.empty": "Noch keine Shell-Läufe",
+  "shell.autoOpen": "Auto-Öffnen",
+  "shell.copy": "Kopieren",
+  "shell.copied": "Kopiert",
+  "shell.kill": "Stoppen"
 }

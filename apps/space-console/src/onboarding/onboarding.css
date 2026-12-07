@@ -2415,13 +2415,27 @@ html[data-os="windows"] .hi0-ob-heading--hero {
 }
 
 .hi0-ob-bootstrap-fill[data-indeterminate='true'] {
-  width: 36% !important;
-  animation: hi0-ob-indet 1.4s ease-in-out infinite;
+  width: 34%;
+  transition: none;
+  will-change: transform, opacity;
+  animation: hi0-ob-indet 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 @keyframes hi0-ob-indet {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(300%); }
+  0% {
+    transform: translateX(-110%);
+    opacity: 0.35;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(310%);
+    opacity: 0.35;
+  }
 }
 
 .hi0-ob-bootstrap-err {

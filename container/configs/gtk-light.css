@@ -14,15 +14,15 @@
  * 3. Fuse custom toolbar headerbars seamlessly into Hi0's outer window chrome.
  */
 
-@define-color theme_bg_color #F2F5F9;
-@define-color theme_fg_color #1A2B3C;
+@define-color theme_bg_color #F9F9FA;
+@define-color theme_fg_color #1C1F26;
 @define-color theme_base_color #FFFFFF;
-@define-color theme_text_color #1A2B3C;
+@define-color theme_text_color #1C1F26;
 @define-color theme_selected_bg_color #1868C4;
 @define-color theme_selected_fg_color #FFFFFF;
-@define-color insensitive_bg_color #E7ECF3;
-@define-color insensitive_fg_color #59697B;
-@define-color borders rgba(26, 48, 69, 0.075);
+@define-color insensitive_bg_color #EFEFF2;
+@define-color insensitive_fg_color #616775;
+@define-color borders rgba(17, 19, 24, 0.085);
 
 /* Strip redundant GTK3 CSD outer drop-shadow & rounded top corners (Hi0 frames the window) */
 decoration,

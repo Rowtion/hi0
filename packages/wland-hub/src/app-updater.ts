@@ -2,11 +2,14 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  closeSync,
   createReadStream,
   createWriteStream,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -91,14 +94,107 @@ export function isValidSelfUpdateTargetApp(
   targetPath: string | null | undefined,
   platform: NodeJS.Platform = process.platform,
 ): targetPath is string {
-  if (platform !== 'darwin' || !targetPath) return false;
+  if (!targetPath) return false;
   const normalized = resolve(targetPath);
-  if (!normalized.endsWith('.app')) return false;
-  // Never try to overwrite a read-only DMG mount or macOS App Translocation mount
-  if (normalized.startsWith('/Volumes/') || normalized.includes('/AppTranslocation/')) {
-    return false;
+  if (platform === 'darwin') {
+    if (!normalized.endsWith('.app')) return false;
+    // Never try to overwrite a read-only DMG mount or macOS App Translocation mount
+    if (normalized.startsWith('/Volumes/') || normalized.includes('/AppTranslocation/')) {
+      return false;
+    }
+    return existsSync(join(normalized, 'Contents', 'Info.plist'));
   }
-  return existsSync(join(normalized, 'Contents', 'Info.plist'));
+  if (platform === 'win32') {
+    return existsSync(join(normalized, 'Hi0.exe')) && existsSync(join(normalized, 'runtime'));
+  }
+  return false;
+}
+
+export function verifyWindowsInstallerSfx(exePath: string): void {
+  const size = statSync(exePath).size;
+  if (size < 64) {
+    throw new Error('Downloaded Windows installer is truncated');
+  }
+  const fd = openSync(exePath, 'r');
+  try {
+    const header = Buffer.alloc(2);
+    readSync(fd, header, 0, 2, 0);
+    if (header[0] !== 0x4d || header[1] !== 0x5a) {
+      throw new Error('Downloaded Windows installer is not a valid PE executable');
+    }
+    // Scan up to the trailing 64 KB backwards so Authenticode / SignPath PKCS#7
+    // signatures appended after the HI0SFX01 trailer validate cleanly.
+    const scanLen = Math.min(size, 65_536);
+    const scanStart = size - scanLen;
+    const tail = Buffer.alloc(scanLen);
+    readSync(fd, tail, 0, scanLen, scanStart);
+    const magic = Buffer.from('HI0SFX01', 'ascii');
+    let searchFrom = scanLen - 8;
+    while (searchFrom >= 16) {
+      const idx = tail.lastIndexOf(magic, searchFrom);
+      if (idx < 16) break;
+      const trailerStart = idx - 16;
+      const trailerFilePos = scanStart + trailerStart;
+      const offset = Number(tail.readBigUInt64LE(trailerStart));
+      const len = Number(tail.readBigUInt64LE(trailerStart + 8));
+      if (
+        Number.isFinite(offset) &&
+        Number.isFinite(len) &&
+        offset > 0 &&
+        len > 0 &&
+        offset + len === trailerFilePos
+      ) {
+        return;
+      }
+      searchFrom = idx - 1;
+    }
+    throw new Error('Downloaded Windows installer is missing a valid HI0SFX01 payload trailer');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function escapePsSingle(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+export function buildWindowsApplyUpdateScript(params: {
+  stagedExePath: string;
+  targetInstallDir: string;
+  stagingRootDir: string;
+  shellPid: number | null;
+}): string {
+  const staged = escapePsSingle(params.stagedExePath);
+  const targetDir = escapePsSingle(params.targetInstallDir);
+  const stagingRoot = escapePsSingle(params.stagingRootDir);
+  const pid =
+    typeof params.shellPid === 'number' && Number.isInteger(params.shellPid) && params.shellPid > 1
+      ? params.shellPid
+      : 0;
+
+  return [
+    '$ErrorActionPreference = "SilentlyContinue"',
+    `$shellPid = ${pid}`,
+    `$stagedExe = '${staged}'`,
+    `$targetDir = '${targetDir}'`,
+    `$stagingRoot = '${stagingRoot}'`,
+    'if ($shellPid -gt 1) {',
+    '  for ($i = 0; $i -lt 120; $i++) {',
+    '    if (-not (Get-Process -Id $shellPid -ErrorAction SilentlyContinue)) { break }',
+    '    Start-Sleep -Milliseconds 100',
+    '  }',
+    '}',
+    'if (Test-Path $stagedExe) {',
+    '  $argList = @("/S", ("/D=" + $targetDir), "--relaunch")',
+    '  try {',
+    '    Start-Process -FilePath $stagedExe -ArgumentList $argList -Verb RunAs -Wait -ErrorAction Stop',
+    '  } catch {',
+    '    # User cancelled UAC or elevation failed; leave existing install intact',
+    '  }',
+    '}',
+    'if (Test-Path $stagingRoot) { Remove-Item -Recurse -Force $stagingRoot -ErrorAction SilentlyContinue }',
+    'if ($PSCommandPath -and (Test-Path $PSCommandPath)) { Remove-Item -Force $PSCommandPath -ErrorAction SilentlyContinue }',
+  ].join('\r\n');
 }
 
 export function shellQuote(value: string): string {
@@ -198,7 +294,29 @@ async function defaultExecFile(
   return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
 }
 
-function defaultSpawnDetached(scriptPath: string): void {
+function defaultSpawnDetached(scriptPath: string, platform: NodeJS.Platform = process.platform): void {
+  if (platform === 'win32') {
+    const child = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        scriptPath,
+      ],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      },
+    );
+    child.unref();
+    return;
+  }
   const child = spawn('/bin/sh', [scriptPath], {
     detached: true,
     stdio: 'ignore',
@@ -240,7 +358,8 @@ export class MacAppUpdater {
     this.expectedBundleId = options.expectedBundleId ?? EXPECTED_BUNDLE_IDENTIFIER;
     this.fetchFn = options.fetchFn ?? fetch;
     this.execFileFn = options.execFileFn ?? defaultExecFile;
-    this.spawnDetachedFn = options.spawnDetachedFn ?? defaultSpawnDetached;
+    this.spawnDetachedFn =
+      options.spawnDetachedFn ?? ((scriptPath) => defaultSpawnDetached(scriptPath, this.platform));
     this.stallTimeoutMs = options.stallTimeoutMs ?? 30_000;
     this.snapshot = {
       phase: 'idle',
@@ -411,7 +530,7 @@ export class MacAppUpdater {
     if (!this.canSelfUpdate()) {
       this.update({
         phase: 'error',
-        error: 'In-app self-update is only available from an installed macOS Hi0.app bundle.',
+        error: 'In-app self-update is only available from an installed Hi0 desktop app.',
       });
       return this.getSnapshot();
     }
@@ -421,6 +540,10 @@ export class MacAppUpdater {
         error: 'Update download URL is not on an allowed Hi0 release host.',
       });
       return this.getSnapshot();
+    }
+
+    if (this.platform === 'win32') {
+      return this.runWindowsDownloadAndVerify(opts);
     }
 
     const updatesDir = join(this.cacheDir, 'updates');
@@ -542,6 +665,100 @@ export class MacAppUpdater {
     }
   }
 
+  private async runWindowsDownloadAndVerify(opts: StartAppUpdateOptions): Promise<AppUpdateSnapshot> {
+    const expectedSha = opts.sha256?.trim().toLowerCase() ?? '';
+    if (!/^[a-f0-9]{64}$/.test(expectedSha)) {
+      this.update({
+        phase: 'error',
+        speedBps: 0,
+        stagedAppPath: null,
+        error: 'Windows self-update requires a verified SHA-256 digest in release manifest.',
+      });
+      return this.getSnapshot();
+    }
+
+    const updatesDir = join(this.cacheDir, 'updates');
+    mkdirSync(updatesDir, { recursive: true });
+    const safeVersion = opts.version.replace(/[^a-zA-Z0-9._-]+/g, '_') || 'latest';
+    const cachedExePath = join(updatesDir, `Hi0-${safeVersion}-win-setup.exe`);
+    const partPath = `${cachedExePath}.part`;
+    let stagingDir: string | null = null;
+
+    try {
+      let needDownload = true;
+      if (existsSync(cachedExePath)) {
+        const existingSha = await computeFileSha256(cachedExePath);
+        if (existingSha === expectedSha) {
+          needDownload = false;
+          const size = statSync(cachedExePath).size;
+          this.update({
+            phase: 'verifying',
+            downloadedBytes: size,
+            totalBytes: size,
+            percent: 100,
+            speedBps: 0,
+          });
+        } else {
+          rmSync(cachedExePath, { force: true });
+        }
+      }
+
+      if (needDownload) {
+        rmSync(partPath, { force: true });
+        await this.downloadFile(opts.url, partPath, opts.sizeBytes ?? 0);
+        const finalSize = statSync(partPath).size;
+        this.update({
+          phase: 'verifying',
+          downloadedBytes: finalSize,
+          totalBytes: finalSize,
+          percent: 100,
+          speedBps: 0,
+        });
+        const actualSha = await computeFileSha256(partPath);
+        if (actualSha !== expectedSha) {
+          rmSync(partPath, { force: true });
+          throw new Error(
+            `Update checksum mismatch (expected ${expectedSha.slice(0, 12)}, got ${actualSha.slice(0, 12)})`,
+          );
+        }
+        renameSync(partPath, cachedExePath);
+      }
+
+      verifyWindowsInstallerSfx(cachedExePath);
+
+      stagingDir = mkdtempSync(join(tmpdir(), 'hi0-win-update-stage-'));
+      const stagedExePath = join(stagingDir, `Hi0-${safeVersion}-setup.exe`);
+      renameSync(cachedExePath, stagedExePath);
+
+      if (this.stagingRootDir && this.stagingRootDir !== stagingDir) {
+        rmSync(this.stagingRootDir, { recursive: true, force: true });
+      }
+      this.stagingRootDir = stagingDir;
+
+      this.update({
+        phase: 'ready_to_restart',
+        stagedAppPath: stagedExePath,
+        percent: 100,
+        speedBps: 0,
+        error: null,
+      });
+      return this.getSnapshot();
+    } catch (err) {
+      rmSync(partPath, { force: true });
+      if (stagingDir) {
+        rmSync(stagingDir, { recursive: true, force: true });
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      this.update({
+        phase: 'error',
+        speedBps: 0,
+        stagedAppPath: null,
+        error: message,
+      });
+      return this.getSnapshot();
+    }
+  }
+
   applyUpdateAndRestart(): AppUpdateSnapshot {
     if (!this.canSelfUpdate() || !this.targetAppPath) {
       throw new Error('In-app self-update is not available for this runtime');
@@ -556,17 +773,28 @@ export class MacAppUpdater {
     }
 
     const scriptDir = mkdtempSync(join(tmpdir(), 'hi0-apply-'));
-    const scriptPath = join(scriptDir, 'apply-update.sh');
-    const script = buildMacAtomicSwapScript({
-      stagedAppPath: this.snapshot.stagedAppPath,
-      targetAppPath: this.targetAppPath,
-      stagingRootDir: this.stagingRootDir,
-      shellPid: this.shellPid,
-    });
-    writeFileSync(scriptPath, script, 'utf8');
-    chmodSync(scriptPath, 0o700);
-
-    this.spawnDetachedFn(scriptPath);
+    if (this.platform === 'win32') {
+      const scriptPath = join(scriptDir, 'apply-update.ps1');
+      const script = buildWindowsApplyUpdateScript({
+        stagedExePath: this.snapshot.stagedAppPath,
+        targetInstallDir: this.targetAppPath,
+        stagingRootDir: this.stagingRootDir,
+        shellPid: this.shellPid,
+      });
+      writeFileSync(scriptPath, `\uFEFF${script}`, 'utf8');
+      this.spawnDetachedFn(scriptPath);
+    } else {
+      const scriptPath = join(scriptDir, 'apply-update.sh');
+      const script = buildMacAtomicSwapScript({
+        stagedAppPath: this.snapshot.stagedAppPath,
+        targetAppPath: this.targetAppPath,
+        stagingRootDir: this.stagingRootDir,
+        shellPid: this.shellPid,
+      });
+      writeFileSync(scriptPath, script, 'utf8');
+      chmodSync(scriptPath, 0o700);
+      this.spawnDetachedFn(scriptPath);
+    }
     this.update({
       phase: 'applying',
       error: null,

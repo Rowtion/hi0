@@ -529,5 +529,14 @@
   "guide.copyPromptBtn": "프롬프트 복사",
   "guide.replayTourBtn": "데스크톱 가이드 다시 보기",
   "guide.replayBannerTitle": "데스크톱 시작 가이드를 다시 보시겠어요?",
-  "guide.replayBannerDesc": "상단 다이나믹 아일랜드에서 시작 카드를 다시 열고 상황별 안내를 처음부터 체험합니다."
+  "guide.replayBannerDesc": "상단 다이나믹 아일랜드에서 시작 카드를 다시 열고 상황별 안내를 처음부터 체험합니다.",
+  "apps.shell": "Agent 셸",
+  "shell.filter.all": "전체",
+  "shell.filter.running": "실행 중",
+  "shell.filter.background": "백그라운드",
+  "shell.empty": "실행된 명령이 없습니다",
+  "shell.autoOpen": "자동 열기",
+  "shell.copy": "복사",
+  "shell.copied": "복사됨",
+  "shell.kill": "중단"
 }
