@@ -74,14 +74,6 @@ export interface McpSpaceContext {
   userHome?: string;
   spaceDir?: string;
   linkedFolders?: readonly LinkedHostFolder[];
-  vaultCredentials?: ReadonlyArray<{
-    id: string;
-    label: string;
-    domain: string;
-    username: string;
-    kind: string;
-    updatedAt: string;
-  }>;
 }
 
 export const MCP_RESOURCE_TEMPLATES: readonly McpResourceTemplateDescriptor[] = [
@@ -141,13 +133,6 @@ export function listMcpResources(apps: readonly GuestAppInfo[] = []): McpResourc
       name: 'Hi0 Store Verified Catalog',
       description:
         'Curated & verified applications and runtime bundles available in Hi0 Store, grouped by category.',
-      mimeType: 'application/json',
-    },
-    {
-      uri: 'hi0://vault/credentials',
-      name: 'Hi0 Vault Authorized Credentials (Zero-Secret)',
-      description:
-        'Metadata-only list of Hi0 Passwords entries authorized for your agent scope (never includes raw secrets). Use ui_act({ action: "fill_credential", credentialId }) to fill matching login pages.',
       mimeType: 'application/json',
     },
   ];
@@ -308,35 +293,6 @@ export function readMcpResource(
     };
   }
 
-  if (cleanUri === 'hi0://vault/credentials') {
-    const credentials = (ctx.vaultCredentials ?? []).map((c) => ({
-      id: c.id,
-      label: c.label,
-      domain: c.domain,
-      username: c.username,
-      kind: c.kind,
-      updatedAt: c.updatedAt,
-    }));
-    return {
-      contents: [
-        {
-          uri: cleanUri,
-          mimeType: 'application/json',
-          text: JSON.stringify(
-            {
-              zeroSecret: true,
-              usage:
-                'Raw passwords/tokens are never exposed to models. To log into a matching browser page, call ui_act({ action: "fill_credential", credentialId: "<id>", submit: false }). HTTPS git operations in shell_exec automatically reuse matching credentials via git-credential-hi0.',
-              credentials,
-            },
-            null,
-            2,
-          ),
-        },
-      ],
-    };
-  }
-
   const guideMatch = cleanUri.match(/^hi0:\/\/apps\/([^/]+)\/guide$/);
   if (guideMatch) {
     const appKey = decodeURIComponent(guideMatch[1]);
@@ -411,7 +367,7 @@ export function getMcpPrompt(
                 '4. **Background Jobs**: Pass `background: true` to `shell_exec` for builds, dev servers, or training runs longer than 30s.',
                 '5. **Human Handoff**: Call `human_takeover` cleanly whenever login, 2FA, CAPTCHA, or payment appears.',
                 '6. **Pure Wayland & App Installation (No XWayland)**: Hi0 runs 100% pure Wayland on Linux ARM64 with XWayland intentionally disabled. Prefer verified Hi0 Store apps (`hi0://store/catalog`), Chromium browser tabs (`app_launch("https://...")`), local web services (`marimo`/`JupyterLab`), Wayland-native toolkits (GTK3/4, Qt5/6 Wayland, Electron Ozone Wayland, Gecko), or headless CLI. Do NOT install X11-only desktop clients (e.g. Debian ARM64 Blender GUI, ONLYOFFICE Desktop, WeChat/DingTalk Linux native, Krita, VLC 3, JetBrains Swing, WPS, Bruno, RStudio, Xmind); if an app fails with `WAYLAND_INCOMPATIBLE`, explain why and switch to its web version in Chromium, a Store alternative, or headless CLI.',
-                '7. **Zero-Secret Hi0 Vault**: Read `hi0://vault/credentials` to see authorized saved logins (metadata only) and call `ui_act({ action: "fill_credential", credentialId })` to fill matching browser login pages without ever handling raw passwords. If no saved credential exists or 2FA/QR login is required, call `human_takeover`.',
+                '7. **Zero-Custody Passwords**: Hi0 never stores, captures, or custodies passwords or keys. Whenever login, 2FA, QR sign-in, or secret entry is needed, call `human_takeover` so the user enters credentials directly.',
               ].join('\n'),
             },
           },

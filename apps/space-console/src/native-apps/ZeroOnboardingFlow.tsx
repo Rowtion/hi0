@@ -9,13 +9,11 @@ import {
   Eye,
   EyeOff,
   Globe,
-  KeyRound,
   LoaderCircle,
   PlugZap,
   Server,
   ShieldCheck,
   Upload,
-  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import claudeColorIconUrl from '../assets/ai-icons/claude-color.svg';
@@ -335,30 +333,6 @@ type OAuthFlowState =
       userCode: string;
     };
 
-interface VaultSaveOffer {
-  providerLabel: string;
-  domain: string;
-  secret: string;
-  preview: string;
-}
-
-function maskKey(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.length <= 8) return '••••••••';
-  return `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}`;
-}
-
-function extractDomain(baseUrl: string, fallback: string): string {
-  const trimmed = baseUrl.trim();
-  if (!trimmed) return fallback;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.host || fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 function detectImageMime(file: File): string {
   const lower = file.name.toLowerCase();
   if (file.type && file.type !== 'application/octet-stream') return file.type;
@@ -458,10 +432,6 @@ export function ZeroOnboardingFlow({
   const [oauthFlow, setOauthFlow] = useState<OAuthFlowState | null>(null);
   const [oauthBusy, setOauthBusy] = useState(false);
 
-  const [vaultOffer, setVaultOffer] = useState<VaultSaveOffer | null>(null);
-  const [vaultSaving, setVaultSaving] = useState(false);
-  const [savedToVault, setSavedToVault] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -470,11 +440,6 @@ export function ZeroOnboardingFlow({
 
   const displayName = name.trim() || 'Zero';
   const activeAvatarSrc = customPreviewUrl ?? initialAvatarUrl;
-
-  const notify = useCallback((msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 2600);
-  }, []);
 
   const orderedProviders = useMemo(() => {
     const map = new Map<string, ProviderPublicState>();
@@ -591,7 +556,6 @@ export function ZeroOnboardingFlow({
     setShowBaseUrl(provider.id === 'custom' || provider.authMode === 'optional_key');
     setStatusMessage(null);
     setOauthFlow(null);
-    setVaultOffer(null);
   };
 
   const handleProbeAndSave = async () => {
@@ -673,17 +637,6 @@ export function ZeroOnboardingFlow({
 
       const latencyPart = typeof probeData.latencyMs === 'number' ? ` · ${probeData.latencyMs} ms` : '';
       setStatusMessage({ ok: true, text: `已连接 · ${chosenModel}${latencyPart}` });
-
-      if (trimmedKey && activeProvider.authMode === 'api_key') {
-        const meta = getProviderMeta(activeProvider.id);
-        setSavedToVault(false);
-        setVaultOffer({
-          providerLabel: activeProvider.label,
-          domain: extractDomain(trimmedUrl || activeProvider.defaultBaseUrl, meta.domain),
-          secret: trimmedKey,
-          preview: `API Key (${maskKey(trimmedKey)})`,
-        });
-      }
       setApiKey('');
     } catch {
       setStatusMessage({ ok: false, text: '无法连接本地 Hi0 服务' });
@@ -816,37 +769,6 @@ export function ZeroOnboardingFlow({
     }
   };
 
-  const handleCommitVault = async () => {
-    if (!vaultOffer || vaultSaving) return;
-    setVaultSaving(true);
-    try {
-      const res = await fetch('/api/agent/vault', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          label: `${vaultOffer.providerLabel} API Key`,
-          domain: vaultOffer.domain,
-          username: '',
-          secret: vaultOffer.secret,
-          kind: 'token',
-        }),
-      });
-      const data = (await res.json().catch(() => ({ ok: false }))) as { ok?: boolean; error?: string };
-      if (res.ok && data.ok) {
-        const label = vaultOffer.providerLabel;
-        setVaultOffer(null);
-        setSavedToVault(true);
-        notify(`已保存「${label}」到 Hi0 密码`);
-      } else {
-        notify(data.error ?? '保存到 Hi0 密码失败');
-      }
-    } catch {
-      notify('无法连接 Hi0 密码服务');
-    } finally {
-      setVaultSaving(false);
-    }
-  };
-
   const handleAvatarFileChange = (ev: React.ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
     if (!file) return;
@@ -896,51 +818,6 @@ export function ZeroOnboardingFlow({
           );
         })}
       </nav>
-
-      {/* Hi0 OS-Native System Save-to-Passwords Prompt */}
-      {vaultOffer ? (
-        <div className="zob-vault-prompt" role="dialog" aria-label="保存到 Hi0 密码">
-          <div className="zob-vault-head">
-            <span className="zob-vault-ico" aria-hidden="true">
-              <KeyRound size={15} />
-            </span>
-            <div className="zob-vault-copy">
-              <strong className="zob-vault-title">保存到 Hi0 密码</strong>
-              <p className="zob-vault-desc">
-                {vaultOffer.providerLabel} · {vaultOffer.preview}
-              </p>
-            </div>
-            <button
-              type="button"
-              className="zob-vault-close"
-              aria-label="暂不保存"
-              onClick={() => setVaultOffer(null)}
-            >
-              <X size={14} />
-            </button>
-          </div>
-          <div className="zob-vault-actions">
-            <button
-              type="button"
-              className="zob-vault-btn"
-              disabled={vaultSaving}
-              onClick={() => setVaultOffer(null)}
-            >
-              暂不
-            </button>
-            <button
-              type="button"
-              className="zob-vault-btn zob-vault-btn--primary"
-              disabled={vaultSaving}
-              onClick={() => void handleCommitVault()}
-            >
-              {vaultSaving ? '保存中…' : '保存'}
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {toast ? <div className="zob-toast">{toast}</div> : null}
 
       <div className="zob-stage">
         {/* STEP 0: Native macOS-style System App Welcome */}
@@ -996,7 +873,7 @@ export function ZeroOnboardingFlow({
                 <div className="zob-sys-copy">
                   <div className="zob-sys-name">空间隔离与凭证保护</div>
                   <div className="zob-sys-desc">
-                    不越界触碰宿主机，高危动作可控审批，密钥归「Hi0 密码」隔离。
+                    不越界触碰宿主机，高危动作可控审批，密码绝不托管落盘，登录由你亲自接管。
                   </div>
                 </div>
               </li>
@@ -1256,9 +1133,6 @@ export function ZeroOnboardingFlow({
                     <span className={statusMessage.ok ? 'zob-status zob-status--ok' : 'zob-status zob-status--err'}>
                       {statusMessage.ok ? <span className="zob-dot" /> : null}
                       <span>{statusMessage.text}</span>
-                      {statusMessage.ok && savedToVault ? (
-                        <span className="zob-vault-badge">Hi0 密码</span>
-                      ) : null}
                     </span>
                   ) : activeProvider.configured ? (
                     <span className="zob-status zob-status--ok">
@@ -1446,7 +1320,6 @@ export function ZeroOnboardingFlow({
             <div className="zob-model-pill zob-model-pill--ok">
               <span className="zob-dot" />
               <span>{connectedSummary ?? `${activeProvider.label} · ${model || activeProvider.defaultModel}`}</span>
-              {savedToVault ? <span className="zob-vault-badge">Hi0 密码</span> : null}
             </div>
           </div>
 

@@ -5,11 +5,8 @@ import {
   FolderHeart,
   FolderLock,
   Image as ImageIcon,
-  KeyRound,
   Layers,
   Link2,
-  Lock,
-  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -17,7 +14,7 @@ import { AppIcon, SystemStoreIcon } from '../AppIcon';
 import { useI18n } from '../i18n';
 import './app-welcome-gate.css';
 
-export type WelcomeAppId = 'files' | 'passwords' | 'activity' | 'store';
+export type WelcomeAppId = 'files' | 'activity' | 'store';
 
 const STORAGE_PREFIX = 'hi0.app.welcomed.';
 
@@ -84,39 +81,6 @@ const WELCOME_SPECS: Record<WelcomeAppId, WelcomeSpec> = {
         descZh: '删除文件进入回收站可随时还原，也可一键在访达中打开。',
         titleEn: 'Safe Trash & Finder Sync',
         descEn: 'Recover deleted files from Trash or reveal them in Finder.',
-      },
-    ],
-  },
-  passwords: {
-    titleZh: '欢迎使用密码',
-    titleEn: 'Welcome to Passwords',
-    renderIcon: () => (
-      <AppIcon app={{ id: '__hi0_passwords__', title: 'Passwords', kind: 'builtin', installed: true }} size={56} />
-    ),
-    features: [
-      {
-        icon: <KeyRound size={17} strokeWidth={1.9} />,
-        tone: 'blue',
-        titleZh: '本机加密存储',
-        descZh: '所有凭据由 AES-256 与 macOS 钥匙串在本地加密保存。',
-        titleEn: 'Encrypted Locally',
-        descEn: 'Credentials stay encrypted on disk with AES-256 and Keychain.',
-      },
-      {
-        icon: <ShieldCheck size={17} strokeWidth={1.9} />,
-        tone: 'emerald',
-        titleZh: 'AI 零明文自动填充',
-        descZh: '按域名安全匹配自动填入网页与终端，绝不向模型暴露明文。',
-        titleEn: 'Zero-Secret Autofill',
-        descEn: 'Domain-scoped autofill without ever exposing plaintext to AI.',
-      },
-      {
-        icon: <Lock size={17} strokeWidth={1.9} />,
-        tone: 'indigo',
-        titleZh: '支持二级密码保护',
-        descZh: '可随时在左下角开启二级密码与闲置自动锁定。',
-        titleEn: 'Secondary Passcode Lock',
-        descEn: 'Enable a local passcode with automatic idle locking anytime.',
       },
     ],
   },

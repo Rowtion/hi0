@@ -291,23 +291,19 @@ const RAW_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
   {
     name: 'ui_act',
     description:
-      'Execute semantic @e<epoch> ref, direct semantic query (query="Export" without a prior ui_observe turn), Tier-2.5 coordinate actions, atomic multi-step batch (action="batch" with steps[] including click/fill/type/press/wait/window), or zero-secret Hi0 Vault credential fill (action="fill_credential"). ALWAYS batch predictable multi-step flows (e.g. click -> fill -> wait -> press Enter) into one call. When a click opens a new dialog/window, Hi0 automatically attaches autoObserve nodes of the new dialog to save a follow-up ui_observe turn. Pass includeScreenshot="desktop"|"window" to inspect visuals in the same turn.',
+      'Execute semantic @e<epoch> ref, direct semantic query (query="Export" without a prior ui_observe turn), Tier-2.5 coordinate actions, or atomic multi-step batch (action="batch" with steps[] including click/fill/type/press/wait/window). ALWAYS batch predictable multi-step flows (e.g. click -> fill -> wait -> press Enter) into one call. For login, passwords, or 2FA, NEVER ask for or store passwords — call human_takeover instead so the human enters secrets directly. When a click opens a new dialog/window, Hi0 automatically attaches autoObserve nodes of the new dialog to save a follow-up ui_observe turn. Pass includeScreenshot="desktop"|"window" to inspect visuals in the same turn.',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['click', 'dblclick', 'fill', 'type', 'press', 'navigate', 'scroll', 'hover', 'fill_credential', 'batch'],
+          enum: ['click', 'dblclick', 'fill', 'type', 'press', 'navigate', 'scroll', 'hover', 'batch'],
         },
         ref: { type: 'string' },
         query: {
           type: 'string',
           description:
             'Optional: directly locate and act on the best-matching semantic control (AT-SPI2 or CDP) by role/name/text substring without a separate ui_observe turn.',
-        },
-        credentialId: {
-          type: 'string',
-          description: 'Authorized Hi0 Vault credential id from hi0://vault/credentials (used with action="fill_credential"; secrets are never exposed).',
         },
         channel: { type: 'string', enum: ['auto', 'cdp', 'atspi', 'compositor'] },
         coordinateSpace: {
@@ -1659,18 +1655,6 @@ export function createMcpRuntime(options: {
     client?: string;
   }) => Promise<HostFolderLinkApprovalResult>;
   onAgentAppLaunch?: (app: string, actor?: string) => void;
-  fillVaultCredential?: (req: {
-    credentialId: string;
-    targetUrl?: string;
-    submit?: boolean;
-    userId?: string;
-  }) => Promise<{
-    ok: boolean;
-    error?: string;
-    filledUser?: boolean;
-    filledSecret?: boolean;
-    domain?: string;
-  }>;
   onTakeoverRequested?: (req: { windowId: string; kind: TakeoverKind; reason: string }) => void;
   listDevPorts?: () => Promise<
     Array<{
@@ -3540,36 +3524,9 @@ export function createMcpRuntime(options: {
         }
 
         if (action === 'fill_credential') {
-          if (!options.fillVaultCredential) {
-            return makeFail('ACTION_BLOCKED', 'Hi0 Vault credential fill is not configured on this Hub.');
-          }
-          const credentialId = typeof input.credentialId === 'string' ? input.credentialId.trim() : '';
-          if (!credentialId) {
-            return makeFail(
-              'ACTION_BLOCKED',
-              'credentialId is required for action="fill_credential" (read hi0://vault/credentials for authorized IDs).',
-            );
-          }
-          const targetUrl = typeof input.url === 'string' && input.url.trim() ? input.url.trim() : undefined;
-          const fillRes = await options.fillVaultCredential({
-            credentialId,
-            targetUrl,
-            submit: Boolean(input.submit),
-            userId: hooks?.userId,
-          });
-          if (!fillRes.ok) {
-            return makeFail('ACTION_BLOCKED', fillRes.error ?? 'Failed to fill Vault credential');
-          }
-          return makeOk(
-            {
-              action,
-              credentialId,
-              domain: fillRes.domain,
-              filledUser: Boolean(fillRes.filledUser),
-              filledSecret: Boolean(fillRes.filledSecret),
-              submitted: Boolean(input.submit),
-            },
-            { settled: true },
+          return makeFail(
+            'ACTION_BLOCKED',
+            'Hi0 does not store or custody passwords by design. Call human_takeover({ reason: "Please sign in" }) so the user can enter credentials directly.',
           );
         }
 

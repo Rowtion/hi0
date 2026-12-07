@@ -400,8 +400,8 @@ test('local-service windows keep dedicated badges while browser tabs resolve to 
       pinnedInDock: false,
     },
     {
-      id: '__hi0_passwords__',
-      title: '密码',
+      id: '__hi0_guide__',
+      title: '使用指南',
       kind: 'catalog',
       installed: true,
       preinstalled: true,
@@ -412,18 +412,18 @@ test('local-service windows keep dedicated badges while browser tabs resolve to 
   ];
   const dockWithNativeOpen = computeDockApps(appsWithNative, [], undefined, {
     liveWindowsOnly: true,
-    openNativeAppIds: new Set(['gnome-text-editor', '__hi0_passwords__']),
+    openNativeAppIds: new Set(['gnome-text-editor', '__hi0_guide__']),
   });
   assert.deepEqual(
     dockWithNativeOpen.map((item) => item.id),
-    ['chromium', 'nautilus', 'foot', 'gnome-text-editor', '__hi0_passwords__'],
+    ['chromium', 'nautilus', 'foot', 'gnome-text-editor', '__hi0_guide__'],
   );
-  const dockWithNativeClosed = computeDockApps(appsWithNative, [], new Set(['__hi0_passwords__']), {
+  const dockWithNativeClosed = computeDockApps(appsWithNative, [], new Set(['__hi0_guide__']), {
     liveWindowsOnly: true,
     openNativeAppIds: new Set(),
   });
   assert.deepEqual(
     dockWithNativeClosed.map((item) => item.id),
-    ['chromium', 'nautilus', 'foot', '__hi0_passwords__'],
+    ['chromium', 'nautilus', 'foot', '__hi0_guide__'],
   );
 });

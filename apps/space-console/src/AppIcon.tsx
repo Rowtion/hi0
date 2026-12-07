@@ -1013,38 +1013,6 @@ export function SystemGuideIcon({ size = 34 }: { size?: number }) {
   );
 }
 
-export function SystemPasswordsIcon({ size = 34 }: { size?: number }) {
-  const uid = useId();
-  const keyGrad1 = `${uid}-k1`;
-  const keyGrad2 = `${uid}-k2`;
-  return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id={uid} x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#F5F7FB" />
-          <stop offset="100%" stopColor="#DDE3EE" />
-        </linearGradient>
-        <linearGradient id={keyGrad1} x1="16" y1="12" x2="36" y2="52" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#3B8BF6" />
-          <stop offset="100%" stopColor="#1A58C8" />
-        </linearGradient>
-        <linearGradient id={keyGrad2} x1="30" y1="16" x2="50" y2="54" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#34D399" />
-          <stop offset="100%" stopColor="#0F9D68" />
-        </linearGradient>
-      </defs>
-      <rect x="6" y="6" width="52" height="52" rx="14" fill={`url(#${uid})`} />
-      <rect x="6.5" y="6.5" width="51" height="51" rx="13.5" stroke="#0F172A" strokeOpacity="0.1" />
-      {/* Secondary emerald key behind */}
-      <circle cx="39" cy="24.5" r="7.5" stroke={`url(#${keyGrad2})`} strokeWidth="4" />
-      <path d="M 39 32 V 47 M 39 40 H 44 M 39 45 H 43" stroke={`url(#${keyGrad2})`} strokeWidth="3.8" strokeLinecap="round" />
-      {/* Primary cobalt key in front */}
-      <circle cx="25.5" cy="22.5" r="8.2" fill={`url(#${uid})`} stroke={`url(#${keyGrad1})`} strokeWidth="4.4" />
-      <path d="M 25.5 31 V 49.5 M 25.5 41 H 31.5 M 25.5 46.5 H 30" stroke={`url(#${keyGrad1})`} strokeWidth="4.2" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 function matchDomainBrand(url?: string): BrandMarkSpec | null {
   if (!url) return null;
   try {
@@ -1093,9 +1061,6 @@ function resolveKnownVectorIconElement(
   }
   if (id === '__hi0_guide__' || id === 'guide') {
     return <SystemGuideIcon size={size} />;
-  }
-  if (id === '__hi0_passwords__' || id === 'passwords') {
-    return <SystemPasswordsIcon size={size} />;
   }
   if (id === '__hi0_activity__' || id === 'activity') {
     return <SystemActivityIcon size={size} />;

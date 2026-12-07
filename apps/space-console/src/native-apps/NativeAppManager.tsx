@@ -25,9 +25,6 @@ const Hi0GuideApp = lazy(() =>
 const Hi0NotesApp = lazy(() =>
   import('./Hi0NotesApp').then((m) => ({ default: m.Hi0NotesApp })),
 );
-const Hi0PasswordsApp = lazy(() =>
-  import('./Hi0PasswordsApp').then((m) => ({ default: m.Hi0PasswordsApp })),
-);
 const Hi0PreviewApp = lazy(() =>
   import('./Hi0PreviewApp').then((m) => ({ default: m.Hi0PreviewApp })),
 );
@@ -35,7 +32,7 @@ const Hi0ShellApp = lazy(() =>
   import('./Hi0ShellApp').then((m) => ({ default: m.Hi0ShellApp })),
 );
 
-export type NativeAppId = 'files' | 'notes' | 'preview' | 'guide' | 'passwords' | 'activity' | 'agent' | 'shell';
+export type NativeAppId = 'files' | 'notes' | 'preview' | 'guide' | 'activity' | 'agent' | 'shell';
 
 export interface NativeAppWindowState {
   id: NativeAppId;
@@ -93,16 +90,6 @@ const APP_META: Record<
       height: Math.min(640, vh - 120),
     }),
   },
-  passwords: {
-    titleKey: 'apps.passwords',
-    iconId: 'passwords',
-    defaultRect: (vw, vh) => ({
-      x: Math.max(24, Math.round((vw - 840) / 2) + 12),
-      y: Math.max(76, Math.round((vh - 540) / 2) - 6),
-      width: Math.min(840, vw - 48),
-      height: Math.min(540, vh - 168),
-    }),
-  },
   activity: {
     titleKey: 'apps.activity',
     iconId: 'activity',
@@ -147,7 +134,6 @@ export function mapRuntimeIdToNativeApp(runtimeAppId: string): NativeAppId | nul
     return 'preview';
   }
   if (runtimeAppId === 'guide' || runtimeAppId === '__hi0_guide__') return 'guide';
-  if (runtimeAppId === 'passwords' || runtimeAppId === '__hi0_passwords__') return 'passwords';
   if (runtimeAppId === 'activity' || runtimeAppId === '__hi0_activity__') return 'activity';
   if (runtimeAppId === 'agent' || runtimeAppId === '__hi0_agent__') return 'agent';
   return null;
@@ -215,7 +201,6 @@ export function NativeAppManager({
       {(Object.keys(APP_META) as NativeAppId[]).map((id) => {
         const st = windows[id];
         if (!st?.open || st.minimized) return null;
-        if (demoMode && id === 'passwords') return null;
         if (id === 'agent' && !agentController) return null;
         // During AGENT_CONTROL, keep the horizontal Agent Stage unobstructed by stepping back
         // non-observability host windows (activity and transparent Agent Shell stay accessible).
@@ -263,8 +248,6 @@ export function NativeAppManager({
                   onDemoUnsupported={onDemoUnsupported}
                   onAction={onGuideAction}
                 />
-              ) : id === 'passwords' ? (
-                <Hi0PasswordsApp apps={apps} />
               ) : id === 'activity' ? (
                 <Hi0ActivityApp
                   entries={activityEntries}

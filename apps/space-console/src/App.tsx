@@ -4,7 +4,6 @@ import type { WindowEntry, Wland } from 'wland/client';
 import {
   Download,
   ExternalLink,
-  KeyRound,
   LoaderCircle,
   Minimize2,
   Package,
@@ -60,11 +59,7 @@ import {
   type AgentWindowActionPayload,
   type DesktopNotificationPayload,
 } from './chat/AgentChatOverlay';
-import {
-  useSystemAgent,
-  type VaultAutofillOfferPayload,
-  type VaultCapturePromptPayload,
-} from './chat/useSystemAgent';
+import { useSystemAgent } from './chat/useSystemAgent';
 import type { AgentAppRoute } from './native-apps/Hi0AgentApp';
 import type { AppStoreMode } from './chat/AppStoreModal';
 import { ApprovalBanner } from './chat/ApprovalBanner';
@@ -475,14 +470,13 @@ export function App() {
   }, []);
   const getTopWindowZ = useCallback(() => windowZRef.current, []);
 
-  // First-Party Native System Apps state (文件管理器, 备忘录, 预览, 提示, 密码; 终端 runs native Foot PTY)
+  // First-Party Native System Apps state (文件管理器, 备忘录, 预览, 提示; 终端 runs native Foot PTY)
   const [focusedNativeApp, setFocusedNativeApp] = useState<NativeAppId | null>(null);
   const [nativeApps, setNativeApps] = useState<Record<NativeAppId, NativeAppWindowState>>({
     files: { id: 'files', open: false, minimized: false, zIndex: 100 },
     notes: { id: 'notes', open: false, minimized: false, zIndex: 100 },
     preview: { id: 'preview', open: false, minimized: false, zIndex: 100 },
     guide: { id: 'guide', open: false, minimized: false, zIndex: 100 },
-    passwords: { id: 'passwords', open: false, minimized: false, zIndex: 100 },
     activity: { id: 'activity', open: false, minimized: false, zIndex: 100 },
     agent: { id: 'agent', open: false, minimized: false, zIndex: 100 },
     shell: { id: 'shell', open: false, minimized: false, zIndex: 100 },
@@ -518,9 +512,6 @@ export function App() {
 
   const openNativeApp = useCallback(
     (id: NativeAppId, targetPath?: string | null) => {
-      if (demoMode && id === 'passwords') {
-        return;
-      }
       wlandRef.current?.input.blur();
       const z = allocateWindowZ();
       setFocusedNativeApp(id);
@@ -535,7 +526,7 @@ export function App() {
         },
       }));
     },
-    [allocateWindowZ, demoMode],
+    [allocateWindowZ],
   );
   const openNativeAppRef = useRef(openNativeApp);
   openNativeAppRef.current = openNativeApp;
@@ -668,12 +659,6 @@ export function App() {
     autoSend?: boolean;
   } | null>(null);
   const [toasts, setToasts] = useState<DesktopNotificationPayload[]>([]);
-  const [vaultCapturePrompt, setVaultCapturePrompt] = useState<VaultCapturePromptPayload | null>(null);
-  const [vaultCaptureSaving, setVaultCaptureSaving] = useState(false);
-  const [vaultAutofillOffer, setVaultAutofillOffer] = useState<VaultAutofillOfferPayload | null>(null);
-  const [vaultAutofillBusyId, setVaultAutofillBusyId] = useState<string | null>(null);
-  const vaultPromptTimerRef = useRef<number | null>(null);
-  const vaultOfferTimerRef = useRef<number | null>(null);
   const promptSeqRef = useRef(0);
   const windowActionRef = useRef<((action: AgentWindowActionPayload) => void) | null>(null);
   const seenLaunchIssuesRef = useRef<Set<string>>(new Set());
@@ -746,93 +731,11 @@ export function App() {
     }
   }, [apps, clearLaunching, launchingIds, windows]);
 
-  const handleCommitVaultCapture = useCallback(async () => {
-    if (!vaultCapturePrompt || vaultCaptureSaving) return;
-    setVaultCaptureSaving(true);
-    try {
-      const res = await fetch('/api/agent/vault/capture/commit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ promptId: vaultCapturePrompt.promptId }),
-      });
-      const body = (await res.json().catch(() => ({ ok: false }))) as { ok?: boolean; error?: string };
-      if (res.ok && body.ok) {
-        const savedLabel = vaultCapturePrompt.label;
-        const wasUpdate = vaultCapturePrompt.isUpdate;
-        setVaultCapturePrompt(null);
-        pushDesktopToast({
-          id: `vault-saved-${Date.now()}`,
-          title: wasUpdate
-            ? t('desktop.vault.updatedToast', { label: savedLabel })
-            : t('desktop.vault.savedToast', { label: savedLabel }),
-          tone: 'success',
-          createdAt: new Date().toISOString(),
-        });
-      } else {
-        pushDesktopToast({
-          id: `vault-save-err-${Date.now()}`,
-          title: t('desktop.vault.saveFailed'),
-          body: body.error ?? t('desktop.vault.pleaseRetry'),
-          tone: 'warning',
-          createdAt: new Date().toISOString(),
-        });
-      }
-    } finally {
-      setVaultCaptureSaving(false);
-    }
-  }, [pushDesktopToast, t, vaultCapturePrompt, vaultCaptureSaving]);
-
-  const handleDismissVaultCapture = useCallback(async () => {
-    const current = vaultCapturePrompt;
-    setVaultCapturePrompt(null);
-    if (!current) return;
-    void fetch('/api/agent/vault/capture/dismiss', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ promptId: current.promptId }),
-    }).catch(() => undefined);
-  }, [vaultCapturePrompt]);
-
-  const handleAcceptVaultAutofill = useCallback(
-    async (credentialId: string) => {
-      if (!vaultAutofillOffer || vaultAutofillBusyId) return;
-      setVaultAutofillBusyId(credentialId);
-      try {
-        const res = await fetch('/api/agent/vault/autofill', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            credentialId,
-            targetUrl: vaultAutofillOffer.targetUrl,
-            submit: false,
-          }),
-        });
-        const body = (await res.json().catch(() => ({ ok: false }))) as { ok?: boolean; error?: string };
-        if (res.ok && body.ok) {
-          setVaultAutofillOffer(null);
-        } else {
-          pushDesktopToast({
-            id: `vault-fill-err-${Date.now()}`,
-            title: t('desktop.vault.autofillFailed'),
-            body: body.error ?? t('desktop.vault.autofillNoForm'),
-            tone: 'warning',
-            createdAt: new Date().toISOString(),
-          });
-        }
-      } finally {
-        setVaultAutofillBusyId(null);
-      }
-    },
-    [pushDesktopToast, t, vaultAutofillBusyId, vaultAutofillOffer],
-  );
-
   useEffect(
     () => () => {
       for (const t of launchTimersRef.current.values()) window.clearTimeout(t);
       launchTimersRef.current.clear();
       if (closeRefreshTimerRef.current !== null) window.clearTimeout(closeRefreshTimerRef.current);
-      if (vaultPromptTimerRef.current !== null) window.clearTimeout(vaultPromptTimerRef.current);
-      if (vaultOfferTimerRef.current !== null) window.clearTimeout(vaultOfferTimerRef.current);
     },
     [],
   );
@@ -953,23 +856,6 @@ export function App() {
       windowActionRef.current?.(action);
     },
     onNotify: pushDesktopToast,
-    onVaultCapturePrompt: (prompt) => {
-      setVaultCapturePrompt(prompt);
-      setVaultAutofillOffer(null);
-      if (vaultPromptTimerRef.current !== null) window.clearTimeout(vaultPromptTimerRef.current);
-      vaultPromptTimerRef.current = window.setTimeout(() => {
-        vaultPromptTimerRef.current = null;
-        setVaultCapturePrompt((curr) => (curr?.promptId === prompt.promptId ? null : curr));
-      }, 55_000);
-    },
-    onVaultAutofillOffer: (offer) => {
-      setVaultAutofillOffer(offer);
-      if (vaultOfferTimerRef.current !== null) window.clearTimeout(vaultOfferTimerRef.current);
-      vaultOfferTimerRef.current = window.setTimeout(() => {
-        vaultOfferTimerRef.current = null;
-        setVaultAutofillOffer((curr) => (curr?.offerId === offer.offerId ? null : curr));
-      }, 18_000);
-    },
     onAgentBusyChange: setAgentBusy,
   });
 
@@ -1938,23 +1824,8 @@ export function App() {
         pid: null,
         pinnedInDock: false,
       },
-      ...(demoMode
-        ? []
-        : [
-            {
-              id: '__hi0_passwords__',
-              title: t('catalog.app.passwords'),
-              category: 'utility' as const,
-              kind: 'catalog' as const,
-              installed: true,
-              preinstalled: true,
-              running: nativeApps.passwords.open,
-              pid: null,
-              pinnedInDock: false,
-            },
-          ]),
     ],
-    [apps, demoMode, nativeApps.activity.open, nativeApps.guide.open, nativeApps.passwords.open, t],
+    [apps, nativeApps.activity.open, nativeApps.guide.open, t],
   );
 
   const openNativeDockIds = useMemo(() => {
@@ -1964,15 +1835,12 @@ export function App() {
     if (nativeApps.preview.open) ids.add('eog');
     if (nativeApps.activity.open) ids.add('__hi0_activity__');
     if (nativeApps.guide.open) ids.add('__hi0_guide__');
-    if (!demoMode && nativeApps.passwords.open) ids.add('__hi0_passwords__');
     return ids;
   }, [
-    demoMode,
     nativeApps.activity.open,
     nativeApps.files.open,
     nativeApps.guide.open,
     nativeApps.notes.open,
-    nativeApps.passwords.open,
     nativeApps.preview.open,
   ]);
 
@@ -2313,26 +2181,6 @@ export function App() {
           pinnedInDock: false,
         });
       }
-      if (!demoMode) {
-        const passwordsTitle = t('catalog.app.passwords');
-        if (
-          !q ||
-          passwordsTitle.toLowerCase().includes(q) ||
-          'passwords 密码 凭据 保险箱 vault 密钥 key token'.includes(q)
-        ) {
-          systemEntries.push({
-            id: '__hi0_passwords__',
-            title: passwordsTitle,
-            category: 'utility',
-            kind: 'catalog',
-            installed: true,
-            preinstalled: true,
-            running: nativeApps.passwords.open,
-            pid: null,
-            pinnedInDock: false,
-          });
-        }
-      }
       const storeTitle = t('catalog.app.store');
       if (!q || storeTitle.toLowerCase().includes(q) || 'hi0 apps 应用 管理 安装 manager store'.includes(q)) {
         systemEntries.push({
@@ -2365,7 +2213,7 @@ export function App() {
     if (launcherCategory === 'all' || q) return [...base, ...systemEntries];
     const filtered = base.filter((app) => resolveUnifiedAppCategory(app) === launcherCategory);
     return launcherCategory === 'utility' ? [...filtered, ...systemEntries] : filtered;
-  }, [apps, demoMode, searchQuery, launcherCategory, appStoreOpen, settingsOpen, nativeApps.activity.open, nativeApps.guide.open, nativeApps.passwords.open, t]);
+  }, [apps, searchQuery, launcherCategory, appStoreOpen, settingsOpen, nativeApps.activity.open, nativeApps.guide.open, t]);
 
   const handleLauncherItemActivate = useCallback(
     (appId: string) => {
@@ -2382,13 +2230,6 @@ export function App() {
         setLauncherOpen(false);
         setSearchQuery('');
         openNativeApp('guide');
-        return;
-      }
-      if (appId === '__hi0_passwords__') {
-        if (demoMode) return;
-        setLauncherOpen(false);
-        setSearchQuery('');
-        openNativeApp('passwords');
         return;
       }
       if (appId === '__hi0_store__') {
@@ -2826,97 +2667,9 @@ export function App() {
         }}
       />
 
-      {/* Hi0 OS-Native Vault Save / Auto-Fill Prompts + Quiet Kernel Toasts (top-right) */}
-      {vaultCapturePrompt || vaultAutofillOffer || toasts.length > 0 ? (
+      {/* Quiet Kernel Toasts (top-right) */}
+      {toasts.length > 0 ? (
         <div className="hi0-toast-stack" aria-live="polite" aria-label={t('desktop.notifications.aria')}>
-          {vaultCapturePrompt ? (
-            <div className="hi0-toast-card hi0-vault-prompt" role="dialog" aria-label={t('desktop.vault.saveTitle')}>
-              <div className="hi0-vault-prompt__head">
-                <span className="hi0-vault-prompt__icon" aria-hidden="true">
-                  <KeyRound size={15} />
-                </span>
-                <div className="hi0-toast-card__content">
-                  <strong className="hi0-toast-card__title">
-                    {vaultCapturePrompt.isUpdate ? t('desktop.vault.updateTitle') : t('desktop.vault.saveTitle')}
-                  </strong>
-                  <p className="hi0-toast-card__body">
-                    {vaultCapturePrompt.label} · {vaultCapturePrompt.username}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className="hi0-toast-card__close"
-                  aria-label={t('desktop.vault.dismissSaveAria')}
-                  onClick={() => void handleDismissVaultCapture()}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="hi0-vault-prompt__actions">
-                <button
-                  type="button"
-                  className="hi0-vault-btn"
-                  onClick={() => void handleDismissVaultCapture()}
-                  disabled={vaultCaptureSaving}
-                >
-                  {t('desktop.vault.notNow')}
-                </button>
-                <button
-                  type="button"
-                  className="hi0-vault-btn hi0-vault-btn--primary"
-                  onClick={() => void handleCommitVaultCapture()}
-                  disabled={vaultCaptureSaving}
-                >
-                  {vaultCaptureSaving
-                    ? t('common.saving')
-                    : vaultCapturePrompt.isUpdate
-                      ? t('desktop.vault.updateAction')
-                      : t('common.save')}
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          {!vaultCapturePrompt && vaultAutofillOffer ? (
-            <div className="hi0-toast-card hi0-vault-prompt" role="region" aria-label={t('desktop.vault.autofillAria')}>
-              <div className="hi0-vault-prompt__head">
-                <span className="hi0-vault-prompt__icon" aria-hidden="true">
-                  <KeyRound size={15} />
-                </span>
-                <div className="hi0-toast-card__content">
-                  <strong className="hi0-toast-card__title">{t('desktop.vault.autofillTitle')}</strong>
-                  <p className="hi0-toast-card__body">{vaultAutofillOffer.domain}</p>
-                </div>
-                <button
-                  type="button"
-                  className="hi0-toast-card__close"
-                  aria-label={t('desktop.vault.dismissAutofillAria')}
-                  onClick={() => setVaultAutofillOffer(null)}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="hi0-vault-prompt__list">
-                {vaultAutofillOffer.credentials.map((cred) => (
-                  <button
-                    key={cred.id}
-                    type="button"
-                    className="hi0-vault-fill-row"
-                    disabled={vaultAutofillBusyId !== null}
-                    onClick={() => void handleAcceptVaultAutofill(cred.id)}
-                  >
-                    <span className="hi0-vault-fill-row__name">{cred.label}</span>
-                    <span className="hi0-vault-fill-row__user">
-                      {vaultAutofillBusyId === cred.id
-                        ? t('desktop.vault.filling')
-                        : cred.username || t('desktop.vault.clickToFill')}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
-
           {toasts.map((toast) => (
             <div key={toast.id} className="hi0-toast-card" data-tone={toast.tone}>
               <div className="hi0-toast-card__content">
@@ -3532,7 +3285,6 @@ export function App() {
                       const isBuiltinModal =
                         item.id === '__hi0_activity__' ||
                         item.id === '__hi0_guide__' ||
-                        item.id === '__hi0_passwords__' ||
                         item.id === '__hi0_store__' ||
                         item.id === '__hi0_settings__';
                       const installed = item.installed;

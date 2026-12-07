@@ -477,10 +477,8 @@ test('OsUser trust presets, credential scopes ACL, per-user token rotation, and 
   }
 });
 
-test('Hub Vault CSV import deduplicates and MCP hi0://vault/credentials + fill_credential enforce zero-secret scopes', async () => {
-  const prevKeyfileOnly = process.env.HI0_VAULT_KEYFILE_ONLY;
-  process.env.HI0_VAULT_KEYFILE_ONLY = '1';
-  const tmp = mkdtempSync(join(tmpdir(), 'hi0-hub-vault-mcp-'));
+test('Hub enforces zero-custody passwords: /api/agent/vault returns 410, hi0://vault/credentials is absent, and fill_credential is blocked', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'hi0-hub-zero-custody-'));
   const ws = join(tmp, 'workspace');
   const fakeHome = join(tmp, 'home');
   mkdirSync(ws, { recursive: true });
@@ -527,106 +525,83 @@ test('Hub Vault CSV import deduplicates and MCP hi0://vault/credentials + fill_c
   });
 
   try {
-    // 1. Bulk import two credentials via /api/agent/vault/import
+    // 1. All /api/agent/vault* routes return 410 Gone
     const imp1 = await fetch(`${hub.url}/api/agent/vault/import`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        entries: [
-          { label: 'GitHub', domain: 'github.com', username: 'alice', secret: 'gh_super_secret' },
-          { label: 'Notion', domain: 'notion.so', username: 'alice', secret: 'notion_super_secret' },
-        ],
-      }),
+      body: JSON.stringify({ entries: [] }),
     });
-    assert.equal(imp1.status, 200);
-    const imp1Json = (await imp1.json()) as {
-      ok: boolean;
-      importedCount: number;
-      skippedCount: number;
-      items: Array<{ id: string; domain: string }>;
-    };
-    assert.equal(imp1Json.ok, true);
-    assert.equal(imp1Json.importedCount, 2);
-    assert.equal(imp1Json.skippedCount, 0);
-    const notionCred = imp1Json.items.find((c) => c.domain === 'notion.so');
-    assert.ok(notionCred);
+    assert.equal(imp1.status, 410);
 
-    // Re-importing the same entries skips duplicates
-    const imp2 = await fetch(`${hub.url}/api/agent/vault/import`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        entries: [
-          { label: 'GitHub', domain: 'https://github.com/login', username: 'ALICE', secret: 'gh_super_secret' },
-        ],
-      }),
-    });
-    const imp2Json = (await imp2.json()) as { ok: boolean; importedCount: number; skippedCount: number };
-    assert.equal(imp2Json.importedCount, 0);
-    assert.equal(imp2Json.skippedCount, 1);
-
-    // 2. Create an external OS user scoped strictly to github.com
+    // 2. Register an agent user, initialize MCP session, and verify hi0://vault/credentials is absent
     const createUserRes = await fetch(`${hub.url}/api/users`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        id: 'scoped-agent',
-        displayName: 'Scoped Agent',
+        id: 'test-agent',
+        displayName: 'Test Agent',
         trustLevel: 'standard',
-        credentialScopes: ['github.com'],
       }),
     });
     assert.equal(createUserRes.status, 200);
 
-    // 3. Initialize MCP session as scoped-agent and read hi0://vault/credentials
-    const initRes = await fetch(`${hub.url}/mcp?user=scoped-agent`, {
+    const initRes = await fetch(`${hub.url}/mcp?user=test-agent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: 1,
         method: 'initialize',
-        params: { protocolVersion: '2025-03-26', clientInfo: { name: 'scoped-agent', version: '1.0' } },
+        params: { protocolVersion: '2025-03-26', clientInfo: { name: 'test-agent', version: '1.0' } },
       }),
     });
     const sessionId = initRes.headers.get('mcp-session-id')!;
     assert.ok(sessionId);
 
-    const readVaultRes = await fetch(`${hub.url}/mcp?user=scoped-agent`, {
+    const listRes = await fetch(`${hub.url}/mcp?user=test-agent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId },
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: 2,
-        method: 'resources/read',
-        params: { uri: 'hi0://vault/credentials' },
+        method: 'resources/list',
+        params: {},
       }),
     });
-    const readVaultJson = (await readVaultRes.json()) as {
-      result: { contents: Array<{ text: string }> };
+    const listJson = (await listRes.json()) as {
+      result: { resources: Array<{ uri: string }> };
     };
-    const rawText = readVaultJson.result.contents[0]!.text;
-    assert.equal(rawText.includes('gh_super_secret'), false);
-    assert.equal(rawText.includes('notion_super_secret'), false);
-    const parsedVault = JSON.parse(rawText) as {
-      zeroSecret: boolean;
-      credentials: Array<{ domain: string; username: string }>;
-    };
-    assert.equal(parsedVault.zeroSecret, true);
-    assert.equal(parsedVault.credentials.length, 1);
-    assert.equal(parsedVault.credentials[0]?.domain, 'github.com');
+    assert.equal(
+      listJson.result.resources.some((r) => r.uri === 'hi0://vault/credentials'),
+      false,
+    );
 
-    // 4. Attempting ui_act fill_credential on unauthorized domain (notion.so) is denied
-    const denyFillRes = await fetch(`${hub.url}/mcp?user=scoped-agent`, {
+    const readVaultRes = await fetch(`${hub.url}/mcp?user=test-agent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId },
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: 3,
+        method: 'resources/read',
+        params: { uri: 'hi0://vault/credentials' },
+      }),
+    });
+    const readVaultJson = (await readVaultRes.json()) as {
+      error?: { code: number; message: string };
+    };
+    assert.ok(readVaultJson.error);
+
+    // 3. ui_act fill_credential is explicitly blocked and directs agents to human_takeover
+    const denyFillRes = await fetch(`${hub.url}/mcp?user=test-agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
         method: 'tools/call',
         params: {
           name: 'ui_act',
-          arguments: { action: 'fill_credential', credentialId: notionCred.id },
+          arguments: { action: 'fill_credential', credentialId: 'any' },
         },
       }),
     });
@@ -634,11 +609,9 @@ test('Hub Vault CSV import deduplicates and MCP hi0://vault/credentials + fill_c
       result: { isError: boolean; content: Array<{ text: string }> };
     };
     assert.equal(denyFillJson.result.isError, true);
-    assert.equal(denyFillJson.result.content[0]!.text.includes('notion_super_secret'), false);
+    assert.match(denyFillJson.result.content[0]!.text, /human_takeover/i);
   } finally {
     await hub.close();
-    if (prevKeyfileOnly === undefined) delete process.env.HI0_VAULT_KEYFILE_ONLY;
-    else process.env.HI0_VAULT_KEYFILE_ONLY = prevKeyfileOnly;
     rmSync(tmp, { recursive: true, force: true });
   }
 });

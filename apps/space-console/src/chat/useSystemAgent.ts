@@ -153,27 +153,6 @@ export interface DesktopNotificationPayload {
   createdAt: string;
 }
 
-export interface VaultCapturePromptPayload {
-  promptId: string;
-  domain: string;
-  label: string;
-  username: string;
-  url: string;
-  isUpdate: boolean;
-  existingId?: string;
-}
-
-export interface VaultAutofillOfferPayload {
-  offerId: string;
-  domain: string;
-  targetUrl: string;
-  credentials: Array<{
-    id: string;
-    label: string;
-    username: string;
-  }>;
-}
-
 type AgentWsEvent =
   | { type: 'agent.status'; status: AgentStatusPayload }
   | { type: 'agent.delta'; turnId: string; text: string; threadId?: string }
@@ -187,9 +166,7 @@ type AgentWsEvent =
   | { type: 'agent.approval.resolved'; id: string; decision: ApprovalDecision }
   | { type: 'agent.handoff'; active: boolean; reason?: string; app?: string; url?: string }
   | { type: 'agent.window_action'; action: AgentWindowActionPayload }
-  | { type: 'agent.notify'; notification: DesktopNotificationPayload }
-  | { type: 'vault.capture_prompt'; prompt: VaultCapturePromptPayload }
-  | { type: 'vault.autofill_offer'; offer: VaultAutofillOfferPayload };
+  | { type: 'agent.notify'; notification: DesktopNotificationPayload };
 
 export interface UseSystemAgentCallbacks {
   enabled: boolean;
@@ -199,8 +176,6 @@ export interface UseSystemAgentCallbacks {
   onHandoffEvent?: (handoff: HandoffState) => void;
   onWindowAction?: (action: AgentWindowActionPayload) => void;
   onNotify?: (notification: DesktopNotificationPayload) => void;
-  onVaultCapturePrompt?: (prompt: VaultCapturePromptPayload) => void;
-  onVaultAutofillOffer?: (offer: VaultAutofillOfferPayload) => void;
   onAgentBusyChange?: (busy: boolean) => void;
   onWsConnected?: () => void;
 }
@@ -299,8 +274,6 @@ export function useSystemAgent({
   onNotify,
   onAgentBusyChange,
   onWsConnected,
-  onVaultCapturePrompt,
-  onVaultAutofillOffer,
 }: UseSystemAgentCallbacks): SystemAgentController {
   const [connected, setConnected] = useState(false);
   const [status, setStatus] = useState<AgentStatusPayload>(DEFAULT_STATUS);
@@ -328,8 +301,6 @@ export function useSystemAgent({
     onNotify,
     onAgentBusyChange,
     onWsConnected,
-    onVaultCapturePrompt,
-    onVaultAutofillOffer,
   });
   cbRef.current = {
     onApprovalRequested,
@@ -339,8 +310,6 @@ export function useSystemAgent({
     onNotify,
     onAgentBusyChange,
     onWsConnected,
-    onVaultCapturePrompt,
-    onVaultAutofillOffer,
   };
 
   const dailyDraftRef = useRef(dailyDraft);
@@ -473,10 +442,6 @@ export function useSystemAgent({
             cbRef.current.onWindowAction?.(event.action);
           } else if (event.type === 'agent.notify' && event.notification) {
             cbRef.current.onNotify?.(event.notification);
-          } else if (event.type === 'vault.capture_prompt' && event.prompt) {
-            cbRef.current.onVaultCapturePrompt?.(event.prompt);
-          } else if (event.type === 'vault.autofill_offer' && event.offer) {
-            cbRef.current.onVaultAutofillOffer?.(event.offer);
           }
         } catch {
           // Ignore malformed WS frames

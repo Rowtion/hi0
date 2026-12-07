@@ -256,9 +256,6 @@ export function formatAppTitle(
   }
   if (app.id === 'celluloid' || app.id === 'videos') return t('catalog.app.videos', undefined, localeOverride);
   if (app.id === 'guide' || app.id === '__hi0_guide__') return t('catalog.app.guide', undefined, localeOverride);
-  if (app.id === 'passwords' || app.id === '__hi0_passwords__') {
-    return t('catalog.app.passwords', undefined, localeOverride);
-  }
   if (app.id === 'activity' || app.id === '__hi0_activity__') {
     return t('catalog.app.activity', undefined, localeOverride);
   }
@@ -371,7 +368,7 @@ export interface ComputeDockAppsOptions {
   liveWindowsOnly?: boolean;
   /** App IDs currently launching so they appear immediately with a smooth bounce before their window maps. */
   launchingIds?: ReadonlySet<string>;
-  /** App IDs currently open as first-party host-native windows (e.g. notes, preview, activity, guide, passwords). */
+  /** App IDs currently open as first-party host-native windows (e.g. notes, preview, activity, guide). */
   openNativeAppIds?: ReadonlySet<string>;
 }
 

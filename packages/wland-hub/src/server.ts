@@ -12,18 +12,15 @@ import {
   AgentSpaceStore,
   Hi0AgentRunner,
   isValidProviderId,
-  isVaultDomainMatch,
   lookupMimeType,
   MAX_AVATAR_BYTES,
   MAX_UPLOAD_BYTES,
-  normalizeVaultDomain,
   probeProvider,
   ProviderOAuthManager,
   seedSpaceDirectory,
   type AgentAttachment,
   type AgentStreamEvent,
   type DesktopWindowSummary,
-  type FillCredentialInBrowserParams,
   type HumanHandoffParams,
   type MemoryCardKind,
   type MemoryReceipt,
@@ -146,7 +143,7 @@ import {
   renameSpaceEntry,
   restoreSpaceTrashItem,
 } from './space-fs.js';
-import type { GuestAppInfo, GuestVaultEvent } from './vm-driver.js';
+import type { GuestAppInfo } from './vm-driver.js';
 import {
   APPLE_CONTAINER_RELEASES_URL,
   type RuntimeBootstrapManager,
@@ -207,11 +204,6 @@ export type VmController = McpVmController & {
     error?: string;
   }>;
   setResourceQuota?: (quota: { cpus?: number; memoryGb?: number }) => void;
-  pollVaultEvents?: () => Promise<GuestVaultEvent[]>;
-  replyGitCredential?: (
-    reqId: string,
-    reply: { found: boolean; username?: string; password?: string },
-  ) => Promise<void>;
   cpus?: number;
   memory?: string;
   vmName?: string;
@@ -481,67 +473,6 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(body);
 }
 
-const CREDENTIAL_FILL_FN = `function(username, secret, usernameSel, passwordSel, shouldSubmit) {
-  function setNativeValue(el, val) {
-    if (!el) return false;
-    el.focus();
-    var proto = el.tagName === 'TEXTAREA'
-      ? (window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype)
-      : (window.HTMLInputElement && window.HTMLInputElement.prototype);
-    var desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
-    if (desc && typeof desc.set === 'function') {
-      desc.set.call(el, val);
-    } else if ('value' in el) {
-      el.value = val;
-    } else {
-      return false;
-    }
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
-  }
-  function isVisible(el) {
-    if (!el) return false;
-    var r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return false;
-    var s = window.getComputedStyle(el);
-    return s.display !== 'none' && s.visibility !== 'hidden';
-  }
-  var filledUser = false;
-  var filledSecret = false;
-  var pwdEl = (passwordSel && document.querySelector(passwordSel)) ||
-    Array.from(document.querySelectorAll('input[type="password"]')).find(isVisible) ||
-    document.querySelector('input[type="password"]');
-  var userEl = (usernameSel && document.querySelector(usernameSel)) ||
-    Array.from(document.querySelectorAll('input[type="email"],input[name*="user" i],input[name*="email" i],input[name*="login" i],input[autocomplete="username"],input[type="text"]')).find(function(el) { return isVisible(el) && el !== pwdEl; }) ||
-    null;
-  if (username && userEl) {
-    filledUser = setNativeValue(userEl, username);
-  }
-  if (pwdEl) {
-    filledSecret = setNativeValue(pwdEl, secret);
-  } else {
-    var active = document.activeElement;
-    if (active && ('value' in active)) {
-      filledSecret = setNativeValue(active, secret);
-    } else if (active && active.isContentEditable) {
-      active.textContent = secret;
-      active.dispatchEvent(new Event('input', { bubbles: true }));
-      filledSecret = true;
-    }
-  }
-  if (shouldSubmit) {
-    var target = pwdEl || userEl || document.activeElement;
-    var form = target && target.form;
-    if (form && typeof form.requestSubmit === 'function') {
-      form.requestSubmit();
-    } else if (form && typeof form.submit === 'function') {
-      form.submit();
-    }
-  }
-  return { filledUser: filledUser, filledSecret: filledSecret };
-}`;
-
 function inferTakeoverKind(reason: string): TakeoverKind {
   if (/captcha|验证码/i.test(reason)) return 'captcha';
   if (/2fa|otp|totp|mfa|双重/i.test(reason)) return '2fa';
@@ -653,7 +584,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
   let activeExternalAgentTools = 0;
   let builtinAgentHoldingControl = false;
   let externalAgentIdleTimer: ReturnType<typeof setTimeout> | null = null;
-  const approvedGitCredentialHosts = new Set<string>();
 
   function clearExternalAgentIdleTimer(): void {
     if (externalAgentIdleTimer) {
@@ -1109,44 +1039,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
   }
 
-  interface PendingVaultCapture {
-    promptId: string;
-    domain: string;
-    label: string;
-    username: string;
-    secret: string;
-    url: string;
-    isUpdate: boolean;
-    existingId?: string;
-    expiresAt: number;
-  }
-
-  const pendingVaultCaptures = new Map<string, PendingVaultCapture>();
-  const VAULT_CAPTURE_TTL_MS = 60_000;
-  let vaultEventsTimer: ReturnType<typeof setInterval> | null = null;
-  let vaultEventsPolling = false;
-
-  function pruneExpiredVaultCaptures(): void {
-    const now = Date.now();
-    for (const [key, rec] of pendingVaultCaptures) {
-      if (rec.expiresAt <= now) {
-        rec.secret = '';
-        pendingVaultCaptures.delete(key);
-      }
-    }
-  }
-
-  function deriveSiteLabel(domain: string, pageTitle?: string): string {
-    const norm = normalizeVaultDomain(domain);
-    const storeMatch = STORE_CATALOG.find(
-      (item) => item.url && isVaultDomainMatch(norm, item.url),
-    );
-    if (storeMatch) return storeMatch.title;
-    const base = norm.replace(/^www\./, '').split('.')[0] ?? norm;
-    if (base) return base.charAt(0).toUpperCase() + base.slice(1);
-    return (pageTitle || domain || 'Web App').slice(0, 32);
-  }
-
   function broadcastActivityEvent(event: ActivityStreamEvent): void {
     const payload = JSON.stringify(event);
     for (const client of activityClients) {
@@ -1470,57 +1362,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     });
   }
 
-  function listScopedVaultCredentials(user: OsUser | null) {
-    if (!agentRunner) return [];
-    const vault = agentRunner.getVault();
-    if (vault.isLocked()) return [];
-    const all = vault.list();
-    if (!user) return all;
-    return all.filter((item) => osUsers.checkCredentialAccess(user, item.domain).allowed);
-  }
-
-  async function fillVaultCredentialForMcp(req: {
-    credentialId: string;
-    targetUrl?: string;
-    submit?: boolean;
-    userId?: string;
-  }): Promise<{
-    ok: boolean;
-    error?: string;
-    filledUser?: boolean;
-    filledSecret?: boolean;
-    domain?: string;
-  }> {
-    if (!agentRunner) {
-      return { ok: false, error: 'Hi0 Vault is not initialized' };
-    }
-    const vault = agentRunner.getVault();
-    if (vault.isLocked()) {
-      return { ok: false, error: '密码库已锁定，请先在「密码」应用中解锁' };
-    }
-    const resolved = vault.resolveSecretForDomain(req.credentialId, req.targetUrl);
-    if (!resolved) {
-      return { ok: false, error: `No matching Hi0 Vault credential found for "${req.credentialId}"` };
-    }
-    const caller = req.userId ? osUsers.get(req.userId) : null;
-    if (caller) {
-      const acl = osUsers.checkCredentialAccess(caller, resolved.domain);
-      if (!acl.allowed) {
-        return { ok: false, error: acl.reason ?? `Not authorized to use credential for ${resolved.domain}` };
-      }
-    }
-    const fillRes = await fillCredentialInBrowser({
-      id: resolved.id,
-      label: resolved.label,
-      domain: resolved.domain,
-      targetUrl: req.targetUrl ?? `https://${resolved.domain}`,
-      username: resolved.username,
-      secret: resolved.secret,
-      submit: Boolean(req.submit),
-    });
-    return { ...fillRes, domain: resolved.domain };
-  }
-
   let devPortProxyRef: DevPortProxyManager | null = null;
   let dockerRelayRef: HostDockerRelayManager | null = null;
   let hostFsRelayRef: HostFsRelayManager | null = null;
@@ -1545,7 +1386,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
           syncWorkspaceLocaleFileForCanvas();
         }
       },
-      fillVaultCredential: (req) => fillVaultCredentialForMcp(req),
       listDevPorts: async () => {
         if (!devPortProxyRef) return [];
         const list = await devPortProxyRef.listSharedPorts();
@@ -2382,117 +2222,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     : null;
   const oauthManager = agentStore ? new ProviderOAuthManager(agentStore) : null;
 
-  async function fillCredentialInBrowser(params: FillCredentialInBrowserParams): Promise<{
-    ok: boolean;
-    error?: string;
-    filledUser?: boolean;
-    filledSecret?: boolean;
-  }> {
-    if (!options.vm?.cdpCommand) {
-      return { ok: false, error: 'Chromium CDP bridge is not available' };
-    }
-
-    let targetId: string | undefined;
-    if (options.vm.cdpTargets) {
-      const targets = await options.vm.cdpTargets().catch(() => []);
-      const pageTargets = targets.filter((t) => t.type === 'page');
-      const matched =
-        pageTargets.find((t) => t.url === params.targetUrl) ??
-        pageTargets.find((t) => isVaultDomainMatch(params.domain, t.url));
-      if (matched) {
-        targetId = matched.targetId;
-      }
-    }
-
-    const hrefRes = await options.vm.cdpCommand<{
-      result?: { value?: unknown };
-      exceptionDetails?: { text?: string };
-    }>(
-      'Runtime.evaluate',
-      { expression: 'window.location.href', returnByValue: true },
-      targetId,
-    );
-    if (!hrefRes.ok || hrefRes.result?.exceptionDetails) {
-      return {
-        ok: false,
-        error:
-          hrefRes.error ??
-          hrefRes.result?.exceptionDetails?.text ??
-          'Failed to inspect current browser URL via CDP',
-      };
-    }
-
-    const currentHref =
-      typeof hrefRes.result?.result?.value === 'string' ? hrefRes.result.result.value : '';
-    if (!currentHref || !isVaultDomainMatch(params.domain, currentHref)) {
-      return {
-        ok: false,
-        error: `Current browser URL "${currentHref || 'unknown'}" does not match credential domain "${params.domain}"`,
-      };
-    }
-
-    const resolvedTargetId = hrefRes.targetId ?? targetId;
-    const objRes = await options.vm
-      .cdpCommand<{ result?: { objectId?: string } }>(
-        'Runtime.evaluate',
-        { expression: 'document.documentElement', returnByValue: false },
-        resolvedTargetId,
-      )
-      .catch(() => null);
-
-    const objectId = objRes?.ok ? objRes.result?.result?.objectId : undefined;
-    const fillRes = objectId
-      ? await options.vm.cdpCommand<{
-          result?: { value?: { filledUser?: boolean; filledSecret?: boolean } };
-          exceptionDetails?: { text?: string };
-        }>(
-          'Runtime.callFunctionOn',
-          {
-            objectId,
-            functionDeclaration: CREDENTIAL_FILL_FN,
-            arguments: [
-              { value: params.username },
-              { value: params.secret },
-              { value: params.usernameSelector ?? '' },
-              { value: params.passwordSelector ?? '' },
-              { value: Boolean(params.submit) },
-            ],
-            returnByValue: true,
-          },
-          resolvedTargetId,
-        )
-      : await options.vm.cdpCommand<{
-          result?: { value?: { filledUser?: boolean; filledSecret?: boolean } };
-          exceptionDetails?: { text?: string };
-        }>(
-          'Runtime.evaluate',
-          {
-            expression: `(${CREDENTIAL_FILL_FN})(${JSON.stringify(params.username)}, ${JSON.stringify(params.secret)}, ${JSON.stringify(params.usernameSelector ?? '')}, ${JSON.stringify(params.passwordSelector ?? '')}, ${JSON.stringify(Boolean(params.submit))})`,
-            returnByValue: true,
-          },
-          resolvedTargetId,
-        );
-
-    if (!fillRes.ok || fillRes.result?.exceptionDetails) {
-      return {
-        ok: false,
-        error:
-          fillRes.error ??
-          fillRes.result?.exceptionDetails?.text ??
-          'Failed to fill credential into browser page',
-      };
-    }
-    const fillValue = fillRes.result?.result?.value;
-    if (!fillValue?.filledSecret) {
-      return { ok: false, error: 'No matching password or active input element found on page' };
-    }
-    return {
-      ok: true,
-      filledUser: Boolean(fillValue.filledUser),
-      filledSecret: true,
-    };
-  }
-
   async function requestHumanHandoff(params: HumanHandoffParams): Promise<void> {
     const targetApp = params.app?.trim() || 'chromium';
     const kind = inferTakeoverKind(params.reason);
@@ -2686,7 +2415,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
           broadcastControlEvent(makeStateEvent());
         }
       },
-      fillCredentialInBrowser,
       requestHumanHandoff,
       inspectSystem,
       accessClipboard,
@@ -3339,7 +3067,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
         linkedFolders: currentSpaceState.linkedFolders,
         userId: resolvedUser?.id ?? userId,
         userHome: resolvedUser ? osUsers.containerHomePath(resolvedUser) : undefined,
-        vaultCredentials: listScopedVaultCredentials(resolvedUser ?? null),
       });
       if (!result) {
         sendJson(res, 404, { ok: false, error: `Resource not found: ${uri}` });
@@ -4303,7 +4030,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
               protocolVersion: clientVersion,
               capabilities: { tools: {}, resources: {}, prompts: {} },
               serverInfo: { name: 'hi0-runtime', version: '0.1.8' },
-              instructions: `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Private home: ${osUsers.containerHomePath(resolvedUser)}; shared dir: /workspace/global.${resourceSummary}${devEnvNote} ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec. Resources: hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret via ui_act fill_credential), hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`,
+              instructions: `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Private home: ${osUsers.containerHomePath(resolvedUser)}; shared dir: /workspace/global.${resourceSummary}${devEnvNote} ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec. Resources: hi0://space/overview, hi0://store/catalog, hi0://apps/<appId>/guide. For login/2FA, call human_takeover (Hi0 never stores passwords). ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`,
             },
           });
           res.writeHead(200, {
@@ -4417,7 +4144,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
             linkedFolders: currentSpaceState.linkedFolders,
             userId: resolvedUser?.id ?? resolvedUserId,
             userHome: resolvedUser ? osUsers.containerHomePath(resolvedUser) : undefined,
-            vaultCredentials: listScopedVaultCredentials(resolvedUser ?? null),
           });
           if (!result) {
             sendJson(res, 200, {
@@ -6244,6 +5970,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
         sendDemoModeLocked(res);
         return;
       }
+      if (url.pathname.startsWith('/api/agent/vault')) {
+        sendJson(res, 410, {
+          ok: false,
+          error:
+            'Hi0 does not store or custody passwords by design. Use human_takeover for interactive sign-in.',
+        });
+        return;
+      }
       if (!agentStore || !agentRunner || !oauthManager) {
         sendJson(res, 501, { ok: false, error: 'Built-in agent not configured' });
         return;
@@ -7153,321 +6887,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
         return;
       }
-
-      if (demoMode && url.pathname.startsWith('/api/agent/vault')) {
-        sendDemoModeLocked(res);
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/agent/vault/lock') {
-        const lock = agentRunner.getVault().getLockStatus();
-        sendJson(res, 200, { ok: true, lock });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/vault/lock/unlock') {
-        try {
-          const body = await readJsonBody(req);
-          const passcode = typeof body.passcode === 'string' ? body.passcode : '';
-          const vault = agentRunner.getVault();
-          const result = vault.unlock(passcode);
-          if (!result.ok) {
-            sendJson(res, 403, { ok: false, error: result.error, lock: result.status });
-            return;
-          }
-          sendJson(res, 200, { ok: true, lock: result.status, items: vault.list() });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/vault/lock/lock') {
-        approvedGitCredentialHosts.clear();
-        const lock = agentRunner.getVault().lock();
-        sendJson(res, 200, { ok: true, lock });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/vault/lock/setup') {
-        try {
-          const body = await readJsonBody(req);
-          const vault = agentRunner.getVault();
-          const result = vault.setPasscode({
-            passcode: typeof body.passcode === 'string' ? body.passcode : '',
-            currentPasscode: typeof body.currentPasscode === 'string' ? body.currentPasscode : undefined,
-            autoLockMinutes: typeof body.autoLockMinutes === 'number' ? body.autoLockMinutes : undefined,
-          });
-          if (!result.ok) {
-            sendJson(res, 400, { ok: false, error: result.error, lock: result.status });
-            return;
-          }
-          sendJson(res, 200, { ok: true, lock: result.status, items: vault.list() });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/vault/lock/disable') {
-        try {
-          const body = await readJsonBody(req);
-          const currentPasscode = typeof body.currentPasscode === 'string' ? body.currentPasscode : '';
-          const vault = agentRunner.getVault();
-          const result = vault.disablePasscode(currentPasscode);
-          if (!result.ok) {
-            sendJson(res, 403, { ok: false, error: result.error, lock: result.status });
-            return;
-          }
-          sendJson(res, 200, { ok: true, lock: result.status, items: vault.list() });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/agent/vault') {
-        const vault = agentRunner.getVault();
-        const lock = vault.getLockStatus();
-        if (lock.locked) {
-          sendJson(res, 200, { ok: true, locked: true, lock, items: [] });
-          return;
-        }
-        vault.touchUnlockSession();
-        const items = vault.list();
-        sendJson(res, 200, { ok: true, locked: false, lock, items });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/vault') {
-        try {
-          const vault = agentRunner.getVault();
-          const lock = vault.getLockStatus();
-          if (lock.locked) {
-            sendJson(res, 423, { ok: false, locked: true, lock, error: '密码已锁定，请先输入二级密码解锁' });
-            return;
-          }
-          vault.touchUnlockSession();
-          const body = await readJsonBody(req);
-          const kind =
-            body.kind === 'login' || body.kind === 'token' || body.kind === 'note'
-              ? body.kind
-              : undefined;
-          const item = vault.add({
-            label: typeof body.label === 'string' ? body.label : '',
-            domain: typeof body.domain === 'string' ? body.domain : '',
-            username: typeof body.username === 'string' ? body.username : '',
-            secret: typeof body.secret === 'string' ? body.secret : '',
-            ...(kind ? { kind } : {}),
-          });
-          sendJson(res, 200, { ok: true, item, items: vault.list() });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'DELETE' && url.pathname === '/api/agent/vault') {
-        try {
-          const vault = agentRunner.getVault();
-          const lock = vault.getLockStatus();
-          if (lock.locked) {
-            sendJson(res, 423, { ok: false, locked: true, lock, error: '密码已锁定，请先输入二级密码解锁' });
-            return;
-          }
-          vault.touchUnlockSession();
-          let id = url.searchParams.get('id')?.trim() ?? '';
-          if (!id) {
-            const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
-            id = typeof body.id === 'string' ? body.id.trim() : '';
-          }
-          if (!id) {
-            sendJson(res, 400, { ok: false, error: 'Vault credential id is required' });
-            return;
-          }
-          const removed = vault.remove(id);
-          if (!removed) {
-            sendJson(res, 404, { ok: false, error: 'Vault credential not found' });
-            return;
-          }
-          sendJson(res, 200, { ok: true, id, items: vault.list() });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/vault/capture/commit') {
-        try {
-          const vault = agentRunner.getVault();
-          const lock = vault.getLockStatus();
-          if (lock.locked) {
-            sendJson(res, 423, { ok: false, locked: true, lock, error: '密码库已锁定，请先解锁' });
-            return;
-          }
-          vault.touchUnlockSession();
-          pruneExpiredVaultCaptures();
-          const body = await readJsonBody(req);
-          const promptId = typeof body.promptId === 'string' ? body.promptId.trim() : '';
-          const pending = promptId ? pendingVaultCaptures.get(promptId) : undefined;
-          if (!pending) {
-            sendJson(res, 404, { ok: false, error: '该保存请求已过期，请重新登录触发保存' });
-            return;
-          }
-          pendingVaultCaptures.delete(promptId);
-          const customLabel =
-            typeof body.label === 'string' && body.label.trim() ? body.label.trim() : pending.label;
-          let saved;
-          if (pending.isUpdate && pending.existingId) {
-            saved =
-              vault.update(pending.existingId, {
-                label: customLabel,
-                secret: pending.secret,
-              }) ??
-              vault.add({
-                label: customLabel,
-                domain: pending.domain,
-                username: pending.username,
-                secret: pending.secret,
-                kind: 'login',
-              });
-          } else {
-            saved = vault.add({
-              label: customLabel,
-              domain: pending.domain,
-              username: pending.username,
-              secret: pending.secret,
-              kind: 'login',
-            });
-          }
-          pending.secret = '';
-          sendJson(res, 200, { ok: true, item: saved, items: vault.list() });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/vault/capture/dismiss') {
-        try {
-          const body = await readJsonBody(req);
-          const promptId = typeof body.promptId === 'string' ? body.promptId.trim() : '';
-          const pending = promptId ? pendingVaultCaptures.get(promptId) : undefined;
-          if (pending) {
-            pending.secret = '';
-            pendingVaultCaptures.delete(promptId);
-          }
-          sendJson(res, 200, { ok: true });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/vault/autofill') {
-        try {
-          const vault = agentRunner.getVault();
-          const lock = vault.getLockStatus();
-          if (lock.locked) {
-            sendJson(res, 423, { ok: false, locked: true, lock, error: '密码库已锁定，请先解锁' });
-            return;
-          }
-          vault.touchUnlockSession();
-          const body = await readJsonBody(req);
-          const credentialId = typeof body.credentialId === 'string' ? body.credentialId.trim() : '';
-          const targetUrl = typeof body.targetUrl === 'string' ? body.targetUrl.trim() : '';
-          const submit = Boolean(body.submit);
-          if (!credentialId || !targetUrl) {
-            sendJson(res, 400, { ok: false, error: 'credentialId and targetUrl are required' });
-            return;
-          }
-          const resolved = vault.resolveSecretForDomain(credentialId, targetUrl);
-          if (!resolved) {
-            sendJson(res, 404, { ok: false, error: '未找到与当前站点匹配的凭据' });
-            return;
-          }
-          const fillRes = await fillCredentialInBrowser({
-            id: resolved.id,
-            label: resolved.label,
-            domain: resolved.domain,
-            targetUrl,
-            username: resolved.username,
-            secret: resolved.secret,
-            submit,
-          });
-          sendJson(res, fillRes.ok ? 200 : 400, fillRes);
-        } catch (err) {
-          sendJson(res, 500, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/vault/import') {
-        try {
-          const vault = agentRunner.getVault();
-          const lock = vault.getLockStatus();
-          if (lock.locked) {
-            sendJson(res, 423, { ok: false, locked: true, lock, error: '密码已锁定，请先输入二级密码解锁' });
-            return;
-          }
-          vault.touchUnlockSession();
-          const body = await readJsonBody(req);
-          const rawEntries = Array.isArray(body.entries) ? body.entries : [];
-          if (rawEntries.length === 0) {
-            sendJson(res, 400, { ok: false, error: '请选择至少一条要导入的凭据' });
-            return;
-          }
-          if (rawEntries.length > 500) {
-            sendJson(res, 400, { ok: false, error: '单次最多导入 500 条凭据' });
-            return;
-          }
-          let importedCount = 0;
-          let updatedCount = 0;
-          let skippedCount = 0;
-          for (const raw of rawEntries) {
-            if (!raw || typeof raw !== 'object') {
-              skippedCount += 1;
-              continue;
-            }
-            const rec = raw as Record<string, unknown>;
-            const domain = normalizeVaultDomain(typeof rec.domain === 'string' ? rec.domain : '');
-            const username = typeof rec.username === 'string' ? rec.username.trim() : '';
-            const secret = typeof rec.secret === 'string' ? rec.secret : '';
-            const label =
-              typeof rec.label === 'string' && rec.label.trim()
-                ? rec.label.trim()
-                : deriveSiteLabel(domain);
-            const kind =
-              rec.kind === 'token' || rec.kind === 'note' ? rec.kind : 'login';
-            if (!domain || !secret) {
-              skippedCount += 1;
-              continue;
-            }
-            const existing = vault.findByDomainAndUsername(domain, username);
-            if (existing) {
-              if (existing.secret === secret) {
-                skippedCount += 1;
-                continue;
-              }
-              vault.update(existing.id, { label, secret });
-              updatedCount += 1;
-            } else {
-              vault.add({ label, domain, username, secret, kind });
-              importedCount += 1;
-            }
-          }
-          sendJson(res, 200, {
-            ok: true,
-            importedCount,
-            updatedCount,
-            skippedCount,
-            items: vault.list(),
-          });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
     }
 
     if (req.method === 'POST' && url.pathname === '/api/agent/handoff/resume') {
@@ -7907,159 +7326,22 @@ export async function createHubServer(options: HubServerOptions = {}) {
     void dockerRelay.ensureStarted().catch(() => false);
   }
 
-  if (options.vm?.pollVaultEvents && agentRunner) {
-    const vmWithVault = options.vm;
-    const runnerWithVault = agentRunner;
-    vaultEventsTimer = setInterval(() => {
-      if (vaultEventsPolling) return;
-      vaultEventsPolling = true;
-      void (async () => {
-        try {
-          pruneExpiredVaultCaptures();
-          const events = await vmWithVault.pollVaultEvents?.();
-          if (!Array.isArray(events) || events.length === 0) return;
-          const vault = runnerWithVault.getVault();
-          for (const ev of events) {
-            if (ev.type === 'credential_submitted') {
-              if (vault.isLocked()) continue;
-              const domain = normalizeVaultDomain(ev.domain || ev.url);
-              const username = (ev.username || '').trim();
-              const secret = ev.secret || '';
-              if (!domain || !secret) continue;
-              const existing = vault.findByDomainAndUsername(domain, username);
-              if (existing && existing.secret === secret) {
-                continue;
-              }
-              const promptId = `vcap_${randomUUID().slice(0, 10)}`;
-              const label = deriveSiteLabel(domain, ev.title);
-              pendingVaultCaptures.set(promptId, {
-                promptId,
-                domain,
-                label,
-                username: username || domain,
-                secret,
-                url: ev.url,
-                isUpdate: Boolean(existing),
-                ...(existing ? { existingId: existing.id } : {}),
-                expiresAt: Date.now() + VAULT_CAPTURE_TTL_MS,
-              });
-              broadcastAgentEvent({
-                type: 'vault.capture_prompt',
-                prompt: {
-                  promptId,
-                  domain,
-                  label,
-                  username: username || domain,
-                  url: ev.url,
-                  isUpdate: Boolean(existing),
-                  ...(existing ? { existingId: existing.id } : {}),
-                },
-              });
-            } else if (ev.type === 'login_form_detected') {
-              if (vault.isLocked()) continue;
-              const domain = normalizeVaultDomain(ev.domain || ev.url);
-              if (!domain) continue;
-              const matches = vault
-                .list()
-                .filter((item) => item.kind !== 'note' && isVaultDomainMatch(item.domain, ev.url || domain));
-              if (matches.length === 0) continue;
-              broadcastAgentEvent({
-                type: 'vault.autofill_offer',
-                offer: {
-                  offerId: `vfill_${randomUUID().slice(0, 8)}`,
-                  domain,
-                  targetUrl: ev.url,
-                  credentials: matches.slice(0, 5).map((m) => ({
-                    id: m.id,
-                    label: m.label,
-                    username: m.username,
-                  })),
-                },
-              });
-            } else if (ev.type === 'git_credential_request' && vmWithVault.replyGitCredential) {
-              const reqId = ev.reqId;
-              const reqHost = normalizeVaultDomain(ev.host);
-              if (vault.isLocked() || !reqHost) {
-                await vmWithVault.replyGitCredential(reqId, { found: false });
-                continue;
-              }
-              // Only token-kind credentials are eligible for Git HTTPS injection (never website logins)
-              const resolved = vault.resolveBestForHost(reqHost, 'token', { strictKind: true });
-              if (!resolved) {
-                await vmWithVault.replyGitCredential(reqId, { found: false });
-                continue;
-              }
-              const replyFn = vmWithVault.replyGitCredential.bind(vmWithVault);
-              if (approvedGitCredentialHosts.has(reqHost)) {
-                await replyFn(reqId, {
-                  found: true,
-                  username: resolved.username,
-                  password: resolved.secret,
-                });
-                continue;
-              }
-              // Require explicit user approval via ApprovalGate (async so 850ms poll loop never stalls)
-              void (async () => {
-                try {
-                  const gate = runnerWithVault.getApprovalGate();
-                  const outcome = await gate.requestApproval({
-                    tool: 'git_credential',
-                    risk: 'privileged',
-                    title: `授权 Git 访问 ${reqHost} 令牌`,
-                    summary: `容器内进程请求使用密码库中的「${resolved.label}」令牌访问 https://${reqHost}`,
-                    target: `https://${reqHost}`,
-                  });
-                  if (!outcome.approved || vault.isLocked()) {
-                    await replyFn(reqId, { found: false });
-                    return;
-                  }
-                  approvedGitCredentialHosts.add(reqHost);
-                  await replyFn(reqId, {
-                    found: true,
-                    username: resolved.username,
-                    password: resolved.secret,
-                  });
-                } catch {
-                  await replyFn(reqId, { found: false }).catch(() => undefined);
-                }
-              })();
-            }
-          }
-        } catch {
-          // Ignore transient poll errors while container restarts
-        } finally {
-          vaultEventsPolling = false;
-        }
-      })();
-    }, 850);
-  }
-
   return {
     host,
     port: actualPort,
     url: `http://${host}:${actualPort}`,
     arbiter,
     agentRunner,
-    fillCredentialInBrowser,
     requestHumanHandoff,
     async close() {
       demoDirector?.stop();
       clearExternalAgentIdleTimer();
-      if (vaultEventsTimer) {
-        clearInterval(vaultEventsTimer);
-        vaultEventsTimer = null;
-      }
-      for (const pending of pendingVaultCaptures.values()) {
-        pending.secret = '';
-      }
-      pendingVaultCaptures.clear();
       resolveHandbackWaiters({ handedBack: false, cancelled: true, clipboardCleared: false });
       for (const pending of pendingFolderLinkRequests.values()) {
         clearTimeout(pending.timer);
         pending.resolve({ approved: false, error: 'Hub server closing' });
       }
       pendingFolderLinkRequests.clear();
-      approvedGitCredentialHosts.clear();
       shellRuns.dispose();
       mcpRuntime.close();
       await devPortProxy.close();

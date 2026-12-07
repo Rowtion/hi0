@@ -500,8 +500,7 @@ test(
         }, 10);
       });
 
-      // 4. Vault add/list/delete zero-secret invariant
-      const rawSecret = 'super-secret-password-999';
+      // 4. Vault endpoints are permanently removed (410 Gone) — Hi0 never stores or custodies passwords
       const vaultAddRes = await fetch(`${hub.url}/api/agent/vault`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -509,34 +508,13 @@ test(
           label: 'GitHub',
           domain: 'github.com',
           username: 'octocat',
-          secret: rawSecret,
+          secret: 'super-secret-password-999',
           kind: 'login',
         }),
       });
-      assert.equal(vaultAddRes.status, 200);
-      const vaultAddRaw = await vaultAddRes.text();
-      assert.equal(vaultAddRaw.includes(rawSecret), false);
-      const vaultAddBody = JSON.parse(vaultAddRaw) as {
-        ok: boolean;
-        item: { id: string; secret?: unknown };
-        items: Array<{ id: string; secret?: unknown }>;
-      };
-      assert.equal(vaultAddBody.ok, true);
-      assert.equal(vaultAddBody.item.secret, undefined);
-      assert.equal(vaultAddBody.items.length, 1);
-
+      assert.equal(vaultAddRes.status, 410);
       const vaultListRes = await fetch(`${hub.url}/api/agent/vault`);
-      const vaultListRaw = await vaultListRes.text();
-      assert.equal(vaultListRes.status, 200);
-      assert.equal(vaultListRaw.includes(rawSecret), false);
-
-      const vaultDelRes = await fetch(
-        `${hub.url}/api/agent/vault?id=${encodeURIComponent(vaultAddBody.item.id)}`,
-        { method: 'DELETE' },
-      );
-      assert.equal(vaultDelRes.status, 200);
-      const vaultDelBody = (await vaultDelRes.json()) as { items: unknown[] };
-      assert.equal(vaultDelBody.items.length, 0);
+      assert.equal(vaultListRes.status, 410);
 
       // 5. Handoff resume route transitions AWAITING_HUMAN -> AGENT_CONTROL and emits agent.handoff(active: false)
       hub.arbiter.requestHumanTakeover({
@@ -595,14 +573,11 @@ test(
 );
 
 test(
-  'Hub fillCredentialInBrowser validates live CDP URL domain and requestHumanHandoff transitions arbiter to AWAITING_HUMAN',
+  'Hub requestHumanHandoff transitions arbiter to AWAITING_HUMAN from HUMAN_TAKEOVER',
   withTempDir(async (dir) => {
     const baseDataDir = join(dir, 'app-support');
     const agentDir = join(baseDataDir, 'agent');
     const spaceDir = join(dir, 'space');
-
-    let activeHref = 'https://evil.example.com/login';
-    const cdpCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
 
     const hub = await createHubServer({
       port: 0,
@@ -628,82 +603,10 @@ test(
         reset: async () => {
           throw new Error('unused');
         },
-        cdpTargets: async () => [
-          {
-            targetId: 'page-1',
-            type: 'page',
-            title: 'Login',
-            url: activeHref,
-          },
-        ],
-        cdpCommand: async <T = unknown>(
-          method: string,
-          params?: Record<string, unknown>,
-          targetId?: string,
-        ) => {
-          cdpCalls.push({ method, params });
-          if (method === 'Runtime.evaluate' && params?.expression === 'window.location.href') {
-            return {
-              ok: true,
-              targetId: targetId ?? 'page-1',
-              result: { result: { value: activeHref } } as T,
-            };
-          }
-          if (method === 'Runtime.evaluate' && params?.expression === 'document.documentElement') {
-            return {
-              ok: true,
-              targetId: targetId ?? 'page-1',
-              result: { result: { objectId: 'doc-obj-1' } } as T,
-            };
-          }
-          if (method === 'Runtime.callFunctionOn') {
-            return {
-              ok: true,
-              targetId: targetId ?? 'page-1',
-              result: { result: { value: { filledUser: true, filledSecret: true } } } as T,
-            };
-          }
-          return { ok: false, error: `Unexpected CDP call: ${method}` };
-        },
       },
     });
 
     try {
-      // Mismatched browser URL fails cleanly without filling
-      const mismatch = await hub.fillCredentialInBrowser({
-        id: 'cred_1',
-        label: 'GitHub',
-        domain: 'github.com',
-        username: 'octocat',
-        secret: 'top-secret-token',
-        targetUrl: 'https://github.com/login',
-      });
-      assert.equal(mismatch.ok, false);
-      assert.match(mismatch.error ?? '', /does not match/i);
-      assert.equal(cdpCalls.some((c) => c.method === 'Runtime.callFunctionOn'), false);
-
-      // Matching subdomain succeeds via ephemeral CDP callFunctionOn arguments
-      activeHref = 'https://gist.github.com/login';
-      const okFill = await hub.fillCredentialInBrowser({
-        id: 'cred_1',
-        label: 'GitHub',
-        domain: 'github.com',
-        username: 'octocat',
-        secret: 'top-secret-token',
-        targetUrl: 'https://gist.github.com/login',
-      });
-      assert.equal(okFill.ok, true);
-      const callFn = cdpCalls.find((c) => c.method === 'Runtime.callFunctionOn');
-      assert.ok(callFn);
-      assert.equal(callFn.params?.objectId, 'doc-obj-1');
-      assert.deepEqual(callFn.params?.arguments, [
-        { value: 'octocat' },
-        { value: 'top-secret-token' },
-        { value: '' },
-        { value: '' },
-        { value: false },
-      ]);
-
       // requestHumanHandoff transitions even from HUMAN_TAKEOVER -> AWAITING_HUMAN
       await hub.requestHumanHandoff({
         reason: 'Please solve CAPTCHA',
