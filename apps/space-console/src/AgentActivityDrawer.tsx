@@ -709,10 +709,10 @@ export function AgentActivityDrawer({
     return null;
   }
 
-  // Crisp, calm spring (zeta ~ 1.0: zero goofy wobble, fast tactile morph)
+  // Kites Motion Dynamic Island spring (zeta ~ 0.84: fluid Apple-grade diagonal bloom, interruptible)
   const diSpring = reducedMotion
     ? { duration: 0.12 }
-    : { type: 'spring' as const, stiffness: 410, damping: 36, mass: 0.82 };
+    : { type: 'spring' as const, stiffness: 400, damping: 30, mass: 0.8 };
 
   const activePhaseKind =
     runningEntry?.phaseKind ??
@@ -743,7 +743,10 @@ export function AgentActivityDrawer({
             : 274
           : 'auto';
 
-  // 18px is already a full semicircle pill at 36px height -> morphing 18px <-> 22px NEVER inflates into a giant oval!
+  const targetHeight: number | 'auto' =
+    morphMode === 'expanded' ? 'auto' : morphMode === 'alert' ? 40 : 36;
+
+  // 18px is already a full semicircle pill at 36px height -> morphing 18px <-> 22px stays optically pure under FLIP
   const targetRadius = morphMode === 'expanded' ? 22 : morphMode === 'alert' ? 20 : 18;
 
   const compactTitle = runningEntry
@@ -769,8 +772,8 @@ export function AgentActivityDrawer({
           ? String(entries.length)
           : null;
 
-  const contentBlurEnter = reducedMotion ? 'none' : 'blur(3px)';
-  const contentBlurExit = 'none';
+  const contentBlurEnter = reducedMotion ? 'none' : 'blur(4px)';
+  const contentBlurExit = reducedMotion ? 'none' : 'blur(3px)';
 
   return (
     <div
@@ -785,21 +788,19 @@ export function AgentActivityDrawer({
         {!hideIslandShell ? (
         <div className="hi0-di-row">
         <motion.div
+          layout={!reducedMotion}
           className="hi0-di-shell"
           data-state={morphMode === 'alert' ? 'alert' : islandState}
           data-locked={isLockedMode ? 'true' : undefined}
           data-mode={morphMode}
           data-open={effectiveOpen}
-          initial={false}
-          animate={{
-            width: targetWidth,
-            height: morphMode === 'expanded' ? 'auto' : morphMode === 'alert' ? 40 : 36,
-            borderRadius: targetRadius,
-          }}
           style={{
+            width: targetWidth,
+            height: targetHeight,
+            borderRadius: targetRadius,
             maxWidth: 'calc(100vw - 28px)',
           }}
-          transition={diSpring}
+          transition={{ layout: diSpring }}
         >
           <span className="hi0-island__rim" aria-hidden="true" />
 
@@ -807,14 +808,15 @@ export function AgentActivityDrawer({
             {morphMode === 'alert' && blockedNotice ? (
               <motion.div
                 key="mode-alert"
+                layout={reducedMotion ? false : 'position'}
                 className="hi0-di-alert"
                 initial={{ opacity: 0, filter: contentBlurEnter }}
                 animate={{
                   opacity: 1,
                   filter: 'blur(0px)',
-                  transition: { duration: 0.14 },
+                  transition: { delay: reducedMotion ? 0 : 0.04, duration: 0.16, ease: [0.16, 1, 0.3, 1] },
                 }}
-                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.08 } }}
+                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.08, ease: [0.7, 0, 0.84, 0] } }}
               >
                 <span className="hi0-di-alert__ring" aria-hidden="true">
                   <Hand size={15} />
@@ -844,6 +846,7 @@ export function AgentActivityDrawer({
             ) : morphMode === 'idle' || morphMode === 'locked' ? (
               <motion.button
                 key="mode-status-pill"
+                layout={reducedMotion ? false : 'position'}
                 type="button"
                 className={
                   morphMode === 'locked'
@@ -855,9 +858,9 @@ export function AgentActivityDrawer({
                 animate={{
                   opacity: 1,
                   filter: 'blur(0px)',
-                  transition: { duration: 0.14 },
+                  transition: { delay: reducedMotion ? 0 : 0.04, duration: 0.16, ease: [0.16, 1, 0.3, 1] },
                 }}
-                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.07 } }}
+                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.08, ease: [0.7, 0, 0.84, 0] } }}
                 onClick={() => onOpenChange(true)}
               >
                 <span
@@ -892,6 +895,7 @@ export function AgentActivityDrawer({
             ) : morphMode === 'compact' ? (
               <motion.button
                 key="mode-compact"
+                layout={reducedMotion ? false : 'position'}
                 type="button"
                 className="hi0-di-pill-btn"
                 aria-expanded={false}
@@ -899,9 +903,9 @@ export function AgentActivityDrawer({
                 animate={{
                   opacity: 1,
                   filter: 'blur(0px)',
-                  transition: { duration: 0.14 },
+                  transition: { delay: reducedMotion ? 0 : 0.04, duration: 0.16, ease: [0.16, 1, 0.3, 1] },
                 }}
-                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.07 } }}
+                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.08, ease: [0.7, 0, 0.84, 0] } }}
                 onClick={() => {
                   if (starterMode) onStarterOpenChange?.(!starterOpen);
                   else onOpenChange(true);
@@ -936,20 +940,30 @@ export function AgentActivityDrawer({
             ) : (
               <motion.div
                 key="mode-expanded"
+                layout={reducedMotion ? false : 'position'}
                 className="hi0-di-expanded"
                 style={{ width: targetWidth, maxWidth: 'calc(100vw - 28px)' }}
-                initial={{ opacity: 0, y: reducedMotion ? 0 : -4, filter: reducedMotion ? 'none' : 'blur(4px)' }}
+                initial={{
+                  opacity: 0,
+                  scale: reducedMotion ? 1 : 0.96,
+                  filter: reducedMotion ? 'none' : 'blur(6px)',
+                }}
                 animate={{
                   opacity: 1,
-                  y: 0,
+                  scale: 1,
                   filter: 'blur(0px)',
                   transition: {
-                    delay: reducedMotion ? 0 : 0.065,
-                    duration: 0.18,
+                    delay: reducedMotion ? 0 : 0.055,
+                    duration: 0.2,
                     ease: [0.16, 1, 0.3, 1],
                   },
                 }}
-                exit={{ opacity: 0, y: reducedMotion ? 0 : -2, transition: { duration: 0.08 } }}
+                exit={{
+                  opacity: 0,
+                  scale: reducedMotion ? 1 : 0.97,
+                  filter: reducedMotion ? 'none' : 'blur(4px)',
+                  transition: { duration: 0.095, ease: [0.7, 0, 0.84, 0] },
+                }}
               >
                 {starterMode ? (
                   <StarterPlaybookSheet
@@ -1107,18 +1121,27 @@ export function AgentActivityDrawer({
                       </div>
                     </div>
 
-                    <AnimatePresence initial={false}>
+                    <AnimatePresence mode="popLayout" initial={false}>
                       {isLockedMode ? (
                         <motion.div
                           key="locked-sync-banner"
+                          layout={reducedMotion ? false : 'position'}
                           className="hi0-di-lock-banner-wrap"
-                          initial={reducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
-                          animate={reducedMotion ? { opacity: 1 } : { opacity: 1, height: 'auto' }}
-                          exit={reducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                          initial={
+                            reducedMotion
+                              ? { opacity: 0 }
+                              : { opacity: 0, y: -6, filter: 'blur(4px)' }
+                          }
+                          animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                          exit={
+                            reducedMotion
+                              ? { opacity: 0 }
+                              : { opacity: 0, y: -4, filter: 'blur(3px)' }
+                          }
                           transition={
                             reducedMotion
                               ? { duration: 0.1 }
-                              : { type: 'spring', stiffness: 460, damping: 36, mass: 0.72 }
+                              : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }
                           }
                         >
                           <div className="hi0-di-lock-banner" role="status">
@@ -1537,17 +1560,18 @@ export function AgentActivityDrawer({
                   ? { opacity: 0 }
                   : { opacity: 0, scale: 0.45, x: -20 }
               }
-              animate={{ opacity: 1, scale: 1, x: 0 }}
-              exit={
-                reducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.45, x: -20 }
-              }
-              transition={
-                reducedMotion
-                  ? { duration: 0.1 }
-                  : { type: 'spring', stiffness: 460, damping: 34, mass: 0.72 }
-              }
+              animate={{
+                opacity: 1,
+                scale: 1,
+                x: 0,
+                transition: reducedMotion ? { duration: 0.1 } : diSpring,
+              }}
+              exit={{
+                opacity: 0,
+                scale: reducedMotion ? 1 : 0.45,
+                x: reducedMotion ? 0 : -20,
+                transition: { duration: 0.14, ease: [0.7, 0, 0.84, 0] },
+              }}
             >
               <LockOpen size={14} strokeWidth={2.1} aria-hidden="true" />
             </motion.button>
