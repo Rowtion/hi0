@@ -1842,6 +1842,119 @@
   width: 100%;
 }
 
+/* In-Place Expanding Confirmation Card (DESIGN.md: prefer inline morph over modal backdrop) */
+.hi0-macset__inline-confirm-wrap {
+  overflow: hidden;
+  border-top: 1px solid var(--hi0-border-subtle);
+  will-change: height, opacity;
+}
+
+.hi0-macset__inline-confirm {
+  padding: 12px 14px 14px;
+  background: color-mix(in srgb, var(--hi0-danger, #c93838) 6%, var(--hi0-sunken, #efeff2));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hi0-macset__inline-confirm-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.hi0-macset__inline-confirm-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--hi0-danger-soft);
+  color: var(--hi0-danger);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.hi0-macset__inline-confirm-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.hi0-macset__inline-confirm-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--hi0-ink-strong);
+}
+
+.hi0-macset__inline-confirm-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--hi0-ink-secondary);
+}
+
+.hi0-macset__inline-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* In-Button Progress Pill for Software Update */
+.hi0-update-progress-btn {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 82px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--hi0-accent, #1868c4);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 90ms ease, border-color 140ms ease;
+}
+
+.hi0-update-progress-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--hi0-accent, #1868c4) 88%, #ffffff);
+}
+
+.hi0-update-progress-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.hi0-update-progress-btn[data-busy='true'] {
+  background: color-mix(in srgb, var(--hi0-accent, #1868c4) 16%, var(--hi0-card, #ffffff));
+  border-color: color-mix(in srgb, var(--hi0-accent, #1868c4) 32%, transparent);
+  color: var(--hi0-accent, #1868c4);
+  cursor: default;
+}
+
+.hi0-update-progress-btn__fill {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--hi0-accent, #1868c4) 24%, transparent);
+  transform-origin: left center;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.hi0-update-progress-btn__label {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+
 /* ── Appearance: Iconic 3-Card Visual Theme Picker ── */
 .hi0-macset__theme-grid {
   display: grid;

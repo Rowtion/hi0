@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { PanelLeft, PanelRight, Pin } from 'lucide-react';
 import { useI18n } from '../i18n';
 import './native-apps.css';
@@ -30,12 +31,25 @@ export function Hi0NativeWindow({
   children,
 }: Hi0NativeWindowProps) {
   const { t } = useI18n();
+  const reducedMotion = useReducedMotion() ?? false;
   const [rect, setRect] = useState(initialRect);
   const [maximized, setMaximized] = useState(false);
   const [pinned, setPinned] = useState(false);
+  const [snapping, setSnapping] = useState(false);
   const [capsuleAnchor, setCapsuleAnchor] = useState<{ x: number; y: number } | null>(null);
   const prevRectRef = useRef(initialRect);
+  const snapTimerRef = useRef<number | null>(null);
   const capsuleRef = useRef<HTMLDivElement>(null);
+
+  const triggerSnapEase = () => {
+    if (reducedMotion) return;
+    setSnapping(true);
+    if (snapTimerRef.current !== null) window.clearTimeout(snapTimerRef.current);
+    snapTimerRef.current = window.setTimeout(() => {
+      snapTimerRef.current = null;
+      setSnapping(false);
+    }, 300);
+  };
 
   useEffect(() => {
     if (!capsuleAnchor) return;
@@ -60,6 +74,7 @@ export function Hi0NativeWindow({
     return () => {
       activePointerCleanupRef.current?.();
       activePointerCleanupRef.current = null;
+      if (snapTimerRef.current !== null) window.clearTimeout(snapTimerRef.current);
     };
   }, []);
 
@@ -131,6 +146,7 @@ export function Hi0NativeWindow({
   };
 
   const snapSide = (side: 'left' | 'right') => {
+    triggerSnapEase();
     setMaximized(false);
     setCapsuleAnchor(null);
     const pad = 12;
@@ -147,6 +163,7 @@ export function Hi0NativeWindow({
   };
 
   const toggleMaximize = () => {
+    triggerSnapEase();
     setCapsuleAnchor(null);
     if (maximized) {
       setMaximized(false);
@@ -192,13 +209,20 @@ export function Hi0NativeWindow({
       };
 
   return (
-    <section
-      className="hi0-window hi0-window--native"
+    <motion.section
+      className={snapping ? 'hi0-window hi0-window--native hi0-window--snapping' : 'hi0-window hi0-window--native'}
       data-decorated="true"
       data-focused={focused}
       data-maximized={maximized}
       data-pinned={pinned}
       style={style}
+      initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.965, y: 10 }}
+      animate={{ opacity: 1, scale: 1, y: 0 }}
+      transition={
+        reducedMotion
+          ? { duration: 0.1 }
+          : { type: 'spring', stiffness: 380, damping: 34, mass: 0.78 }
+      }
       aria-label={title}
       onPointerDownCapture={(ev) => {
         if ((ev.target as HTMLElement | null)?.closest('.hi0-win-ghost--minimize, .hi0-win-ghost--close')) {
@@ -301,13 +325,23 @@ export function Hi0NativeWindow({
       {!maximized ? <div className="hi0-win-native-resize" onPointerDown={startResize} /> : null}
 
       {/* Reuses the EXACT system-level .hi0-capsule-island glass layout menu */}
-      {capsuleAnchor
-        ? createPortal(
-            <div
+      {createPortal(
+        <AnimatePresence>
+          {capsuleAnchor ? (
+            <motion.div
+              key="native-capsule-menu"
               ref={capsuleRef}
               className="hi0-capsule-island arc-ui"
               role="dialog"
               aria-label={t('window.capsuleAria')}
+              initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.9, y: -4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.92, y: -3 }}
+              transition={
+                reducedMotion
+                  ? { duration: 0.08 }
+                  : { type: 'spring', stiffness: 480, damping: 32, mass: 0.7 }
+              }
               style={{
                 left: `${Math.max(58, Math.min(capsuleAnchor.x, window.innerWidth - 58))}px`,
                 top: `${Math.max(36, Math.min(capsuleAnchor.y, window.innerHeight - 64))}px`,
@@ -347,10 +381,11 @@ export function Hi0NativeWindow({
                   <Pin size={12} strokeWidth={1.6} aria-hidden="true" />
                 </button>
               </div>
-            </div>,
-            document.body,
-          )
-        : null}
-    </section>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>,
+        document.body,
+      )}
+    </motion.section>
   );
 }

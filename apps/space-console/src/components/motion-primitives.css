@@ -1,0 +1,86 @@
+/* Shared Hi0 Motion Primitives (PixelStatusMatrix, RollingNumber, MorphingLabel)
+ * Compositor-only transform + opacity animations; full prefers-reduced-motion compliance.
+ */
+
+.hi0-pixel-matrix {
+  display: block;
+  flex-shrink: 0;
+  image-rendering: auto;
+}
+
+.hi0-roll-num {
+  display: inline-flex;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.hi0-roll-num__slot {
+  position: relative;
+  display: inline-block;
+  height: 1.15em;
+  overflow: hidden;
+  vertical-align: bottom;
+}
+
+.hi0-roll-num__wheel {
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+}
+
+.hi0-roll-num__digit {
+  display: block;
+  height: 1.15em;
+  line-height: 1.15em;
+  text-align: center;
+}
+
+.hi0-roll-num__sep {
+  display: inline-block;
+  line-height: 1.15em;
+  white-space: pre;
+}
+
+.hi0-morph-label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.hi0-morph-label__inner {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  will-change: transform, opacity, filter;
+}
+
+/* Shimmer text helper for active working buttons / labels */
+.hi0-shimmer-text {
+  background: linear-gradient(
+    90deg,
+    currentColor 0%,
+    color-mix(in srgb, currentColor 45%, #ffffff) 50%,
+    currentColor 100%
+  ) 0 0 / 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hi0-shimmer-text {
+    animation: hi0-text-shimmer 1.4s linear infinite;
+  }
+}
+
+@keyframes hi0-text-shimmer {
+  to {
+    background-position: -220% 0;
+  }
+}

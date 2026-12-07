@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   ArrowUpRight,
   FileCode2,
@@ -12,6 +13,7 @@ import type { LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import { useI18n } from '../i18n';
 import { ArcTooltip } from '../ui/arc';
 import { MacScrollArea } from './MacScrollArea';
+import { RollingNumber } from './MotionPrimitives';
 
 export interface DockOutputsStackProps {
   open: boolean;
@@ -138,6 +140,8 @@ export function DockOutputsStack({
 }: DockOutputsStackProps) {
   const { t, tp } = useI18n();
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const reducedMotion = useReducedMotion() ?? false;
+  const [hovered, setHovered] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -159,89 +163,168 @@ export function DockOutputsStack({
 
   const topImage = useMemo(() => outputs.find((item) => isImageOutput(item)) ?? null, [outputs]);
   const visibleItems = useMemo(() => outputs.slice(0, 8), [outputs]);
+  const peekItems = useMemo(() => outputs.slice(0, 3), [outputs]);
 
   return (
-    <div ref={wrapRef} className="hi0-dock-stack-wrap">
-      {open ? (
-        <div
-          className="hi0-dock-stack-popover"
-          role="dialog"
-          aria-label={t('dock.outputs.title')}
-        >
-          <div className="hi0-dock-stack-popover__head">
-            <span className="hi0-dock-stack-popover__title">{t('dock.outputs.title')}</span>
-            <span className="hi0-dock-stack-popover__meta">
-              {outputs.length > 0 ? tp('dock.outputs.count', outputs.length) : t('dock.outputs.emptyShort')}
-            </span>
+    <div
+      ref={wrapRef}
+      className="hi0-dock-stack-wrap"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      {/* Hover Peek Mini-Fan: latest 2-3 deliverables gently peek above the sculpted stack */}
+      <AnimatePresence>
+        {!open && hovered && peekItems.length > 0 && !reducedMotion ? (
+          <div className="hi0-dock-stack-peek" aria-hidden="true">
+            {peekItems.map((item, idx) => {
+              const isImg = isImageOutput(item);
+              const count = peekItems.length;
+              const offset = count === 1 ? 0 : idx - (count - 1) / 2;
+              const targetX = offset * 15;
+              const targetY = -18 - (1 - Math.abs(offset)) * 6;
+              const targetRot = offset * 10;
+              return (
+                <motion.span
+                  key={item.path}
+                  className="hi0-dock-stack-peek__card"
+                  initial={{ opacity: 0, x: 0, y: 6, scale: 0.72, rotate: 0 }}
+                  animate={{ opacity: 1, x: targetX, y: targetY, scale: 1, rotate: targetRot }}
+                  exit={{ opacity: 0, x: 0, y: 6, scale: 0.72, rotate: 0 }}
+                  transition={{
+                    type: 'spring',
+                    stiffness: 300,
+                    damping: 22,
+                    delay: idx * 0.025,
+                  }}
+                >
+                  {isImg ? (
+                    <img src={buildThumbUrl(item)} alt="" loading="lazy" decoding="async" />
+                  ) : (
+                    <OutputTypeIcon item={item} />
+                  )}
+                </motion.span>
+              );
+            })}
           </div>
+        ) : null}
+      </AnimatePresence>
 
-          {visibleItems.length > 0 ? (
-            <MacScrollArea className="hi0-dock-stack-popover__scroll">
-              <div className="hi0-dock-stack-popover__grid">
-                {visibleItems.map((item) => {
-                  const isImg = isImageOutput(item);
-                  return (
-                    <button
-                      key={item.path}
-                      type="button"
-                      className="hi0-dock-stack-card"
-                      title={item.path}
-                      onClick={() => {
-                        onOpenChange(false);
-                        onOpenOutput(item.path);
-                      }}
-                    >
-                      <span className="hi0-dock-stack-card__thumb" data-image={isImg}>
-                        {isImg ? (
-                          <img
-                            src={buildThumbUrl(item)}
-                            alt={item.name}
-                            loading="lazy"
-                            decoding="async"
-                          />
-                        ) : (
-                          <OutputTypeIcon item={item} />
-                        )}
-                      </span>
-                      <span className="hi0-dock-stack-card__name">{item.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </MacScrollArea>
-          ) : (
-            <div className="hi0-dock-stack-popover__empty">
-              <Layers size={18} aria-hidden="true" />
-              <span>{t('dock.outputs.empty')}</span>
+      <AnimatePresence>
+        {open ? (
+          <motion.div
+            key="dock-stack-popover"
+            className="hi0-dock-stack-popover"
+            role="dialog"
+            aria-label={t('dock.outputs.title')}
+            style={{ transformOrigin: 'bottom right' }}
+            initial={
+              reducedMotion
+                ? { opacity: 0 }
+                : { opacity: 0, scale: 0.9, y: 12, filter: 'blur(3px)' }
+            }
+            animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+            exit={
+              reducedMotion
+                ? { opacity: 0 }
+                : { opacity: 0, scale: 0.92, y: 8, filter: 'blur(2px)' }
+            }
+            transition={
+              reducedMotion
+                ? { duration: 0.1 }
+                : { type: 'spring', stiffness: 380, damping: 32, mass: 0.78 }
+            }
+          >
+            <div className="hi0-dock-stack-popover__head">
+              <span className="hi0-dock-stack-popover__title">{t('dock.outputs.title')}</span>
+              <span className="hi0-dock-stack-popover__meta">
+                {outputs.length > 0 ? tp('dock.outputs.count', outputs.length) : t('dock.outputs.emptyShort')}
+              </span>
             </div>
-          )}
 
-          <div className="hi0-dock-stack-popover__foot">
-            <button
-              type="button"
-              className="hi0-dock-stack-popover__action"
-              onClick={() => {
-                onOpenChange(false);
-                onOpenFinder();
-              }}
-            >
-              <FolderOpen size={12.5} aria-hidden="true" />
-              <span>{t('dock.outputs.openFolder')}</span>
-            </button>
-            <button
-              type="button"
-              className="hi0-dock-stack-popover__action hi0-dock-stack-popover__action--primary"
-              onClick={() => {
-                onOpenChange(false);
-                onViewAllOutputs();
-              }}
-            >
-              <span>{t('dock.outputs.viewAll')}</span>
-              <ArrowUpRight size={12.5} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      ) : null}
+            {visibleItems.length > 0 ? (
+              <MacScrollArea className="hi0-dock-stack-popover__scroll">
+                <div className="hi0-dock-stack-popover__grid">
+                  {visibleItems.map((item, idx) => {
+                    const isImg = isImageOutput(item);
+                    return (
+                      <motion.button
+                        key={item.path}
+                        type="button"
+                        className="hi0-dock-stack-card"
+                        title={item.path}
+                        initial={
+                          reducedMotion
+                            ? false
+                            : { opacity: 0, y: 10, scale: 0.92, rotate: idx % 2 === 0 ? -2.5 : 2.5 }
+                        }
+                        animate={{ opacity: 1, y: 0, scale: 1, rotate: 0 }}
+                        transition={
+                          reducedMotion
+                            ? { duration: 0.08 }
+                            : {
+                                type: 'spring',
+                                stiffness: 300,
+                                damping: 26,
+                                delay: Math.min(idx, 7) * 0.028,
+                              }
+                        }
+                        onClick={() => {
+                          onOpenChange(false);
+                          onOpenOutput(item.path);
+                        }}
+                      >
+                        <span className="hi0-dock-stack-card__thumb" data-image={isImg}>
+                          {isImg ? (
+                            <img
+                              src={buildThumbUrl(item)}
+                              alt={item.name}
+                              loading="lazy"
+                              decoding="async"
+                            />
+                          ) : (
+                            <OutputTypeIcon item={item} />
+                          )}
+                        </span>
+                        <span className="hi0-dock-stack-card__name">{item.name}</span>
+                      </motion.button>
+                    );
+                  })}
+                </div>
+              </MacScrollArea>
+            ) : (
+              <div className="hi0-dock-stack-popover__empty">
+                <Layers size={18} aria-hidden="true" />
+                <span>{t('dock.outputs.empty')}</span>
+              </div>
+            )}
+
+            <div className="hi0-dock-stack-popover__foot">
+              <button
+                type="button"
+                className="hi0-dock-stack-popover__action"
+                onClick={() => {
+                  onOpenChange(false);
+                  onOpenFinder();
+                }}
+              >
+                <FolderOpen size={12.5} aria-hidden="true" />
+                <span>{t('dock.outputs.openFolder')}</span>
+              </button>
+              <button
+                type="button"
+                className="hi0-dock-stack-popover__action hi0-dock-stack-popover__action--primary"
+                onClick={() => {
+                  onOpenChange(false);
+                  onViewAllOutputs();
+                }}
+              >
+                <span>{t('dock.outputs.viewAll')}</span>
+                <ArrowUpRight size={12.5} aria-hidden="true" />
+              </button>
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
       <ArcTooltip content={t('dock.outputs.title')}>
         <button
@@ -258,7 +341,7 @@ export function DockOutputsStack({
           />
           {unseenCount > 0 ? (
             <span className="hi0-dock-stack-badge" aria-hidden="true">
-              {unseenCount > 99 ? '99+' : unseenCount}
+              <RollingNumber value={unseenCount > 99 ? '99+' : unseenCount} />
             </span>
           ) : null}
         </button>

@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   ArcAlert,
   ArcBadge,
@@ -44,6 +45,7 @@ import {
 } from '../app-catalog';
 import { AppIcon } from '../AppIcon';
 import { Hi0Wordmark } from '../components/Hi0BootLogo';
+import { RollingNumber } from '../components/MotionPrimitives';
 import {
   formatUpdateSpeed,
   openUpdateExternalUrl,
@@ -716,6 +718,7 @@ export function SettingsModal({
   const [pyBusy, setPyBusy] = useState<string | null>(null);
   const [pyNotice, setPyNotice] = useState<string | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const reducedMotion = useReducedMotion() ?? false;
 
   // On-demand Capability Packs state
   const [capPacks, setCapPacks] = useState<CapabilityPackItem[]>([]);
@@ -1594,20 +1597,46 @@ export function SettingsModal({
                                   </ArcButton>
                                 ) : hasAvail && updateInfo ? (
                                   canSelf ? (
-                                    <ArcButton
-                                      size="sm"
-                                      variant="primary"
+                                    <button
+                                      type="button"
+                                      className="hi0-update-progress-btn"
+                                      data-busy={upBusy}
                                       disabled={upBusy}
                                       onClick={() => void startInAppUpdate(updateInfo)}
                                     >
-                                      {upBusy
-                                        ? isZh
-                                          ? '更新中…'
-                                          : 'Updating…'
-                                        : isZh
-                                          ? '立即更新'
-                                          : 'Update Now'}
-                                    </ArcButton>
+                                      {upBusy ? (
+                                        <motion.span
+                                          className="hi0-update-progress-btn__fill"
+                                          initial={false}
+                                          animate={{
+                                            scaleX:
+                                              upPhase === 'downloading'
+                                                ? Math.max(0.06, Math.min(1, (inAppUpdater?.percent ?? 0) / 100))
+                                                : 1,
+                                          }}
+                                          transition={
+                                            reducedMotion
+                                              ? { duration: 0.08 }
+                                              : { type: 'spring', stiffness: 240, damping: 28 }
+                                          }
+                                          aria-hidden="true"
+                                        />
+                                      ) : null}
+                                      <span className={upBusy ? 'hi0-update-progress-btn__label hi0-shimmer-text' : 'hi0-update-progress-btn__label'}>
+                                        {upPhase === 'downloading' ? (
+                                          <>
+                                            {isZh ? '更新中 ' : 'Updating '}
+                                            <RollingNumber value={`${inAppUpdater?.percent ?? 0}%`} />
+                                          </>
+                                        ) : upBusy ? (
+                                          isZh ? '校验中…' : 'Verifying…'
+                                        ) : isZh ? (
+                                          '立即更新'
+                                        ) : (
+                                          'Update Now'
+                                        )}
+                                      </span>
+                                    </button>
                                   ) : (
                                     <ArcButton
                                       size="sm"
@@ -1704,7 +1733,7 @@ export function SettingsModal({
                             size="sm"
                             variant="danger"
                             disabled={resetting}
-                            onClick={() => setResetConfirmOpen(true)}
+                            onClick={() => setResetConfirmOpen((prev) => !prev)}
                           >
                             <RotateCcw size={13} aria-hidden="true" />
                             <span>
@@ -1714,6 +1743,68 @@ export function SettingsModal({
                             </span>
                           </ArcButton>
                         </div>
+
+                        {/* In-place expanding confirmation card (no jarring modal backdrop) */}
+                        <AnimatePresence initial={false}>
+                          {resetConfirmOpen ? (
+                            <motion.div
+                              key="inline-reset-confirm"
+                              className="hi0-macset__inline-confirm-wrap"
+                              role="alertdialog"
+                              aria-labelledby="hi0-reset-confirm-title"
+                              aria-describedby="hi0-reset-confirm-desc"
+                              initial={reducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                              animate={reducedMotion ? { opacity: 1 } : { height: 'auto', opacity: 1 }}
+                              exit={reducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                              transition={
+                                reducedMotion
+                                  ? { duration: 0.1 }
+                                  : {
+                                      height: { type: 'spring', stiffness: 380, damping: 34, mass: 0.8 },
+                                      opacity: { duration: 0.16, ease: [0.16, 1, 0.3, 1] },
+                                    }
+                              }
+                            >
+                              <div className="hi0-macset__inline-confirm">
+                                <div className="hi0-macset__inline-confirm-head">
+                                  <span className="hi0-macset__inline-confirm-ico" aria-hidden="true">
+                                    <AlertTriangle size={15} />
+                                  </span>
+                                  <div className="hi0-macset__inline-confirm-copy">
+                                    <strong id="hi0-reset-confirm-title" className="hi0-macset__inline-confirm-title">
+                                      {t('settings.general.resetConfirmTitle')}
+                                    </strong>
+                                    <p id="hi0-reset-confirm-desc" className="hi0-macset__inline-confirm-desc">
+                                      {t('settings.general.resetConfirmWarning')}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="hi0-macset__inline-confirm-actions">
+                                  <ArcButton
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={resetting}
+                                    onClick={() => setResetConfirmOpen(false)}
+                                  >
+                                    {t('common.cancel')}
+                                  </ArcButton>
+                                  <ArcButton
+                                    size="sm"
+                                    variant="danger"
+                                    loading={resetting}
+                                    onClick={() => {
+                                      setResetConfirmOpen(false);
+                                      onResetVm();
+                                    }}
+                                  >
+                                    <RotateCcw size={13} aria-hidden="true" />
+                                    <span>{t('settings.general.resetConfirmAction')}</span>
+                                  </ArcButton>
+                                </div>
+                              </div>
+                            </motion.div>
+                          ) : null}
+                        </AnimatePresence>
                       </div>
                     ) : null}
                   </>
@@ -2929,53 +3020,6 @@ export function SettingsModal({
             </div>
           </div>
         </div>
-
-        {resetConfirmOpen ? (
-          <div
-            className="hi0-macset__confirm-overlay"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="hi0-reset-confirm-title"
-            aria-describedby="hi0-reset-confirm-desc"
-            onMouseDown={(ev) => {
-              if (ev.target === ev.currentTarget && !resetting) setResetConfirmOpen(false);
-            }}
-          >
-            <div className="hi0-macset__confirm-card">
-              <div className="hi0-macset__confirm-icon" aria-hidden="true">
-                <AlertTriangle size={22} />
-              </div>
-              <h3 id="hi0-reset-confirm-title" className="hi0-macset__confirm-title">
-                {t('settings.general.resetConfirmTitle')}
-              </h3>
-              <p id="hi0-reset-confirm-desc" className="hi0-macset__confirm-desc">
-                {t('settings.general.resetConfirmWarning')}
-              </p>
-              <div className="hi0-macset__confirm-actions">
-                <ArcButton
-                  size="sm"
-                  variant="secondary"
-                  disabled={resetting}
-                  onClick={() => setResetConfirmOpen(false)}
-                >
-                  {t('common.cancel')}
-                </ArcButton>
-                <ArcButton
-                  size="sm"
-                  variant="danger"
-                  loading={resetting}
-                  onClick={() => {
-                    setResetConfirmOpen(false);
-                    onResetVm();
-                  }}
-                >
-                  <RotateCcw size={13} aria-hidden="true" />
-                  <span>{t('settings.general.resetConfirmAction')}</span>
-                </ArcButton>
-              </div>
-            </div>
-          </div>
-        ) : null}
 
         {confirmUninstallApp ? (
           <div

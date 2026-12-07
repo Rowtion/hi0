@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react';
 import {
   ArrowUpRight,
   Check,
@@ -22,6 +23,12 @@ import { useI18n } from '../i18n';
 import { formatActivitySummary } from '../lib/activity-summary';
 import { formatMcpToolName, formatTracePhaseTitle } from '../lib/trace-i18n';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from '../onboarding/ai-agents';
+import {
+  MorphingLabel,
+  PixelStatusMatrix,
+  RollingNumber,
+  resolvePixelVariantForPhase,
+} from './MotionPrimitives';
 import './activity-hierarchy.css';
 
 export interface ActivityHierarchyPanelProps {
@@ -115,6 +122,7 @@ export function ActivityHierarchyPanel({
 }: ActivityHierarchyPanelProps) {
   const { locale } = useI18n();
   const isZh = locale.startsWith('zh');
+  const reducedMotion = useReducedMotion() ?? false;
   const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
   const [expandedPhaseId, setExpandedPhaseId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -241,22 +249,28 @@ export function ActivityHierarchyPanel({
         </div>
       ) : null}
 
-      {/* Hero Bar: Spinning Ring + Active Phase Title + Elapsed Clock */}
+      {/* Hero Bar: Pixel Matrix / Agent Avatar + Morphing Active Phase Title + Rolling Clock */}
       <div className="hi0-hier__hero">
         <div className="hi0-hier__hero-left">
           <div className="hi0-hier__avatar-ring" data-running={isRunning}>
             <AgentAvatarSmall userId={active.userId} client={active.client} color={active.userColor} />
           </div>
-          {activePhase ? (
+          {isRunning ? (
+            <span className="hi0-hier__hero-icon" aria-hidden="true">
+              <PixelStatusMatrix
+                variant={resolvePixelVariantForPhase(activePhase?.kind)}
+                color="#60a5fa"
+                size={14}
+              />
+            </span>
+          ) : activePhase ? (
             <span className="hi0-hier__hero-icon">
               <PhaseKindIcon kind={activePhase.kind} size={14} />
             </span>
           ) : null}
-          <span className="hi0-hier__hero-title" title={heroTitle}>
-            {heroTitle}
-          </span>
+          <MorphingLabel text={heroTitle} className="hi0-hier__hero-title" title={heroTitle} />
         </div>
-        <span className="hi0-hier__clock">{formatClockElapsed(elapsedMs)}</span>
+        <RollingNumber value={formatClockElapsed(elapsedMs)} className="hi0-hier__clock" />
       </div>
 
       {/* Subbar: Agent Name · L1 Session Title (inline rename) | Step X of Y */}
@@ -293,13 +307,27 @@ export function ActivityHierarchyPanel({
           )}
         </div>
         <span className="hi0-hier__step-counter">
-          {active.plan
-            ? isZh
-              ? `第 ${active.plan.currentStepIndex} / ${active.plan.totalSteps} 步`
-              : `Step ${active.plan.currentStepIndex} of ${active.plan.totalSteps}`
-            : isZh
-              ? `${active.phases.length} 个阶段`
-              : `${active.phases.length} phase${active.phases.length === 1 ? '' : 's'}`}
+          {active.plan ? (
+            isZh ? (
+              <>
+                第 <RollingNumber value={active.plan.currentStepIndex} /> /{' '}
+                <RollingNumber value={active.plan.totalSteps} /> 步
+              </>
+            ) : (
+              <>
+                Step <RollingNumber value={active.plan.currentStepIndex} /> of{' '}
+                <RollingNumber value={active.plan.totalSteps} />
+              </>
+            )
+          ) : isZh ? (
+            <>
+              <RollingNumber value={active.phases.length} /> 个阶段
+            </>
+          ) : (
+            <>
+              <RollingNumber value={active.phases.length} /> phase{active.phases.length === 1 ? '' : 's'}
+            </>
+          )}
         </span>
       </div>
 
@@ -332,117 +360,175 @@ export function ActivityHierarchyPanel({
         </div>
       ) : null}
 
-      {/* L3 Semantic Phase Milestones (click any row to drill down into L4 steps) */}
-      <ul className="hi0-hier__phases">
-        {active.phases.slice(-6).map((phase) => {
-          const isExp = expandedPhaseId === phase.id;
-          const phaseSteps = stepsByPhase.get(phase.id) ?? [];
-          const phaseRunning = phase.status === 'running';
-          const phaseTitle = formatTracePhaseTitle(phase, locale);
-          return (
-            <li key={phase.id} className="hi0-hier__phase-item" data-expanded={isExp}>
-              <button
-                type="button"
-                className="hi0-hier__phase-btn"
-                data-status={phase.status}
-                aria-expanded={isExp}
-                onClick={() => setExpandedPhaseId((cur) => (cur === phase.id ? null : phase.id))}
+      {/* L3 Semantic Phase Milestones (Subway-route spring timeline + staggered L4 drill-down) */}
+      <LayoutGroup id={`hi0-hier-${active.traceId}`}>
+        <ul className="hi0-hier__phases">
+          {active.phases.slice(-6).map((phase) => {
+            const isExp = expandedPhaseId === phase.id;
+            const phaseSteps = stepsByPhase.get(phase.id) ?? [];
+            const phaseRunning = phase.status === 'running';
+            const phaseTitle = formatTracePhaseTitle(phase, locale);
+            return (
+              <motion.li
+                key={phase.id}
+                layout={reducedMotion ? false : 'position'}
+                transition={{ type: 'spring', stiffness: 380, damping: 34, mass: 0.8 }}
+                className="hi0-hier__phase-item"
+                data-expanded={isExp}
               >
-                <span className="hi0-hier__phase-icon">
-                  <PhaseKindIcon kind={phase.kind} size={14} />
-                </span>
-                <span className="hi0-hier__phase-title" title={phaseTitle}>
-                  {phaseTitle}
-                </span>
-                {phase.stepCount > 1 ? (
-                  <span className="hi0-hier__phase-count">{phase.stepCount}</span>
-                ) : null}
-                <span className="hi0-hier__phase-elapsed">
-                  {formatPhaseElapsed(phase.elapsedMs, phaseRunning)}
-                </span>
-                <ChevronRight
-                  size={12}
-                  className="hi0-hier__phase-chev"
-                  data-open={isExp}
-                  aria-hidden="true"
-                />
-              </button>
+                <button
+                  type="button"
+                  className="hi0-hier__phase-btn"
+                  data-status={phase.status}
+                  aria-expanded={isExp}
+                  onClick={() => setExpandedPhaseId((cur) => (cur === phase.id ? null : phase.id))}
+                >
+                  <span className="hi0-hier__phase-icon">
+                    {phaseRunning ? (
+                      <PixelStatusMatrix
+                        variant={resolvePixelVariantForPhase(phase.kind)}
+                        color="#60a5fa"
+                        size={13}
+                      />
+                    ) : (
+                      <PhaseKindIcon kind={phase.kind} size={14} />
+                    )}
+                  </span>
+                  <span className="hi0-hier__phase-title" title={phaseTitle}>
+                    {phaseTitle}
+                  </span>
+                  {phase.stepCount > 1 ? (
+                    <span className="hi0-hier__phase-count">
+                      <RollingNumber value={phase.stepCount} />
+                    </span>
+                  ) : null}
+                  <span className="hi0-hier__phase-elapsed">
+                    {formatPhaseElapsed(phase.elapsedMs, phaseRunning)}
+                  </span>
+                  <ChevronRight
+                    size={12}
+                    className="hi0-hier__phase-chev"
+                    data-open={isExp}
+                    aria-hidden="true"
+                  />
+                </button>
 
-              {/* L4 Raw Steps Drill-Down */}
-              {isExp ? (
-                <div className="hi0-hier__l4">
-                  {phaseSteps.length > 0 ? (
-                    phaseSteps.map((step) => (
-                      <div key={step.actionId} className="hi0-hier__l4-row">
-                        <div className="hi0-hier__l4-head">
-                          <span className="hi0-hier__l4-tool" title={step.tool}>
-                            {formatMcpToolName(step.tool, locale)}
-                          </span>
-                          <span className="hi0-hier__l4-summary" title={step.summary}>
-                            {formatActivitySummary(step, locale)}
-                          </span>
-                          {typeof step.elapsedMs === 'number' ? (
-                            <span className="hi0-hier__l4-ms">
-                              {formatPhaseElapsed(step.elapsedMs, false)}
-                            </span>
-                          ) : null}
-                        </div>
-                        {step.command ? (
-                          <div className="hi0-hier__l4-cmd">
-                            <code>{step.command}</code>
-                            <button
-                              type="button"
-                              className="hi0-runcard__copy-btn"
-                              aria-label={isZh ? '复制命令' : 'Copy command'}
-                              onClick={() => handleCopy(step.command!)}
+                {/* L4 Raw Steps Drill-Down with Subway Track Expansion */}
+                <AnimatePresence initial={false}>
+                  {isExp ? (
+                    <motion.div
+                      key={`l4-${phase.id}`}
+                      className="hi0-hier__l4-wrap"
+                      initial={reducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                      animate={reducedMotion ? { opacity: 1 } : { height: 'auto', opacity: 1 }}
+                      exit={reducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                      transition={
+                        reducedMotion
+                          ? { duration: 0.1 }
+                          : {
+                              height: { type: 'spring', stiffness: 360, damping: 34, mass: 0.8 },
+                              opacity: { duration: 0.16, ease: [0.16, 1, 0.3, 1] },
+                            }
+                      }
+                    >
+                      <div className="hi0-hier__l4">
+                        {phaseSteps.length > 0 ? (
+                          phaseSteps.map((step, idx) => (
+                            <motion.div
+                              key={step.actionId}
+                              className="hi0-hier__l4-row"
+                              initial={reducedMotion ? false : { opacity: 0, y: -4 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={
+                                reducedMotion
+                                  ? { duration: 0.08 }
+                                  : {
+                                      duration: 0.18,
+                                      delay: Math.min(idx, 6) * 0.028,
+                                      ease: [0.16, 1, 0.3, 1],
+                                    }
+                              }
                             >
-                              {copiedCmd === step.command ? (
-                                <Check size={11} aria-hidden="true" />
-                              ) : (
-                                <Copy size={11} aria-hidden="true" />
-                              )}
-                            </button>
+                              <div className="hi0-hier__l4-head">
+                                <span className="hi0-hier__l4-tool" title={step.tool}>
+                                  {formatMcpToolName(step.tool, locale)}
+                                </span>
+                                <span className="hi0-hier__l4-summary" title={step.summary}>
+                                  {formatActivitySummary(step, locale)}
+                                </span>
+                                {typeof step.elapsedMs === 'number' ? (
+                                  <span className="hi0-hier__l4-ms">
+                                    {formatPhaseElapsed(step.elapsedMs, false)}
+                                  </span>
+                                ) : null}
+                              </div>
+                              {step.command ? (
+                                <div className="hi0-hier__l4-cmd">
+                                  <code>{step.command}</code>
+                                  <button
+                                    type="button"
+                                    className="hi0-runcard__copy-btn"
+                                    aria-label={isZh ? '复制命令' : 'Copy command'}
+                                    onClick={() => handleCopy(step.command!)}
+                                  >
+                                    {copiedCmd === step.command ? (
+                                      <Check size={11} aria-hidden="true" />
+                                    ) : (
+                                      <Copy size={11} aria-hidden="true" />
+                                    )}
+                                  </button>
+                                </div>
+                              ) : null}
+                              {step.workspaceDiff && step.workspaceDiff.length > 0 ? (
+                                <div className="hi0-hier__l4-files">
+                                  {step.workspaceDiff.slice(0, 4).map((p) => (
+                                    <button
+                                      key={p}
+                                      type="button"
+                                      className="hi0-hier__l4-file"
+                                      onClick={() => onOpenOutput(p)}
+                                    >
+                                      <FileText size={10.5} aria-hidden="true" />
+                                      <span>{p.split('/').pop() || p}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </motion.div>
+                          ))
+                        ) : (
+                          <div className="hi0-hier__l4-row">
+                            <span className="hi0-hier__l4-summary">
+                              {phase.targets.length > 0
+                                ? phase.targets.join(', ')
+                                : isZh
+                                  ? `包含 ${phase.stepCount} 个执行步骤，点击「查看运行记录」查看完整时间轴`
+                                  : `${phase.stepCount} step(s) — click "Open run" for full timeline`}
+                            </span>
                           </div>
-                        ) : null}
-                        {step.workspaceDiff && step.workspaceDiff.length > 0 ? (
-                          <div className="hi0-hier__l4-files">
-                            {step.workspaceDiff.slice(0, 4).map((p) => (
-                              <button
-                                key={p}
-                                type="button"
-                                className="hi0-hier__l4-file"
-                                onClick={() => onOpenOutput(p)}
-                              >
-                                <FileText size={10.5} aria-hidden="true" />
-                                <span>{p.split('/').pop() || p}</span>
-                              </button>
-                            ))}
-                          </div>
-                        ) : null}
+                        )}
                       </div>
-                    ))
-                  ) : (
-                    <div className="hi0-hier__l4-row">
-                      <span className="hi0-hier__l4-summary">
-                        {phase.targets.length > 0
-                          ? phase.targets.join(', ')
-                          : isZh
-                            ? `包含 ${phase.stepCount} 个执行步骤，点击「查看运行记录」查看完整时间轴`
-                            : `${phase.stepCount} step(s) — click "Open run" for full timeline`}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              ) : null}
-            </li>
-          );
-        })}
-      </ul>
+                    </motion.div>
+                  ) : null}
+                </AnimatePresence>
+              </motion.li>
+            );
+          })}
+        </ul>
+      </LayoutGroup>
 
       {/* Bottom Action Footer: Summary + Open run ↗ */}
       <div className="hi0-hier__footer">
         <span className="hi0-hier__footer-meta">
-          {isZh ? `共 ${active.stepCount} 步` : `${active.stepCount} step${active.stepCount === 1 ? '' : 's'}`}
+          {isZh ? (
+            <>
+              共 <RollingNumber value={active.stepCount} /> 步
+            </>
+          ) : (
+            <>
+              <RollingNumber value={active.stepCount} /> step{active.stepCount === 1 ? '' : 's'}
+            </>
+          )}
         </span>
         <button
           type="button"

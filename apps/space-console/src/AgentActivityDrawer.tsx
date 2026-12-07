@@ -39,6 +39,12 @@ import { ArcBadge, ArcButton, ArcSegmentedControl } from './ui/arc';
 import { openInFinder } from './chat/space-types';
 import { ActivityHierarchyPanel } from './components/ActivityHierarchyPanel';
 import { MacScrollArea } from './components/MacScrollArea';
+import {
+  MorphingLabel,
+  PixelStatusMatrix,
+  RollingNumber,
+  resolvePixelVariantForPhase,
+} from './components/MotionPrimitives';
 import './components/dynamic-island-morph.css';
 import { t, useI18n, type LocaleId, type MessageKey } from './i18n';
 import { formatActivitySummary } from './lib/activity-summary';
@@ -241,6 +247,14 @@ export interface AgentActivityDrawerProps {
   onStarterDismiss?: () => void;
   onOpenConnectAgents?: () => void;
   onOpenGuide?: () => void;
+  /** Quiet system notifications unified cleanly beneath the Dynamic Island */
+  toasts?: ReadonlyArray<{
+    id: string;
+    title: string;
+    body?: string;
+    tone: 'info' | 'success' | 'warning';
+  }>;
+  onDismissToast?: (id: string) => void;
 }
 
 const DRAWER_STREAM_PREVIEW_LIMIT = 8;
@@ -485,6 +499,8 @@ export function AgentActivityDrawer({
   onResumeAgent,
   onOpenTraceReplay,
   onRenamedSession,
+  toasts = [],
+  onDismissToast,
 }: AgentActivityDrawerProps) {
   const { t, tp, locale } = useI18n();
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -683,15 +699,24 @@ export function AgentActivityDrawer({
       : { id: 'admin', label: recentClientCount > 0 ? 'Agent' : 'Hi0', color: '#14b8a6' };
 
   const reducedMotion = useReducedMotion() ?? false;
+  const hasVisibleToasts = toasts.length > 0;
+  const hideIslandShell =
+    islandState === 'ready' && entries.length === 0 && !agentStageActive && !open && !starterMode;
 
-  if (islandState === 'ready' && entries.length === 0 && !agentStageActive && !open && !starterMode) {
+  if (hideIslandShell && !hasVisibleToasts) {
     return null;
   }
 
-  // Crisp, calm, critically-damped spring (zeta ~ 1.04: zero goofy wobble or rubber-band overshoot)
+  // Crisp, calm spring (zeta ~ 1.0: zero goofy wobble, fast tactile morph)
   const diSpring = reducedMotion
     ? { duration: 0.12 }
-    : { type: 'spring' as const, stiffness: 420, damping: 38, mass: 0.8 };
+    : { type: 'spring' as const, stiffness: 410, damping: 36, mass: 0.82 };
+
+  const activePhaseKind =
+    runningEntry?.phaseKind ??
+    liveHierarchies[0]?.phases.find((p) => p.id === liveHierarchies[0]?.activePhaseId)?.kind ??
+    liveHierarchies[0]?.phases[liveHierarchies[0].phases.length - 1]?.kind ??
+    null;
 
   const morphMode: 'idle' | 'compact' | 'expanded' | 'alert' = effectiveOpen
     ? 'expanded'
@@ -753,6 +778,7 @@ export function AgentActivityDrawer({
     >
       <div className="hi0-di-cluster">
         {/* Foreground Crisp Obsidian Morphing Island (smooth width + height + subtle radius, zero rubber-band distortion) */}
+        {!hideIslandShell ? (
         <motion.div
           className="hi0-di-shell"
           data-state={morphMode === 'alert' ? 'alert' : islandState}
@@ -864,19 +890,19 @@ export function AgentActivityDrawer({
                       <AgentPillIcon userId={pillUser.id} color={pillUser.color} size={13} />
                     </span>
                   )}
-                  <span className="hi0-di-pill-title" title={compactTitle}>
-                    {compactTitle}
-                  </span>
+                  <MorphingLabel text={compactTitle} className="hi0-di-pill-title" title={compactTitle} />
                 </span>
                 <span className="hi0-di-pill-right">
                   {runningEntry || isAgentMode ? (
-                    <span className="hi0-di-wave" aria-hidden="true">
-                      <span />
-                      <span />
-                      <span />
-                    </span>
+                    <PixelStatusMatrix
+                      variant={resolvePixelVariantForPhase(activePhaseKind)}
+                      color="#60a5fa"
+                      size={14}
+                    />
                   ) : compactBadge ? (
-                    <span className="hi0-di-pill-badge">{compactBadge}</span>
+                    <span className="hi0-di-pill-badge">
+                      <RollingNumber value={compactBadge} />
+                    </span>
                   ) : null}
                 </span>
               </motion.button>
@@ -885,14 +911,18 @@ export function AgentActivityDrawer({
                 key="mode-expanded"
                 className="hi0-di-expanded"
                 style={{ width: targetWidth, maxWidth: 'calc(100vw - 28px)' }}
-                initial={{ opacity: 0, y: reducedMotion ? 0 : -3, filter: contentBlurEnter }}
+                initial={{ opacity: 0, y: reducedMotion ? 0 : -4, filter: reducedMotion ? 'none' : 'blur(4px)' }}
                 animate={{
                   opacity: 1,
                   y: 0,
                   filter: 'blur(0px)',
-                  transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] },
+                  transition: {
+                    delay: reducedMotion ? 0 : 0.065,
+                    duration: 0.18,
+                    ease: [0.16, 1, 0.3, 1],
+                  },
                 }}
-                exit={{ opacity: 0, transition: { duration: 0.08 } }}
+                exit={{ opacity: 0, y: reducedMotion ? 0 : -2, transition: { duration: 0.08 } }}
               >
                 {starterMode ? (
                   <StarterPlaybookSheet
@@ -1397,6 +1427,53 @@ export function AgentActivityDrawer({
             )}
           </AnimatePresence>
         </motion.div>
+        ) : null}
+
+        {/* Unified Dynamic Island Toast Capsules (emerge smoothly from beneath the island) */}
+        <div className="hi0-di-toast-tray" aria-live="polite" aria-label={t('desktop.notifications.aria')}>
+          <AnimatePresence initial={false}>
+            {toasts.map((toast) => (
+              <motion.div
+                key={toast.id}
+                layout={reducedMotion ? false : 'position'}
+                className="hi0-di-toast"
+                data-tone={toast.tone}
+                initial={
+                  reducedMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, y: -12, scale: 0.94, filter: 'blur(3px)' }
+                }
+                animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
+                exit={
+                  reducedMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, y: -10, scale: 0.92, filter: 'blur(2px)' }
+                }
+                transition={
+                  reducedMotion
+                    ? { duration: 0.1 }
+                    : { type: 'spring', stiffness: 380, damping: 30, mass: 0.78 }
+                }
+              >
+                <span className="hi0-di-toast__dot" data-tone={toast.tone} aria-hidden="true" />
+                <div className="hi0-di-toast__copy">
+                  <strong className="hi0-di-toast__title">{toast.title}</strong>
+                  {toast.body ? <span className="hi0-di-toast__body">{toast.body}</span> : null}
+                </div>
+                {onDismissToast ? (
+                  <button
+                    type="button"
+                    className="hi0-di-micro-btn"
+                    aria-label={t('notifications.closeAria')}
+                    onClick={() => onDismissToast(toast.id)}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </motion.div>
+            ))}
+          </AnimatePresence>
+        </div>
       </div>
     </div>
   );

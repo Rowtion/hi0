@@ -26,6 +26,7 @@ import {
 } from './ui/arc';
 import { MacScrollArea } from './components/MacScrollArea';
 import { DockOutputsStack } from './components/DockOutputsStack';
+import { useDockProximity } from './components/MotionPrimitives';
 import { TraceReplayModal } from './components/TraceReplayModal';
 import { formatActivitySummary, type LocalizableActivitySummary } from './lib/activity-summary';
 import {
@@ -749,7 +750,9 @@ export function App() {
 
   const wlandRef = useRef<Wland | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const dockRef = useRef<HTMLElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  useDockProximity(dockRef);
   const handoffAutoRaisedRef = useRef(false);
 
   const refreshStatus = useCallback(async () => {
@@ -2667,27 +2670,7 @@ export function App() {
         }}
       />
 
-      {/* Quiet Kernel Toasts (top-right) */}
-      {toasts.length > 0 ? (
-        <div className="hi0-toast-stack" aria-live="polite" aria-label={t('desktop.notifications.aria')}>
-          {toasts.map((toast) => (
-            <div key={toast.id} className="hi0-toast-card" data-tone={toast.tone}>
-              <div className="hi0-toast-card__content">
-                <strong className="hi0-toast-card__title">{toast.title}</strong>
-                {toast.body ? <p className="hi0-toast-card__body">{toast.body}</p> : null}
-              </div>
-              <button
-                type="button"
-                className="hi0-toast-card__close"
-                aria-label={t('notifications.closeAria')}
-                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== toast.id))}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </div>
-          ))}
-        </div>
-      ) : null}
+      {/* Desktop toasts are now unified seamlessly beneath the Dynamic Island */}
 
       {/* Browser Handoff Top Live Activity Pill */}
       {(() => {
@@ -2911,6 +2894,8 @@ export function App() {
               }
             }}
             onOpenGuide={() => openNativeApp('guide')}
+            toasts={toasts}
+            onDismissToast={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
           />
 
           <TraceReplayModal
@@ -2993,8 +2978,9 @@ export function App() {
         </>
       ) : null}
 
-      {/* Layer 3: Centered Glass Bottom Dock with Crisp macOS-Style Tooltips (auto-hidden during Agent Stage) */}
+      {/* Layer 3: Centered Glass Bottom Dock with Cursor-Proximity Spring Wave (auto-hidden during Agent Stage) */}
       <nav
+        ref={dockRef}
         className="hi0-dock"
         aria-label={t('dock.navAria')}
         data-hidden={agentStageMode || (Boolean(fullscreenWindow) && !dockPeek)}
