@@ -727,7 +727,7 @@ export function AgentActivityDrawer({
         ? 'compact'
         : 'idle';
 
-  const targetWidth =
+  const targetWidth: number | 'auto' =
     morphMode === 'expanded'
       ? starterMode
         ? 432
@@ -738,7 +738,7 @@ export function AgentActivityDrawer({
           ? starterMode
             ? 244
             : 274
-          : 138;
+          : 'auto';
 
   // 18px is already a full semicircle pill at 36px height -> morphing 18px <-> 22px NEVER inflates into a giant oval!
   const targetRadius = morphMode === 'expanded' ? 22 : morphMode === 'alert' ? 20 : 18;
@@ -840,7 +840,7 @@ export function AgentActivityDrawer({
               <motion.button
                 key="mode-idle"
                 type="button"
-                className="hi0-di-pill-btn"
+                className="hi0-di-pill-btn hi0-di-pill-btn--idle"
                 aria-expanded={false}
                 initial={{ opacity: 0, filter: contentBlurEnter }}
                 animate={{
@@ -851,17 +851,15 @@ export function AgentActivityDrawer({
                 exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.07 } }}
                 onClick={() => onOpenChange(true)}
               >
-                <span className="hi0-di-pill-left">
-                  <span
-                    className="hi0-di-status-dot"
-                    data-tone={isAgentMode ? 'ready' : 'idle'}
-                    aria-hidden="true"
-                  />
-                  <span className="hi0-di-pill-idle-text">
-                    {agentStageActive ? t('drawer.state.agentManaging') : t('drawer.state.hi0Ready')}
-                  </span>
+                <span
+                  className="hi0-di-status-dot"
+                  data-tone={isAgentMode ? 'ready' : 'idle'}
+                  aria-hidden="true"
+                />
+                <span className="hi0-di-pill-idle-text">
+                  {agentStageActive ? t('drawer.state.agentManaging') : t('drawer.state.hi0Ready')}
                 </span>
-                <ChevronDown size={12.5} style={{ opacity: 0.55 }} aria-hidden="true" />
+                <ChevronDown size={12} style={{ opacity: 0.55, flexShrink: 0 }} aria-hidden="true" />
               </motion.button>
             ) : morphMode === 'compact' ? (
               <motion.button

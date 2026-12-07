@@ -98,6 +98,13 @@
   border-radius: 999px;
 }
 
+.hi0-di-pill-btn--idle {
+  width: auto;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 13px;
+}
+
 .hi0-di-pill-left {
   display: inline-flex;
   align-items: center;
