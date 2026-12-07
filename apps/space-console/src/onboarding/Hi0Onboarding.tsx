@@ -2494,19 +2494,22 @@ export function Hi0Onboarding({
                           aria-valuemin={0}
                           aria-valuemax={100}
                         >
-                          <div
-                            className="hi0-ob-bootstrap-fill"
-                            data-indeterminate={
-                              phase !== 'downloading' && (bootstrap?.percent ?? 0) === 0 ? 'true' : undefined
-                            }
-                            style={{
-                              width: `${
-                                phase === 'downloading'
-                                  ? Math.max(3, bootstrap?.percent ?? 0)
-                                  : Math.max(18, bootstrap?.percent ?? 0)
-                              }%`,
-                            }}
-                          />
+                          {(() => {
+                            const pct = bootstrap?.percent ?? 0;
+                            const isIndeterminate =
+                              phase === 'checking' ||
+                              phase === 'starting_engine' ||
+                              phase === 'starting_vm' ||
+                              (phase === 'downloading' && pct === 0 && (bootstrap?.downloadedBytes ?? 0) === 0) ||
+                              ((phase === 'verifying' || phase === 'importing') && pct === 0);
+                            return (
+                              <div
+                                className="hi0-ob-bootstrap-fill"
+                                data-indeterminate={isIndeterminate ? 'true' : undefined}
+                                style={isIndeterminate ? undefined : { width: `${Math.max(3, pct)}%` }}
+                              />
+                            );
+                          })()}
                         </div>
                       ) : isReady ? (
                         <div className="hi0-ob-bootstrap-track" aria-hidden="true">

@@ -346,6 +346,9 @@ export class RuntimeBootstrapManager {
       this.patch({
         phase: 'checking',
         ready: false,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: 0,
         error: null,
         errorCode: null,
         canRetry: false,
