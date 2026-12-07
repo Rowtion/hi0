@@ -1281,6 +1281,7 @@
 }
 
 .hi0-launcher__cat-pill {
+  position: relative;
   flex: none;
   height: 27px;
   padding: 0 12px;
@@ -1291,18 +1292,32 @@
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
+  isolation: isolate;
   transition: background-color 130ms ease, color 130ms ease;
 }
 
 .hi0-launcher__cat-pill:hover {
-  background: rgb(255 255 255 / 0.16);
+  background: rgb(255 255 255 / 0.14);
   color: #ffffff;
 }
 
 .hi0-launcher__cat-pill[data-active='true'] {
-  background: rgb(255 255 255 / 0.24);
+  background: transparent;
   color: #ffffff;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.2);
+}
+
+.hi0-launcher__cat-thumb {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.24);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22);
+}
+
+.hi0-launcher__cat-label {
+  position: relative;
+  z-index: 1;
 }
 
 :root[data-theme='light'] .hi0-launcher__cat-pill {
@@ -1316,9 +1331,13 @@
 }
 
 :root[data-theme='light'] .hi0-launcher__cat-pill[data-active='true'] {
-  background: var(--hi0-accent-soft);
+  background: transparent;
   color: var(--hi0-accent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hi0-accent) 20%, transparent);
+}
+
+:root[data-theme='light'] .hi0-launcher__cat-thumb {
+  background: var(--hi0-accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hi0-accent) 22%, transparent);
 }
 
 .hi0-launcher__scroll {

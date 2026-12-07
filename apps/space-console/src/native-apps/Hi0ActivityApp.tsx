@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { LayoutGroup, motion, useReducedMotion } from 'motion/react';
 import {
   ArrowUpRight,
   Check,
@@ -10,10 +11,10 @@ import {
   Film,
   FolderOpen,
   Info,
+  LayoutGrid,
   List,
   PanelLeftClose,
   PanelLeftOpen,
-  Sparkles,
 } from 'lucide-react';
 import type { LiveActivityEntry, LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import type { RuntimeResourcesInfo } from '../chat/SettingsModal';
@@ -160,6 +161,7 @@ export function Hi0ActivityApp({
   onOpenInFiles,
 }: Hi0ActivityAppProps) {
   const { t, tp, locale } = useI18n();
+  const reducedMotion = useReducedMotion() ?? false;
   const [osUsers, setOsUsers] = useState<ActivityOsUserSummary[]>([]);
   const [hostClients, setHostClients] = useState<ActivityHostClientSummary[]>([]);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
@@ -718,28 +720,44 @@ export function Hi0ActivityApp({
               </button>
             ))}
           </div>
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <button
-              type="button"
-              className="hi0-act-filter-chip"
-              data-active={galleryView === 'canvas'}
-              onClick={() => setGalleryView('canvas')}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-            >
-              <Sparkles size={11.5} aria-hidden="true" />
-              <span>{isZh ? '空间画布' : 'Canvas'}</span>
-            </button>
-            <button
-              type="button"
-              className="hi0-act-filter-chip"
-              data-active={galleryView === 'grid'}
-              onClick={() => setGalleryView('grid')}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-            >
-              <List size={11.5} aria-hidden="true" />
-              <span>{isZh ? '列表' : 'List'}</span>
-            </button>
-          </div>
+          <LayoutGroup id="hi0-act-gallery-view">
+            <div className="hi0-act-tabs">
+              {(
+                [
+                  { id: 'canvas', label: isZh ? '空间画布' : 'Canvas', Icon: LayoutGrid },
+                  { id: 'grid', label: isZh ? '列表' : 'List', Icon: List },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const isActive = galleryView === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    className="hi0-act-text-tab"
+                    data-active={isActive}
+                    onClick={() => setGalleryView(id)}
+                  >
+                    {isActive ? (
+                      <motion.span
+                        layoutId="hi0-act-gallery-view-thumb"
+                        className="hi0-act-text-tab__thumb"
+                        transition={
+                          reducedMotion
+                            ? { duration: 0 }
+                            : { type: 'spring', stiffness: 460, damping: 34, mass: 0.72 }
+                        }
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                    <span className="hi0-act-text-tab__label" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <Icon size={11.5} aria-hidden="true" />
+                      <span>{label}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </LayoutGroup>
         </div>
         {scopedOutputs.length === 0 ? (
           <div className="hi0-act-empty">{t('activity.gallery.empty')}</div>
@@ -1111,24 +1129,38 @@ export function Hi0ActivityApp({
               <span>{t('activity.stream.allActivity')}</span>
             )}
           </div>
-          <div className="hi0-act-tabs">
-            <button
-              type="button"
-              className="hi0-act-text-tab"
-              data-active={streamFilter === 'all'}
-              onClick={() => setStreamFilter('all')}
-            >
-              {t('common.all')}
-            </button>
-            <button
-              type="button"
-              className="hi0-act-text-tab"
-              data-active={streamFilter === 'running'}
-              onClick={() => setStreamFilter('running')}
-            >
-              {t('activity.stream.running')}
-            </button>
-          </div>
+          <LayoutGroup id="hi0-act-stream-filter">
+            <div className="hi0-act-tabs">
+              {(['all', 'running'] as const).map((tabKey) => {
+                const isActive = streamFilter === tabKey;
+                return (
+                  <button
+                    key={tabKey}
+                    type="button"
+                    className="hi0-act-text-tab"
+                    data-active={isActive}
+                    onClick={() => setStreamFilter(tabKey)}
+                  >
+                    {isActive ? (
+                      <motion.span
+                        layoutId="hi0-act-filter-thumb"
+                        className="hi0-act-text-tab__thumb"
+                        transition={
+                          reducedMotion
+                            ? { duration: 0 }
+                            : { type: 'spring', stiffness: 460, damping: 34, mass: 0.72 }
+                        }
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                    <span className="hi0-act-text-tab__label">
+                      {tabKey === 'all' ? t('common.all') : t('activity.stream.running')}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </LayoutGroup>
         </div>
 
         <div className="hi0-act-feed">
@@ -1262,52 +1294,46 @@ export function Hi0ActivityApp({
       <main className="hi0-act-stage">
         <div className="hi0-act-head hi0-act-head--stage">
           <div className="hi0-act-stage-left">
-            <div className="hi0-act-stage-nav">
-              <button
-                type="button"
-                className="hi0-act-text-tab"
-                data-active={stageTab === 'preview'}
-                onClick={() => {
-                  setStageTab('preview');
-                  setInfoOpen(false);
-                }}
-              >
-                {t('activity.tab.preview')}
-              </button>
-              <button
-                type="button"
-                className="hi0-act-text-tab"
-                data-active={stageTab === 'gallery'}
-                onClick={() => {
-                  setStageTab('gallery');
-                  setInfoOpen(false);
-                }}
-              >
-                {t('activity.tab.gallery')}
-              </button>
-              <button
-                type="button"
-                className="hi0-act-text-tab"
-                data-active={stageTab === 'terminal'}
-                onClick={() => {
-                  setStageTab('terminal');
-                  setInfoOpen(false);
-                }}
-              >
-                {t('activity.tab.terminal')}
-              </button>
-              <button
-                type="button"
-                className="hi0-act-text-tab"
-                data-active={stageTab === 'env'}
-                onClick={() => {
-                  setStageTab('env');
-                  setInfoOpen(false);
-                }}
-              >
-                {t('activity.tab.env')}
-              </button>
-            </div>
+            <LayoutGroup id="hi0-act-stage-tabs">
+              <div className="hi0-act-stage-nav">
+                {(
+                  [
+                    { id: 'preview', label: t('activity.tab.preview') },
+                    { id: 'gallery', label: t('activity.tab.gallery') },
+                    { id: 'terminal', label: t('activity.tab.terminal') },
+                    { id: 'env', label: t('activity.tab.env') },
+                  ] as const
+                ).map((tab) => {
+                  const isActive = stageTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      className="hi0-act-text-tab"
+                      data-active={isActive}
+                      onClick={() => {
+                        setStageTab(tab.id);
+                        setInfoOpen(false);
+                      }}
+                    >
+                      {isActive ? (
+                        <motion.span
+                          layoutId="hi0-act-stage-thumb"
+                          className="hi0-act-text-tab__thumb"
+                          transition={
+                            reducedMotion
+                              ? { duration: 0 }
+                              : { type: 'spring', stiffness: 460, damping: 34, mass: 0.72 }
+                          }
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                      <span className="hi0-act-text-tab__label">{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </LayoutGroup>
             {anyRunning ? (
               <span className="hi0-act-live" data-live="true">
                 <span className="hi0-act-dot hi0-act-dot--ok" />

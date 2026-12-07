@@ -1,6 +1,7 @@
 import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AnimatePresence,
+  LayoutGroup,
   motion,
   useReducedMotion,
 } from 'motion/react';
@@ -946,32 +947,62 @@ export function AgentActivityDrawer({
                 ) : (
                   <>
                     <div className="hi0-di-expanded__bar">
-                      <div className="hi0-di-tabs" role="tablist" aria-label={t('drawer.viewSwitchAria')}>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={activeTab === 'stream'}
-                          className="hi0-di-tab"
-                          data-active={activeTab === 'stream'}
-                          onClick={() => startTransition(() => setActiveTab('stream'))}
-                        >
-                          {visibleEntries.length > 0
-                            ? t('drawer.tab.streamCount', { count: visibleEntries.length })
-                            : t('drawer.tab.stream')}
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={activeTab === 'outputs'}
-                          className="hi0-di-tab"
-                          data-active={activeTab === 'outputs'}
-                          onClick={() => startTransition(() => setActiveTab('outputs'))}
-                        >
-                          {unseenOutputsCount > 0
-                            ? t('drawer.tab.outputsCount', { count: unseenOutputsCount })
-                            : t('drawer.tab.outputs')}
-                        </button>
-                      </div>
+                      <LayoutGroup id="hi0-di-tabs">
+                        <div className="hi0-di-tabs" role="tablist" aria-label={t('drawer.viewSwitchAria')}>
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === 'stream'}
+                            className="hi0-di-tab"
+                            data-active={activeTab === 'stream'}
+                            onClick={() => startTransition(() => setActiveTab('stream'))}
+                          >
+                            {activeTab === 'stream' ? (
+                              <motion.span
+                                layoutId="hi0-di-tab-thumb"
+                                className="hi0-di-tab__thumb"
+                                transition={
+                                  reducedMotion
+                                    ? { duration: 0 }
+                                    : { type: 'spring', stiffness: 460, damping: 34, mass: 0.72 }
+                                }
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                            <span className="hi0-di-tab__label">
+                              {visibleEntries.length > 0
+                                ? t('drawer.tab.streamCount', { count: visibleEntries.length })
+                                : t('drawer.tab.stream')}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === 'outputs'}
+                            className="hi0-di-tab"
+                            data-active={activeTab === 'outputs'}
+                            onClick={() => startTransition(() => setActiveTab('outputs'))}
+                          >
+                            {activeTab === 'outputs' ? (
+                              <motion.span
+                                layoutId="hi0-di-tab-thumb"
+                                className="hi0-di-tab__thumb"
+                                transition={
+                                  reducedMotion
+                                    ? { duration: 0 }
+                                    : { type: 'spring', stiffness: 460, damping: 34, mass: 0.72 }
+                                }
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                            <span className="hi0-di-tab__label">
+                              {unseenOutputsCount > 0
+                                ? t('drawer.tab.outputsCount', { count: unseenOutputsCount })
+                                : t('drawer.tab.outputs')}
+                            </span>
+                          </button>
+                        </div>
+                      </LayoutGroup>
 
                       <div className="hi0-di-expanded__tools">
                         {isAgentMode || runningEntry ? (

@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { LayoutGroup, motion } from 'motion/react';
 import type { ActivitySummaryI18n, ControlState, HubServerEvent } from '@hi0/protocol';
 import type { WindowEntry, Wland } from 'wland/client';
 import {
@@ -3216,21 +3217,34 @@ export function App() {
             </div>
 
             {!searchQuery.trim() ? (
-              <div className="hi0-launcher__cats" role="tablist" aria-label={t('desktop.launcher.categoriesAria')}>
-                {launcherCategoryTabs.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={launcherCategory === cat.id}
-                    className="hi0-launcher__cat-pill"
-                    data-active={launcherCategory === cat.id}
-                    onClick={() => setLauncherCategory(cat.id)}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
-              </div>
+              <LayoutGroup id="hi0-launcher-cats">
+                <div className="hi0-launcher__cats" role="tablist" aria-label={t('desktop.launcher.categoriesAria')}>
+                  {launcherCategoryTabs.map((cat) => {
+                    const isActive = launcherCategory === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        className="hi0-launcher__cat-pill"
+                        data-active={isActive}
+                        onClick={() => setLauncherCategory(cat.id)}
+                      >
+                        {isActive ? (
+                          <motion.span
+                            layoutId="hi0-launcher-cat-thumb"
+                            className="hi0-launcher__cat-thumb"
+                            transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.72 }}
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                        <span className="hi0-launcher__cat-label">{cat.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </LayoutGroup>
             ) : null}
 
             <MacScrollArea className="hi0-launcher__scroll">
