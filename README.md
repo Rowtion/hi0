@@ -98,12 +98,21 @@ Hi0 exposes 12 tools over Streamable HTTP (`http://127.0.0.1:17700/mcp`) and std
 | Shell & files | `shell_exec`, `workspace_files` |
 | Handoff | `human_takeover` |
 
-## Install (macOS)
+## Install (macOS & Windows)
 
-Requires **Apple Silicon · macOS 15+** and [Apple `container`](https://github.com/apple/container):
+### macOS (Apple Silicon · macOS 15+)
 
-1. Download the Apple-notarized [`Hi0-0.1.7.dmg`](https://dl.hi0.app/Hi0-0.1.7.dmg) (also on [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.7)) and drag `Hi0.app` to `/Applications`.
+Requires [Apple `container`](https://github.com/apple/container):
+
+1. Download the Apple-notarized [`Hi0-0.1.8.dmg`](https://dl.hi0.app/Hi0-0.1.8.dmg) (also on [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.8)) and drag `Hi0.app` to `/Applications`.
 2. Launch Hi0. If Apple `container` is not installed yet, Hi0 guides you through installing the official Apple-signed `.pkg` (or `brew install --cask container`), pulls the ARM64 Linux runtime image, initializes your workspace folder, and boots the desktop.
+
+### Windows (Windows 11 x64)
+
+Requires WSL 2 (zero-popup guided install included):
+
+1. Download [`Hi0-0.1.8-win-x64-setup.exe`](https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-setup.exe) or the portable ZIP [`Hi0-0.1.8-win-x64-portable.zip`](https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-portable.zip) (also on [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.8)).
+2. Launch Hi0. First-run onboarding silently verifies/installs WSL 2, imports the Linux amd64 runtime (with `/dev/dxg` DirectX 12 GPU acceleration), and boots the desktop.
 
 ## Connect an agent
 
@@ -121,11 +130,11 @@ Open **Settings → AI Users & Connections** in Hi0 to detect installed clients 
 
 ## Current status and limitations
 
-Hi0 is an early release (`v0.1.7`). Expect rapid changes and do not keep sensitive production data in it yet.
+Hi0 is an early release (`v0.1.8`). Expect rapid changes and do not keep sensitive production data in it yet.
 
-- **No hardware GPU on macOS yet.** Apple `container` does not currently expose VirtIO-GPU, so Chromium WebGL and heavy 3D canvases run on software rasterization on macOS.
+- **No hardware GPU on macOS yet.** Apple `container` does not currently expose VirtIO-GPU, so Chromium WebGL and heavy 3D canvases run on software rasterization on macOS. (Windows 11 x64 uses WSL 2 with `/dev/dxg` DirectX 12 GPU acceleration.)
 - **Pure Wayland, no XWayland.** X11-only Linux GUI apps will not launch; stick to Wayland-native apps (Chromium, VS Code, Obsidian, LibreOffice, Foot, Nautilus, marimo, JupyterLab) or WebApps.
-- **Linux & Windows hosts in progress.** Pre-built desktop installers currently target macOS (Apple Silicon). On Linux, the hub already includes Docker/Podman VM drivers (`HI0_VM_RUNTIME=docker` or `podman`) when running from source (`pnpm hub:start` + Web UI at `http://127.0.0.1:17700`); on Windows, the WSL2 (with `/dev/dxg` DirectX 12 GPU) and WebView2 shell implementation is in `main` and undergoing hardware verification before release installers are published.
+- **Linux hosts (from source).** Pre-built desktop installers ship for macOS (Apple Silicon) and Windows 11 (x64). On Linux, the hub includes Docker/Podman VM drivers (`HI0_VM_RUNTIME=docker` or `podman`) when running from source (`pnpm hub:start` + Web UI at `http://127.0.0.1:17700`).
 
 ## Build from source
 
@@ -143,7 +152,7 @@ Build the self-contained macOS app bundle or DMG:
 
 ```bash
 HI0_BUNDLE_RUNTIME=1 pnpm mac:build   # dist/Hi0.app
-pnpm mac:dmg                          # dist/Hi0-0.1.7.dmg
+pnpm mac:dmg                          # dist/Hi0-0.1.8.dmg
 ```
 
 Verify typecheck, unit tests, and design tokens:

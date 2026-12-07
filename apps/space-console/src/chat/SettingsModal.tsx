@@ -72,7 +72,7 @@ import {
 import thirdPartyNoticesRaw from '../../../../THIRD_PARTY_NOTICES.md?raw';
 import './settings-macos.css';
 
-const HI0_OS_VERSION = '0.1.7';
+const HI0_OS_VERSION = '0.1.8';
 
 function formatCapSize(sizeMB: number): string {
   if (sizeMB >= 1024) {
@@ -1562,7 +1562,7 @@ export function SettingsModal({
                                         ? isZh
                                           ? `已是最新 v${updateInfo.currentVersion}`
                                           : `Up to date · v${updateInfo.currentVersion}`
-                                        : `v${updateInfo?.currentVersion ?? '0.1.7'}`;
+                                        : `v${updateInfo?.currentVersion ?? '0.1.8'}`;
                         const hasAvail = Boolean(updateInfo?.updateAvailable && updateInfo.latestVersion);
                         return (
                           <div className="hi0-macset__row hi0-macset__row--update">

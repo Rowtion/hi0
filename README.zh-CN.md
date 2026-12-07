@@ -102,12 +102,21 @@ Hi0 在本机微虚拟机中为外部 AI Agent（Claude Code、Codex、Grok Buil
 | 终端与文件 | `shell_exec`, `workspace_files` |
 | 人机交接 | `human_takeover` |
 
-## 安装（macOS）
+## 安装（macOS & Windows）
 
-需要 **Apple Silicon · macOS 15+** 以及 [Apple `container`](https://github.com/apple/container)：
+### macOS（Apple Silicon · macOS 15+）
 
-1. 下载已通过 Apple 公证的 [`Hi0-0.1.7.dmg`](https://dl.hi0.app/Hi0-0.1.7.dmg)（亦见 [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.7)），将 `Hi0.app` 拖入 `/Applications`。
+需要 [Apple `container`](https://github.com/apple/container)：
+
+1. 下载已通过 Apple 公证的 [`Hi0-0.1.8.dmg`](https://dl.hi0.app/Hi0-0.1.8.dmg)（亦见 [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.8)），将 `Hi0.app` 拖入 `/Applications`。
 2. 打开 Hi0：若尚未安装 Apple `container`，引导页会直接引导安装 Apple 官方签名 `.pkg`（或执行 `brew install --cask container`），随后自动拉取 ARM64 运行时镜像、初始化工作目录并拉起桌面。
+
+### Windows（Windows 11 x64）
+
+需要 WSL 2（内置零弹窗静默安装引导）：
+
+1. 下载安装版 [`Hi0-0.1.8-win-x64-setup.exe`](https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-setup.exe) 或便携版 [`Hi0-0.1.8-win-x64-portable.zip`](https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-portable.zip)（亦见 [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.8)）。
+2. 启动 Hi0，首次引导会自动静默检测/安装 WSL 2，导入 Linux amd64 运行时（支持 `/dev/dxg` DirectX 12 GPU 加速）并拉起桌面。
 
 ## 接入外部 Agent
 
@@ -125,11 +134,11 @@ Hi0 在本机微虚拟机中为外部 AI Agent（Claude Code、Codex、Grok Buil
 
 ## 当前状态与已知局限
 
-Hi0 仍处于早期发布阶段（`v0.1.7`），接口和行为可能快速变动，请勿存放重要生产数据。
+Hi0 仍处于早期发布阶段（`v0.1.8`），接口和行为可能快速变动，请勿存放重要生产数据。
 
-- **macOS 暂不支持硬件 GPU 直通。** Apple `container` 目前尚未开放 VirtIO-GPU，macOS 下 Chromium 的 WebGL 与重度 3D 渲染走软件光栅化。
+- **macOS 暂不支持硬件 GPU 直通。** Apple `container` 目前尚未开放 VirtIO-GPU，macOS 下 Chromium 的 WebGL 与重度 3D 渲染走软件光栅化（Windows 11 x64 走 WSL 2 `/dev/dxg` DirectX 12 GPU 加速）。
 - **纯 Wayland，不含 XWayland。** 仅支持 X11 的旧 Linux GUI 应用无法运行，请优先使用 Wayland 原生应用（Chromium、VS Code、Obsidian、LibreOffice、Foot、Nautilus、marimo、JupyterLab）或 WebApp。
-- **Linux 与 Windows 宿主支持推进中。** 预构建安装包目前优先提供 macOS（Apple Silicon）。Linux 下源码运行已内置 Docker / Podman 驱动（`HI0_VM_RUNTIME=docker` 或 `podman`，配合 `pnpm hub:start` 打开 `http://127.0.0.1:17700`）；Windows 的 WSL2（支持 `/dev/dxg` DirectX 12 GPU）与 WebView2 壳体代码已合入 `main`，待真机实测收口后发布安装包。
+- **Linux 宿主（源码运行）。** 预构建安装包现已提供 macOS（Apple Silicon）与 Windows 11（x64）。Linux 下源码运行内置 Docker / Podman 驱动（`HI0_VM_RUNTIME=docker` 或 `podman`，配合 `pnpm hub:start` 打开 `http://127.0.0.1:17700`）。
 
 ## 从源码构建
 
@@ -147,7 +156,7 @@ pnpm hub:start                        # http://127.0.0.1:17700
 
 ```bash
 HI0_BUNDLE_RUNTIME=1 pnpm mac:build   # dist/Hi0.app
-pnpm mac:dmg                          # dist/Hi0-0.1.7.dmg
+pnpm mac:dmg                          # dist/Hi0-0.1.8.dmg
 ```
 
 运行类型检查、单元测试与设计系统校验：

@@ -2371,7 +2371,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
       sendJson(res, 200, {
         ok: true,
-        appVersion: process.env.HI0_APP_VERSION || '0.1.7',
+        appVersion: process.env.HI0_APP_VERSION || '0.1.8',
         hostPlatform,
         hostArch: process.arch,
         demoMode,
@@ -3421,7 +3421,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             result: {
               protocolVersion: clientVersion,
               capabilities: { tools: {}, resources: {}, prompts: {} },
-              serverInfo: { name: 'hi0-runtime', version: '0.1.7' },
+              serverInfo: { name: 'hi0-runtime', version: '0.1.8' },
               instructions: `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Your private home directory is ${osUsers.containerHomePath(resolvedUser)}; shared cross-agent directory is /workspace/global.${resourceSummary} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, hi0://vault/credentials (zero-secret saved logins usable via ui_act fill_credential), and hi0://apps/<appId>/guide. ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`,
             },
           });

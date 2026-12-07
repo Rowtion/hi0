@@ -4,7 +4,7 @@ import type { StarterScenarioId } from '../onboarding/first-run-tour';
 export const HI0_LANDING_PAGE_URL = 'https://hi0.app';
 export const HI0_GITHUB_URL = 'https://github.com/Rowtion/hi0';
 export const HI0_X_URL = 'https://x.com/rowtion1108';
-export const HI0_MACOS_DOWNLOAD_URL = 'https://dl.hi0.app/Hi0-0.1.7.dmg';
+export const HI0_MACOS_DOWNLOAD_URL = 'https://dl.hi0.app/Hi0-0.1.8.dmg';
 
 export type DemoLiveScenarioId =
   | 'draw-relay'
