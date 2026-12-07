@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   decodeWslOutput,
@@ -20,6 +20,12 @@ export type WslExecFn = (
   timeoutMs?: number,
 ) => Promise<{ stdout: string; stderr: string }>;
 
+export interface WindowsWslRuntimePrecheck {
+  hasModernWsl: boolean;
+  hasLegacyWin10Kernel: boolean;
+  modernWslExePath?: string;
+}
+
 export interface WslVmDriverOptions extends VmDriverOptions {
   /** WSL2 distro name (defaults to 'Hi0Space'). */
   distroName?: string;
@@ -29,6 +35,8 @@ export interface WslVmDriverOptions extends VmDriverOptions {
   wslInstallDir?: string;
   /** Optional runner override for unit testing. */
   execWsl?: WslExecFn;
+  /** Optional zero-popup Windows WSL runtime pre-check override for unit testing. */
+  precheckWslRuntime?: () => Promise<WindowsWslRuntimePrecheck>;
   /** Optional spawn override for launching the background guest entrypoint. */
   spawnWsl?: (command: string, args: string[], env: NodeJS.ProcessEnv) => ChildProcess;
 }
@@ -45,33 +53,148 @@ function defaultExecWsl(
   timeoutMs = 60_000,
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolvePromise, rejectPromise) => {
-    execFile(
-      wslBin,
-      args,
-      {
-        encoding: 'buffer',
-        env: { ...process.env, WSL_UTF8: '1' },
-        timeout: timeoutMs,
-        maxBuffer: 8 * 1024 * 1024,
-        windowsHide: true,
-      },
-      (err, stdoutBuf, stderrBuf) => {
-        const stdout = decodeWslOutput(stdoutBuf ?? Buffer.alloc(0));
-        const stderr = decodeWslOutput(stderrBuf ?? Buffer.alloc(0));
-        if (err) {
-          const wrapped = new Error(
-            stderr.trim() || stdout.trim() || err.message || `wsl.exe failed (${args.join(' ')})`,
-          ) as Error & { stdout?: string; stderr?: string; code?: number | string };
-          wrapped.stdout = stdout;
-          wrapped.stderr = stderr;
-          wrapped.code = (err as { code?: number | string }).code;
-          rejectPromise(wrapped);
-          return;
-        }
-        resolvePromise({ stdout, stderr });
-      },
-    );
+    const child = spawn(wslBin, args, {
+      env: { ...process.env, WSL_UTF8: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const maxBytes = 8 * 1024 * 1024;
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outLen = 0;
+    let errLen = 0;
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore kill error
+      }
+      rejectPromise(new Error(`wsl.exe timed out after ${timeoutMs}ms (${args.join(' ')})`));
+    }, timeoutMs);
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (outLen < maxBytes) {
+        const slice = chunk.subarray(0, maxBytes - outLen);
+        outChunks.push(slice);
+        outLen += slice.length;
+      }
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (errLen < maxBytes) {
+        const slice = chunk.subarray(0, maxBytes - errLen);
+        errChunks.push(slice);
+        errLen += slice.length;
+      }
+    });
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      rejectPromise(err);
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const stdout = decodeWslOutput(Buffer.concat(outChunks));
+      const stderr = decodeWslOutput(Buffer.concat(errChunks));
+      if (code !== 0) {
+        const wrapped = new Error(
+          stderr.trim() || stdout.trim() || `wsl.exe exited with code ${code} (${args.join(' ')})`,
+        ) as Error & { stdout?: string; stderr?: string; code?: number | string };
+        wrapped.stdout = stdout;
+        wrapped.stderr = stderr;
+        wrapped.code = code ?? 1;
+        rejectPromise(wrapped);
+        return;
+      }
+      resolvePromise({ stdout, stderr });
+    });
   });
+}
+
+function queryWindowsRegistryKeyExists(keyPath: string, timeoutMs = 4_000): Promise<boolean> {
+  return new Promise((resolvePromise) => {
+    const child = spawn('reg.exe', ['query', keyPath], {
+      stdio: ['ignore', 'ignore', 'ignore'],
+      windowsHide: true,
+    });
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore
+      }
+      resolvePromise(false);
+    }, timeoutMs);
+    child.on('error', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(false);
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(code === 0);
+    });
+  });
+}
+
+/**
+ * Inspect whether modern WSL2 (`WslService` MSI/MSIX) or legacy Windows 10 WSL2 kernel
+ * is installed WITHOUT spawning `wsl.exe`.
+ *
+ * Why: on Windows 11 24H2/25H2, calling `C:\Windows\System32\wsl.exe --status` when DISM
+ * enabled the inbox WSL feature but modern WSL 2 MSI/MSIX is not yet installed causes
+ * `wsl.exe` itself to pop up a visible elevated Windows Terminal window saying
+ * "Press any key to install Windows Subsystem for Linux" (bypassing `windowsHide: true`).
+ */
+export async function detectWindowsWslRuntime(): Promise<WindowsWslRuntimePrecheck> {
+  if (process.platform !== 'win32') {
+    return { hasModernWsl: true, hasLegacyWin10Kernel: false };
+  }
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const modernDir = join(programFiles, 'WSL');
+  const modernSvc = join(modernDir, 'wslservice.exe');
+  const modernExe = join(modernDir, 'wsl.exe');
+  if (existsSync(modernSvc)) {
+    return {
+      hasModernWsl: true,
+      hasLegacyWin10Kernel: false,
+      modernWslExePath: existsSync(modernExe) ? modernExe : undefined,
+    };
+  }
+  const hasWslServiceReg = await queryWindowsRegistryKeyExists(
+    'HKLM\\SYSTEM\\CurrentControlSet\\Services\\WslService',
+  );
+  if (hasWslServiceReg) {
+    return {
+      hasModernWsl: true,
+      hasLegacyWin10Kernel: false,
+      modernWslExePath: existsSync(modernExe) ? modernExe : undefined,
+    };
+  }
+  // Legacy Windows 10 (< build 22000) inbox WSL2 kernel (`wsl_update_x64.msi`)
+  const buildMatch = release().match(/^\d+\.\d+\.(\d+)/);
+  const osBuild = buildMatch ? Number(buildMatch[1]) : 0;
+  const winDir = process.env.WINDIR || 'C:\\Windows';
+  const legacyKernel = join(winDir, 'System32', 'lxss', 'tools', 'kernel');
+  const hasLegacyWin10Kernel = osBuild > 0 && osBuild < 22000 && existsSync(legacyKernel);
+  return {
+    hasModernWsl: false,
+    hasLegacyWin10Kernel,
+  };
 }
 
 function parseWslDistroList(raw: string): string[] {
@@ -92,6 +215,15 @@ function parseWslDistroList(raw: string): string[] {
  * - `/opt/hi0-apps` and `/var/lib/hi0-browser-profile` remain on fast native WSL2 ext4 inside the distro VHDX.
  * - Egress firewall applies per-UID (`guiuser`/`shelluser`) rules so other user WSL distros remain unaffected.
  */
+/** Official Microsoft-signed WSL 2.7.14 x64 MSI (full modern WSL2 + kernel + WSLg + WslService). */
+export const WSL2_MODERN_MSI_MIRROR_URL =
+  'https://dl.hi0.app/runtime/v1/wsl-2.7.14.0-x64.msi';
+export const WSL2_MODERN_MSI_GITHUB_URL =
+  'https://github.com/microsoft/WSL/releases/download/2.7.14/wsl.2.7.14.0.x64.msi';
+export const WSL2_MODERN_MSI_SHA256 =
+  'db084e536279a59e90a26ec598d8aa8a4dff8309f41d078fd06242953ac1ebcd';
+
+/** Legacy Windows 10 (< build 19041) kernel-only update fallback. */
 export const WSL2_KERNEL_UPDATE_MSI_URL =
   'https://wslstorestorage.blob.core.windows.net/wslblob/wsl_update_x64.msi';
 
@@ -108,25 +240,35 @@ function escapePsSingleQuote(value: string): string {
 }
 
 /**
- * Build a self-contained elevated PowerShell script for enabling/updating WSL2 globally:
+ * Build a self-contained elevated PowerShell script for enabling/updating WSL2 globally
+ * with ZERO interactive `wsl.exe` console popups:
  * 1. Always enables built-in Windows WSL + VirtualMachinePlatform offline via `dism.exe`
  *    (0 network required; exit code 3010 = success + reboot required).
- * 2. Tries official `wsl.exe --install --no-distribution` (or `--update`) first so overseas
- *    users and Store-enabled PCs get the latest Store/GitHub WSL 2.x/3.x with full `/dev/dxg` GPU.
- * 3. Falls back to `--web-download` (for LTSC / Store-less PCs).
- * 4. If DNS/GitHub/Store fails (e.g. Mainland China without proxy: ERROR_WINHTTP_NAME_NOT_RESOLVED),
- *    falls back to Microsoft's global Azure Blob CDN kernel package (`wsl_update_x64.msi`, 16 MB)
- *    installed silently via `msiexec.exe`.
- * 5. Writes a UTF-8 JSON report to `resultPath` so the caller never sees opaque Start-Process errors.
+ * 2. Downloads & SHA-256-verifies the official Microsoft-signed WSL 2.7.14 x64 MSI
+ *    (primary mirror on `dl.hi0.app` CDN for fast global + Mainland China downloads;
+ *    automatic fallback to official Microsoft GitHub Releases), and installs it 100%
+ *    silently via `msiexec.exe /i ... /qn /norestart` (works even BEFORE reboot on
+ *    Windows 10 21H2+ and Windows 11 22H2–25H2!).
+ * 3. Falls back to `wsl.exe --update --web-download` (only when `WslService` is already
+ *    registered) and legacy `wsl_update_x64.msi` (older Windows 10 builds).
+ * 4. Writes a UTF-8 JSON report to `resultPath` so the caller never sees opaque Start-Process errors.
  */
 export function buildWslInstallPowerShellScript(options: {
   resultPath: string;
   msiTempPath: string;
   needsKernelUpdate?: boolean;
+  modernMsiUrls?: string[];
+  modernMsiSha256?: string;
   kernelMsiUrl?: string;
 }): string {
   const resultPs = escapePsSingleQuote(options.resultPath);
   const msiPs = escapePsSingleQuote(options.msiTempPath);
+  const modernUrls = options.modernMsiUrls ?? [
+    WSL2_MODERN_MSI_MIRROR_URL,
+    WSL2_MODERN_MSI_GITHUB_URL,
+  ];
+  const modernUrlsPs = modernUrls.map((u) => `'${escapePsSingleQuote(u)}'`).join(', ');
+  const modernShaPs = escapePsSingleQuote(options.modernMsiSha256 ?? WSL2_MODERN_MSI_SHA256);
   const msiUrlPs = escapePsSingleQuote(options.kernelMsiUrl ?? WSL2_KERNEL_UPDATE_MSI_URL);
   const kernelOnly = options.needsKernelUpdate ? '$true' : '$false';
 
@@ -138,7 +280,9 @@ export function buildWslInstallPowerShellScript(options: {
     'try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}',
     `$resultPath = '${resultPs}'`,
     `$msiPath = '${msiPs}'`,
-    `$msiUrl = '${msiUrlPs}'`,
+    `$modernMsiUrls = @(${modernUrlsPs})`,
+    `$modernMsiSha256 = '${modernShaPs}'`,
+    `$legacyMsiUrl = '${msiUrlPs}'`,
     `$kernelOnly = ${kernelOnly}`,
     '$logLines = New-Object System.Collections.Generic.List[string]',
     '$needsReboot = $false',
@@ -176,6 +320,35 @@ export function buildWslInstallPowerShellScript(options: {
     '  return ($text -match "restart|reboot|重新启动|重启|3010")',
     '}',
     '',
+    'function Test-ModernWslInstalled {',
+    '  $svcBin = Join-Path $env:ProgramFiles "WSL\\wslservice.exe"',
+    '  if (Test-Path $svcBin) { return $true }',
+    '  return (Test-Path "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WslService")',
+    '}',
+    '',
+    'function Resolve-ModernWslExe {',
+    '  $modernExe = Join-Path $env:ProgramFiles "WSL\\wsl.exe"',
+    '  if (Test-Path $modernExe) { return $modernExe }',
+    '  return "wsl.exe"',
+    '}',
+    '',
+    'function Download-FileFast([string]$url, [string]$dest) {',
+    '  if (Test-Path $dest) { Remove-Item -Force $dest -ErrorAction SilentlyContinue }',
+    '  $curlExe = Get-Command "curl.exe" -ErrorAction SilentlyContinue',
+    '  if ($null -ne $curlExe) {',
+    '    $c = Invoke-Step ("curl.exe " + $url) "curl.exe" @("-fsSL", "--retry", "2", "--connect-timeout", "20", "--max-time", "300", "-o", $dest, $url)',
+    '    if ($c.code -eq 0 -and (Test-Path $dest)) { return $true }',
+    '  }',
+    '  try {',
+    '    if (Test-Path $dest) { Remove-Item -Force $dest -ErrorAction SilentlyContinue }',
+    '    Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing -TimeoutSec 300',
+    '    return (Test-Path $dest)',
+    '  } catch {',
+    '    Add-Log ("Invoke-WebRequest failed: " + $_.Exception.Message)',
+    '    return $false',
+    '  }',
+    '}',
+    '',
     'try {',
     '  if (-not $kernelOnly) {',
     '    $r1 = Invoke-Step "DISM enable Microsoft-Windows-Subsystem-Linux" "dism.exe" @("/online", "/enable-feature", "/featurename:Microsoft-Windows-Subsystem-Linux", "/all", "/norestart")',
@@ -190,17 +363,47 @@ export function buildWslInstallPowerShellScript(options: {
     '    $dismOk = $true',
     '  }',
     '',
-    '  $primaryArgs = if ($kernelOnly) { @("--update") } else { @("--install", "--no-distribution") }',
-    '  $w1 = Invoke-Step ("wsl.exe " + ($primaryArgs -join " ")) "wsl.exe" $primaryArgs',
-    '  if ($w1.code -eq 0 -or $w1.code -eq 3010 -or (Test-RebootText $w1.text)) {',
+    '  if (Test-ModernWslInstalled -and -not $kernelOnly) {',
+    '    Add-Log "==> Modern WslService already installed"',
     '    $kernelOk = $true',
-    '    $method = "wsl-store"',
-    '    if ($w1.code -eq 3010 -or (Test-RebootText $w1.text)) { $needsReboot = $true }',
+    '    $method = "existing-wsl-service"',
     '  }',
     '',
     '  if (-not $kernelOk) {',
-    '    $webArgs = if ($kernelOnly) { @("--update", "--web-download") } else { @("--install", "--no-distribution", "--web-download") }',
-    '    $w2 = Invoke-Step ("wsl.exe " + ($webArgs -join " ")) "wsl.exe" $webArgs',
+    '    foreach ($url in $modernMsiUrls) {',
+    '      Add-Log ("==> Downloading official Microsoft WSL 2 MSI: " + $url)',
+    '      if (Download-FileFast $url $msiPath) {',
+    '        try {',
+    '          $actualHash = (Get-FileHash -Path $msiPath -Algorithm SHA256).Hash.ToLowerInvariant()',
+    '          if ($actualHash -ne $modernMsiSha256.ToLowerInvariant()) {',
+    '            Add-Log ("SHA-256 mismatch for " + $url + ": " + $actualHash)',
+    '            Remove-Item -Force $msiPath -ErrorAction SilentlyContinue',
+    '            continue',
+    '          }',
+    '          $mp = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/i", $msiPath, "/qn", "/norestart") -Wait -PassThru -WindowStyle Hidden',
+    '          $mCode = if ($null -ne $mp.ExitCode) { [int]$mp.ExitCode } else { 1 }',
+    '          Add-Log ("modern WSL msiexec exit code: " + $mCode)',
+    '          if ($mCode -eq 0 -or $mCode -eq 3010 -or $mCode -eq 1638) {',
+    '            $kernelOk = $true',
+    '            $method = "microsoft-modern-wsl-msi"',
+    '            if ($mCode -eq 3010) { $needsReboot = $true }',
+    '            break',
+    '          } else {',
+    '            $finalCode = $mCode',
+    '          }',
+    '        } catch {',
+    '          Add-Log ("Modern WSL MSI install failed: " + $_.Exception.Message)',
+    '          $finalCode = 1',
+    '        } finally {',
+    '          if (Test-Path $msiPath) { Remove-Item -Force $msiPath -ErrorAction SilentlyContinue }',
+    '        }',
+    '      }',
+    '    }',
+    '  }',
+    '',
+    '  if (-not $kernelOk -and (Test-ModernWslInstalled)) {',
+    '    $wslExe = Resolve-ModernWslExe',
+    '    $w2 = Invoke-Step ($wslExe + " --update --web-download") $wslExe @("--update", "--web-download")',
     '    if ($w2.code -eq 0 -or $w2.code -eq 3010 -or (Test-RebootText $w2.text)) {',
     '      $kernelOk = $true',
     '      $method = "wsl-web-download"',
@@ -209,33 +412,35 @@ export function buildWslInstallPowerShellScript(options: {
     '  }',
     '',
     '  if (-not $kernelOk) {',
-    '    Add-Log ("==> Downloading Microsoft Azure CDN WSL2 kernel update: " + $msiUrl)',
+    '    Add-Log ("==> Fallback: downloading legacy Microsoft Azure CDN WSL2 kernel update: " + $legacyMsiUrl)',
     '    try {',
-    '      Invoke-WebRequest -Uri $msiUrl -OutFile $msiPath -UseBasicParsing -TimeoutSec 120',
-    '      $mp = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/i", $msiPath, "/qn", "/norestart") -Wait -PassThru',
-    '      $mCode = if ($null -ne $mp.ExitCode) { [int]$mp.ExitCode } else { 1 }',
-    '      Add-Log ("msiexec exit code: " + $mCode)',
-    '      if ($mCode -eq 0 -or $mCode -eq 3010 -or $mCode -eq 1638) {',
-    '        $kernelOk = $true',
-    '        $method = "microsoft-cdn-msi"',
-    '        if ($mCode -eq 3010) { $needsReboot = $true }',
-    '      } else {',
-    '        $finalCode = $mCode',
+    '      if (Download-FileFast $legacyMsiUrl $msiPath) {',
+    '        $mp = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/i", $msiPath, "/qn", "/norestart") -Wait -PassThru -WindowStyle Hidden',
+    '        $mCode = if ($null -ne $mp.ExitCode) { [int]$mp.ExitCode } else { 1 }',
+    '        Add-Log ("legacy msiexec exit code: " + $mCode)',
+    '        if ($mCode -eq 0 -or $mCode -eq 3010 -or $mCode -eq 1638) {',
+    '          $kernelOk = $true',
+    '          $method = "microsoft-cdn-msi"',
+    '          if ($mCode -eq 3010) { $needsReboot = $true }',
+    '        } else {',
+    '          $finalCode = $mCode',
+    '        }',
     '      }',
     '    } catch {',
-    '      Add-Log ("MSI fallback failed: " + $_.Exception.Message)',
+    '      Add-Log ("Legacy MSI fallback failed: " + $_.Exception.Message)',
     '      $finalCode = 1',
     '    } finally {',
     '      if (Test-Path $msiPath) { Remove-Item -Force $msiPath -ErrorAction SilentlyContinue }',
     '    }',
     '  }',
     '',
-    '  if ($kernelOk -and -not $needsReboot) {',
-    '    $sv = Invoke-Step "wsl.exe --set-default-version 2" "wsl.exe" @("--set-default-version", "2")',
+    '  if ($kernelOk -and -not $needsReboot -and (Test-ModernWslInstalled)) {',
+    '    $wslExe = Resolve-ModernWslExe',
+    '    $sv = Invoke-Step ($wslExe + " --set-default-version 2") $wslExe @("--set-default-version", "2")',
     '    if (Test-RebootText $sv.text) { $needsReboot = $true }',
     '  }',
     '',
-    '  $ok = ($dismOk -and ($kernelOk -or $needsReboot))',
+    '  $ok = ($dismOk -and $kernelOk)',
     '  if ($ok) { $finalCode = 0 } elseif ($finalCode -eq 0) { $finalCode = 1 }',
     '  $summary = ($logLines -join "`n")',
     '  if ($summary.Length -gt 4000) { $summary = $summary.Substring($summary.Length - 4000) }',
@@ -289,11 +494,13 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
 
   private readonly execWslFn: WslExecFn;
   private readonly usesCustomExecWsl: boolean;
+  private readonly precheckWslRuntimeFn?: () => Promise<WindowsWslRuntimePrecheck>;
   private readonly spawnWslFn: (
     command: string,
     args: string[],
     env: NodeJS.ProcessEnv,
   ) => ChildProcess;
+  private resolvedRuntimeWslBin: string | null = null;
   private guestEntryProc: ChildProcess | null = null;
   private activeMappedPorts: { displayPort: number; launcherPort: number } | null = null;
   private lastEntryStderr = '';
@@ -307,8 +514,11 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
     this.wslBin = options.wslBin ?? 'wsl.exe';
     this.wslInstallDir = options.wslInstallDir ?? join(this.baseDataDir, 'wsl', this.distroName);
     this.usesCustomExecWsl = typeof options.execWsl === 'function';
+    this.precheckWslRuntimeFn = options.precheckWslRuntime;
     this.execWslFn =
-      options.execWsl ?? ((args, timeoutMs) => defaultExecWsl(this.wslBin, args, timeoutMs));
+      options.execWsl ??
+      ((args, timeoutMs) =>
+        defaultExecWsl(this.resolvedRuntimeWslBin ?? this.wslBin, args, timeoutMs));
     this.spawnWslFn =
       options.spawnWsl ??
       ((command, args, env) =>
@@ -376,6 +586,26 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
 
   async getEngineDiagnostics(): Promise<EngineDiagnostics> {
     if (this.localMode) return { available: true };
+
+    // Zero-popup pre-check on real Windows (or when a precheck mock is injected):
+    // NEVER invoke `wsl.exe --status` on Windows 11 24H2/25H2 before modern WslService
+    // is installed, because the inbox `C:\Windows\System32\wsl.exe` stub pops up an
+    // elevated Windows Terminal window asking "Press any key to install Windows Subsystem for Linux".
+    if (this.precheckWslRuntimeFn || (process.platform === 'win32' && !this.usesCustomExecWsl)) {
+      const precheck = await (this.precheckWslRuntimeFn
+        ? this.precheckWslRuntimeFn()
+        : detectWindowsWslRuntime());
+      if (precheck.modernWslExePath && this.wslBin === 'wsl.exe') {
+        this.resolvedRuntimeWslBin = precheck.modernWslExePath;
+      }
+      if (!precheck.hasModernWsl && !precheck.hasLegacyWin10Kernel) {
+        return {
+          available: false,
+          message: '未检测到 WSL2 运行组件，点击“一键启用 WSL2”将在后台静默安装，无需手动操作黑框。',
+        };
+      }
+    }
+
     const classify = (text: string): EngineDiagnostics | null => {
       if (/0x80370102|HCS_E_HYPERV_NOT_INSTALLED|virtualization.*bios|BIOS.*虚拟化|请启用虚拟机平台|Virtual Machine Platform/i.test(text)) {
         return {
@@ -392,11 +622,15 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
           message: 'WSL2 已安装，请重启 Windows 后重新打开 Hi0。',
         };
       }
-      if (/0x800701bc|requires an update to its kernel|wsl --update|需要更新其内核组件|aka\.ms\/wsl2kernel/i.test(text)) {
+      if (
+        /0x800701bc|0x8000ffff|catastrophic failure|requires an update to its kernel|must be updated to the latest version|press any key to install|wsl(?:\.exe)?\s+--update|需要更新其内核组件|必须更新到最新版本|aka\.ms\/wsl2kernel/i.test(
+          text,
+        )
+      ) {
         return {
           available: false,
           needsKernelUpdate: true,
-          message: 'WSL2 内核组件需要更新，请以管理员身份运行 wsl --update（或点击一键启用 WSL2）后重试。',
+          message: 'WSL2 内核组件需要更新，点击“一键启用 WSL2”将在后台静默更新后重试。',
         };
       }
       if (
@@ -499,7 +733,7 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
               ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', launcherCmd],
               {
                 encoding: 'utf8',
-                timeout: 300_000,
+                timeout: 600_000,
                 windowsHide: true,
               },
               (err, out, errOut) => {

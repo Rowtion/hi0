@@ -32,6 +32,9 @@ import {
   parseWslInstallScriptResult,
   toWslDistroName,
   WSL2_KERNEL_UPDATE_MSI_URL,
+  WSL2_MODERN_MSI_GITHUB_URL,
+  WSL2_MODERN_MSI_MIRROR_URL,
+  WSL2_MODERN_MSI_SHA256,
   WslVmDriver,
 } from '../src/wsl-vm-driver.js';
 
@@ -300,6 +303,36 @@ test('WslVmDriver inspects distros, handles reboot diagnostics, imports rootfs, 
     });
     const missingDiag = await missingDriver.getEngineDiagnostics();
     assert.equal(missingDiag.available, false);
+
+    // Zero-popup pre-check: when WslService is absent on Win11 24H2/25H2, NEVER invoke wsl.exe
+    let zeroPopupWslCalled = false;
+    const zeroPopupDriver = new WslVmDriver({
+      baseDataDir: dir,
+      precheckWslRuntime: async () => ({
+        hasModernWsl: false,
+        hasLegacyWin10Kernel: false,
+      }),
+      execWsl: async () => {
+        zeroPopupWslCalled = true;
+        return { stdout: 'Default Version: 2\n', stderr: '' };
+      },
+    });
+    const zeroPopupDiag = await zeroPopupDriver.getEngineDiagnostics();
+    assert.equal(zeroPopupDiag.available, false);
+    assert.equal(zeroPopupWslCalled, false);
+
+    // Win11 25H2 inbox stub message with `wsl.exe --update`
+    const stub25h2Driver = new WslVmDriver({
+      baseDataDir: dir,
+      execWsl: async () => ({
+        stdout:
+          "Windows Subsystem for Linux must be updated to the latest version to proceed. You can update by running 'wsl.exe --update'.",
+        stderr: '',
+      }),
+    });
+    const stub25h2Diag = await stub25h2Driver.getEngineDiagnostics();
+    assert.equal(stub25h2Diag.available, false);
+    assert.equal(stub25h2Diag.needsKernelUpdate, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -471,7 +504,7 @@ test('HostMcpRegistry detects Windows npm shims and LocalAppData IDE binaries', 
   }
 });
 
-test('buildWslInstallPowerShellScript builds offline DISM + global CDN fallback script with valid PS syntax', () => {
+test('buildWslInstallPowerShellScript builds offline DISM + official WSL 2 MSI CDN script with valid PS syntax', () => {
   const script = buildWslInstallPowerShellScript({
     resultPath: "C:\\Users\\O'Brien\\AppData\\Local\\Temp\\hi0-wsl-result.json",
     msiTempPath: "C:\\Users\\O'Brien\\AppData\\Local\\Temp\\hi0-wsl-update.msi",
@@ -480,7 +513,11 @@ test('buildWslInstallPowerShellScript builds offline DISM + global CDN fallback 
   assert.match(script, /dism\.exe/);
   assert.match(script, /Microsoft-Windows-Subsystem-Linux/);
   assert.match(script, /VirtualMachinePlatform/);
-  assert.match(script, /--install.*--no-distribution/);
+  assert.ok(script.includes(WSL2_MODERN_MSI_MIRROR_URL));
+  assert.ok(script.includes(WSL2_MODERN_MSI_GITHUB_URL));
+  assert.ok(script.includes(WSL2_MODERN_MSI_SHA256));
+  assert.match(script, /Get-FileHash/);
+  assert.match(script, /msiexec\.exe/);
   assert.match(script, /--web-download/);
   assert.ok(script.includes(WSL2_KERNEL_UPDATE_MSI_URL));
   assert.ok(script.includes("O''Brien"));
