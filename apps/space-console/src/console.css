@@ -3207,6 +3207,12 @@
   filter: none;
 }
 
+/* The 4-tier Dynamic Island shell is always dark obsidian regardless of desktop theme */
+:root[data-theme='light'] .hi0-di-shell .hi0-island__agent-icon[data-invert='true'],
+.hi0-di-shell .hi0-island__agent-icon[data-invert='true'] {
+  filter: invert(1) brightness(0.95);
+}
+
 .hi0-island__state-icon {
   flex-shrink: 0;
   color: var(--hi0-ink-secondary, #9da5b4);

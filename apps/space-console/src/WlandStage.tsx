@@ -1166,9 +1166,14 @@ export function WlandStage({
   const getOrAssignWindowKey = (key: string, notifyIfNew = false): number => {
     const existing = windowZMapRef.current.get(key);
     if (existing !== undefined) return existing;
-    const nextZ = allocZ();
+    // If the user is actively focused inside a Hi0 native window (e.g. Activity / Settings)
+    // and the Agent is NOT holding AGENT_CONTROL, keep newly mapped Wayland windows behind it
+    // instead of stealing focus and popping over the user's active panel.
+    const preserveNativeFocus =
+      nativeFocusedRef.current && controlStateRef.current !== 'AGENT_CONTROL';
+    const nextZ = preserveNativeFocus ? Math.max(100, topZ() - 1) : allocZ();
     windowZMapRef.current.set(key, nextZ);
-    if (notifyIfNew) {
+    if (notifyIfNew && !preserveNativeFocus) {
       nativeFocusedRef.current = false;
       onWaylandWindowFocusRef.current?.();
     }

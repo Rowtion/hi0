@@ -2140,8 +2140,26 @@ export async function createHubServer(options: HubServerOptions = {}) {
           arbiter.getSnapshot().state === 'AGENT_CONTROL'
         ) {
           const isQuickReadOnly = tool === 'app_list';
-          const idleDelayMs =
-            options.externalAgentIdleYieldMs ?? (isQuickReadOnly ? 1500 : demoMode ? 3000 : 8000);
+          const hasUnfinishedPlan = Boolean(
+            traceRecorderRef
+              ?.getLiveHierarchies()
+              .some(
+                (h) =>
+                  h.turnStatus === 'running' &&
+                  h.plan &&
+                  h.plan.steps.some((s) => s.status === 'active' || s.status === 'pending'),
+              ),
+          );
+          const defaultDelayMs = demoMode
+            ? isQuickReadOnly
+              ? 1500
+              : 3000
+            : hasUnfinishedPlan
+              ? 45000
+              : isQuickReadOnly
+                ? 12000
+                : 25000;
+          const idleDelayMs = options.externalAgentIdleYieldMs ?? defaultDelayMs;
           scheduleExternalAgentIdleYield(idleDelayMs);
         }
       }

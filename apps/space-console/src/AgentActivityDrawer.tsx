@@ -42,6 +42,7 @@ import { MacScrollArea } from './components/MacScrollArea';
 import './components/dynamic-island-morph.css';
 import { t, useI18n, type LocaleId, type MessageKey } from './i18n';
 import { formatActivitySummary } from './lib/activity-summary';
+import { formatTracePhaseTitle } from './lib/trace-i18n';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from './onboarding/ai-agents';
 import {
   StarterPlaybookSheet,
@@ -717,7 +718,9 @@ export function AgentActivityDrawer({
   const targetRadius = morphMode === 'expanded' ? 22 : morphMode === 'alert' ? 20 : 18;
 
   const compactTitle = runningEntry
-    ? runningEntry.phaseTitle || runningEntry.turnTitle || formatActivitySummary(runningEntry, locale)
+    ? (runningEntry.phaseTitle ? formatTracePhaseTitle(runningEntry.phaseTitle, locale) : '') ||
+      runningEntry.turnTitle ||
+      formatActivitySummary(runningEntry, locale)
     : starterMode
       ? t('tour.l1.islandPill')
       : isLockedMode
@@ -725,7 +728,7 @@ export function AgentActivityDrawer({
           ? t('desktop.control.awaitingHuman')
           : t('drawer.state.locked')
         : liveHierarchies[0]?.traceTitle ||
-          entries[0]?.phaseTitle ||
+          (entries[0]?.phaseTitle ? formatTracePhaseTitle(entries[0].phaseTitle, locale) : '') ||
           (entries[0] ? formatActivitySummary(entries[0], locale) : t('drawer.state.hi0Ready'));
 
   const compactBadge =
@@ -857,7 +860,7 @@ export function AgentActivityDrawer({
                   ) : isLockedMode ? (
                     <span className="hi0-di-status-dot" data-tone="amber" aria-hidden="true" />
                   ) : (
-                    <span className="hi0-di-pill-avatar" data-working={Boolean(runningEntry)}>
+                    <span className="hi0-di-pill-avatar" data-working={Boolean(runningEntry || isAgentMode)}>
                       <AgentPillIcon userId={pillUser.id} color={pillUser.color} size={13} />
                     </span>
                   )}
@@ -866,7 +869,7 @@ export function AgentActivityDrawer({
                   </span>
                 </span>
                 <span className="hi0-di-pill-right">
-                  {runningEntry ? (
+                  {runningEntry || isAgentMode ? (
                     <span className="hi0-di-wave" aria-hidden="true">
                       <span />
                       <span />
@@ -941,6 +944,37 @@ export function AgentActivityDrawer({
                       </div>
 
                       <div className="hi0-di-expanded__tools">
+                        {isAgentMode || runningEntry ? (
+                          <button
+                            type="button"
+                            className="hi0-di-control-btn hi0-di-control-btn--stop"
+                            onClick={onTakeover}
+                            title={t('drawer.action.takeover')}
+                          >
+                            <Hand size={11.5} aria-hidden="true" />
+                            <span>{t('drawer.action.takeover')}</span>
+                          </button>
+                        ) : isLockedMode ? (
+                          <button
+                            type="button"
+                            className="hi0-di-control-btn hi0-di-control-btn--resume"
+                            onClick={onUnlockHuman ?? onHandback}
+                            title={t('drawer.action.handback')}
+                          >
+                            <Play size={11} aria-hidden="true" />
+                            <span>{t('drawer.action.handback')}</span>
+                          </button>
+                        ) : onLockHuman ? (
+                          <button
+                            type="button"
+                            className="hi0-di-micro-btn"
+                            title={t('drawer.action.lock')}
+                            aria-label={t('drawer.action.lock')}
+                            onClick={onLockHuman}
+                          >
+                            <Lock size={11.5} aria-hidden="true" />
+                          </button>
+                        ) : null}
                         {entries.length > 0 ? (
                           <button
                             type="button"

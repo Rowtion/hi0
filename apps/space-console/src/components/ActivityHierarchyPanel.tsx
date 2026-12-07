@@ -20,6 +20,7 @@ import {
 import type { LiveActivityEntry, LiveActivityHierarchy, LiveTracePhaseKind } from '../AgentActivityDrawer';
 import { useI18n } from '../i18n';
 import { formatActivitySummary } from '../lib/activity-summary';
+import { formatMcpToolName, formatTracePhaseTitle } from '../lib/trace-i18n';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from '../onboarding/ai-agents';
 import './activity-hierarchy.css';
 
@@ -85,10 +86,8 @@ function AgentAvatarSmall({ userId, client, color }: { userId?: string; client: 
         alt=""
         width={15}
         height={15}
-        style={{
-          objectFit: 'contain',
-          filter: meta.invertIcon ? 'var(--hi0-invert-brand, none)' : undefined,
-        }}
+        className="hi0-island__agent-icon"
+        data-invert={meta.invertIcon ? 'true' : 'false'}
         aria-hidden="true"
       />
     );
@@ -173,7 +172,8 @@ export function ActivityHierarchyPanel({
   const elapsedMs = isRunning
     ? Math.max(active.turnElapsedMs, nowTick - active.turnStartedAt)
     : active.turnElapsedMs;
-  const heroTitle = activePhase?.title || active.turnTitle || active.traceTitle;
+  const localizedActivePhaseTitle = activePhase ? formatTracePhaseTitle(activePhase, locale) : '';
+  const heroTitle = localizedActivePhaseTitle || active.turnTitle || active.traceTitle;
   const showTurnSubtitle =
     active.turnTitle &&
     active.turnTitle !== active.traceTitle &&
@@ -338,6 +338,7 @@ export function ActivityHierarchyPanel({
           const isExp = expandedPhaseId === phase.id;
           const phaseSteps = stepsByPhase.get(phase.id) ?? [];
           const phaseRunning = phase.status === 'running';
+          const phaseTitle = formatTracePhaseTitle(phase, locale);
           return (
             <li key={phase.id} className="hi0-hier__phase-item" data-expanded={isExp}>
               <button
@@ -350,8 +351,8 @@ export function ActivityHierarchyPanel({
                 <span className="hi0-hier__phase-icon">
                   <PhaseKindIcon kind={phase.kind} size={14} />
                 </span>
-                <span className="hi0-hier__phase-title" title={phase.title}>
-                  {phase.title}
+                <span className="hi0-hier__phase-title" title={phaseTitle}>
+                  {phaseTitle}
                 </span>
                 {phase.stepCount > 1 ? (
                   <span className="hi0-hier__phase-count">{phase.stepCount}</span>
@@ -374,7 +375,9 @@ export function ActivityHierarchyPanel({
                     phaseSteps.map((step) => (
                       <div key={step.actionId} className="hi0-hier__l4-row">
                         <div className="hi0-hier__l4-head">
-                          <span className="hi0-hier__l4-tool">{step.tool}</span>
+                          <span className="hi0-hier__l4-tool" title={step.tool}>
+                            {formatMcpToolName(step.tool, locale)}
+                          </span>
                           <span className="hi0-hier__l4-summary" title={step.summary}>
                             {formatActivitySummary(step, locale)}
                           </span>
@@ -424,7 +427,7 @@ export function ActivityHierarchyPanel({
                         {phase.targets.length > 0
                           ? phase.targets.join(', ')
                           : isZh
-                            ? `包含 ${phase.stepCount} 个执行步骤，点击「Open run」查看完整时间轴`
+                            ? `包含 ${phase.stepCount} 个执行步骤，点击「查看运行记录」查看完整时间轴`
                             : `${phase.stepCount} step(s) — click "Open run" for full timeline`}
                       </span>
                     </div>

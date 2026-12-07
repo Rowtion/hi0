@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { LiveTracePhase, LiveTracePlan } from '../AgentActivityDrawer';
 import { useI18n } from '../i18n';
+import { formatMcpToolName, formatTracePhaseTitle } from '../lib/trace-i18n';
 import './trace-replay.css';
 
 interface TraceSummaryItem {
@@ -529,9 +530,11 @@ export function TraceReplayModal({
                         onChange={() => toggleExclude(st.seq)}
                       />
                       <div className="hi0-trace-step-row__body">
-                        <span className="hi0-trace-step-row__title">{st.summary}</span>
-                        <span className="hi0-trace-step-row__sub">
-                          #{st.seq} · {st.tool} · {st.elapsedMs}ms
+                        <span className="hi0-trace-step-row__title">
+                          {formatTracePhaseTitle(st.summary, locale)}
+                        </span>
+                        <span className="hi0-trace-step-row__sub" title={st.tool}>
+                          #{st.seq} · {formatMcpToolName(st.tool, locale)} · {st.elapsedMs}ms
                         </span>
                       </div>
                     </div>

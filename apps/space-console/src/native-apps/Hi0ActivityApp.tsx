@@ -41,6 +41,7 @@ import { OutputsSpatialCanvas } from '../components/OutputsSpatialCanvas';
 import { TraceReplayModal } from '../components/TraceReplayModal';
 import { useI18n } from '../i18n';
 import { formatActivitySummary } from '../lib/activity-summary';
+import { formatMcpToolName } from '../lib/trace-i18n';
 
 export interface Hi0ActivityAppProps {
   entries: LiveActivityEntry[];
@@ -1182,7 +1183,9 @@ export function Hi0ActivityApp({
                       <AgentBrandMark id={uid} color={color} size={14} colored />
                       <span>{name}</span>
                     </span>
-                    <span className="hi0-act-entry__tool">{entry.tool}</span>
+                    <span className="hi0-act-entry__tool" title={entry.tool}>
+                      {formatMcpToolName(entry.tool, locale)}
+                    </span>
                     <span className="hi0-act-entry__time" title={timeTitle}>
                       {entry.status === 'running' ? (
                         <span className="hi0-act-spinner" aria-hidden="true" />
@@ -1305,10 +1308,12 @@ export function Hi0ActivityApp({
                 {t('activity.tab.env')}
               </button>
             </div>
-            <span className="hi0-act-live" data-live={anyRunning ? 'true' : 'false'}>
-              <span className={`hi0-act-dot ${anyRunning ? 'hi0-act-dot--ok' : 'hi0-act-dot--idle'}`} />
-              <span>{anyRunning ? t('activity.status.live') : t('activity.status.ready')}</span>
-            </span>
+            {anyRunning ? (
+              <span className="hi0-act-live" data-live="true">
+                <span className="hi0-act-dot hi0-act-dot--ok" />
+                <span>{t('activity.status.live')}</span>
+              </span>
+            ) : null}
           </div>
 
           <div className="hi0-act-stage-actions">
