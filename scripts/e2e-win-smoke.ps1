@@ -70,8 +70,10 @@ Write-Host "  OK: Installed to $InstallDir (version $($reg.DisplayVersion))"
 Write-Host "[2/6] Launching installed Hi0.exe on port $TestPort..."
 $prevPort = $env:HI0_HUB_PORT
 $prevVault = $env:HI0_VAULT_KEYFILE_ONLY
+$prevDisableUpdate = $env:HI0_DISABLE_UPDATE_CHECK
 $env:HI0_HUB_PORT = "$TestPort"
 $env:HI0_VAULT_KEYFILE_ONLY = '0'
+$env:HI0_DISABLE_UPDATE_CHECK = '1'
 
 $hi0Proc = $null
 try {
@@ -207,6 +209,7 @@ const rpc = (id, method, params) => new Promise((resolve, reject) => {
   }
   $env:HI0_HUB_PORT = $prevPort
   $env:HI0_VAULT_KEYFILE_ONLY = $prevVault
+  $env:HI0_DISABLE_UPDATE_CHECK = $prevDisableUpdate
 }
 
 # 6. Silent NSIS Uninstall

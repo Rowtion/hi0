@@ -4289,14 +4289,20 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/system/update-check') {
-      if (demoMode) {
+      const force = url.searchParams.get('force') === '1';
+      const skipOutboundCheck =
+        !force &&
+        (process.env.HI0_DISABLE_UPDATE_CHECK === '1' ||
+          process.env.CI === 'true' ||
+          process.env.GITHUB_ACTIONS === 'true');
+      if (demoMode || skipOutboundCheck) {
         sendJson(res, 200, {
           ok: true,
-          demoMode: true,
+          demoMode: demoMode || undefined,
           currentVersion: CURRENT_HI0_VERSION,
           latestVersion: CURRENT_HI0_VERSION,
           updateAvailable: false,
-          canSelfUpdate: false,
+          canSelfUpdate: demoMode ? false : appUpdater.canSelfUpdate(),
           prerelease: false,
           releaseName: null,
           releaseUrl: DEFAULT_RELEASES_PAGE_URL,
@@ -4309,7 +4315,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
         });
         return;
       }
-      const force = url.searchParams.get('force') === '1';
       const result = await checkForHi0Update({ force });
       sendJson(res, 200, {
         ...result,
