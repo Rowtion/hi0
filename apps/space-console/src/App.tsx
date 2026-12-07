@@ -26,6 +26,7 @@ import {
 } from './ui/arc';
 import { MacScrollArea } from './components/MacScrollArea';
 import { DockOutputsStack } from './components/DockOutputsStack';
+import { useDockGlidingRail } from './components/MotionPrimitives';
 import { TraceReplayModal } from './components/TraceReplayModal';
 import { formatActivitySummary, type LocalizableActivitySummary } from './lib/activity-summary';
 import {
@@ -749,7 +750,9 @@ export function App() {
 
   const wlandRef = useRef<Wland | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const dockRef = useRef<HTMLElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  useDockGlidingRail(dockRef);
   const handoffAutoRaisedRef = useRef(false);
 
   const refreshStatus = useCallback(async () => {
@@ -2975,8 +2978,9 @@ export function App() {
         </>
       ) : null}
 
-      {/* Layer 3: Centered Glass Bottom Dock with Crisp Tooltips (auto-hidden during Agent Stage) */}
+      {/* Layer 3: Centered Glass Bottom Dock with Shared Gliding Rail & Single-Icon Magnetic Spring */}
       <nav
+        ref={dockRef}
         className="hi0-dock"
         aria-label={t('dock.navAria')}
         data-hidden={agentStageMode || (Boolean(fullscreenWindow) && !dockPeek)}
@@ -2987,6 +2991,7 @@ export function App() {
           if (fullscreenWindow) setDockPeek(false);
         }}
       >
+        <span className="hi0-dock__rail" aria-hidden="true" />
         {/* Section 1 (Left): Pinned Apps — Launchpad, Core & User-Pinned Apps, Store, Settings */}
         <ArcTooltip content={t('dock.launchpad')}>
           <button
