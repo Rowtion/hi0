@@ -25,9 +25,8 @@
 .hi0-di-row {
   position: relative;
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  gap: 8px;
   pointer-events: none;
 }
 
@@ -106,9 +105,11 @@
     0 0 26px rgb(245 158 11 / 14%);
 }
 
-/* Detached Unlock Satellite Orb (36×36 circle matching Dynamic Island height & material) */
+/* Detached Unlock Satellite Orb (36×36 circle anchored cleanly to the right of the pill with zero layout shift) */
 .hi0-di-lock-orb {
-  position: relative;
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 0;
   z-index: 2;
   width: 36px;
   height: 36px;

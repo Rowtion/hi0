@@ -783,10 +783,8 @@ export function AgentActivityDrawer({
       <div className="hi0-di-cluster">
         {/* Foreground Morphing Island + Detached Unlock Satellite Orb */}
         {!hideIslandShell ? (
-        <LayoutGroup id="hi0-di-row-morph">
         <div className="hi0-di-row">
         <motion.div
-          layout={!reducedMotion}
           className="hi0-di-shell"
           data-state={morphMode === 'alert' ? 'alert' : islandState}
           data-locked={isLockedMode ? 'true' : undefined}
@@ -801,7 +799,7 @@ export function AgentActivityDrawer({
           style={{
             maxWidth: 'calc(100vw - 28px)',
           }}
-          transition={{ ...diSpring, layout: diSpring }}
+          transition={diSpring}
         >
           <span className="hi0-island__rim" aria-hidden="true" />
 
@@ -887,9 +885,9 @@ export function AgentActivityDrawer({
                   <span className="hi0-di-lock-pill__badge">
                     <RollingNumber value={compactBadge} />
                   </span>
-                ) : morphMode === 'idle' ? (
+                ) : (
                   <ChevronDown size={12} style={{ opacity: 0.55, flexShrink: 0 }} aria-hidden="true" />
-                ) : null}
+                )}
               </motion.button>
             ) : morphMode === 'compact' ? (
               <motion.button
@@ -1525,7 +1523,7 @@ export function AgentActivityDrawer({
           </AnimatePresence>
         </motion.div>
 
-        <AnimatePresence mode="popLayout" initial={false}>
+        <AnimatePresence initial={false}>
           {morphMode === 'locked' ? (
             <motion.button
               key="unlock-orb"
@@ -1537,18 +1535,18 @@ export function AgentActivityDrawer({
               initial={
                 reducedMotion
                   ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.48, x: -16 }
+                  : { opacity: 0, scale: 0.45, x: -20 }
               }
               animate={{ opacity: 1, scale: 1, x: 0 }}
               exit={
                 reducedMotion
                   ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.42, x: -18 }
+                  : { opacity: 0, scale: 0.45, x: -20 }
               }
               transition={
                 reducedMotion
                   ? { duration: 0.1 }
-                  : { type: 'spring', stiffness: 460, damping: 32, mass: 0.72 }
+                  : { type: 'spring', stiffness: 460, damping: 34, mass: 0.72 }
               }
             >
               <LockOpen size={14} strokeWidth={2.1} aria-hidden="true" />
@@ -1556,7 +1554,6 @@ export function AgentActivityDrawer({
           ) : null}
         </AnimatePresence>
         </div>
-        </LayoutGroup>
         ) : null}
 
         {/* Unified Dynamic Island Toast Capsules (emerge smoothly from beneath the island) */}
