@@ -1,4 +1,9 @@
 import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AnimatePresence,
+  motion,
+  useReducedMotion,
+} from 'motion/react';
 import type {
   ActionTier,
   ActivityHighlightKind,
@@ -24,18 +29,17 @@ import {
   Hand,
   LoaderCircle,
   Lock,
-  LockOpen,
   Maximize2,
   Play,
   ScrollText,
-  Square,
-  Terminal,
   X,
   XCircle,
 } from 'lucide-react';
 import { ArcBadge, ArcButton, ArcSegmentedControl } from './ui/arc';
 import { openInFinder } from './chat/space-types';
+import { ActivityHierarchyPanel } from './components/ActivityHierarchyPanel';
 import { MacScrollArea } from './components/MacScrollArea';
+import './components/dynamic-island-morph.css';
 import { t, useI18n, type LocaleId, type MessageKey } from './i18n';
 import { formatActivitySummary } from './lib/activity-summary';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from './onboarding/ai-agents';
@@ -66,12 +70,91 @@ export interface LiveActivityHighlight {
   summaryI18n?: ActivitySummaryI18n;
 }
 
+export type LiveTracePhaseKind =
+  | 'read'
+  | 'search'
+  | 'edit'
+  | 'run'
+  | 'test'
+  | 'gui'
+  | 'browse'
+  | 'inspect'
+  | 'wait'
+  | 'takeover'
+  | 'custom';
+
+export interface LiveTracePlanStep {
+  index: number;
+  title: string;
+  status: 'pending' | 'active' | 'done' | 'error';
+}
+
+export interface LiveTracePlan {
+  steps: LiveTracePlanStep[];
+  currentStepIndex: number;
+  totalSteps: number;
+}
+
+export interface LiveTracePhase {
+  id: string;
+  index: number;
+  kind: LiveTracePhaseKind;
+  title: string;
+  groupKey: string;
+  source: 'declared' | 'coalesced';
+  status: 'running' | 'ok' | 'error' | 'blocked';
+  startedAt: number;
+  finishedAt: number;
+  elapsedMs: number;
+  stepCount: number;
+  stepSeqs: number[];
+  targets: string[];
+  outputs: string[];
+  coverFrameFile?: string;
+  userId?: string;
+  client?: string;
+}
+
+export interface LiveActivityHierarchy {
+  userId?: string;
+  userDisplayName?: string;
+  userColor?: string;
+  client: string;
+  sessionId?: string;
+  traceId: string;
+  traceTitle: string;
+  traceSource: 'explicit' | 'declared' | 'inferred';
+  turnId: string;
+  turnIndex: number;
+  turnTitle: string;
+  turnStartedAt: number;
+  turnElapsedMs: number;
+  turnStatus: 'running' | 'ok' | 'error' | 'blocked';
+  plan?: LiveTracePlan;
+  phases: LiveTracePhase[];
+  activePhaseId?: string;
+  stepCount: number;
+}
+
 export interface LiveActivityEntry {
   actionId: string;
   client: string;
   userId?: string;
   userDisplayName?: string;
   userColor?: string;
+  sessionId?: string;
+  traceId?: string;
+  traceTitle?: string;
+  turnId?: string;
+  turnTitle?: string;
+  traceSource?: 'explicit' | 'declared' | 'inferred';
+  phaseId?: string;
+  phaseKind?: LiveTracePhaseKind;
+  phaseTitle?: string;
+  phaseStepCount?: number;
+  phaseElapsedMs?: number;
+  planStepIndex?: number;
+  planTotalSteps?: number;
   tier: ActionTier;
   tool: string;
   summary: string;
@@ -124,6 +207,7 @@ export interface AgentActivityDrawerProps {
   controlLocked?: boolean;
   agentStageActive?: boolean;
   entries: LiveActivityEntry[];
+  liveHierarchies?: LiveActivityHierarchy[];
   recentOutputs: LiveWorkspaceOutput[];
   unseenOutputsCount?: number;
   recentClientCount: number;
@@ -134,7 +218,11 @@ export interface AgentActivityDrawerProps {
   onTakeover: () => void;
   onLockHuman: () => void;
   onUnlockHuman?: () => void;
+  onPauseAgent?: () => void;
+  onResumeAgent?: () => void;
   onOpenOutput: (path: string) => void;
+  onOpenTraceReplay?: (traceId: string) => void;
+  onRenamedSession?: (traceId: string, nextTitle: string) => void;
   onViewOutputs?: () => void;
   onExpandWindow?: (initialView?: 'stream' | 'gallery') => void;
   shellRunsCount?: number;
@@ -391,6 +479,11 @@ export function AgentActivityDrawer({
   onStarterDismiss,
   onOpenConnectAgents,
   onOpenGuide,
+  liveHierarchies = [],
+  onPauseAgent,
+  onResumeAgent,
+  onOpenTraceReplay,
+  onRenamedSession,
 }: AgentActivityDrawerProps) {
   const { t, tp, locale } = useI18n();
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -588,361 +681,350 @@ export function AgentActivityDrawer({
       ? resolveUserMeta(entries[0])
       : { id: 'admin', label: recentClientCount > 0 ? 'Agent' : 'Hi0', color: '#14b8a6' };
 
+  const reducedMotion = useReducedMotion() ?? false;
+
   if (islandState === 'ready' && entries.length === 0 && !agentStageActive && !open && !starterMode) {
     return null;
   }
 
+  // Crisp, calm, critically-damped spring (zeta ~ 1.04: zero goofy wobble or rubber-band overshoot)
+  const diSpring = reducedMotion
+    ? { duration: 0.12 }
+    : { type: 'spring' as const, stiffness: 420, damping: 38, mass: 0.8 };
+
+  const morphMode: 'idle' | 'compact' | 'expanded' | 'alert' = effectiveOpen
+    ? 'expanded'
+    : isBlocked && blockedNotice
+      ? 'alert'
+      : runningEntry || entries.length > 0 || isLockedMode || starterMode
+        ? 'compact'
+        : 'idle';
+
+  const targetWidth =
+    morphMode === 'expanded'
+      ? starterMode
+        ? 432
+        : 416
+      : morphMode === 'alert'
+        ? 326
+        : morphMode === 'compact'
+          ? starterMode
+            ? 244
+            : 274
+          : 138;
+
+  // 18px is already a full semicircle pill at 36px height -> morphing 18px <-> 22px NEVER inflates into a giant oval!
+  const targetRadius = morphMode === 'expanded' ? 22 : morphMode === 'alert' ? 20 : 18;
+
+  const compactTitle = runningEntry
+    ? runningEntry.phaseTitle || runningEntry.turnTitle || formatActivitySummary(runningEntry, locale)
+    : starterMode
+      ? t('tour.l1.islandPill')
+      : isLockedMode
+        ? controlState === 'AWAITING_HUMAN'
+          ? t('desktop.control.awaitingHuman')
+          : t('drawer.state.locked')
+        : liveHierarchies[0]?.traceTitle ||
+          entries[0]?.phaseTitle ||
+          (entries[0] ? formatActivitySummary(entries[0], locale) : t('drawer.state.hi0Ready'));
+
+  const compactBadge =
+    runningEntry?.planStepIndex && runningEntry?.planTotalSteps
+      ? `${runningEntry.planStepIndex}/${runningEntry.planTotalSteps}`
+      : liveHierarchies[0]?.plan
+        ? `${liveHierarchies[0].plan.currentStepIndex}/${liveHierarchies[0].plan.totalSteps}`
+        : entries.length > 0
+          ? String(entries.length)
+          : null;
+
+  const contentBlurEnter = reducedMotion ? 'none' : 'blur(3px)';
+  const contentBlurExit = 'none';
+
   return (
     <div
       ref={islandRef}
-      className="hi0-island arc-ui"
-      data-state={islandState}
-      data-open={effectiveOpen}
-      data-starter={starterMode}
-      data-running={Boolean(runningEntry) || isAgentMode}
-      data-blocked={isBlocked}
-      data-agent-mode={isAgentMode}
+      className="hi0-di-anchor arc-ui"
       role="region"
       aria-label={t('drawer.islandAria')}
       onWheel={(ev) => ev.stopPropagation()}
     >
-      <span className="hi0-island__rim" aria-hidden="true" />
+      <div className="hi0-di-cluster">
+        {/* Foreground Crisp Obsidian Morphing Island (smooth width + height + subtle radius, zero rubber-band distortion) */}
+        <motion.div
+          className="hi0-di-shell"
+          data-state={morphMode === 'alert' ? 'alert' : islandState}
+          data-mode={morphMode}
+          data-open={effectiveOpen}
+          initial={false}
+          animate={{
+            width: targetWidth,
+            height: morphMode === 'expanded' ? 'auto' : morphMode === 'alert' ? 40 : 36,
+            borderRadius: targetRadius,
+          }}
+          style={{
+            maxWidth: 'calc(100vw - 28px)',
+          }}
+          transition={diSpring}
+        >
+          <span className="hi0-island__rim" aria-hidden="true" />
 
-      {/* Top Pill Bar */}
-      <div className="hi0-island__bar">
-        {isBlocked && blockedNotice ? (
-          <>
-            <span className="hi0-island__dot" data-tone="amber" aria-hidden="true" />
-            <button
-              type="button"
-              className="hi0-island__trigger"
-              onClick={() => onOpenChange(!open)}
-            >
-              <span className="hi0-user-pill">
-                <AgentPillIcon
-                  userId={blockedNotice.userId || blockedNotice.client}
-                  color={blockedNotice.userColor || '#f59e0b'}
-                  size={13}
-                />
-                <span>{blockedNotice.userDisplayName || blockedNotice.client}</span>
-              </span>
-              <span className="hi0-island__summary">
-                {t('drawer.requestSummary', { summary: formatActivitySummary(blockedNotice, locale) })}
-              </span>
-            </button>
-            <div className="hi0-island__actions">
-              <ArcButton
-                type="button"
-                size="sm"
-                variant="secondary"
-                className="hi0-island__arc-btn hi0-island__btn--allow"
-                onClick={() => {
-                  onDismissBlocked();
-                  (onUnlockHuman ?? onHandback)();
+          <AnimatePresence mode="popLayout" initial={false}>
+            {morphMode === 'alert' && blockedNotice ? (
+              <motion.div
+                key="mode-alert"
+                className="hi0-di-alert"
+                initial={{ opacity: 0, filter: contentBlurEnter }}
+                animate={{
+                  opacity: 1,
+                  filter: 'blur(0px)',
+                  transition: { duration: 0.14 },
                 }}
+                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.08 } }}
               >
-                <LockOpen size={11} aria-hidden="true" />
-                <span>{t('drawer.action.unlock')}</span>
-              </ArcButton>
-              <button
-                type="button"
-                className="hi0-island__icon-btn"
-                aria-label={t('drawer.action.dismissRequestAria')}
-                onClick={onDismissBlocked}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              className="hi0-island__trigger"
-              aria-expanded={effectiveOpen}
-              onClick={() => {
-                if (starterMode) {
-                  onStarterOpenChange?.(!starterOpen);
-                } else {
-                  onOpenChange(!open);
-                }
-              }}
-            >
-              {runningEntry ? (
-                <>
-                  <LoaderCircle size={13} className="hi0-spin hi0-island__accent" aria-hidden="true" />
-                  <span className="hi0-user-pill">
-                    <AgentPillIcon userId={pillUser.id} color={pillUser.color} size={13} />
-                    <span>{pillUser.label}</span>
-                  </span>
-                  <span className="hi0-island__summary">{formatActivitySummary(runningEntry, locale)}</span>
-                  <span className="hi0-island__elapsed">
-                    {formatDuration(nowTick - runningEntry.startedAt)}
-                  </span>
-                </>
-              ) : starterMode ? (
-                <>
-                  <span
-                    className="hi0-island__dot"
-                    data-tone="ready"
-                    data-active={false}
-                    aria-hidden="true"
-                  />
-                  <span className="hi0-island__summary">{t('tour.l1.islandPill')}</span>
-                </>
-              ) : isLockedMode ? (
-                <>
-                  {controlState === 'AWAITING_HUMAN' ? (
-                    <Hand size={13} className="hi0-island__state-icon" data-tone="amber" aria-hidden="true" />
-                  ) : (
-                    <Lock size={12.5} className="hi0-island__state-icon" data-tone="amber" aria-hidden="true" />
-                  )}
-                  <span className="hi0-island__summary">
-                    {controlState === 'AWAITING_HUMAN'
-                      ? t('desktop.control.awaitingHuman')
-                      : t('drawer.state.locked')}
-                  </span>
-                </>
-              ) : isTemporaryHuman ? (
-                <>
-                  <span
-                    className="hi0-island__dot"
-                    data-tone="idle"
-                    data-active={false}
-                    aria-hidden="true"
-                  />
-                  <span className="hi0-island__summary">{t('drawer.state.ready')}</span>
-                  {unseenOutputsCount > 0 ? (
-                    <span className="hi0-island__meta">
-                      {tp('drawer.meta.outputs', unseenOutputsCount)}
-                    </span>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  {entries.length > 0 ? (
-                    <>
-                      <span className="hi0-user-pill">
-                        <AgentPillIcon userId={pillUser.id} color={pillUser.color} size={13} />
-                        <span>{pillUser.label}</span>
-                      </span>
-                      <span className="hi0-island__summary">
-                        {agentStageActive
-                          ? t('drawer.state.managing')
-                          : formatActivitySummary(entries[0], locale) || t('drawer.state.ready')}
-                      </span>
-                      <span className="hi0-island__meta">
-                        {tp('drawer.meta.steps', entries.length)}
-                        {unseenOutputsCount > 0
-                          ? ` · ${tp('drawer.meta.outputs', unseenOutputsCount)}`
-                          : ''}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <span
-                        className="hi0-island__dot"
-                        data-tone={isAgentMode || starterMode ? 'ready' : 'idle'}
-                        data-active={isAgentMode}
-                        aria-hidden="true"
-                      />
-                      <span className="hi0-island__summary">
-                        {starterMode
-                          ? t('tour.l1.islandPill')
-                          : agentStageActive
-                            ? t('drawer.state.agentManaging')
-                            : t('drawer.state.hi0Ready')}
-                      </span>
-                    </>
-                  )}
-                </>
-              )}
-              <ChevronDown
-                size={13}
-                className="hi0-island__chevron"
-                data-open={effectiveOpen}
-                aria-hidden="true"
-              />
-            </button>
-
-            {starterMode ? null : (
-            <div className="hi0-island__actions">
-              {(runningShellCount > 0 || shellRunsCount > 0) && onOpenShellWindow ? (
-                <ArcButton
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  className="hi0-island__arc-btn hi0-island__btn--subtle hi0-island__btn--shell"
-                  onClick={onOpenShellWindow}
-                  title={t('apps.shell')}
-                >
-                  {runningShellCount > 0 ? <span className="hi0-island__shell-dot" aria-hidden="true" /> : null}
-                  <Terminal size={11} aria-hidden="true" />
-                  {runningShellCount > 0 ? <span>{runningShellCount}</span> : null}
-                </ArcButton>
-              ) : null}
-              {isAgentMode || Boolean(runningEntry) ? (
-                <ArcButton
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  className="hi0-island__arc-btn hi0-island__btn--takeover"
-                  onClick={onTakeover}
-                >
-                  <Square size={9.5} fill="currentColor" aria-hidden="true" />
-                  <span>{t('drawer.action.stop')}</span>
-                </ArcButton>
-              ) : controlState === 'AWAITING_HUMAN' ? (
-                <ArcButton
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  className="hi0-island__arc-btn hi0-island__btn--allow"
-                  onClick={onHandback}
-                >
-                  <Play size={11} aria-hidden="true" />
-                  <span>{t('drawer.action.handback')}</span>
-                </ArcButton>
-              ) : isLockedMode ? (
-                <ArcButton
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  className="hi0-island__arc-btn hi0-island__btn--allow"
-                  onClick={() => (onUnlockHuman ?? onHandback)()}
-                >
-                  <LockOpen size={11} aria-hidden="true" />
-                  <span>{t('drawer.action.unlock')}</span>
-                </ArcButton>
-              ) : (
-                <ArcButton
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  className="hi0-island__arc-btn hi0-island__btn--subtle"
-                  onClick={onLockHuman}
-                  title={t('drawer.action.lockTitle')}
-                >
-                  <Lock size={10.5} aria-hidden="true" />
-                  <span>{t('drawer.action.lock')}</span>
-                </ArcButton>
-              )}
-            </div>
-            )}
-          </>
-        )}
-      </div>
-
-      {/* Smoothly Animated Expanded Sheet */}
-      <div className="hi0-island__sheet-anim" data-open={effectiveOpen} aria-hidden={!effectiveOpen}>
-        <div className="hi0-island__sheet-inner">
-          {starterMode ? (
-            <StarterPlaybookSheet
-              demoMode={demoMode}
-              demoDirectorState={demoDirectorState}
-              onRunDemoScenario={onRunDemoScenario}
-              onDemoUnsupported={onDemoUnsupported}
-              connectedClients={connectedClients}
-              hasAnyConnectedClient={connectedClients.length > 0 || recentClientCount > 0}
-              onCollapse={() => onStarterOpenChange?.(false)}
-              onDismiss={() => onStarterDismiss?.()}
-              onOpenConnectAgents={() => {
-                onStarterOpenChange?.(false);
-                onOpenConnectAgents?.();
-              }}
-              onOpenGuide={() => {
-                onStarterOpenChange?.(false);
-                onOpenGuide?.();
-              }}
-            />
-          ) : (
-          <div className="hi0-island__sheet">
-            <div className="hi0-island__sheet-top">
-              <ArcSegmentedControl
-                label={t('drawer.viewSwitchAria')}
-                className="hi0-island__seg"
-                value={activeTab}
-                onValueChange={(next) => {
-                  startTransition(() => {
-                    setActiveTab(next as 'stream' | 'outputs');
-                  });
-                }}
-                options={[
-                  {
-                    value: 'stream',
-                    label:
-                      visibleEntries.length > 0
-                        ? t('drawer.tab.streamCount', { count: visibleEntries.length })
-                        : t('drawer.tab.stream'),
-                  },
-                  {
-                    value: 'outputs',
-                    label:
-                      unseenOutputsCount > 0
-                        ? t('drawer.tab.outputsCount', { count: unseenOutputsCount })
-                        : t('drawer.tab.outputs'),
-                  },
-                ]}
-              />
-
-              <div className="hi0-island__sheet-actions">
-                {entries.length > 0 ? (
-                  <ArcButton
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="hi0-island__arc-clear"
-                    onClick={() => {
-                      setExpandedKey(null);
-                      onClearActivity();
-                    }}
-                  >
-                    {t('common.clear')}
-                  </ArcButton>
-                ) : null}
-                {onExpandWindow ? (
-                  <ArcButton
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="hi0-island__arc-clear"
-                    title={t('drawer.action.expandTitle')}
-                    onClick={() => onExpandWindow(activeTab === 'outputs' ? 'gallery' : 'stream')}
-                  >
-                    <Maximize2 size={11.5} aria-hidden="true" />
-                    <span>{t('drawer.action.expand')}</span>
-                  </ArcButton>
-                ) : null}
-              </div>
-            </div>
-
-            {knownUsers.length > 1 ? (
-              <div className="hi0-island__user-filters" role="group" aria-label={t('drawer.filterByUserAria')}>
+                <span className="hi0-di-alert__ring" aria-hidden="true">
+                  <Hand size={15} />
+                </span>
+                <span className="hi0-di-alert__text" onClick={() => onOpenChange(true)}>
+                  {t('drawer.requestSummary', { summary: formatActivitySummary(blockedNotice, locale) })}
+                </span>
                 <button
                   type="button"
-                  className="hi0-runcard__chip"
-                  data-active={userFilter === 'all'}
-                  onClick={() => setUserFilter('all')}
+                  className="hi0-di-alert__cta"
+                  onClick={() => {
+                    onDismissBlocked();
+                    (onUnlockHuman ?? onHandback)();
+                  }}
                 >
-                  {t('common.all')}
+                  {t('drawer.action.unlock')}
                 </button>
-                {knownUsers.map((u) => (
-                  <button
-                    key={u.id}
-                    type="button"
-                    className="hi0-runcard__chip hi0-runcard__chip--user"
-                    data-active={userFilter === u.id}
-                    onClick={() => setUserFilter(u.id)}
-                  >
-                    <AgentPillIcon userId={u.id} color={u.color} size={12} />
-                    <span>{u.label}</span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
+                <button
+                  type="button"
+                  className="hi0-di-micro-btn"
+                  aria-label={t('drawer.action.dismissRequestAria')}
+                  onClick={onDismissBlocked}
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </motion.div>
+            ) : morphMode === 'idle' ? (
+              <motion.button
+                key="mode-idle"
+                type="button"
+                className="hi0-di-pill-btn"
+                aria-expanded={false}
+                initial={{ opacity: 0, filter: contentBlurEnter }}
+                animate={{
+                  opacity: 1,
+                  filter: 'blur(0px)',
+                  transition: { duration: 0.14 },
+                }}
+                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.07 } }}
+                onClick={() => onOpenChange(true)}
+              >
+                <span className="hi0-di-pill-left">
+                  <span
+                    className="hi0-di-status-dot"
+                    data-tone={isAgentMode ? 'ready' : 'idle'}
+                    aria-hidden="true"
+                  />
+                  <span className="hi0-di-pill-idle-text">
+                    {agentStageActive ? t('drawer.state.agentManaging') : t('drawer.state.hi0Ready')}
+                  </span>
+                </span>
+                <ChevronDown size={12.5} style={{ opacity: 0.55 }} aria-hidden="true" />
+              </motion.button>
+            ) : morphMode === 'compact' ? (
+              <motion.button
+                key="mode-compact"
+                type="button"
+                className="hi0-di-pill-btn"
+                aria-expanded={false}
+                initial={{ opacity: 0, filter: contentBlurEnter }}
+                animate={{
+                  opacity: 1,
+                  filter: 'blur(0px)',
+                  transition: { duration: 0.14 },
+                }}
+                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.07 } }}
+                onClick={() => {
+                  if (starterMode) onStarterOpenChange?.(!starterOpen);
+                  else onOpenChange(true);
+                }}
+              >
+                <span className="hi0-di-pill-left">
+                  {starterMode ? (
+                    <span className="hi0-di-status-dot" data-tone="ready" aria-hidden="true" />
+                  ) : isLockedMode ? (
+                    <span className="hi0-di-status-dot" data-tone="amber" aria-hidden="true" />
+                  ) : (
+                    <span className="hi0-di-pill-avatar" data-working={Boolean(runningEntry)}>
+                      <AgentPillIcon userId={pillUser.id} color={pillUser.color} size={13} />
+                    </span>
+                  )}
+                  <span className="hi0-di-pill-title" title={compactTitle}>
+                    {compactTitle}
+                  </span>
+                </span>
+                <span className="hi0-di-pill-right">
+                  {runningEntry ? (
+                    <span className="hi0-di-wave" aria-hidden="true">
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                  ) : compactBadge ? (
+                    <span className="hi0-di-pill-badge">{compactBadge}</span>
+                  ) : null}
+                </span>
+              </motion.button>
+            ) : (
+              <motion.div
+                key="mode-expanded"
+                className="hi0-di-expanded"
+                style={{ width: targetWidth, maxWidth: 'calc(100vw - 28px)' }}
+                initial={{ opacity: 0, y: reducedMotion ? 0 : -3, filter: contentBlurEnter }}
+                animate={{
+                  opacity: 1,
+                  y: 0,
+                  filter: 'blur(0px)',
+                  transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] },
+                }}
+                exit={{ opacity: 0, transition: { duration: 0.08 } }}
+              >
+                {starterMode ? (
+                  <StarterPlaybookSheet
+                    demoMode={demoMode}
+                    demoDirectorState={demoDirectorState}
+                    onRunDemoScenario={onRunDemoScenario}
+                    onDemoUnsupported={onDemoUnsupported}
+                    connectedClients={connectedClients}
+                    hasAnyConnectedClient={connectedClients.length > 0 || recentClientCount > 0}
+                    onCollapse={() => onStarterOpenChange?.(false)}
+                    onDismiss={() => onStarterDismiss?.()}
+                    onOpenConnectAgents={() => {
+                      onStarterOpenChange?.(false);
+                      onOpenConnectAgents?.();
+                    }}
+                    onOpenGuide={() => {
+                      onStarterOpenChange?.(false);
+                      onOpenGuide?.();
+                    }}
+                  />
+                ) : (
+                  <>
+                    <div className="hi0-di-expanded__bar">
+                      <div className="hi0-di-tabs" role="tablist" aria-label={t('drawer.viewSwitchAria')}>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeTab === 'stream'}
+                          className="hi0-di-tab"
+                          data-active={activeTab === 'stream'}
+                          onClick={() => startTransition(() => setActiveTab('stream'))}
+                        >
+                          {visibleEntries.length > 0
+                            ? t('drawer.tab.streamCount', { count: visibleEntries.length })
+                            : t('drawer.tab.stream')}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeTab === 'outputs'}
+                          className="hi0-di-tab"
+                          data-active={activeTab === 'outputs'}
+                          onClick={() => startTransition(() => setActiveTab('outputs'))}
+                        >
+                          {unseenOutputsCount > 0
+                            ? t('drawer.tab.outputsCount', { count: unseenOutputsCount })
+                            : t('drawer.tab.outputs')}
+                        </button>
+                      </div>
+
+                      <div className="hi0-di-expanded__tools">
+                        {entries.length > 0 ? (
+                          <button
+                            type="button"
+                            className="hi0-di-micro-btn"
+                            onClick={() => {
+                              setExpandedKey(null);
+                              onClearActivity();
+                            }}
+                          >
+                            {t('common.clear')}
+                          </button>
+                        ) : null}
+                        {onExpandWindow ? (
+                          <button
+                            type="button"
+                            className="hi0-di-micro-btn"
+                            title={t('drawer.action.expandTitle')}
+                            onClick={() => onExpandWindow(activeTab === 'outputs' ? 'gallery' : 'stream')}
+                          >
+                            <Maximize2 size={11.5} aria-hidden="true" />
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="hi0-di-micro-btn"
+                          aria-label={t('common.close')}
+                          onClick={() => onOpenChange(false)}
+                        >
+                          <X size={12.5} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {knownUsers.length > 1 && liveHierarchies.length === 0 ? (
+                      <div className="hi0-island__user-filters" role="group" aria-label={t('drawer.filterByUserAria')}>
+                        <button
+                          type="button"
+                          className="hi0-runcard__chip"
+                          data-active={userFilter === 'all'}
+                          onClick={() => setUserFilter('all')}
+                        >
+                          {t('common.all')}
+                        </button>
+                        {knownUsers.map((u) => (
+                          <button
+                            key={u.id}
+                            type="button"
+                            className="hi0-runcard__chip hi0-runcard__chip--user"
+                            data-active={userFilter === u.id}
+                            onClick={() => setUserFilter(u.id)}
+                          >
+                            <AgentPillIcon userId={u.id} color={u.color} size={12} />
+                            <span>{u.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
 
             <div className="hi0-island__stream-only" hidden={activeTab !== 'stream'}>
-              {timelineGroups.length > 0 ? (
+              {liveHierarchies.length > 0 ? (
+                <MacScrollArea
+                  className="hi0-island__timeline-scroll"
+                  onWheel={(ev) => ev.stopPropagation()}
+                >
+                  <ActivityHierarchyPanel
+                    hierarchies={
+                      userFilter === 'all'
+                        ? liveHierarchies
+                        : liveHierarchies.filter((h) => (h.userId || h.client) === userFilter)
+                    }
+                    entries={entries}
+                    onOpenRun={(traceId) => {
+                      onOpenChange(false);
+                      if (onOpenTraceReplay) onOpenTraceReplay(traceId);
+                      else onExpandWindow?.('stream');
+                    }}
+                    onOpenOutput={(p) => {
+                      onOpenChange(false);
+                      onOpenOutput(p);
+                    }}
+                    onRenamedSession={onRenamedSession}
+                  />
+                </MacScrollArea>
+              ) : timelineGroups.length > 0 ? (
                 <MacScrollArea
                   className="hi0-island__timeline-scroll"
                   onWheel={(ev) => ev.stopPropagation()}
@@ -1275,9 +1357,12 @@ export function AgentActivityDrawer({
                 )}
               </div>
             ) : null}
-          </div>
-          )}
-        </div>
+                  </>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </motion.div>
       </div>
     </div>
   );

@@ -1,0 +1,340 @@
+/* Morphing Dynamic Island (Single Clean Centered Obsidian Capsule) */
+
+.hi0-di-anchor {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4250;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  pointer-events: none;
+  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+}
+
+.hi0-di-cluster {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* Foreground crisp obsidian Dynamic Island Shell */
+.hi0-di-shell {
+  position: relative;
+  z-index: 2;
+  pointer-events: auto;
+  overflow: hidden;
+  background:
+    radial-gradient(75% 85% at 50% -18%, rgb(196 226 248 / 5.5%), transparent 70%),
+    linear-gradient(180deg, #0e1219 0%, #090b0f 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 12%),
+    inset 0 0 0 1px rgb(255 255 255 / 7%),
+    0 0 0 0.5px rgb(0 0 0 / 78%),
+    0 12px 32px rgb(0 0 0 / 48%),
+    0 28px 68px rgb(0 0 0 / 44%);
+  color: #eef3f9;
+  will-change: transform, width, height, border-radius;
+
+  /* Scope dark-obsidian tokens so ActivityHierarchyPanel & Outputs inside look crisp in both Light & Dark OS themes */
+  --hi0-card: #121720;
+  --hi0-overlay: #0c1016;
+  --hi0-sunken: rgba(255, 255, 255, 0.06);
+  --hi0-control-hover: rgba(255, 255, 255, 0.1);
+  --hi0-ink: #e2e8f0;
+  --hi0-ink-strong: #f8fafc;
+  --hi0-ink-secondary: #94a3b8;
+  --hi0-ink-tertiary: #64748b;
+  --hi0-border-subtle: rgba(255, 255, 255, 0.07);
+  --hi0-border: rgba(255, 255, 255, 0.11);
+  --hi0-border-strong: rgba(255, 255, 255, 0.18);
+  --hi0-accent: #4d9cff;
+  --hi0-accent-soft: rgba(77, 156, 255, 0.16);
+  --hi0-danger: #f87171;
+  --hi0-danger-soft: rgba(248, 113, 113, 0.14);
+  --hi0-warning: #fbbf24;
+  --hi0-success: #34d399;
+}
+
+.hi0-di-shell[data-state='working'] {
+  box-shadow:
+    inset 0 1px 0 rgb(180 220 255 / 16%),
+    inset 0 0 0 1px rgb(96 165 250 / 26%),
+    0 0 0 0.5px rgb(0 0 0 / 78%),
+    0 12px 34px rgb(0 0 0 / 54%),
+    0 0 28px rgb(59 130 246 / 18%);
+}
+
+.hi0-di-shell[data-state='alert'] {
+  box-shadow:
+    inset 0 1px 0 rgb(251 191 36 / 24%),
+    inset 0 0 0 1px rgb(251 191 36 / 34%),
+    0 12px 32px rgb(0 0 0 / 52%);
+}
+
+/* Compact / Idle Pill Inner Layout (strictly 2-3 balanced elements, never cramped) */
+.hi0-di-pill-btn {
+  width: 100%;
+  height: 36px;
+  padding: 0 13px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  cursor: pointer;
+  text-align: left;
+  outline: none;
+}
+
+.hi0-di-pill-btn:focus-visible {
+  box-shadow: inset 0 0 0 1.5px #4d9cff;
+  border-radius: 999px;
+}
+
+.hi0-di-pill-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hi0-di-pill-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.08);
+  position: relative;
+}
+
+.hi0-di-pill-avatar[data-working='true']::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  border-top-color: #60a5fa;
+  border-right-color: rgba(96, 165, 250, 0.35);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hi0-di-pill-avatar[data-working='true']::after {
+    animation: hi0-di-spin 1s linear infinite;
+  }
+}
+
+@keyframes hi0-di-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hi0-di-pill-title {
+  font-size: 12.5px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  color: #f1f5f9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hi0-di-pill-idle-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.hi0-di-pill-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.hi0-di-pill-badge {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #94a3b8;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.hi0-di-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #64748b;
+}
+.hi0-di-status-dot[data-tone='ready'] {
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.55);
+}
+.hi0-di-status-dot[data-tone='amber'] {
+  background: #fbbf24;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.55);
+}
+
+/* Live 3-bar Waveform Indicator (when Agent is actively running) */
+.hi0-di-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 12px;
+}
+
+.hi0-di-wave span {
+  width: 2.2px;
+  height: 100%;
+  border-radius: 999px;
+  background: #60a5fa;
+  transform-origin: center;
+  transform: scaleY(0.45);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hi0-di-wave span:nth-child(1) {
+    animation: hi0-di-wave-bar 0.85s ease-in-out infinite;
+  }
+  .hi0-di-wave span:nth-child(2) {
+    animation: hi0-di-wave-bar 0.85s ease-in-out 0.16s infinite;
+  }
+  .hi0-di-wave span:nth-child(3) {
+    animation: hi0-di-wave-bar 0.85s ease-in-out 0.32s infinite;
+  }
+}
+
+@keyframes hi0-di-wave-bar {
+  0%, 100% {
+    transform: scaleY(0.32);
+    opacity: 0.6;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+/* Alert Pill Layout (Blocked / Awaiting Human with progress ring) */
+.hi0-di-alert {
+  height: 40px;
+  padding: 0 10px 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hi0-di-alert__ring {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  color: #fbbf24;
+}
+
+.hi0-di-alert__text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #fef3c7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hi0-di-alert__cta {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: none;
+  background: #34d399;
+  color: #052e16;
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.hi0-di-alert__cta:hover {
+  background: #6ee7b7;
+}
+
+/* Expanded Morphed Card Body */
+.hi0-di-expanded {
+  box-sizing: border-box;
+  padding: 12px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hi0-di-expanded__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hi0-di-tabs {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.hi0-di-tab {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.hi0-di-tab[data-active='true'] {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+}
+
+.hi0-di-expanded__tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hi0-di-micro-btn {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.hi0-di-micro-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f8fafc;
+}

@@ -27,6 +27,7 @@ import {
 } from './ui/arc';
 import { MacScrollArea } from './components/MacScrollArea';
 import { DockOutputsStack } from './components/DockOutputsStack';
+import { TraceReplayModal } from './components/TraceReplayModal';
 import { formatActivitySummary, type LocalizableActivitySummary } from './lib/activity-summary';
 import {
   computeMaxOutputMtimeMs,
@@ -44,6 +45,7 @@ import {
   AgentActivityDrawer,
   type BlockedAgentNotice,
   type LiveActivityEntry,
+  type LiveActivityHierarchy,
   type LiveActivityHighlight,
   type LiveWorkspaceOutput,
 } from './AgentActivityDrawer';
@@ -595,6 +597,11 @@ export function App() {
   );
   const [agentActivity, setAgentActivity] = useState<LocalizableActivitySummary | null>(null);
   const [activityEntries, setActivityEntries] = useState<LiveActivityEntry[]>([]);
+  const [liveHierarchies, setLiveHierarchies] = useState<LiveActivityHierarchy[]>([]);
+  const [traceReplayModal, setTraceReplayModal] = useState<{ open: boolean; traceId: string | null }>({
+    open: false,
+    traceId: null,
+  });
   const [recentOutputs, setRecentOutputs] = useState<LiveWorkspaceOutput[]>([]);
   const [outputsSeenAtMs, setOutputsSeenAtMs] = useState<number | null>(() => readOutputsSeenAtMs());
   const recentOutputsRef = useRef<LiveWorkspaceOutput[]>([]);
@@ -1186,12 +1193,13 @@ export function App() {
                 recentOutputs: LiveWorkspaceOutput[];
                 recentClients: Array<{ name: string; lastSeenAt: number }>;
                 pendingFolderLinkRequests?: PendingHostFolderLinkRequest[];
+                liveHierarchies?: LiveActivityHierarchy[];
                 shellRuns?: LiveShellRun[];
               }
             | { type: 'shell.start'; run: LiveShellRun }
             | { type: 'shell.chunk'; runId: string; stream: 'stdout' | 'stderr'; chunk: string }
             | { type: 'shell.done'; run: LiveShellRun }
-            | { type: 'activity.start'; entry: LiveActivityEntry }
+            | { type: 'activity.start'; entry: LiveActivityEntry; liveHierarchy?: LiveActivityHierarchy }
             | { type: 'activity.chunk'; actionId: string; stream: 'stdout' | 'stderr'; chunk: string }
             | {
                 type: 'activity.highlight';
@@ -1205,7 +1213,12 @@ export function App() {
                 summaryI18n?: ActivitySummaryI18n;
                 highlight: LiveActivityHighlight;
               }
-            | { type: 'activity.done'; entry: LiveActivityEntry; recentOutputs?: LiveWorkspaceOutput[] }
+            | {
+                type: 'activity.done';
+                entry: LiveActivityEntry;
+                recentOutputs?: LiveWorkspaceOutput[];
+                liveHierarchy?: LiveActivityHierarchy;
+              }
             | {
                 type: 'activity.blocked';
                 actionId: string;
@@ -1240,6 +1253,9 @@ export function App() {
             if (Array.isArray(msg.pendingFolderLinkRequests)) {
               setPendingFolderLinks(msg.pendingFolderLinkRequests);
             }
+            if (Array.isArray(msg.liveHierarchies)) {
+              setLiveHierarchies(msg.liveHierarchies);
+            }
             if (Array.isArray(msg.shellRuns)) {
               setShellRuns(msg.shellRuns);
             }
@@ -1270,6 +1286,10 @@ export function App() {
             }
           } else if (msg.type === 'activity.start') {
             setActivityEntries((prev) => [msg.entry, ...prev.filter((e) => e.actionId !== msg.entry.actionId)].slice(0, 60));
+            if (msg.liveHierarchy) {
+              const incomingH = msg.liveHierarchy;
+              setLiveHierarchies((prev) => [incomingH, ...prev.filter((h) => h.traceId !== incomingH.traceId)].slice(0, 12));
+            }
             if (msg.entry.client !== 'hi0-builtin') {
               setRecentMcpClients((prev) => [
                 { name: msg.entry.client, lastSeenAt: Date.now() },
@@ -1314,6 +1334,10 @@ export function App() {
               msg.entry,
               ...prev.filter((e) => e.actionId !== msg.entry.actionId),
             ].slice(0, 60));
+            if (msg.liveHierarchy) {
+              const incomingH = msg.liveHierarchy;
+              setLiveHierarchies((prev) => [incomingH, ...prev.filter((h) => h.traceId !== incomingH.traceId)].slice(0, 12));
+            }
             if (Array.isArray(msg.recentOutputs)) {
               setRecentOutputs(msg.recentOutputs);
             }
@@ -3061,6 +3085,7 @@ export function App() {
             controlLocked={controlLocked}
             agentStageActive={agentStageMode}
             entries={activityEntries}
+            liveHierarchies={liveHierarchies}
             recentOutputs={recentOutputs}
             unseenOutputsCount={unseenOutputsCount}
             recentClientCount={recentMcpClients.length}
@@ -3068,6 +3093,7 @@ export function App() {
             onDismissBlocked={() => setBlockedNotice(null)}
             onClearActivity={() => {
               setActivityEntries([]);
+              setLiveHierarchies([]);
               setBlockedNotice(null);
               void fetch('/api/activity', { method: 'DELETE' }).catch(() => null);
             }}
@@ -3075,7 +3101,15 @@ export function App() {
             onTakeover={handleStopAgent}
             onLockHuman={handleLockHuman}
             onUnlockHuman={handleUnlockHuman}
+            onPauseAgent={handlePause}
+            onResumeAgent={handlePause}
             onOpenOutput={(path) => void handleOpenWorkspaceOutput(path)}
+            onOpenTraceReplay={(traceId) => setTraceReplayModal({ open: true, traceId })}
+            onRenamedSession={(traceId, nextTitle) => {
+              setLiveHierarchies((prev) =>
+                prev.map((h) => (h.traceId === traceId ? { ...h, traceTitle: nextTitle } : h)),
+              );
+            }}
             onViewOutputs={() => markOutputsSeen()}
             onExpandWindow={(initialView) => {
               setActivityDrawerOpen(false);
@@ -3126,6 +3160,15 @@ export function App() {
             onOpenGuide={() => openNativeApp('guide')}
           />
 
+          <TraceReplayModal
+            open={traceReplayModal.open}
+            initialTraceId={traceReplayModal.traceId}
+            onClose={() => setTraceReplayModal({ open: false, traceId: null })}
+            onExportedOutput={(savedPath) => {
+              void handleOpenWorkspaceOutput(savedPath);
+            }}
+          />
+
           <FirstRunContextualTour
             activeCue={activeTourCue}
             onAcknowledgeCue={(cue) => {
@@ -3138,6 +3181,15 @@ export function App() {
               }));
             }}
             onOpenGuide={() => openNativeApp('guide')}
+          />
+
+          <TraceReplayModal
+            open={traceReplayModal.open}
+            initialTraceId={traceReplayModal.traceId}
+            onClose={() => setTraceReplayModal({ open: false, traceId: null })}
+            onExportedOutput={(savedPath) => {
+              void handleOpenWorkspaceOutput(savedPath);
+            }}
           />
         </>
       ) : null}

@@ -4,12 +4,16 @@ import {
   Check,
   Copy,
   FileCode2,
+  FileImage,
   FileSpreadsheet,
   FileText,
+  Film,
   FolderOpen,
   Info,
+  List,
   PanelLeftClose,
   PanelLeftOpen,
+  Sparkles,
 } from 'lucide-react';
 import type { LiveActivityEntry, LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import type { RuntimeResourcesInfo } from '../chat/SettingsModal';
@@ -33,7 +37,9 @@ import {
 import { renderHighlightedCode, renderMarkdownDocument } from './editor-render';
 import { classifyWorkspaceFile } from './file-types';
 import { AppWelcomeGate } from '../components/AppWelcomeGate';
-import { useI18n, type MessageKey } from '../i18n';
+import { OutputsSpatialCanvas } from '../components/OutputsSpatialCanvas';
+import { TraceReplayModal } from '../components/TraceReplayModal';
+import { useI18n } from '../i18n';
 import { formatActivitySummary } from '../lib/activity-summary';
 
 export interface Hi0ActivityAppProps {
@@ -47,12 +53,6 @@ export interface Hi0ActivityAppProps {
 
 type StageTab = 'preview' | 'gallery' | 'terminal' | 'env';
 type StreamFilter = 'all' | 'running';
-
-const TRUST_LABEL_KEYS: Record<ActivityOsUserSummary['trustLevel'], MessageKey> = {
-  collaborator: 'activity.trust.collaborator',
-  sandbox: 'activity.trust.sandbox',
-  readonly: 'activity.trust.readonly',
-};
 
 function resolveBuiltinMeta(id: string) {
   const key = id.trim().toLowerCase();
@@ -131,10 +131,13 @@ function isCommandRedundantWithSummary(summary: string, command?: string): boole
 }
 
 function resolveOutputTileTone(name: string, ext: string): {
-  tone: 'code' | 'data' | 'doc' | 'log';
+  tone: 'image' | 'code' | 'data' | 'doc' | 'log';
   badge: string;
 } {
   const cleanExt = ext.replace(/^\./, '').toUpperCase();
+  if (ACTIVITY_IMAGE_EXTS.has(ext)) {
+    return { tone: 'image', badge: cleanExt || 'IMG' };
+  }
   if (ext === '.log' || ext === '.out' || ext === '.err') {
     return { tone: 'log', badge: cleanExt || 'LOG' };
   }
@@ -165,6 +168,28 @@ export function Hi0ActivityApp({
     initialTarget && initialTarget !== '__gallery__' ? 'preview' : 'gallery',
   );
   const [galleryCategory, setGalleryCategory] = useState<ActivityGalleryCategory>('all');
+  const [galleryView, setGalleryView] = useState<'canvas' | 'grid'>('canvas');
+  const [traceReplayOpen, setTraceReplayOpen] = useState(false);
+  const [traceReplayId, setTraceReplayId] = useState<string | null>(null);
+  const [devPorts, setDevPorts] = useState<
+    Array<{ port: number; process: string; alias?: string | null; url: string }>
+  >([]);
+  const [hostFsInfo, setHostFsInfo] = useState<{
+    running: boolean;
+    mountpoint: string;
+    sessions: Array<{
+      sessionId: string;
+      client?: string;
+      roots: Array<{ name: string; hostPath: string; guestPath: string }>;
+    }>;
+  } | null>(null);
+  const [dockerRelayInfo, setDockerRelayInfo] = useState<{
+    enabled: boolean;
+    active: boolean;
+    guestSocketPath: string;
+  } | null>(null);
+  const [togglingDocker, setTogglingDocker] = useState(false);
+  const isZh = locale.startsWith('zh');
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
   const [selectedOutputPath, setSelectedOutputPath] = useState<string | null>(() =>
     initialTarget && initialTarget !== '__gallery__' ? normalizeWorkspaceRel(initialTarget) : null,
@@ -220,6 +245,47 @@ export function Hi0ActivityApp({
       window.clearInterval(timer);
     };
   }, []);
+
+  // Poll Second-OS Dev Bridge status (HostFS /host, Portless devPorts, Docker Relay) when Env tab is open
+  useEffect(() => {
+    if (stageTab !== 'env') return;
+    let cancelled = false;
+    const loadBridge = async () => {
+      try {
+        const [portsRes, hostFsRes, dockerRes] = await Promise.all([
+          fetch('/api/dev-ports').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch('/api/hostfs/status').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch('/api/docker-relay/status').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        ]);
+        if (cancelled) return;
+        if (portsRes?.ok && Array.isArray(portsRes.ports)) {
+          setDevPorts(portsRes.ports);
+        }
+        if (hostFsRes?.ok) {
+          setHostFsInfo({
+            running: Boolean(hostFsRes.running),
+            mountpoint: String(hostFsRes.mountpoint || '/host'),
+            sessions: Array.isArray(hostFsRes.sessions) ? hostFsRes.sessions : [],
+          });
+        }
+        if (dockerRes?.ok) {
+          setDockerRelayInfo({
+            enabled: Boolean(dockerRes.enabled),
+            active: Boolean(dockerRes.active),
+            guestSocketPath: String(dockerRes.guestSocketPath || '/run/hi0-docker/docker.sock'),
+          });
+        }
+      } catch {
+        // Non-fatal
+      }
+    };
+    void loadBridge();
+    const timer = window.setInterval(() => void loadBridge(), 6_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [stageTab]);
 
   // Only show genuinely registered & connected external OS Users
   const agents = useMemo(
@@ -633,82 +699,132 @@ export function Hi0ActivityApp({
       { id: 'code', label: t('activity.gallery.code') },
     ];
     return (
-      <div className="hi0-act-gallery-wrap">
-        <div className="hi0-act-gallery-bar">
-          {categories.map((cat) => (
+      <div className="hi0-act-gallery-wrap" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+        <div
+          className="hi0-act-gallery-bar"
+          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {categories.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                className="hi0-act-filter-chip"
+                data-active={galleryCategory === cat.id}
+                onClick={() => setGalleryCategory(cat.id)}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <button
-              key={cat.id}
               type="button"
               className="hi0-act-filter-chip"
-              data-active={galleryCategory === cat.id}
-              onClick={() => setGalleryCategory(cat.id)}
+              data-active={galleryView === 'canvas'}
+              onClick={() => setGalleryView('canvas')}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
             >
-              {cat.label}
+              <Sparkles size={11.5} aria-hidden="true" />
+              <span>{isZh ? '空间画布' : 'Canvas'}</span>
             </button>
-          ))}
+            <button
+              type="button"
+              className="hi0-act-filter-chip"
+              data-active={galleryView === 'grid'}
+              onClick={() => setGalleryView('grid')}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            >
+              <List size={11.5} aria-hidden="true" />
+              <span>{isZh ? '列表' : 'List'}</span>
+            </button>
+          </div>
         </div>
         {scopedOutputs.length === 0 ? (
           <div className="hi0-act-empty">{t('activity.gallery.empty')}</div>
+        ) : galleryView === 'canvas' ? (
+          <div style={{ position: 'relative', flex: 1, minHeight: 0, minWidth: 0, width: '100%', overflow: 'hidden' }}>
+            <OutputsSpatialCanvas
+              outputs={scopedOutputs}
+              onOpenOutput={(p) => {
+                setSelectedOutputPath(normalizeWorkspaceRel(p));
+                setStageTab('preview');
+                setInfoOpen(false);
+              }}
+              onOpenTraceReplay={(tid) => {
+                setTraceReplayId(tid ?? null);
+                setTraceReplayOpen(true);
+              }}
+            />
+          </div>
         ) : (
-          <div className="hi0-act-gallery-grid">
+          <div className="hi0-output-list" role="list">
             {scopedOutputs.map((out) => {
               const rel = normalizeWorkspaceRel(out.path);
               const ext = extOfName(out.name);
-              const isImg = ACTIVITY_IMAGE_EXTS.has(ext);
+              const visual = resolveOutputTileTone(out.name, ext);
               return (
                 <div
                   key={out.path}
-                  role="button"
-                  tabIndex={0}
-                  className="hi0-act-tile"
+                  role="listitem"
+                  className="hi0-output-row"
                   data-selected={activeOutputRel === rel}
-                  onClick={() => {
-                    setSelectedOutputPath(rel);
-                    setStageTab('preview');
-                    setInfoOpen(false);
-                  }}
-                  onKeyDown={(ev) => {
-                    if (ev.key === 'Enter' || ev.key === ' ') {
-                      ev.preventDefault();
+                >
+                  <button
+                    type="button"
+                    className="hi0-output-row__main"
+                    onClick={() => {
                       setSelectedOutputPath(rel);
                       setStageTab('preview');
                       setInfoOpen(false);
-                    }
-                  }}
-                >
-                  <div className="hi0-act-tile__thumb" data-has-img={isImg ? 'true' : 'false'}>
-                    {isImg ? (
-                      <img
-                        src={`/api/space/file?path=${encodeURIComponent(rel)}`}
-                        alt={out.name}
-                        loading="lazy"
-                        className="hi0-act-tile__img"
-                      />
-                    ) : (() => {
-                      const visual = resolveOutputTileTone(out.name, ext);
-                      return (
-                        <div className="hi0-act-tile__plate" data-tone={visual.tone}>
-                          <span className="hi0-act-tile__icon">
-                            {visual.tone === 'code' ? (
-                              <FileCode2 size={20} strokeWidth={1.65} />
-                            ) : visual.tone === 'data' ? (
-                              <FileSpreadsheet size={20} strokeWidth={1.65} />
-                            ) : (
-                              <FileText size={20} strokeWidth={1.65} />
-                            )}
-                          </span>
-                          <span className="hi0-act-tile__ext">{visual.badge}</span>
-                        </div>
-                      );
-                    })()}
-                  </div>
-                  <div className="hi0-act-tile__foot">
-                    <span className="hi0-act-tile__name">{out.name}</span>
-                    <span className="hi0-act-tile__meta">
-                      <span>{out.ownerDisplayName || out.area}</span>
-                      <span className="hi0-act-mono">{formatByteSize(out.size)}</span>
+                    }}
+                  >
+                    <span className="hi0-output-row__icon" data-tone={visual.tone} aria-hidden="true">
+                      {visual.tone === 'image' ? (
+                        <FileImage size={15} strokeWidth={1.7} />
+                      ) : visual.tone === 'code' ? (
+                        <FileCode2 size={15} strokeWidth={1.7} />
+                      ) : visual.tone === 'data' ? (
+                        <FileSpreadsheet size={15} strokeWidth={1.7} />
+                      ) : (
+                        <FileText size={15} strokeWidth={1.7} />
+                      )}
                     </span>
-                  </div>
+                    <span className="hi0-output-row__info">
+                      <span className="hi0-output-row__name" title={out.name}>
+                        {out.name}
+                      </span>
+                      <span className="hi0-output-row__path" title={`/workspace/${rel}`}>
+                        {rel}
+                      </span>
+                    </span>
+                    <span className="hi0-output-row__badge" data-tone={visual.tone}>
+                      {visual.badge}
+                    </span>
+                    <span className="hi0-output-row__owner">
+                      {out.ownerDisplayName || out.area}
+                    </span>
+                    <span className="hi0-output-row__size">
+                      {formatByteSize(out.size)}
+                    </span>
+                    {out.mtimeMs > 0 ? (
+                      <span className="hi0-output-row__time" title={formatFullTimestamp(out.mtimeMs)}>
+                        {formatClockTime(out.mtimeMs)}
+                      </span>
+                    ) : null}
+                  </button>
+                  <button
+                    type="button"
+                    className="hi0-output-row__finder"
+                    title={t('activity.revealInFinder')}
+                    aria-label={t('activity.revealInFinder')}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      void openInFinder(rel);
+                    }}
+                  >
+                    <FolderOpen size={13.5} aria-hidden="true" />
+                  </button>
                 </div>
               );
             })}
@@ -786,9 +902,6 @@ export function Hi0ActivityApp({
                     </div>
                   </div>
                   <div className="hi0-act-env__right">
-                    {a.trustLevel ? (
-                      <span className="hi0-act-trust-tag">{t(TRUST_LABEL_KEYS[a.trustLevel])}</span>
-                    ) : null}
                     <span className="hi0-act-mono hi0-act-muted" title={formatFullTimestamp(a.lastSeenAt)}>
                       {a.lastSeenAt > 0 ? formatClockTime(a.lastSeenAt) : tp('activity.env.actionCount', a.actionCount)}
                     </span>
@@ -797,6 +910,130 @@ export function Hi0ActivityApp({
               ))}
             </div>
           )}
+        </div>
+
+        {/* Second-OS Dev Bridge: HostFS /host Roots, Portless Dev Ports, Docker Socket Relay */}
+        <div>
+          <div className="hi0-act-env__title">
+            {isZh ? 'Second-OS 开发桥接' : 'Second-OS Dev Bridge'}
+          </div>
+          <div className="hi0-act-env__list">
+            <div className="hi0-act-env__row">
+              <div>
+                <div className="hi0-act-env__name">
+                  {isZh ? 'HostFS 动态工作区 (/host)' : 'HostFS Harness Roots (/host)'}
+                </div>
+                <div className="hi0-act-env__desc hi0-act-mono">
+                  {hostFsInfo && hostFsInfo.sessions.length > 0
+                    ? hostFsInfo.sessions
+                        .flatMap((s) => s.roots.map((r) => `${r.guestPath} → ${r.hostPath}`))
+                        .slice(0, 3)
+                        .join(' · ')
+                    : isZh
+                      ? '外部 Agent 连接后自动零重启挂载工作目录'
+                      : 'Auto-mounted with zero restart when external agents connect'}
+                </div>
+              </div>
+              <div className="hi0-act-env__right">
+                <span className="hi0-act-trust-tag">
+                  {hostFsInfo?.running
+                    ? isZh
+                      ? 'FUSE 运行中'
+                      : 'FUSE Active'
+                    : isZh
+                      ? '按需待命'
+                      : 'On Demand'}
+                </span>
+              </div>
+            </div>
+
+            <div className="hi0-act-env__row">
+              <div>
+                <div className="hi0-act-env__name">
+                  {isZh ? 'Portless 开发端口 (*.hi0.localhost)' : 'Portless Dev Ports (*.hi0.localhost)'}
+                </div>
+                <div className="hi0-act-env__desc hi0-act-mono">
+                  {devPorts.length > 0 ? (
+                    <span style={{ display: 'inline-flex', gap: 8, flexWrap: 'wrap' }}>
+                      {devPorts.map((dp) => (
+                        <a
+                          key={dp.port}
+                          href={dp.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ color: 'var(--hi0-accent, #1868c4)', textDecoration: 'none' }}
+                        >
+                          {dp.alias || dp.port} ({dp.process || 'http'}) ↗
+                        </a>
+                      ))}
+                    </span>
+                  ) : isZh ? (
+                    '容器内启动 Web 服务后自动暴露'
+                  ) : (
+                    'Auto-exposed when guest web servers listen'
+                  )}
+                </div>
+              </div>
+              <div className="hi0-act-env__right">
+                <span className="hi0-act-mono hi0-act-muted">
+                  {devPorts.length > 0 ? `${devPorts.length} active` : '0'}
+                </span>
+              </div>
+            </div>
+
+            <div className="hi0-act-env__row">
+              <div>
+                <div className="hi0-act-env__name">
+                  {isZh ? '宿主机 Docker 代理' : 'Host Docker Socket Relay'}
+                </div>
+                <div className="hi0-act-env__desc hi0-act-mono">
+                  {dockerRelayInfo?.guestSocketPath || '/run/hi0-docker/docker.sock'}
+                </div>
+              </div>
+              <div className="hi0-act-env__right">
+                <button
+                  type="button"
+                  className="hi0-act-filter-chip"
+                  data-active={Boolean(dockerRelayInfo?.enabled)}
+                  disabled={togglingDocker || !dockerRelayInfo}
+                  onClick={async () => {
+                    if (!dockerRelayInfo || togglingDocker) return;
+                    setTogglingDocker(true);
+                    try {
+                      const res = await fetch('/api/docker-relay/toggle', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ enabled: !dockerRelayInfo.enabled }),
+                      });
+                      const body = (await res.json()) as {
+                        ok?: boolean;
+                        enabled?: boolean;
+                        active?: boolean;
+                        guestSocketPath?: string;
+                      };
+                      if (body.ok) {
+                        setDockerRelayInfo({
+                          enabled: Boolean(body.enabled),
+                          active: Boolean(body.active),
+                          guestSocketPath: String(body.guestSocketPath || dockerRelayInfo.guestSocketPath),
+                        });
+                      }
+                    } finally {
+                      setTogglingDocker(false);
+                    }
+                  }}
+                >
+                  {dockerRelayInfo?.enabled
+                    ? isZh
+                      ? '已开启'
+                      : 'Enabled'
+                    : isZh
+                      ? '已关闭'
+                      : 'Off'}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -868,9 +1105,6 @@ export function Hi0ActivityApp({
               <>
                 <AgentBrandMark id={selectedAgent.id} color={selectedAgent.color} size={15} colored />
                 <span>{selectedAgent.name}</span>
-                {selectedAgent.trustLevel ? (
-                  <span className="hi0-act-trust-tag">{t(TRUST_LABEL_KEYS[selectedAgent.trustLevel])}</span>
-                ) : null}
               </>
             ) : (
               <span>{t('activity.stream.allActivity')}</span>
@@ -1080,6 +1314,19 @@ export function Hi0ActivityApp({
           <div className="hi0-act-stage-actions">
             <button
               type="button"
+              className={streamCollapsed ? 'hi0-act-ghost-btn' : 'hi0-act-icon-btn'}
+              title={isZh ? '查看执行回放与导出' : 'Open Visual Trace Replay'}
+              aria-label={isZh ? '查看执行回放与导出' : 'Open Visual Trace Replay'}
+              onClick={() => {
+                setTraceReplayId(null);
+                setTraceReplayOpen(true);
+              }}
+            >
+              <Film size={13.5} aria-hidden="true" />
+              {streamCollapsed ? <span>{isZh ? '回放' : 'Traces'}</span> : null}
+            </button>
+            <button
+              type="button"
               className="hi0-act-icon-btn"
               data-active={streamCollapsed}
               title={streamCollapsed ? t('activity.stage.showStream') : t('activity.stage.focusPreview')}
@@ -1145,6 +1392,11 @@ export function Hi0ActivityApp({
         ) : null}
       </main>
     </div>
+    <TraceReplayModal
+      open={traceReplayOpen}
+      initialTraceId={traceReplayId}
+      onClose={() => setTraceReplayOpen(false)}
+    />
     </AppWelcomeGate>
   );
 }

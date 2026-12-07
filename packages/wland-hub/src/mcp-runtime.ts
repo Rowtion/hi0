@@ -4751,7 +4751,7 @@ export function createMcpRuntime(options: {
           return makeFail('SEMANTIC_UNAVAILABLE', shot.error ?? 'Failed to capture screenshot');
         }
         let cdpFinalFormat: 'png' | 'jpeg' = cdpFormat;
-        let finalImgBuf = Buffer.from(shot.result.data, 'base64');
+        let finalImgBuf: Buffer = Buffer.from(shot.result.data, 'base64');
         const cdpSensitiveRects = Array.isArray(vpEval?.value?.sensitiveRects)
           ? vpEval!.value.sensitiveRects
           : [];
