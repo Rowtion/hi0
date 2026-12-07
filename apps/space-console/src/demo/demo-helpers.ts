@@ -111,11 +111,7 @@ export function getDemoLiveScenarios(locale: LocaleId): DemoLiveScenarioCard[] {
 }
 
 /** Heavy / deployment starter playbooks that require local Hi0 macOS runtime. */
-export const DEMO_UNSUPPORTED_SCENARIOS: ReadonlySet<StarterScenarioId> = new Set([
-  'deploy-2048',
-  'blender-spaceship',
-  'science-video',
-]);
+export const DEMO_UNSUPPORTED_SCENARIOS: ReadonlySet<StarterScenarioId> = new Set();
 
 export function isDemoUnsupportedScenario(id: StarterScenarioId): boolean {
   return DEMO_UNSUPPORTED_SCENARIOS.has(id);

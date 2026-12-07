@@ -83,6 +83,8 @@ export function renderScenarioIcon(icon: StarterScenarioIcon, size = 15): ReactN
       return <BarChart3 size={size} strokeWidth={1.9} aria-hidden="true" />;
     case 'globe':
       return <Globe size={size} strokeWidth={1.9} aria-hidden="true" />;
+    case 'code':
+      return <Code2 size={size} strokeWidth={1.9} aria-hidden="true" />;
   }
 }
 
