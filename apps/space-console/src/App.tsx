@@ -28,7 +28,7 @@ import {
 import { MacScrollArea } from './components/MacScrollArea';
 import { DockOutputsStack } from './components/DockOutputsStack';
 import { SpaceQuickLookOverlay } from './components/SpaceQuickLookOverlay';
-import { normalizeTagPath } from './lib/space-tags';
+import { normalizeWorkspaceRel } from './native-apps/activity-helpers';
 import { formatActivitySummary, type LocalizableActivitySummary } from './lib/activity-summary';
 import {
   computeMaxOutputMtimeMs,
@@ -519,14 +519,14 @@ export function App() {
       wlandRef.current?.input.blur();
       // Global Preview is a lightweight desktop Quick Look overlay — never hijacks Files window
       if (id === 'preview') {
-        const cleanTarget = targetPath ? normalizeTagPath(targetPath) : '';
+        const cleanTarget = targetPath ? normalizeWorkspaceRel(targetPath) : '';
         if (cleanTarget) {
           setQuickLookPath(cleanTarget);
           return;
         }
         const fallbackOutput = recentOutputsRef.current.find((o) => !o.isDirectory);
         if (fallbackOutput) {
-          setQuickLookPath(normalizeTagPath(fallbackOutput.path));
+          setQuickLookPath(normalizeWorkspaceRel(fallbackOutput.path));
           return;
         }
         // Nothing to quick-look yet; fall through to Files app
@@ -1411,7 +1411,7 @@ export function App() {
       return;
     }
     if (cls.kind === 'preview' || cls.kind === 'editor') {
-      setQuickLookPath(normalizeTagPath(cleanRel));
+      setQuickLookPath(normalizeWorkspaceRel(cleanRel));
       return;
     }
     // Directories, archives, installers, and other binary files open in Hi0's native Files app
@@ -2858,7 +2858,11 @@ export function App() {
             onViewOutputs={() => markOutputsSeen()}
             onExpandWindow={(initialView) => {
               setActivityDrawerOpen(false);
-              openNativeApp('activity', initialView === 'gallery' ? '__gallery__' : null);
+              if (initialView === 'gallery') {
+                openNativeApp('files', 'out');
+              } else {
+                openNativeApp('activity');
+              }
             }}
             shellRunsCount={shellRuns.length}
             runningShellCount={shellRuns.filter((r) => r.status === 'running').length}
@@ -3152,7 +3156,7 @@ export function App() {
           onViewAllOutputs={() => {
             setDockOutputsOpen(false);
             setActivityDrawerOpen(false);
-            openNativeApp('activity', '__gallery__');
+            openNativeApp('files', 'out');
           }}
         />
       </nav>
@@ -3376,14 +3380,13 @@ export function App() {
         onGuideAction={handleGuideAction}
       />
 
-      {/* Lightweight Desktop Quick Look Overlay (decoupled from Files window) */}
+      {/* Lightweight Desktop Quick Look Overlay (the single unified preview across Hi0) */}
       <SpaceQuickLookOverlay
         filePath={quickLookPath}
         recentOutputs={recentOutputs}
         onClose={() => setQuickLookPath(null)}
         onSelectPath={(rel) => setQuickLookPath(rel)}
         onEditInNotes={(rel) => openNativeApp('notes', rel)}
-        onOpenInFiles={(dir) => openNativeApp('files', dir ? dir : '__browse_root__')}
       />
 
       {/* macOS-Style Drill-Down System Settings */}

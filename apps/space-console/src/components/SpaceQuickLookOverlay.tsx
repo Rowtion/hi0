@@ -5,24 +5,14 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  Download,
   ExternalLink,
   FileText,
   FolderOpen,
-  LayoutGrid,
   X,
 } from 'lucide-react';
 import type { LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import { openInFinder } from '../chat/space-types';
 import { useI18n } from '../i18n';
-import {
-  normalizeTagPath,
-  readSpaceTagMap,
-  SPACE_TAG_DEFS,
-  subscribeSpaceTags,
-  toggleFileSpaceTag,
-  type SpaceTagColor,
-} from '../lib/space-tags';
 import {
   ACTIVITY_IMAGE_EXTS,
   extOfName,
@@ -36,14 +26,13 @@ import { classifyWorkspaceFile } from '../native-apps/file-types';
 import './space-quick-look.css';
 
 export interface SpaceQuickLookOverlayProps {
-  /** Normalized workspace-relative path (e.g. `out/chart.png` or `host/repo/README.md`), or null when closed */
+  /** Workspace-relative path (e.g. `out/chart.png` or `host/repo/README.md`), or null when closed */
   filePath: string | null;
   /** Optional sibling list for left/right arrow browsing */
   recentOutputs?: readonly LiveWorkspaceOutput[];
   onClose: () => void;
   onSelectPath?: (relPath: string) => void;
   onEditInNotes?: (relPath: string) => void;
-  onOpenInFiles?: (dirPath: string) => void;
 }
 
 const QL_SPRING = { type: 'spring' as const, stiffness: 420, damping: 32, mass: 0.78 };
@@ -72,13 +61,11 @@ export function SpaceQuickLookOverlay({
   onClose,
   onSelectPath,
   onEditInNotes,
-  onOpenInFiles,
 }: SpaceQuickLookOverlayProps) {
   const { locale } = useI18n();
   const isZh = locale.startsWith('zh');
   const reducedMotion = useReducedMotion() ?? false;
 
-  const [tagMap, setTagMap] = useState<Record<string, SpaceTagColor[]>>(() => readSpaceTagMap());
   const [copiedPath, setCopiedPath] = useState(false);
   const [docState, setDocState] = useState<{ path: string; loading: boolean; text: string | null }>({
     path: '',
@@ -86,17 +73,13 @@ export function SpaceQuickLookOverlay({
     text: null,
   });
 
-  useEffect(() => {
-    return subscribeSpaceTags(setTagMap);
-  }, []);
-
-  const normRel = filePath ? normalizeTagPath(filePath) : null;
+  const normRel = filePath ? normalizeWorkspaceRel(filePath) : null;
 
   const browsableList = useMemo(
     () =>
       recentOutputs
         .filter((o) => !o.isDirectory)
-        .map((o) => ({ item: o, rel: normalizeTagPath(o.path) })),
+        .map((o) => ({ item: o, rel: normalizeWorkspaceRel(o.path) })),
     [recentOutputs],
   );
 
@@ -176,11 +159,7 @@ export function SpaceQuickLookOverlay({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [activeMeta, canStepPrev, canStepNext, currentIdx, browsableList, onClose, onSelectPath]);
 
-  const activeTags = activeMeta ? tagMap[activeMeta.rel] ?? [] : [];
   const fileUrl = activeMeta ? buildQuickLookFileUrl(activeMeta.rel, activeMeta.mtimeMs) : '';
-  const parentDir = activeMeta?.rel.includes('/')
-    ? activeMeta.rel.slice(0, activeMeta.rel.lastIndexOf('/'))
-    : '';
 
   return (
     <AnimatePresence>
@@ -238,7 +217,7 @@ export function SpaceQuickLookOverlay({
             </button>
           ) : null}
 
-          {/* Centered Quick Look Content + Right macOS 7-Color Tag Rail */}
+          {/* Centered Quick Look Content */}
           <div className="hi0-ql-center" onClick={(ev) => ev.stopPropagation()}>
             {activeMeta.kind === 'image' ? (
               <div className="hi0-ql-media-wrap">
@@ -325,7 +304,7 @@ export function SpaceQuickLookOverlay({
                       const head = rows[0] ?? [];
                       const body = rows.slice(1, 60);
                       return (
-                        <table className="hi0-stage-table">
+                        <table className="hi0-ql-table">
                           <thead>
                             <tr>
                               {head.map((c, idx) => (
@@ -346,65 +325,27 @@ export function SpaceQuickLookOverlay({
                       );
                     })()
                   ) : activeMeta.kind === 'code' && docState.text ? (
-                    <pre className="hi0-stage-code">
+                    <pre className="hi0-ql-code">
                       {renderHighlightedCode(
                         docState.text,
                         classifyWorkspaceFile(activeMeta.name).language,
                       )}
                     </pre>
                   ) : docState.text ? (
-                    <pre className="hi0-stage-code">{docState.text}</pre>
+                    <pre className="hi0-ql-code">{docState.text}</pre>
                   ) : (
                     <div className="hi0-ql-muted">
                       {isZh
-                        ? '该文件不支持直接文本预览，可使用下方按钮在 Finder 中查看或下载。'
-                        : 'Binary file — use the toolbar below to reveal in Finder or download.'}
+                        ? '暂不支持预览此文件格式'
+                        : 'Preview unavailable for this file type'}
                     </div>
                   )}
                 </div>
               </motion.article>
             )}
-
-            {/* Right macOS 7-Color Tag Rail */}
-            <motion.div
-              className="hi0-ql-tag-rail"
-              initial={{ opacity: 0, x: reducedMotion ? 0 : -8 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.16, delay: reducedMotion ? 0 : 0.05 }}
-              role="group"
-              aria-label={isZh ? '颜色标签' : 'Color tags'}
-            >
-              {SPACE_TAG_DEFS.map((tag) => {
-                const isActive = activeTags.includes(tag.id);
-                const label = isZh ? tag.zh : tag.en;
-                return (
-                  <button
-                    key={tag.id}
-                    type="button"
-                    className="hi0-ql-tag-dot"
-                    data-active={isActive}
-                    style={{ backgroundColor: tag.hex }}
-                    title={isActive ? (isZh ? `取消「${label}」标签` : `Remove ${label}`) : label}
-                    aria-label={label}
-                    aria-pressed={isActive}
-                    onClick={() => setTagMap(toggleFileSpaceTag(activeMeta.rel, tag.id))}
-                  >
-                    {isActive ? (
-                      <Check
-                        size={11}
-                        strokeWidth={3}
-                        color={tag.id === 'yellow' ? '#1c1f26' : '#ffffff'}
-                        aria-hidden="true"
-                      />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </motion.div>
           </div>
 
-          {/* Floating Bottom Action Pill */}
+          {/* Floating Bottom Action Pill: essential actions only */}
           <motion.div
             className="hi0-ql-toolbar"
             initial={reducedMotion ? { opacity: 0, x: '-50%' } : { opacity: 0, y: 14, x: '-50%' }}
@@ -428,7 +369,7 @@ export function SpaceQuickLookOverlay({
                 }}
               >
                 <FileText size={13} aria-hidden="true" />
-                <span>{isZh ? '编辑文档' : 'Edit'}</span>
+                <span>{isZh ? '编辑' : 'Edit'}</span>
               </button>
             ) : null}
             <button
@@ -439,19 +380,6 @@ export function SpaceQuickLookOverlay({
               <FolderOpen size={13} aria-hidden="true" />
               <span>{isZh ? '在 Finder 显示' : 'Finder'}</span>
             </button>
-            {onOpenInFiles ? (
-              <button
-                type="button"
-                className="hi0-ql-tool-btn"
-                onClick={() => {
-                  onClose();
-                  onOpenInFiles(parentDir);
-                }}
-              >
-                <LayoutGrid size={13} aria-hidden="true" />
-                <span>{isZh ? '在文件打开' : 'Files'}</span>
-              </button>
-            ) : null}
             <button
               type="button"
               className="hi0-ql-tool-btn"
@@ -465,15 +393,6 @@ export function SpaceQuickLookOverlay({
               {copiedPath ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
               <span>{copiedPath ? (isZh ? '已复制' : 'Copied') : isZh ? '复制路径' : 'Copy path'}</span>
             </button>
-            <a
-              href={fileUrl}
-              download={activeMeta.name}
-              className="hi0-ql-tool-btn"
-              style={{ textDecoration: 'none' }}
-            >
-              <Download size={13} aria-hidden="true" />
-              <span>{isZh ? '下载' : 'Download'}</span>
-            </a>
             {activeMeta.kind === 'html' ? (
               <a
                 href={fileUrl}

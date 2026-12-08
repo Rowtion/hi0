@@ -4,18 +4,13 @@ import {
   Check,
   Copy,
   FileCode2,
-  FileImage,
   FileSpreadsheet,
   FileText,
-  FolderOpen,
-  LayoutGrid,
-  List,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
 import type { LiveActivityEntry, LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import type { RuntimeResourcesInfo } from '../chat/SettingsModal';
-import { openInFinder } from '../chat/space-types';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from '../onboarding/ai-agents';
 import {
   ACTIVITY_IMAGE_EXTS,
@@ -23,17 +18,14 @@ import {
   formatByteSize,
   formatClockTime,
   formatFullTimestamp,
-  galleryCategoryOf,
   normalizeWorkspaceRel,
   resolveEntryOutputs,
   selectRegisteredActivityAgents,
-  type ActivityGalleryCategory,
   type ActivityHostClientSummary,
   type ActivityOsUserSummary,
 } from './activity-helpers';
 import { classifyWorkspaceFile } from './file-types';
 import { AppWelcomeGate } from '../components/AppWelcomeGate';
-import { OutputsSpatialCanvas } from '../components/OutputsSpatialCanvas';
 import { useI18n } from '../i18n';
 import { formatActivitySummary } from '../lib/activity-summary';
 import { formatMcpToolName } from '../lib/trace-i18n';
@@ -47,7 +39,7 @@ export interface Hi0ActivityAppProps {
   onOpenInFiles?: (dirPath: string) => void;
 }
 
-type StageTab = 'gallery' | 'terminal' | 'env';
+type StageTab = 'terminal' | 'env';
 type StreamFilter = 'all' | 'running';
 
 function resolveBuiltinMeta(id: string) {
@@ -119,32 +111,12 @@ function isCommandRedundantWithSummary(summary: string, command?: string): boole
   return s === c || c.startsWith(s) || s.startsWith(c);
 }
 
-function resolveOutputTileTone(name: string, ext: string): {
-  tone: 'image' | 'code' | 'data' | 'doc' | 'log';
-  badge: string;
-} {
-  const cleanExt = ext.replace(/^\./, '').toUpperCase();
-  if (ACTIVITY_IMAGE_EXTS.has(ext)) {
-    return { tone: 'image', badge: cleanExt || 'IMG' };
-  }
-  if (ext === '.log' || ext === '.out' || ext === '.err') {
-    return { tone: 'log', badge: cleanExt || 'LOG' };
-  }
-  if (ext === '.csv' || ext === '.tsv' || ext === '.parquet' || ext === '.xlsx') {
-    return { tone: 'data', badge: cleanExt || 'DATA' };
-  }
-  if (classifyWorkspaceFile(name).isCode) {
-    return { tone: 'code', badge: cleanExt || 'CODE' };
-  }
-  return { tone: 'doc', badge: cleanExt || 'FILE' };
-}
-
 export function Hi0ActivityApp({
   entries,
   recentOutputs,
   resources,
-  initialTarget,
-  onOpenOutput: _onOpenOutput,
+  initialTarget: _initialTarget,
+  onOpenOutput,
   onOpenInFiles,
 }: Hi0ActivityAppProps) {
   const { t, tp, locale } = useI18n();
@@ -154,9 +126,7 @@ export function Hi0ActivityApp({
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [streamFilter, setStreamFilter] = useState<StreamFilter>('all');
   const [streamCollapsed, setStreamCollapsed] = useState(false);
-  const [stageTab, setStageTab] = useState<StageTab>('gallery');
-  const [galleryCategory, setGalleryCategory] = useState<ActivityGalleryCategory>('all');
-  const [galleryView, setGalleryView] = useState<'canvas' | 'grid'>('canvas');
+  const [stageTab, setStageTab] = useState<StageTab>('terminal');
   const [devPorts, setDevPorts] = useState<
     Array<{ port: number; process: string; alias?: string | null; url: string }>
   >([]);
@@ -170,23 +140,7 @@ export function Hi0ActivityApp({
   >([]);
   const isZh = locale.startsWith('zh');
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
-  const [selectedOutputPath, setSelectedOutputPath] = useState<string | null>(() =>
-    initialTarget && initialTarget !== '__gallery__' ? normalizeWorkspaceRel(initialTarget) : null,
-  );
   const [copiedCmd, setCopiedCmd] = useState(false);
-
-  // React to external openNativeApp('activity', target) updates
-  useEffect(() => {
-    if (!initialTarget) return;
-    if (initialTarget === '__gallery__') {
-      setStageTab('gallery');
-      setSelectedOutputPath(null);
-      return;
-    }
-    setSelectedOutputPath(normalizeWorkspaceRel(initialTarget));
-    setGalleryView('canvas');
-    setStageTab('gallery');
-  }, [initialTarget]);
 
   // Load registered OS user directory via /api/mcp/clients (same source of truth as Settings → OS Users)
   useEffect(() => {
@@ -273,14 +227,6 @@ export function Hi0ActivityApp({
     [recentOutputs],
   );
 
-  const scopedOutputs = useMemo(() => {
-    return fileOutputs.filter((o) => {
-      if (selectedUserId && o.ownerUserId !== selectedUserId) return false;
-      if (galleryCategory !== 'all' && galleryCategoryOf(o.name) !== galleryCategory) return false;
-      return true;
-    });
-  }, [fileOutputs, galleryCategory, selectedUserId]);
-
   const outputByRel = useMemo(() => {
     const m = new Map<string, LiveWorkspaceOutput>();
     for (const o of fileOutputs) {
@@ -297,23 +243,6 @@ export function Hi0ActivityApp({
     return scopedEntries[0] ?? entries[0] ?? null;
   }, [entries, scopedEntries, selectedActionId]);
 
-  const activeOutput = useMemo(() => {
-    if (!selectedOutputPath) return null;
-    const norm = normalizeWorkspaceRel(selectedOutputPath);
-    const hit = outputByRel.get(norm);
-    if (hit) return hit;
-    const name = norm.split('/').pop() || norm;
-    return {
-      path: norm,
-      name,
-      area: 'out' as const,
-      size: 0,
-      mtimeMs: 0,
-      isDirectory: false,
-    };
-  }, [outputByRel, selectedOutputPath]);
-
-  const activeOutputRel = activeOutput ? normalizeWorkspaceRel(activeOutput.path) : '';
   const selectedAgent = selectedUserId ? agentById.get(selectedUserId) ?? null : null;
   const anyRunning = entries.some((e) => e.status === 'running');
 
@@ -388,158 +317,6 @@ export function Hi0ActivityApp({
           {activeAction.outputTail || activeAction.errorMessage || localizedSummary}
           {activeAction.status === 'running' ? <span className="hi0-act-cursor" /> : null}
         </pre>
-      </div>
-    );
-  }
-
-  function renderGalleryStage(): ReactNode {
-    const categories: ReadonlyArray<{ id: ActivityGalleryCategory; label: string }> = [
-      { id: 'all', label: t('activity.gallery.all') },
-      { id: 'image', label: t('activity.gallery.image') },
-      { id: 'doc', label: t('activity.gallery.doc') },
-      { id: 'data', label: t('activity.gallery.data') },
-      { id: 'code', label: t('activity.gallery.code') },
-    ];
-    return (
-      <div className="hi0-act-gallery-wrap" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-        <div
-          className="hi0-act-gallery-bar"
-          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            {categories.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                className="hi0-act-filter-chip"
-                data-active={galleryCategory === cat.id}
-                onClick={() => setGalleryCategory(cat.id)}
-              >
-                {cat.label}
-              </button>
-            ))}
-          </div>
-          <LayoutGroup id="hi0-act-gallery-view">
-            <div className="hi0-act-tabs">
-              {(
-                [
-                  { id: 'canvas', label: isZh ? '空间画布' : 'Canvas', Icon: LayoutGrid },
-                  { id: 'grid', label: isZh ? '列表' : 'List', Icon: List },
-                ] as const
-              ).map(({ id, label, Icon }) => {
-                const isActive = galleryView === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    className="hi0-act-text-tab"
-                    data-active={isActive}
-                    onClick={() => setGalleryView(id)}
-                  >
-                    {isActive ? (
-                      <motion.span
-                        layoutId="hi0-act-gallery-view-thumb"
-                        className="hi0-act-text-tab__thumb"
-                        transition={
-                          reducedMotion
-                            ? { duration: 0 }
-                            : { type: 'spring', stiffness: 460, damping: 34, mass: 0.72 }
-                        }
-                        aria-hidden="true"
-                      />
-                    ) : null}
-                    <span className="hi0-act-text-tab__label" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <Icon size={11.5} aria-hidden="true" />
-                      <span>{label}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </LayoutGroup>
-        </div>
-        {scopedOutputs.length === 0 ? (
-          <div className="hi0-act-empty">{t('activity.gallery.empty')}</div>
-        ) : galleryView === 'canvas' ? (
-          <div style={{ position: 'relative', flex: 1, minHeight: 0, minWidth: 0, width: '100%', overflow: 'hidden' }}>
-            <OutputsSpatialCanvas
-              outputs={scopedOutputs}
-              initialFocusPath={selectedOutputPath}
-            />
-          </div>
-        ) : (
-          <div className="hi0-output-list" role="list">
-            {scopedOutputs.map((out) => {
-              const rel = normalizeWorkspaceRel(out.path);
-              const ext = extOfName(out.name);
-              const visual = resolveOutputTileTone(out.name, ext);
-              return (
-                <div
-                  key={out.path}
-                  role="listitem"
-                  className="hi0-output-row"
-                  data-selected={activeOutputRel === rel}
-                >
-                  <button
-                    type="button"
-                    className="hi0-output-row__main"
-                    onClick={() => {
-                      setSelectedOutputPath(rel);
-                      setGalleryView('canvas');
-                      setStageTab('gallery');
-                    }}
-                  >
-                    <span className="hi0-output-row__icon" data-tone={visual.tone} aria-hidden="true">
-                      {visual.tone === 'image' ? (
-                        <FileImage size={15} strokeWidth={1.7} />
-                      ) : visual.tone === 'code' ? (
-                        <FileCode2 size={15} strokeWidth={1.7} />
-                      ) : visual.tone === 'data' ? (
-                        <FileSpreadsheet size={15} strokeWidth={1.7} />
-                      ) : (
-                        <FileText size={15} strokeWidth={1.7} />
-                      )}
-                    </span>
-                    <span className="hi0-output-row__info">
-                      <span className="hi0-output-row__name" title={out.name}>
-                        {out.name}
-                      </span>
-                      <span className="hi0-output-row__path" title={`/workspace/${rel}`}>
-                        {rel}
-                      </span>
-                    </span>
-                    <span className="hi0-output-row__badge" data-tone={visual.tone}>
-                      {visual.badge}
-                    </span>
-                    <span className="hi0-output-row__owner">
-                      {out.ownerDisplayName || out.area}
-                    </span>
-                    <span className="hi0-output-row__size">
-                      {formatByteSize(out.size)}
-                    </span>
-                    {out.mtimeMs > 0 ? (
-                      <span className="hi0-output-row__time" title={formatFullTimestamp(out.mtimeMs)}>
-                        {formatClockTime(out.mtimeMs)}
-                      </span>
-                    ) : null}
-                  </button>
-                  <button
-                    type="button"
-                    className="hi0-output-row__finder"
-                    title={t('activity.revealInFinder')}
-                    aria-label={t('activity.revealInFinder')}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      void openInFinder(rel);
-                    }}
-                  >
-                    <FolderOpen size={13.5} aria-hidden="true" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
       </div>
     );
   }
@@ -825,26 +602,14 @@ export function Hi0ActivityApp({
                   data-selected={isSelected}
                   onClick={() => {
                     setSelectedActionId(entry.actionId);
-                    if (outs.length > 0 && stageTab !== 'terminal') {
-                      setSelectedOutputPath(normalizeWorkspaceRel(outs[0].path));
-                      setGalleryView('canvas');
-                      setStageTab('gallery');
-                    } else if (outs.length === 0) {
-                      setStageTab('terminal');
-                    }
+                    setStageTab('terminal');
                   }}
                   onKeyDown={(ev) => {
                     if (ev.target !== ev.currentTarget) return;
                     if (ev.key === 'Enter' || ev.key === ' ') {
                       ev.preventDefault();
                       setSelectedActionId(entry.actionId);
-                      if (outs.length > 0 && stageTab !== 'terminal') {
-                        setSelectedOutputPath(normalizeWorkspaceRel(outs[0].path));
-                        setGalleryView('canvas');
-                        setStageTab('gallery');
-                      } else if (outs.length === 0) {
-                        setStageTab('terminal');
-                      }
+                      setStageTab('terminal');
                     }
                   }}
                 >
@@ -886,18 +651,14 @@ export function Hi0ActivityApp({
                   {outs.length > 0 ? (
                     <div className="hi0-act-entry__thumbs">
                       {outs.map((o) => {
-                        const rel = normalizeWorkspaceRel(o.path);
                         return (
                           <button
                             key={o.path}
                             type="button"
                             className="hi0-act-thumb"
-                            data-active={stageTab === 'gallery' && activeOutputRel === rel}
                             onClick={(ev) => {
                               ev.stopPropagation();
-                              setSelectedOutputPath(rel);
-                              setGalleryView('canvas');
-                              setStageTab('gallery');
+                              onOpenOutput(o.path);
                             }}
                           >
                             <span className="hi0-act-thumb__mini">{renderMiniThumb(o)}</span>
@@ -936,7 +697,6 @@ export function Hi0ActivityApp({
               <div className="hi0-act-stage-nav">
                 {(
                   [
-                    { id: 'gallery', label: t('activity.tab.gallery') },
                     { id: 'terminal', label: t('activity.tab.terminal') },
                     { id: 'env', label: t('activity.tab.env') },
                   ] as const
@@ -992,11 +752,7 @@ export function Hi0ActivityApp({
         </div>
 
         <div className="hi0-act-stage-body" data-tab={stageTab}>
-          {stageTab === 'gallery'
-            ? renderGalleryStage()
-            : stageTab === 'terminal'
-              ? renderTerminalStage()
-              : renderEnvStage()}
+          {stageTab === 'terminal' ? renderTerminalStage() : renderEnvStage()}
         </div>
       </main>
     </div>

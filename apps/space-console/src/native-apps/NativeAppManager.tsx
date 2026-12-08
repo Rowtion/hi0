@@ -25,9 +25,6 @@ const Hi0GuideApp = lazy(() =>
 const Hi0NotesApp = lazy(() =>
   import('./Hi0NotesApp').then((m) => ({ default: m.Hi0NotesApp })),
 );
-const Hi0PreviewApp = lazy(() =>
-  import('./Hi0PreviewApp').then((m) => ({ default: m.Hi0PreviewApp })),
-);
 const Hi0ShellApp = lazy(() =>
   import('./Hi0ShellApp').then((m) => ({ default: m.Hi0ShellApp })),
 );
@@ -236,8 +233,6 @@ export function NativeAppManager({
               {id === 'files' ? (
                 <Hi0FilesApp
                   initialPath={st.targetPath ?? ''}
-                  recentOutputs={recentOutputs}
-                  onOpenInNotes={(p) => onOpenFileInApp('notes', p)}
                   onOpenInPreview={(p) => onOpenFileInApp('preview', p)}
                   onOpenInBrowser={onOpenOutput}
                 />
@@ -274,13 +269,7 @@ export function NativeAppManager({
                   onAutoOpenChange={(next) => onShellAutoOpenChange?.(next)}
                   onCancelRun={(runId) => onCancelShellRun?.(runId)}
                 />
-              ) : (
-                <Hi0PreviewApp
-                  filePath={st.targetPath}
-                  recentFiles={recentOutputs}
-                  onSelectFile={(p) => onOpenFileInApp('preview', p)}
-                />
-              )}
+              ) : null}
             </Suspense>
           </Hi0NativeWindow>
         );

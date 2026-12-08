@@ -17,7 +17,6 @@ import {
   FolderPlus,
   Globe,
   HardDrive,
-  LayoutGrid,
   Link2,
   Package,
   Plus,
@@ -39,16 +38,7 @@ import {
   IMAGE_EXTS,
   VIDEO_EXTS,
 } from './file-types';
-import type { LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import { AppWelcomeGate } from '../components/AppWelcomeGate';
-import { OutputsSpatialCanvas } from '../components/OutputsSpatialCanvas';
-import {
-  normalizeTagPath,
-  readSpaceTagMap,
-  SPACE_TAG_DEFS,
-  subscribeSpaceTags,
-  type SpaceTagColor,
-} from '../lib/space-tags';
 import { useI18n, type MessageKey } from '../i18n';
 
 interface SpaceFsEntry {
@@ -81,8 +71,6 @@ interface FilesNotice {
 
 export interface Hi0FilesAppProps {
   initialPath?: string;
-  recentOutputs?: LiveWorkspaceOutput[];
-  onOpenInNotes: (relPath: string) => void;
   onOpenInPreview: (relPath: string) => void;
   onOpenInBrowser?: (workspacePath: string) => void;
 }
@@ -134,30 +122,13 @@ function entryIcon(name: string, isDirectory: boolean) {
 
 export function Hi0FilesApp({
   initialPath = '',
-  recentOutputs = [],
-  onOpenInNotes,
   onOpenInPreview,
   onOpenInBrowser,
 }: Hi0FilesAppProps) {
   const { t, tp, locale, formatDate: formatLocaleDate } = useI18n();
   const isZh = locale.startsWith('zh');
-  const parsedInit = useMemo(() => {
-    if (initialPath === '__browse_root__') {
-      return { mode: 'browse' as const, focus: null, dir: '' };
-    }
-    if (initialPath.startsWith('__focus__:')) {
-      return { mode: 'canvas' as const, focus: initialPath.slice('__focus__:'.length), dir: '' };
-    }
-    if (initialPath && initialPath.trim().length > 0) {
-      return { mode: 'browse' as const, focus: null, dir: initialPath };
-    }
-    return { mode: 'canvas' as const, focus: null, dir: '' };
-  }, [initialPath]);
-  const [viewMode, setViewMode] = useState<'canvas' | 'browse' | 'trash'>(parsedInit.mode);
-  const [canvasFocusPath, setCanvasFocusPath] = useState<string | null>(parsedInit.focus);
-  const [activeTagFilter, setActiveTagFilter] = useState<SpaceTagColor | null>(null);
-  const [tagMap, setTagMap] = useState<Record<string, SpaceTagColor[]>>(() => readSpaceTagMap());
-  const [cwd, setCwd] = useState(parsedInit.dir);
+  const [viewMode, setViewMode] = useState<'browse' | 'trash'>('browse');
+  const [cwd, setCwd] = useState(() => initialPath.trim());
   const [entries, setEntries] = useState<SpaceFsEntry[]>([]);
   const [trashItems, setTrashItems] = useState<SpaceTrashItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -287,10 +258,6 @@ export function Hi0FilesApp({
   }, [t]);
 
   useEffect(() => {
-    return subscribeSpaceTags(setTagMap);
-  }, []);
-
-  useEffect(() => {
     void loadTrash();
     void loadLinkedFolders();
     void loadSessionHostRoots();
@@ -301,16 +268,9 @@ export function Hi0FilesApp({
   }, [loadTrash, loadLinkedFolders, loadSessionHostRoots]);
 
   useEffect(() => {
-    if (initialPath === '__browse_root__') {
+    if (initialPath && initialPath.trim().length > 0) {
       setViewMode('browse');
-      setCwd('');
-    } else if (initialPath.startsWith('__focus__:')) {
-      setViewMode('canvas');
-      setActiveTagFilter(null);
-      setCanvasFocusPath(initialPath.slice('__focus__:'.length));
-    } else if (initialPath && initialPath.trim().length > 0) {
-      setViewMode('browse');
-      setCwd(initialPath);
+      setCwd(initialPath.trim());
     }
   }, [initialPath]);
 
@@ -326,25 +286,6 @@ export function Hi0FilesApp({
       void loadTrash().finally(() => setLoading(false));
     }
   }, [viewMode, cwd, loadDir, loadTrash]);
-
-  const canvasOutputs = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    const filesOnly = recentOutputs.filter((o) => !o.isDirectory);
-    if (!q) return filesOnly;
-    return filesOnly.filter(
-      (o) => o.name.toLowerCase().includes(q) || o.path.toLowerCase().includes(q),
-    );
-  }, [recentOutputs, filter]);
-
-  const tagCounts = useMemo(() => {
-    const counts: Partial<Record<SpaceTagColor, number>> = {};
-    for (const tags of Object.values(tagMap)) {
-      for (const c of tags) {
-        counts[c] = (counts[c] ?? 0) + 1;
-      }
-    }
-    return counts;
-  }, [tagMap]);
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -377,6 +318,19 @@ export function Hi0FilesApp({
 
   const crumbs = useMemo(() => {
     const parts = cwd.split('/').filter(Boolean);
+    if (parts[0] === 'host' && parts[1]) {
+      const mountName = parts[1];
+      const sessionRoot = sessionHostRoots.find((r) => r.mountName === mountName);
+      const list: Array<{ label: string; path: string }> = [
+        { label: sessionRoot?.name ?? mountName, path: `host/${mountName}` },
+      ];
+      let acc = `host/${mountName}`;
+      for (const part of parts.slice(2)) {
+        acc = `${acc}/${part}`;
+        list.push({ label: part, path: acc });
+      }
+      return list;
+    }
     if (parts[0] === 'projects' && parts[1]) {
       const mountName = parts[1];
       const linked = linkedFolders.find((f) => f.mountName === mountName || f.id === mountName);
@@ -397,7 +351,7 @@ export function Hi0FilesApp({
       list.push({ label: part, path: acc });
     }
     return list;
-  }, [cwd, linkedFolders, t]);
+  }, [cwd, linkedFolders, sessionHostRoots, t]);
 
   const pushNotice = useCallback((next: Omit<FilesNotice, 'id'>) => {
     setNotice({ id: `${Date.now()}`, ...next });
@@ -430,14 +384,9 @@ export function Hi0FilesApp({
       }
       return;
     }
-    if (cls.kind === 'preview') {
+    if (cls.kind === 'preview' || cls.kind === 'editor') {
       setExpandedFilePath(null);
       onOpenInPreview(entry.path);
-      return;
-    }
-    if (cls.kind === 'editor') {
-      setExpandedFilePath(null);
-      onOpenInNotes(entry.path);
       return;
     }
     // Archives, Linux installers (.deb / .AppImage / .tar.*), and binary files:
@@ -706,27 +655,6 @@ export function Hi0FilesApp({
     <AppWelcomeGate appId="files">
     <div className="hi0-napp-split">
       <aside className="hi0-napp-side" aria-label={t('files.sidebar.quickAccessAria')}>
-        <button
-          type="button"
-          className="hi0-napp-side__item"
-          data-active={viewMode === 'canvas' && activeTagFilter === null}
-          onClick={() => {
-            setActiveTagFilter(null);
-            setCanvasFocusPath(null);
-            setViewMode('canvas');
-          }}
-        >
-          <LayoutGrid size={14} aria-hidden="true" />
-          <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {isZh ? '空间画布' : 'Space Canvas'}
-          </span>
-          {recentOutputs.length > 0 ? (
-            <span className="hi0-files-badge">{recentOutputs.length}</span>
-          ) : null}
-        </button>
-
-        <div className="hi0-napp-side__sep" />
-
         <div className="hi0-napp-side__head">
           <span>{isZh ? 'Hi0 空间' : 'Hi0 Space'}</span>
         </div>
@@ -882,70 +810,6 @@ export function Hi0FilesApp({
 
         <div className="hi0-napp-side__sep" />
 
-        <div className="hi0-napp-side__head">
-          <span>
-            {isZh ? '标签' : 'Tags'}
-            {activeTagFilter
-              ? ` · ${
-                  isZh
-                    ? SPACE_TAG_DEFS.find((d) => d.id === activeTagFilter)?.zh
-                    : SPACE_TAG_DEFS.find((d) => d.id === activeTagFilter)?.en
-                }`
-              : ''}
-          </span>
-          {activeTagFilter ? (
-            <button
-              type="button"
-              className="hi0-napp-side__add"
-              title={isZh ? '清除标签筛选' : 'Clear tag filter'}
-              aria-label={isZh ? '清除标签筛选' : 'Clear tag filter'}
-              onClick={() => setActiveTagFilter(null)}
-            >
-              <X size={11.5} aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
-        <div
-          className="hi0-napp-side__tag-row"
-          role="group"
-          aria-label={isZh ? '颜色标签筛选' : 'Filter by color tag'}
-        >
-          {SPACE_TAG_DEFS.map((tag) => {
-            const active = viewMode === 'canvas' && activeTagFilter === tag.id;
-            const count = tagCounts[tag.id] ?? 0;
-            const label = isZh ? tag.zh : tag.en;
-            return (
-              <button
-                key={tag.id}
-                type="button"
-                className="hi0-napp-side__tag-dot"
-                data-active={active}
-                data-has-items={count > 0}
-                style={{ backgroundColor: tag.hex }}
-                title={count > 0 ? `${label} (${count})` : label}
-                aria-label={count > 0 ? `${label} (${count})` : label}
-                aria-pressed={active}
-                onClick={() => {
-                  setViewMode('canvas');
-                  setCanvasFocusPath(null);
-                  setActiveTagFilter((cur) => (cur === tag.id ? null : tag.id));
-                }}
-              >
-                {active ? (
-                  <Check
-                    size={9.5}
-                    strokeWidth={3}
-                    color={tag.id === 'yellow' ? '#1c1f26' : '#ffffff'}
-                    aria-hidden="true"
-                  />
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="hi0-napp-side__sep" />
-
         <button
           type="button"
           className="hi0-napp-side__item"
@@ -963,61 +827,7 @@ export function Hi0FilesApp({
       </aside>
 
       <div className="hi0-napp-main">
-        {viewMode === 'canvas' ? (
-          <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-            <div className="hi0-napp-toolbar">
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--hi0-ink-strong)' }}>
-                  {activeTagFilter
-                    ? isZh
-                      ? SPACE_TAG_DEFS.find((d) => d.id === activeTagFilter)?.zh
-                      : SPACE_TAG_DEFS.find((d) => d.id === activeTagFilter)?.en
-                    : isZh
-                      ? '空间画布'
-                      : 'Space Canvas'}
-                </span>
-                {activeTagFilter ? (
-                  <button
-                    type="button"
-                    className="hi0-napp-btn hi0-napp-btn--xs"
-                    onClick={() => setActiveTagFilter(null)}
-                  >
-                    {isZh ? '清除筛选' : 'Clear'}
-                  </button>
-                ) : null}
-              </div>
-              <div className="hi0-napp-toolbar__right">
-                <input
-                  type="search"
-                  className="hi0-napp-input"
-                  style={{ width: 170 }}
-                  placeholder={t('files.filterPlaceholder')}
-                  value={filter}
-                  onChange={(ev) => setFilter(ev.target.value)}
-                />
-                <button
-                  type="button"
-                  className="hi0-napp-btn"
-                  title={t('files.openInFinder')}
-                  onClick={() => void openInFinder('')}
-                >
-                  <FolderOpen size={13} aria-hidden="true" />
-                  <span>Finder</span>
-                </button>
-              </div>
-            </div>
-            <div style={{ position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-              <OutputsSpatialCanvas
-                outputs={canvasOutputs}
-                initialFocusPath={canvasFocusPath}
-                activeTagFilter={activeTagFilter}
-                onTagFilterChange={setActiveTagFilter}
-                hideInternalTagFilter
-                onOpenInNotes={onOpenInNotes}
-              />
-            </div>
-          </div>
-        ) : viewMode === 'browse' ? (
+        {viewMode === 'browse' ? (
           <>
             <div className="hi0-napp-toolbar">
               <div className="hi0-files-crumbs" aria-label={t('files.crumbsAria')}>
@@ -1131,7 +941,10 @@ export function Hi0FilesApp({
                         tabIndex={0}
                         onClick={() => handleOpenEntry(entry)}
                         onKeyDown={(ev) => {
-                          if (ev.key === 'Enter') handleOpenEntry(entry);
+                          if (ev.key === 'Enter' || ev.key === ' ') {
+                            ev.preventDefault();
+                            handleOpenEntry(entry);
+                          }
                         }}
                       >
                         <span className="hi0-files-row__name">
