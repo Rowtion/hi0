@@ -341,3 +341,110 @@ test('Hub supports mcpToolMode: "legacy" exposing all 12 classic primitive tools
     rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test('Code Mode v1.1: local zero-RPC hi0.ui.wait, auto-chunking batch > 12 steps, workspacePath mount (Chinese name), and stale MCP session 404', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'hi0-cm-v11-'));
+  const chineseHostDir = join(wsDir, '未命名文件夹');
+  mkdirSync(chineseHostDir, { recursive: true });
+  const rpcCalls: Array<{ method: string; stepLen?: number }> = [];
+
+  try {
+    // 1. Local zero-RPC wait + transparent batch auto-chunking (27 steps -> 12 + 12 + 3) in Python
+    const pyRes = await executeCodeModeScript({
+      language: 'python',
+      cwd: wsDir,
+      timeoutMs: 15_000,
+      buildSpawnSpec: localPythonSpawnSpec,
+      code: `
+w1 = hi0.ui.wait(15)
+w2 = hi0.ui.wait(15)
+w3 = hi0.ui.wait(100, settled=True)
+steps = [{"action": "press", "key": "Tab"} for _ in range(27)]
+b = hi0.ui.act("batch", app="libreoffice-calc", steps=steps)
+hi0.result({"localWait": w1.get("local"), "chunks": b.get("chunks"), "executed": b.get("executedSteps")})
+`,
+      onRpcCall: async (req) => {
+        const steps = Array.isArray(req.params.steps) ? req.params.steps.length : undefined;
+        rpcCalls.push({ method: req.method, ...(steps !== undefined ? { stepLen: steps } : {}) });
+        return { id: req.id, ok: true, data: { executedSteps: steps ?? 1 } };
+      },
+    });
+    assert.equal(pyRes.ok, true, pyRes.stderrTail);
+    assert.deepEqual(pyRes.result, { localWait: true, chunks: 3, executed: 27 });
+    // Pure waits cost 0 RPCs; only conditional wait (1) + 3 batch chunks (12, 12, 3) = 4 total RPCs!
+    assert.equal(pyRes.rpcCount, 4);
+    assert.deepEqual(rpcCalls, [
+      { method: 'ui_wait' },
+      { method: 'ui_act', stepLen: 12 },
+      { method: 'ui_act', stepLen: 12 },
+      { method: 'ui_act', stepLen: 3 },
+    ]);
+
+    // 2. Hub HTTP MCP: stale Mcp-Session-Id returns 404; hi0_search(workspacePath) mounts Chinese host folder
+    const hub = await createHubServer({
+      port: 0,
+      workspaceDir: wsDir,
+      initialControlState: 'AGENT_CONTROL',
+      codeModeSpawnSpec: localPythonSpawnSpec,
+    });
+    try {
+      await fetch(`${hub.url}/api/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'cursor', displayName: 'Cursor' }),
+      });
+
+      // Stale session from before Hub restart MUST return HTTP 404
+      const staleRes = await fetch(`${hub.url}/mcp?user=cursor`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Mcp-Session-Id': 'expired-session-from-prior-hub',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+      assert.equal(staleRes.status, 404);
+
+      // Fresh initialize + hi0_search(workspacePath=chineseHostDir) auto-mounts /host/未命名文件夹
+      const initRes = await fetch(`${hub.url}/mcp?user=cursor`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: '2024-11-05', clientInfo: { name: 'Cursor' } },
+        }),
+      });
+      assert.equal(initRes.status, 200);
+      const sid = initRes.headers.get('mcp-session-id')!;
+
+      const searchRes = await fetch(`${hub.url}/mcp?user=cursor`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'hi0_search',
+            arguments: { query: 'spreadsheet', workspacePath: chineseHostDir },
+          },
+        }),
+      });
+      assert.equal(searchRes.status, 200);
+      const searchRpc = (await searchRes.json()) as { result: { content: Array<{ text: string }> } };
+      const searchData = JSON.parse(searchRpc.result.content[0].text) as {
+        ok: boolean;
+        data?: { defaultCwd?: string; mountedWorkspace?: { containerPath: string; hostPath: string } };
+      };
+      assert.equal(searchData.ok, true);
+      assert.equal(searchData.data?.defaultCwd, '/host/未命名文件夹');
+      assert.equal(searchData.data?.mountedWorkspace?.containerPath, '/host/未命名文件夹');
+    } finally {
+      await hub.close();
+    }
+  } finally {
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});

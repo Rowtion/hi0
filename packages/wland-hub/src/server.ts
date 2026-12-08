@@ -1545,10 +1545,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     // Align default working directory to the external Agent session's /host/<project> root when present,
     // otherwise use Hi0's unified fixed /workspace (no legacy /workspace/users/<id> silos).
-    const sessionPrimaryRoot = meta?.sessionId
-      ? hostFsRelayRef?.getSessionRoots(meta.sessionId)[0]
-      : undefined;
-    const defaultSessionCwd = sessionPrimaryRoot?.containerPath || '/workspace';
+    const rootSessionKey = meta?.sessionId || `user:${osUser.id}`;
+    let sessionPrimaryRoot = hostFsRelayRef?.getSessionRoots(rootSessionKey)[0];
+    let defaultSessionCwd = sessionPrimaryRoot?.containerPath || '/workspace';
     const effectiveInput: Record<string, unknown> = { ...input };
     delete effectiveInput.declare;
     if (
@@ -1896,7 +1895,36 @@ export async function createHubServer(options: HubServerOptions = {}) {
       hostFsRelayRef?.touchSession(meta.sessionId);
     }
 
+    let mountedWorkspaceInfo: { hostPath: string; containerPath: string; name: string } | null = null;
     if (!demoMode) {
+      if (
+        (tool === 'hi0_search' || tool === 'hi0_execute') &&
+        typeof effectiveInput.workspacePath === 'string' &&
+        effectiveInput.workspacePath.trim() &&
+        hostFsRelayRef
+      ) {
+        const mounted = hostFsRelayRef.setSessionRoots(
+          rootSessionKey,
+          [{ path: effectiveInput.workspacePath.trim() }],
+          {
+            client,
+            userId: osUser.id,
+            source: 'http_header',
+          },
+        );
+        if (mounted.length > 0) {
+          sessionPrimaryRoot = mounted[0];
+          defaultSessionCwd = mounted[0].containerPath;
+          mountedWorkspaceInfo = {
+            hostPath: mounted[0].hostPath,
+            containerPath: mounted[0].containerPath,
+            name: mounted[0].name,
+          };
+          if (!hostFsRelayRef.getStatus().running) {
+            await hostFsRelayRef.ensureStarted().catch(() => false);
+          }
+        }
+      }
       if (
         (tool === 'shell_exec' || tool === 'hi0_execute' || tool === 'workspace_files' || tool === 'app_launch') &&
         hostFsRelayRef &&
@@ -1904,6 +1932,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         !hostFsRelayRef.getStatus().running
       ) {
         const needsHostFsSync =
+          defaultSessionCwd.startsWith('/host') ||
           ((tool === 'shell_exec' || tool === 'hi0_execute') &&
             typeof effectiveInput.cwd === 'string' &&
             effectiveInput.cwd.trim().startsWith('/host')) ||
@@ -1968,6 +1997,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
               ...(!appListRes.ok && appListRes.error?.message ? { vmNote: appListRes.error.message } : {}),
               mode: 'code_mode',
               query: query || null,
+              defaultCwd: defaultSessionCwd,
+              ...(mountedWorkspaceInfo ? { mountedWorkspace: mountedWorkspaceInfo } : {}),
               recipes: recipes.map((r) => ({
                 id: r.id,
                 title: r.title,
@@ -4123,6 +4154,21 @@ export async function createHubServer(options: HubServerOptions = {}) {
         if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
           res.writeHead(202);
           res.end();
+          return;
+        }
+
+        // Per MCP Streamable HTTP spec: reject stale/unknown Mcp-Session-Id with 404
+        // so clients (Cursor, Grok Bot, Claude Code, etc.) automatically re-initialize
+        // and refresh tools/list after a Hi0 restart or upgrade.
+        if (method !== 'initialize' && sessionId && !httpMcpSessions.has(sessionId)) {
+          sendJson(res, 404, {
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32001,
+              message: 'MCP session expired or server restarted; re-initialize and refresh tools/list.',
+            },
+          });
           return;
         }
 

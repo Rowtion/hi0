@@ -23,7 +23,8 @@ export const CODE_MODE_RECIPES: readonly CodeModeRecipe[] = [
     summary:
       'NEVER build spreadsheets cell-by-cell with mouse clicks. Generate the full styled .xlsx with real Excel formulas and embedded charts in Python (openpyxl) in 1s, launch it in libreoffice-calc to showcase on stage, and call hi0.deliver(path, title).',
     language: 'python',
-    example: `import openpyxl
+    example: `import os
+import openpyxl
 from openpyxl.chart import BarChart, Reference
 from openpyxl.styles import Font, PatternFill, Alignment
 
@@ -51,7 +52,9 @@ chart.add_data(Reference(ws, min_col=2, max_col=5, min_row=1, max_row=len(rows) 
 chart.set_categories(Reference(ws, min_col=1, min_row=2, max_row=len(rows) + 1))
 ws.add_chart(chart, "H2")
 
-out = "/workspace/out/channel_model.xlsx"
+out_dir = os.getcwd() if os.getcwd().startswith("/host/") else "/workspace/out"
+os.makedirs(out_dir, exist_ok=True)
+out = os.path.join(out_dir, "channel_model.xlsx")
 wb.save(out)
 
 hi0.phase("在 LibreOffice Calc 中打开展示")
@@ -68,8 +71,9 @@ hi0.result({"file": out, "rows": len(rows)})`,
     language: 'python',
     example: `import os
 hi0.phase("构建交互网页")
-os.makedirs("/workspace/out/demo", exist_ok=True)
-out = "/workspace/out/demo/index.html"
+out_dir = os.getcwd() if os.getcwd().startswith("/host/") else "/workspace/out/demo"
+os.makedirs(out_dir, exist_ok=True)
+out = os.path.join(out_dir, "index.html")
 with open(out, "w", encoding="utf-8") as f:
     f.write("<!doctype html><html><body><h1>Interactive Demo</h1></body></html>")
 
@@ -85,8 +89,11 @@ hi0.result({"url": f"file://{out}"})`,
     summary:
       'Generate structured Markdown, HTML->PDF, or python-docx directly in Python, convert via `soffice --headless --convert-to pdf` if needed, then publish ONLY the final report file via hi0.deliver(path, title).',
     language: 'python',
-    example: `hi0.phase("撰写分析报告")
-out = "/workspace/out/q3_report.md"
+    example: `import os
+hi0.phase("撰写分析报告")
+out_dir = os.getcwd() if os.getcwd().startswith("/host/") else "/workspace/out"
+os.makedirs(out_dir, exist_ok=True)
+out = os.path.join(out_dir, "q3_report.md")
 with open(out, "w", encoding="utf-8") as f:
     f.write("# Q3 Market Report\\n\\n## Key Findings\\n- Finding 1\\n")
 hi0.deliver(out, "Q3 市场调研报告")
@@ -99,7 +106,8 @@ hi0.result({"file": out})`,
     summary:
       'Render crisp charts via matplotlib, raster edits via Pillow, or clean SVG architecture diagrams directly in Python (optionally opening in Inkscape/GIMP for stage preview), then call hi0.deliver(path, title).',
     language: 'python',
-    example: `import matplotlib
+    example: `import os
+import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
@@ -107,7 +115,9 @@ hi0.phase("生成数据图表")
 fig, ax = plt.subplots(figsize=(8, 4.5), dpi=180)
 ax.bar(["Q1", "Q2", "Q3", "Q4"], [120, 155, 198, 260], color="#1868C4")
 ax.set_title("Quarterly Growth")
-out = "/workspace/out/growth_chart.png"
+out_dir = os.getcwd() if os.getcwd().startswith("/host/") else "/workspace/out"
+os.makedirs(out_dir, exist_ok=True)
+out = os.path.join(out_dir, "growth_chart.png")
 fig.savefig(out, bbox_inches="tight")
 hi0.deliver(out, "季度增长趋势图")
 hi0.result({"file": out})`,

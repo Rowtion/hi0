@@ -56,7 +56,7 @@ export interface CodeModeExecutionResult {
 }
 
 const MAX_TAIL_CHARS = 6_000;
-const DEFAULT_MAX_RPC_CALLS = 80;
+const DEFAULT_MAX_RPC_CALLS = 500;
 
 function appendTail(current: string, chunk: string): string {
   const combined = current + chunk;
@@ -119,7 +119,7 @@ export async function executeCodeModeScript(
 ): Promise<CodeModeExecutionResult> {
   const startedAt = Date.now();
   const timeoutMs = Math.max(1_000, Math.min(300_000, Math.round(options.timeoutMs || 60_000)));
-  const maxRpcCalls = Math.max(1, Math.min(200, options.maxRpcCalls ?? DEFAULT_MAX_RPC_CALLS));
+  const maxRpcCalls = Math.max(1, Math.min(1000, options.maxRpcCalls ?? DEFAULT_MAX_RPC_CALLS));
 
   const spec = options.buildSpawnSpec(CODE_MODE_RUNNER_PY, options.cwd);
 

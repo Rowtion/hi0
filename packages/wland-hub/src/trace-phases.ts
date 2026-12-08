@@ -132,7 +132,16 @@ function normalizeAppLabel(raw: string): string {
   if (!clean) return 'Desktop';
   const lower = clean.toLowerCase();
   if (lower.includes('chrom')) return 'Chromium';
-  if (lower.includes('libreoffice')) return 'LibreOffice';
+  if (
+    lower.includes('libreoffice') ||
+    lower === 'soffice' ||
+    lower.startsWith('soffice.') ||
+    lower === 'scalc' ||
+    lower === 'swriter' ||
+    lower === 'simpress'
+  ) {
+    return 'LibreOffice';
+  }
   if (lower.includes('code') || lower.includes('vscode')) return 'VS Code';
   if (lower.includes('gimp')) return 'GIMP';
   if (lower.includes('inkscape')) return 'Inkscape';

@@ -18,6 +18,7 @@ export const HI0_PYTHON_SDK_SOURCE = String.raw`
 import json
 import os
 import socket
+import time
 
 _SOCK_PATH = os.environ.get("HI0_RPC_SOCK", "")
 _NEXT_ID = 0
@@ -123,6 +124,27 @@ class _UiNamespace:
         if app is not None:
             params["app"] = app
         if steps is not None:
+            if action == "batch" and isinstance(steps, list) and len(steps) > 12:
+                chunk_results = []
+                total_executed = 0
+                last_res = None
+                for i in range(0, len(steps), 12):
+                    chunk = steps[i : i + 12]
+                    chunk_params = {**params, "steps": chunk}
+                    res = _rpc("ui_act", chunk_params)
+                    last_res = res
+                    if isinstance(res, dict):
+                        chunk_results.append(res)
+                        total_executed += int(res.get("executedSteps", len(chunk)) or len(chunk))
+                    else:
+                        total_executed += len(chunk)
+                return {
+                    "ok": True,
+                    "chunked": True,
+                    "chunks": len(chunk_results),
+                    "executedSteps": total_executed,
+                    "last": last_res,
+                }
             params["steps"] = steps
         return _rpc("ui_act", params)
 
@@ -166,6 +188,15 @@ class _UiNamespace:
         return _rpc("ui_pointer", {"action": action, **extra})
 
     def wait(self, ms=500, **extra):
+        # Pure delay sleeps locally with 0 RPC calls so scripts never burn RPC budget on pauses
+        if not extra:
+            try:
+                delay_ms = max(0, min(30_000, int(ms)))
+            except Exception:
+                delay_ms = 500
+            if delay_ms > 0:
+                time.sleep(delay_ms / 1000.0)
+            return {"waitedMs": delay_ms, "local": True}
         return _rpc("ui_wait", {"ms": ms, **extra})
 
     def screenshot(self, target="desktop", app=None, save_as=None, region=None, **extra):
@@ -194,6 +225,14 @@ class _FilesNamespace:
 
     def edit(self, path, edits):
         return _rpc("workspace_files", {"action": "edit", "path": path, "edits": edits})
+
+    def link_host_folder(self, host_path, name=None, reason=None):
+        params = {"action": "link_host_folder", "hostPath": str(host_path)}
+        if name is not None:
+            params["name"] = str(name)
+        if reason is not None:
+            params["reason"] = str(reason)
+        return _rpc("workspace_files", params)
 
 
 app = _AppNamespace()
@@ -290,7 +329,22 @@ const hi0 = {
   },
   ui: {
     observe: (opts = {}) => rpc('ui_observe', typeof opts === 'string' ? { app: opts } : opts),
-    act: (action, opts = {}) => rpc('ui_act', { action, ...opts }),
+    act: async (action, opts = {}) => {
+      if (action === 'batch' && Array.isArray(opts.steps) && opts.steps.length > 12) {
+        const steps = opts.steps;
+        let executedSteps = 0;
+        let last = null;
+        let chunks = 0;
+        for (let i = 0; i < steps.length; i += 12) {
+          const chunk = steps.slice(i, i + 12);
+          last = await rpc('ui_act', { ...opts, action: 'batch', steps: chunk });
+          executedSteps += chunk.length;
+          chunks += 1;
+        }
+        return { ok: true, chunked: true, chunks, executedSteps, last };
+      }
+      return rpc('ui_act', { action, ...opts });
+    },
     click: (target, opts = {}) => {
       const base = typeof target === 'string'
         ? (target.startsWith('@') ? { ref: target } : { query: target })
@@ -305,7 +359,14 @@ const hi0 = {
     },
     type: (text, opts = {}) => rpc('ui_type', { text, ...opts }),
     pointer: (action, opts = {}) => rpc('ui_pointer', { action, ...opts }),
-    wait: (ms = 500, opts = {}) => rpc('ui_wait', { ms, ...opts }),
+    wait: async (ms = 500, opts = {}) => {
+      if (!opts || Object.keys(opts).length === 0) {
+        const delayMs = Math.max(0, Math.min(30000, Number(ms) || 0));
+        if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+        return { waitedMs: delayMs, local: true };
+      }
+      return rpc('ui_wait', { ms, ...opts });
+    },
     screenshot: (opts = {}) => rpc('ui_screenshot', opts),
   },
   files: {
@@ -313,6 +374,7 @@ const hi0 = {
     read: (path, opts = {}) => rpc('workspace_files', { action: 'read', path, ...opts }),
     write: (path, content) => rpc('workspace_files', { action: 'write', path, content }),
     edit: (path, edits) => rpc('workspace_files', { action: 'edit', path, edits }),
+    linkHostFolder: (hostPath, opts = {}) => rpc('workspace_files', { action: 'link_host_folder', hostPath, ...opts }),
   },
   call: (tool, params = {}) => rpc(tool, params),
   phase: (title) => rpc('__hi0_phase__', { title: String(title) }),
@@ -503,6 +565,11 @@ def main():
         env["PYTHONPATH"] = run_dir + (":" + prev_pp if prev_pp else "")
         env["PYTHONUNBUFFERED"] = "1"
 
+        if cwd.startswith("/host/") and not os.path.isdir(cwd):
+            for _ in range(10):
+                if os.path.isdir(cwd):
+                    break
+                threading.Event().wait(0.08)
         work_cwd = cwd if os.path.isdir(cwd) else "/workspace" if os.path.isdir("/workspace") else run_dir
 
         if lang in ("js", "javascript", "node", "ts", "typescript"):
@@ -578,18 +645,19 @@ if __name__ == "__main__":
 
 export const HI0_SDK_QUICK_REFERENCE = `
 hi0 SDK (pre-imported in hi0_execute for both Python and JavaScript):
-  hi0.phase(title)                                     # Record milestone phase on Hi0 Dynamic Island
+  hi0.phase(title)                                     # Record milestone chapter on Hi0 Dynamic Island
   hi0.deliver(path, title)                             # Publish final user-facing deliverable to Hi0 Outputs Library (human title!)
   hi0.result(value)                                    # Return concise structured summary (JS can also just \`return value\`)
   hi0.app.list()                                       # Live windows, installed apps, harnessRoots (/host/*), devPorts
   hi0.app.launch(app, args?, layout?, bounds?)         # Launch app/URL/file ("maximize"|"left"|"right"|"center")
   hi0.app.window(action, app?, windowId?, layout?)     # focus|close|minimize|maximize|bounds|navigate|list
   hi0.ui.observe(app?, query?, channel?, maxNodes?)    # Accessibility/DOM tree (filter inside script — never dump raw tree to LLM!)
-  hi0.ui.click(target_or_ref, x?, y?, app?)            # Click @e ref, semantic query, or coords
+  hi0.ui.click(target_or_ref, x?, y?, app?)            # Click @e ref, semantic query, or logical coords (x, y)
   hi0.ui.fill(target_or_ref, text, app?)               # Fill input field
-  hi0.ui.act(action, ...)                              # Full ui_act (click/fill/press/scroll/navigate/batch)
-  hi0.ui.type(text, clear?, submit?, app?)             # Type text into focused control
-  hi0.ui.pointer(action, ...)                          # move/drag/stroke/wheel
-  hi0.ui.wait(ms)                                      # Wait inside script without extra LLM round-trip
-  hi0.files.list/read/write/edit(...)                  # Or use native open()/fs directly on /workspace & /host/<project>!
+  hi0.ui.act("batch", app?, steps=[...])               # Auto-chunks ANY number of steps! Each step: {"action":"click","x":100,"y":200} | {"action":"dblclick",...} | {"action":"type","text":"..."} | {"action":"press","key":"Return"|"Ctrl+z"|"Tab"} | {"action":"wait","ms":150}
+  hi0.ui.act("press", key="Ctrl+s", app?)              # Send key/shortcut ("Return", "Tab", "Escape", "Ctrl+c", "Ctrl+v", "Ctrl+z", "Ctrl+s")
+  hi0.ui.type(text, clear?, submit?, app?)             # Type UTF-8 text into focused control
+  hi0.ui.pointer("drag", x=100, y=200, endX=300, endY=400, app?)  # Drag from (x,y) to (endX,endY); also "move"|"click"|"dblclick"|"right_click"|"wheel"|"key"|"stroke"
+  hi0.ui.wait(ms)                                      # Pure delay sleeps locally (0 RPC cost!); pass settled=True / text="..." / window="..." for conditional wait
+  hi0.files.list/read/write/edit/link_host_folder(...) # Or use native open()/fs directly on os.getcwd() (/host/<project> when mounted, else /workspace)!
 `.trim();
