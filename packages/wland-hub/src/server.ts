@@ -4015,12 +4015,23 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/control/resume') {
-      arbiter.resume();
-      if (shadow) {
-        void shadow.ensureConnected().catch(() => null);
+      const snap = arbiter.getSnapshot();
+      if (snap.state === 'PAUSED') {
+        arbiter.resume();
+        if (shadow) {
+          void shadow.ensureConnected().catch(() => null);
+        }
+        broadcastControlEvent(makeStateEvent());
+        sendJson(res, 200, { ok: true, control: arbiter.getSnapshot() });
+      } else if (snap.state === 'AWAITING_HUMAN' || snap.state === 'HUMAN_TAKEOVER') {
+        const { clipboardCleared } = await performHumanHandback(
+          snap.controllerClientId ?? lastHumanClientId,
+          true,
+        );
+        sendJson(res, 200, { ok: true, clipboardCleared, control: arbiter.getSnapshot() });
+      } else {
+        sendJson(res, 200, { ok: true, control: snap });
       }
-      broadcastControlEvent(makeStateEvent());
-      sendJson(res, 200, { ok: true, control: arbiter.getSnapshot() });
       return;
     }
 
@@ -7354,10 +7365,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
           sendJson(res, 400, { ok: false, error: 'width and height must be positive numbers' });
           return;
         }
-        shadow?.setViewport(width, height);
+        // Prevent narrow side-pane preview tabs (<1024px wide) from crushing the Agent desktop viewport
+        const safeW = Math.max(1024, width);
+        const safeH = Math.max(640, height);
+        shadow?.setViewport(safeW, safeH);
         sendJson(res, 200, {
           ok: true,
-          viewport: shadow?.getViewport() ?? { width: Math.round(width), height: Math.round(height) },
+          viewport: shadow?.getViewport() ?? { width: Math.round(safeW), height: Math.round(safeH) },
         });
       } catch (err) {
         sendJson(res, 400, { ok: false, error: (err as Error).message });

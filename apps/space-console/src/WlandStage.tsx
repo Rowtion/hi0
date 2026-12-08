@@ -193,8 +193,11 @@ let lastReportedShadowViewport = '';
 let shadowViewportSyncTimer: number | undefined;
 
 function scheduleShadowViewportSync(width: number, decoratedWorkH: number): void {
-  const shadowW = Math.max(640, Math.min(3840, Math.round(width)));
-  const shadowH = Math.max(420, Math.min(2160, Math.round(decoratedWorkH + SHADOW_STRIP_VERTICAL_CHROME)));
+  if (document.visibilityState !== 'visible') return;
+  // Never let narrow preview/side-pane tabs crush the Agent's shared desktop viewport
+  if (width < 1024) return;
+  const shadowW = Math.max(1024, Math.min(3840, Math.round(width)));
+  const shadowH = Math.max(640, Math.min(2160, Math.round(decoratedWorkH + SHADOW_STRIP_VERTICAL_CHROME)));
   const sig = `${shadowW}x${shadowH}`;
   if (sig === lastReportedShadowViewport) return;
   if (shadowViewportSyncTimer !== undefined) {
@@ -202,6 +205,7 @@ function scheduleShadowViewportSync(width: number, decoratedWorkH: number): void
   }
   shadowViewportSyncTimer = window.setTimeout(() => {
     shadowViewportSyncTimer = undefined;
+    if (document.visibilityState !== 'visible') return;
     lastReportedShadowViewport = sig;
     void fetch('/api/stage/viewport', {
       method: 'POST',

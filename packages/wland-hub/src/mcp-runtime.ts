@@ -748,8 +748,23 @@ interface SnapshotRecord {
 const OBSERVE_EXPRESSION = `(snapId, maxNodes, rawQuery) => {
   const limit = Math.max(1, Math.min(Number(maxNodes) || 60, 120));
   const queryNeedle = typeof rawQuery === 'string' ? rawQuery.trim().toLowerCase() : '';
-  const selector = 'a[href],button,input,textarea,select,option,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="option"],[role="tab"],[role="menuitem"],[role="menubar"],[role="treeitem"],[role="row"],[role="listitem"],[role="combobox"],[role="switch"],[role="gridcell"],h1,h2,h3,canvas,svg';
+  const selector = 'a[href],button,input,textarea,select,option,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="option"],[role="tab"],[role="menuitem"],[role="menubar"],[role="treeitem"],[role="row"],[role="listitem"],[role="combobox"],[role="switch"],[role="gridcell"],[role="status"],[role="alert"],[role="heading"],[role="dialog"],[aria-live],h1,h2,h3,canvas,svg';
   const els = Array.from(document.querySelectorAll(selector));
+  if (queryNeedle) {
+    const seenEls = new Set(els);
+    let extraMatches = 0;
+    for (const candidate of document.querySelectorAll('p,span,div,li,td,th,label,h4,h5,h6')) {
+      if (extraMatches >= 12) break;
+      if (seenEls.has(candidate) || candidate.children.length > 2) continue;
+      const txt = String(candidate.innerText || candidate.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (!txt || txt.length > 180) continue;
+      if (txt.toLowerCase().includes(queryNeedle)) {
+        els.push(candidate);
+        seenEls.add(candidate);
+        extraMatches += 1;
+      }
+    }
+  }
   const reg = (window.__hi0Refs = window.__hi0Refs || {});
   // Keep only the latest snapshot map so stale refs cannot resolve to old DOM handles
   for (const k of Object.keys(reg)) {

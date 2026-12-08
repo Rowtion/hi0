@@ -561,8 +561,43 @@ def main():
 
         env = os.environ.copy()
         env["HI0_RPC_SOCK"] = sock_path
+        user_apps = env.setdefault("HI0_USER_APPS_DIR", "/opt/hi0-apps/user")
+        py_user_base = env.setdefault("PYTHONUSERBASE", os.path.join(user_apps, "python"))
+        npm_prefix = env.setdefault("NPM_CONFIG_PREFIX", os.path.join(user_apps, "npm-global"))
+        bun_install = env.setdefault("BUN_INSTALL", os.path.join(user_apps, "bun"))
+        env.setdefault("PIPX_HOME", os.path.join(user_apps, "pipx"))
+        env.setdefault("PIPX_BIN_DIR", os.path.join(user_apps, "bin"))
+        env.setdefault("UV_TOOL_DIR", os.path.join(user_apps, "uv", "tools"))
+        env.setdefault("UV_TOOL_BIN_DIR", os.path.join(user_apps, "bin"))
+        env.setdefault("UV_CACHE_DIR", os.path.join(user_apps, "uv", "cache"))
+        env.setdefault("PIP_USER", "1")
+        env.setdefault("PIP_BREAK_SYSTEM_PACKAGES", "1")
+        env.setdefault("R_LIBS_USER", os.path.join(user_apps, "R", "library"))
+
+        extra_bins = [
+            os.path.join(user_apps, "bin"),
+            os.path.join(py_user_base, "bin"),
+            os.path.join(npm_prefix, "bin"),
+            os.path.join(bun_install, "bin"),
+        ]
+        cur_path_parts = [p for p in env.get("PATH", "").split(":") if p]
+        merged_path = [p for p in extra_bins if p not in cur_path_parts] + cur_path_parts
+        env["PATH"] = ":".join(merged_path)
+
+        import glob as _glob
+        py_site_dirs = sorted(_glob.glob(os.path.join(py_user_base, "lib", "python*", "site-packages")))
+        pp_parts = [run_dir] + [d for d in py_site_dirs if os.path.isdir(d)]
         prev_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = run_dir + (":" + prev_pp if prev_pp else "")
+        if prev_pp:
+            pp_parts.extend([p for p in prev_pp.split(":") if p and p not in pp_parts])
+        env["PYTHONPATH"] = ":".join(pp_parts)
+
+        npm_mods = os.path.join(npm_prefix, "lib", "node_modules")
+        if os.path.isdir(npm_mods):
+            prev_np = env.get("NODE_PATH", "")
+            np_parts = [npm_mods] + ([p for p in prev_np.split(":") if p and p != npm_mods] if prev_np else [])
+            env["NODE_PATH"] = ":".join(np_parts)
+
         env["PYTHONUNBUFFERED"] = "1"
 
         if cwd.startswith("/host/") and not os.path.isdir(cwd):
