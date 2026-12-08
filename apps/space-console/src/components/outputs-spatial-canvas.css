@@ -35,6 +35,77 @@
   gap: 6px;
 }
 
+.hi0-canvas-tag-hud {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-width: calc(100% - 220px);
+}
+
+.hi0-canvas-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--hi0-border, rgba(17, 19, 24, 0.09));
+  background: color-mix(in srgb, var(--hi0-card, #ffffff) 86%, transparent);
+  color: var(--hi0-ink-secondary, #525866);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.hi0-canvas-tag-chip:hover {
+  background: var(--hi0-card, #ffffff);
+  color: var(--hi0-ink-strong, #111318);
+}
+
+.hi0-canvas-tag-chip[data-active='true'] {
+  background: var(--hi0-accent-soft, rgba(24, 104, 196, 0.12));
+  border-color: color-mix(in srgb, var(--hi0-accent, #1868c4) 45%, transparent);
+  color: var(--hi0-accent, #1868c4);
+  font-weight: 600;
+}
+
+.hi0-tag-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  display: inline-block;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.16);
+}
+
+.hi0-canvas-card__tags {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--hi0-card, #ffffff) 88%, transparent);
+  box-shadow: 0 1px 6px rgba(17, 19, 24, 0.14);
+}
+
+.hi0-canvas-card__tag-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.15);
+}
+
 .hi0-canvas-hud__pill {
   display: inline-flex;
   align-items: center;
@@ -315,29 +386,85 @@
   background: var(--hi0-card, #ffffff);
 }
 
-/* Vertical Extracted Color Palette Dots beside focused image */
+/* Vertical macOS 7-Color Tag Rail beside focused output */
 .hi0-stage-palette {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  padding: 10px 7px;
+  gap: 8px;
+  padding: 9px 7px;
   border-radius: 999px;
   background: var(--hi0-sunken, #efeff2);
-  border: 1px solid var(--hi0-border-subtle, rgba(17, 19, 24, 0.06));
+  border: 1px solid var(--hi0-border-subtle, rgba(17, 19, 24, 0.08));
+  flex-shrink: 0;
 }
 
 .hi0-stage-swatch {
   position: relative;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border-radius: 999px;
   border: 2px solid var(--hi0-card, #ffffff);
-  box-shadow: 0 2px 6px rgba(17, 19, 24, 0.16);
+  box-shadow: 0 1px 4px rgba(17, 19, 24, 0.16);
   cursor: pointer;
   padding: 0;
   display: grid;
   place-items: center;
+  transition: box-shadow 140ms ease;
+}
+
+.hi0-stage-tag-dot[data-active='true'] {
+  box-shadow:
+    0 0 0 2px var(--hi0-card, #ffffff),
+    0 0 0 3.5px var(--hi0-ink-strong, #111318);
+}
+
+.hi0-stage-prov-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--hi0-accent, #1868c4) 28%, transparent);
+  background: var(--hi0-accent-soft, rgba(24, 104, 196, 0.1));
+  color: var(--hi0-accent, #1868c4);
+  font-size: 11px;
+  font-weight: 560;
+  line-height: 1;
+  max-width: 240px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.hi0-stage-prov-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hi0-stage-prov-pill:hover {
+  background: color-mix(in srgb, var(--hi0-accent, #1868c4) 18%, transparent);
+  border-color: color-mix(in srgb, var(--hi0-accent, #1868c4) 45%, transparent);
+}
+
+.hi0-stage-doc__hdr-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.hi0-stage-doc--frame {
+  width: min(760px, 94%);
+  height: min(620px, 100%);
+}
+
+.hi0-stage-iframe {
+  flex: 1;
+  width: 100%;
+  border: none;
+  background: #ffffff;
 }
 
 .hi0-stage-caption {

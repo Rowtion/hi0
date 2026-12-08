@@ -139,6 +139,21 @@ export interface VisualTraceRecord {
   steps: VisualTraceStep[];
 }
 
+export interface OutputTraceProvenance {
+  path: string;
+  traceId: string;
+  traceTitle: string;
+  turnId: string;
+  turnIndex: number;
+  turnTitle: string;
+  stepSeq: number;
+  client: string;
+  userId?: string;
+  userDisplayName?: string;
+  userColor?: string;
+  at: number;
+}
+
 export interface VisualTraceSummary {
   id: string;
   sessionId?: string;
@@ -2517,5 +2532,51 @@ export class VisualTraceRecorder {
       steps: keptSteps,
     };
     return { trace: curated, framesBase64 };
+  }
+
+  /**
+   * Build a reverse attribution index mapping normalized relative workspace paths
+   * (e.g. `out/report.md`) to the most recent Trace / Turn / Step that produced or modified them.
+   */
+  getOutputProvenanceMap(maxTracesToScan = 25): Record<string, OutputTraceProvenance> {
+    const summaries = this.listTraces().slice(0, maxTracesToScan);
+    const out: Record<string, OutputTraceProvenance> = {};
+    const normPath = (raw: string): string =>
+      raw.replace(/^\/workspace\/?/, '').replace(/^\/+/, '').trim();
+
+    for (const summary of summaries) {
+      const trace = this.getTrace(summary.id);
+      if (!trace) continue;
+      const turnById = new Map(trace.turns.map((t) => [t.id, t]));
+      for (let i = trace.steps.length - 1; i >= 0; i -= 1) {
+        const step = trace.steps[i];
+        const candidates: string[] = [];
+        if (step.savedPath) candidates.push(step.savedPath);
+        if (step.workspaceDiff) {
+          for (const p of step.workspaceDiff) candidates.push(p);
+        }
+        if (candidates.length === 0) continue;
+        const turn = turnById.get(step.turnId);
+        for (const raw of candidates) {
+          const rel = normPath(raw);
+          if (!rel || out[rel]) continue;
+          out[rel] = {
+            path: rel,
+            traceId: trace.id,
+            traceTitle: trace.title,
+            turnId: step.turnId,
+            turnIndex: turn?.index ?? 1,
+            turnTitle: turn?.title ?? trace.title,
+            stepSeq: step.seq,
+            client: step.client,
+            ...(step.userId ? { userId: step.userId } : {}),
+            ...(step.userDisplayName ? { userDisplayName: step.userDisplayName } : {}),
+            ...(step.userColor ? { userColor: step.userColor } : {}),
+            at: step.finishedAt || step.startedAt || trace.updatedAt,
+          };
+        }
+      }
+    }
+    return out;
   }
 }

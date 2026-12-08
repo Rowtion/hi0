@@ -514,16 +514,21 @@ export function App() {
   const openNativeApp = useCallback(
     (id: NativeAppId, targetPath?: string | null) => {
       wlandRef.current?.input.blur();
+      const resolvedId: NativeAppId = id === 'preview' ? 'files' : id;
+      const resolvedTarget =
+        id === 'preview' && targetPath
+          ? `__focus__:${targetPath.replace(/^\/workspace\/?/, '').replace(/^\/+/, '')}`
+          : targetPath;
       const z = allocateWindowZ();
-      setFocusedNativeApp(id);
+      setFocusedNativeApp(resolvedId);
       setNativeApps((prev) => ({
         ...prev,
-        [id]: {
-          ...prev[id],
+        [resolvedId]: {
+          ...prev[resolvedId],
           open: true,
           minimized: false,
           zIndex: z,
-          ...(targetPath !== undefined ? { targetPath } : {}),
+          ...(resolvedTarget !== undefined ? { targetPath: resolvedTarget } : {}),
         },
       }));
     },
@@ -590,9 +595,14 @@ export function App() {
   const [agentActivity, setAgentActivity] = useState<LocalizableActivitySummary | null>(null);
   const [activityEntries, setActivityEntries] = useState<LiveActivityEntry[]>([]);
   const [liveHierarchies, setLiveHierarchies] = useState<LiveActivityHierarchy[]>([]);
-  const [traceReplayModal, setTraceReplayModal] = useState<{ open: boolean; traceId: string | null }>({
+  const [traceReplayModal, setTraceReplayModal] = useState<{
+    open: boolean;
+    traceId: string | null;
+    turnId?: string | null;
+  }>({
     open: false,
     traceId: null,
+    turnId: null,
   });
   const [recentOutputs, setRecentOutputs] = useState<LiveWorkspaceOutput[]>([]);
   const [outputsSeenAtMs, setOutputsSeenAtMs] = useState<number | null>(() => readOutputsSeenAtMs());
@@ -2901,7 +2911,8 @@ export function App() {
           <TraceReplayModal
             open={traceReplayModal.open}
             initialTraceId={traceReplayModal.traceId}
-            onClose={() => setTraceReplayModal({ open: false, traceId: null })}
+            initialTurnId={traceReplayModal.turnId}
+            onClose={() => setTraceReplayModal({ open: false, traceId: null, turnId: null })}
             onExportedOutput={(savedPath) => {
               void handleOpenWorkspaceOutput(savedPath);
             }}
@@ -2924,7 +2935,8 @@ export function App() {
           <TraceReplayModal
             open={traceReplayModal.open}
             initialTraceId={traceReplayModal.traceId}
-            onClose={() => setTraceReplayModal({ open: false, traceId: null })}
+            initialTurnId={traceReplayModal.turnId}
+            onClose={() => setTraceReplayModal({ open: false, traceId: null, turnId: null })}
             onExportedOutput={(savedPath) => {
               void handleOpenWorkspaceOutput(savedPath);
             }}
@@ -3382,6 +3394,9 @@ export function App() {
         onClose={closeNativeApp}
         onOpenFileInApp={(appId, relPath) => openNativeApp(appId, relPath)}
         onOpenOutput={(path) => void handleOpenWorkspaceOutput(path)}
+        onOpenTraceReplay={(traceId, turnId) =>
+          setTraceReplayModal({ open: true, traceId: traceId ?? null, turnId: turnId ?? null })
+        }
         onGuideAction={handleGuideAction}
       />
 

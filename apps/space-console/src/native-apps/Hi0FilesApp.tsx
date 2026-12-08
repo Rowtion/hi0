@@ -15,8 +15,10 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   Globe,
   HardDrive,
+  LayoutGrid,
   Link2,
   Package,
   Plus,
@@ -39,7 +41,16 @@ import {
   IMAGE_EXTS,
   VIDEO_EXTS,
 } from './file-types';
+import type { LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import { AppWelcomeGate } from '../components/AppWelcomeGate';
+import { OutputsSpatialCanvas } from '../components/OutputsSpatialCanvas';
+import {
+  normalizeTagPath,
+  readSpaceTagMap,
+  SPACE_TAG_DEFS,
+  subscribeSpaceTags,
+  type SpaceTagColor,
+} from '../lib/space-tags';
 import { useI18n, type MessageKey } from '../i18n';
 
 interface SpaceFsEntry {
@@ -72,9 +83,11 @@ interface FilesNotice {
 
 export interface Hi0FilesAppProps {
   initialPath?: string;
+  recentOutputs?: LiveWorkspaceOutput[];
   onOpenInNotes: (relPath: string) => void;
   onOpenInPreview: (relPath: string) => void;
   onOpenInBrowser?: (workspacePath: string) => void;
+  onOpenTraceReplay?: (traceId?: string, turnId?: string) => void;
 }
 
 const SIDEBAR_ROOTS: Array<{ path: string; labelKey: MessageKey; icon: ReactNode }> = [
@@ -120,13 +133,28 @@ function entryIcon(name: string, isDirectory: boolean) {
 
 export function Hi0FilesApp({
   initialPath = '',
+  recentOutputs = [],
   onOpenInNotes,
-  onOpenInPreview,
+  onOpenInPreview: _onOpenInPreview,
   onOpenInBrowser,
+  onOpenTraceReplay,
 }: Hi0FilesAppProps) {
-  const { t, tp, formatDate: formatLocaleDate } = useI18n();
-  const [viewMode, setViewMode] = useState<'browse' | 'trash'>('browse');
-  const [cwd, setCwd] = useState(initialPath);
+  const { t, tp, locale, formatDate: formatLocaleDate } = useI18n();
+  const isZh = locale.startsWith('zh');
+  const parsedInit = useMemo(() => {
+    if (initialPath.startsWith('__focus__:')) {
+      return { mode: 'canvas' as const, focus: initialPath.slice('__focus__:'.length), dir: '' };
+    }
+    if (initialPath && initialPath.trim().length > 0) {
+      return { mode: 'browse' as const, focus: null, dir: initialPath };
+    }
+    return { mode: 'canvas' as const, focus: null, dir: '' };
+  }, [initialPath]);
+  const [viewMode, setViewMode] = useState<'canvas' | 'browse' | 'trash'>(parsedInit.mode);
+  const [canvasFocusPath, setCanvasFocusPath] = useState<string | null>(parsedInit.focus);
+  const [activeTagFilter, setActiveTagFilter] = useState<SpaceTagColor | null>(null);
+  const [tagMap, setTagMap] = useState<Record<string, SpaceTagColor[]>>(() => readSpaceTagMap());
+  const [cwd, setCwd] = useState(parsedInit.dir);
   const [entries, setEntries] = useState<SpaceFsEntry[]>([]);
   const [trashItems, setTrashItems] = useState<SpaceTrashItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -221,12 +249,20 @@ export function Hi0FilesApp({
   }, [t]);
 
   useEffect(() => {
+    return subscribeSpaceTags(setTagMap);
+  }, []);
+
+  useEffect(() => {
     void loadTrash();
     void loadLinkedFolders();
   }, [loadTrash, loadLinkedFolders]);
 
   useEffect(() => {
-    if (initialPath !== undefined) {
+    if (initialPath.startsWith('__focus__:')) {
+      setViewMode('canvas');
+      setActiveTagFilter(null);
+      setCanvasFocusPath(initialPath.slice('__focus__:'.length));
+    } else if (initialPath && initialPath.trim().length > 0) {
       setViewMode('browse');
       setCwd(initialPath);
     }
@@ -237,13 +273,32 @@ export function Hi0FilesApp({
       setPendingDeletePath(null);
       setExpandedFilePath(null);
       void loadDir(cwd);
-    } else {
+    } else if (viewMode === 'trash') {
       setPendingPurgeId(null);
       setConfirmEmptyTrash(false);
       setLoading(true);
       void loadTrash().finally(() => setLoading(false));
     }
   }, [viewMode, cwd, loadDir, loadTrash]);
+
+  const canvasOutputs = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    const filesOnly = recentOutputs.filter((o) => !o.isDirectory);
+    if (!q) return filesOnly;
+    return filesOnly.filter(
+      (o) => o.name.toLowerCase().includes(q) || o.path.toLowerCase().includes(q),
+    );
+  }, [recentOutputs, filter]);
+
+  const tagCounts = useMemo(() => {
+    const counts: Partial<Record<SpaceTagColor, number>> = {};
+    for (const tags of Object.values(tagMap)) {
+      for (const c of tags) {
+        counts[c] = (counts[c] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [tagMap]);
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -331,7 +386,9 @@ export function Hi0FilesApp({
     }
     if (cls.kind === 'preview') {
       setExpandedFilePath(null);
-      onOpenInPreview(entry.path);
+      setActiveTagFilter(null);
+      setCanvasFocusPath(normalizeTagPath(entry.path));
+      setViewMode('canvas');
       return;
     }
     if (cls.kind === 'editor') {
@@ -602,6 +659,63 @@ export function Hi0FilesApp({
     <AppWelcomeGate appId="files">
     <div className="hi0-napp-split">
       <aside className="hi0-napp-side" aria-label={t('files.sidebar.quickAccessAria')}>
+        <button
+          type="button"
+          className="hi0-napp-side__item"
+          data-active={viewMode === 'canvas' && activeTagFilter === null}
+          onClick={() => {
+            setActiveTagFilter(null);
+            setCanvasFocusPath(null);
+            setViewMode('canvas');
+          }}
+        >
+          <LayoutGrid size={14} aria-hidden="true" />
+          <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {isZh ? '空间画布' : 'Space Canvas'}
+          </span>
+          {recentOutputs.length > 0 ? (
+            <span className="hi0-files-badge">{recentOutputs.length}</span>
+          ) : null}
+        </button>
+
+        <div className="hi0-napp-side__sep" />
+
+        <div className="hi0-napp-side__head">
+          <span>{isZh ? '标签' : 'Tags'}</span>
+        </div>
+        {SPACE_TAG_DEFS.map((tag) => {
+          const active = viewMode === 'canvas' && activeTagFilter === tag.id;
+          const count = tagCounts[tag.id] ?? 0;
+          return (
+            <button
+              key={tag.id}
+              type="button"
+              className="hi0-napp-side__item"
+              data-active={active}
+              onClick={() => {
+                setViewMode('canvas');
+                setCanvasFocusPath(null);
+                setActiveTagFilter((cur) => (cur === tag.id ? null : tag.id));
+              }}
+            >
+              <span
+                className="hi0-tag-dot"
+                style={{ backgroundColor: tag.hex, width: 10, height: 10 }}
+                aria-hidden="true"
+              />
+              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {isZh ? tag.zh : tag.en}
+              </span>
+              {count > 0 ? <span className="hi0-files-badge">{count}</span> : null}
+            </button>
+          );
+        })}
+
+        <div className="hi0-napp-side__sep" />
+
+        <div className="hi0-napp-side__head">
+          <span>{isZh ? '目录' : 'Folders'}</span>
+        </div>
         {SIDEBAR_ROOTS.map((root) => {
           const active =
             viewMode === 'browse' &&
@@ -757,7 +871,72 @@ export function Hi0FilesApp({
       </aside>
 
       <div className="hi0-napp-main">
-        {viewMode === 'browse' ? (
+        {viewMode === 'canvas' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+            <div className="hi0-napp-toolbar">
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--hi0-ink-strong)' }}>
+                  {activeTagFilter
+                    ? isZh
+                      ? SPACE_TAG_DEFS.find((d) => d.id === activeTagFilter)?.zh
+                      : SPACE_TAG_DEFS.find((d) => d.id === activeTagFilter)?.en
+                    : isZh
+                      ? '空间画布'
+                      : 'Space Canvas'}
+                </span>
+                {activeTagFilter ? (
+                  <button
+                    type="button"
+                    className="hi0-napp-btn hi0-napp-btn--xs"
+                    onClick={() => setActiveTagFilter(null)}
+                  >
+                    {isZh ? '清除筛选' : 'Clear'}
+                  </button>
+                ) : null}
+              </div>
+              <div className="hi0-napp-toolbar__right">
+                <input
+                  type="search"
+                  className="hi0-napp-input"
+                  style={{ width: 170 }}
+                  placeholder={t('files.filterPlaceholder')}
+                  value={filter}
+                  onChange={(ev) => setFilter(ev.target.value)}
+                />
+                {onOpenTraceReplay ? (
+                  <button
+                    type="button"
+                    className="hi0-napp-btn"
+                    onClick={() => onOpenTraceReplay()}
+                  >
+                    <GitBranch size={13} aria-hidden="true" />
+                    <span>Space Traces</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="hi0-napp-btn"
+                  title={t('files.openInFinder')}
+                  onClick={() => void openInFinder('')}
+                >
+                  <FolderOpen size={13} aria-hidden="true" />
+                  <span>Finder</span>
+                </button>
+              </div>
+            </div>
+            <div style={{ position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+              <OutputsSpatialCanvas
+                outputs={canvasOutputs}
+                initialFocusPath={canvasFocusPath}
+                activeTagFilter={activeTagFilter}
+                onTagFilterChange={setActiveTagFilter}
+                hideInternalTagFilter
+                onOpenInNotes={onOpenInNotes}
+                onOpenTraceReplay={onOpenTraceReplay}
+              />
+            </div>
+          </div>
+        ) : viewMode === 'browse' ? (
           <>
             <div className="hi0-napp-toolbar">
               <div className="hi0-files-crumbs" aria-label={t('files.crumbsAria')}>

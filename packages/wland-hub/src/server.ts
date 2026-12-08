@@ -47,6 +47,7 @@ import {
 import { DemoDirector, isDemoScenarioId } from './demo-director.js';
 import { redactSecretText } from './redaction.js';
 import { ShellRunRegistry } from './shell-stream.js';
+import { SpaceSnapshotManager } from './space-snapshots.js';
 import {
   createMcpRuntime,
   MCP_TOOL_DEFINITIONS,
@@ -767,6 +768,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const MAX_HTTP_MCP_SESSIONS = 500;
   const behaviorGovernor = new McpBehaviorGovernor();
   let traceRecorderRef: VisualTraceRecorder | null = null;
+  let spaceSnapshotsRef: SpaceSnapshotManager | null = null;
   let activeBuiltinTurn: { sessionId: string; turnId: string; turnTitle: string } | null = null;
   let cachedBootApps: { at: number; apps: GuestAppInfo[] } | null = null;
   const MAX_ACTIVITY_ENTRIES = 500;
@@ -1713,6 +1715,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
     const wsBefore = shouldDiffWorkspace
       ? snapshotWorkspaceTree(currentSpaceState.spaceDir || options.workspaceDir)
       : null;
+    if (shouldDiffWorkspace) {
+      const baselineWs = currentSpaceState.spaceDir || options.workspaceDir;
+      if (baselineWs) {
+        void spaceSnapshotsRef?.ensureBaseline(baselineWs).catch(() => null);
+      }
+    }
 
     seq += 1;
     broadcastControlEvent({
@@ -2135,6 +2143,15 @@ export async function createHubServer(options: HubServerOptions = {}) {
       entry.turnId = recordedMeta.turnId;
       entry.turnTitle = recordedMeta.turnTitle;
       entry.traceSource = recordedMeta.traceSource;
+      if (wsRoot && (workspaceDiff.length > 0 || entry.savedPath)) {
+        spaceSnapshotsRef?.scheduleTurnSnapshot({
+          workspaceDir: wsRoot,
+          traceId: recordedMeta.traceId,
+          turnId: recordedMeta.turnId,
+          title: recordedMeta.turnTitle || recordedMeta.traceTitle || entry.summary,
+          agent: osUser.displayName || client,
+        });
+      }
       if (recordedMeta.phaseId) entry.phaseId = recordedMeta.phaseId;
       if (recordedMeta.phaseKind) entry.phaseKind = recordedMeta.phaseKind;
       if (recordedMeta.phaseTitle) entry.phaseTitle = recordedMeta.phaseTitle;
@@ -2478,6 +2495,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
       enabled: !demoMode,
     });
   traceRecorderRef = traceRecorder;
+  const spaceSnapshots = new SpaceSnapshotManager();
+  spaceSnapshotsRef = spaceSnapshots;
 
   const healGuestRelaysAfterVmRestart = () => {
     if (demoMode) return;
@@ -3278,7 +3297,65 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/traces/provenance') {
+      await traceRecorder.flush();
+      sendJson(res, 200, {
+        ok: true,
+        provenance: traceRecorder.getOutputProvenanceMap(),
+      });
+      return;
+    }
+
+    const traceSnapshotsMatch = url.pathname.match(/^\/api\/traces\/([^/]+)\/snapshots$/);
+    if (req.method === 'GET' && traceSnapshotsMatch) {
+      const traceId = decodeURIComponent(traceSnapshotsMatch[1]);
+      const ws = currentSpaceState.spaceDir || options.workspaceDir || '';
+      const snapshots = ws ? await spaceSnapshots.listSnapshots(ws, { traceId }) : [];
+      sendJson(res, 200, { ok: true, traceId, snapshots });
+      return;
+    }
+
+    const traceDiffMatch = url.pathname.match(/^\/api\/traces\/([^/]+)\/diff$/);
+    if (req.method === 'GET' && traceDiffMatch) {
+      const ws = currentSpaceState.spaceDir || options.workspaceDir || '';
+      const fromCommit = url.searchParams.get('from') ?? '';
+      const toCommit = url.searchParams.get('to') ?? '';
+      const filePath = url.searchParams.get('file') ?? undefined;
+      if (!ws) {
+        sendJson(res, 400, { ok: false, error: 'Workspace directory not configured' });
+        return;
+      }
+      const diff = await spaceSnapshots.getDiff({
+        workspaceDir: ws,
+        fromCommit,
+        toCommit,
+        filePath,
+      });
+      sendJson(res, diff.ok ? 200 : 400, diff);
+      return;
+    }
+
+    const traceRollbackMatch = url.pathname.match(/^\/api\/traces\/([^/]+)\/rollback$/);
+    if (req.method === 'POST' && traceRollbackMatch) {
+      const ws = currentSpaceState.spaceDir || options.workspaceDir || '';
+      if (!ws) {
+        sendJson(res, 400, { ok: false, error: 'Workspace directory not configured' });
+        return;
+      }
+      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const targetCommit = typeof body.targetCommit === 'string' ? body.targetCommit.trim() : '';
+      const reason = typeof body.reason === 'string' ? body.reason : undefined;
+      const result = await spaceSnapshots.rollbackToCommit({
+        workspaceDir: ws,
+        targetCommit,
+        reason,
+      });
+      sendJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/traces') {
+      await spaceSnapshots.flushPending();
       await traceRecorder.flush();
       sendJson(res, 200, {
         ok: true,
@@ -3312,6 +3389,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     if (req.method === 'DELETE' && url.pathname === '/api/traces') {
+      await spaceSnapshots.flushPending();
       await traceRecorder.flush();
       const removed = traceRecorder.clearAllTraces();
       sendJson(res, 200, { ok: true, removed });
@@ -3338,6 +3416,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     const tracePlayerMatch = url.pathname.match(/^\/api\/traces\/([^/]+)\/player$/);
     if (req.method === 'GET' && tracePlayerMatch) {
+      await spaceSnapshots.flushPending();
       await traceRecorder.flush();
       const traceId = decodeURIComponent(tracePlayerMatch[1]);
       const trace = traceRecorder.getTrace(traceId);
@@ -3362,6 +3441,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     const traceExportMatch = url.pathname.match(/^\/api\/traces\/([^/]+)\/export$/);
     if (req.method === 'POST' && traceExportMatch) {
+      await spaceSnapshots.flushPending();
       await traceRecorder.flush();
       const traceId = decodeURIComponent(traceExportMatch[1]);
       if (!/^[a-z0-9][a-z0-9_-]{3,63}$/i.test(traceId)) {
@@ -3428,6 +3508,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     const traceItemMatch = url.pathname.match(/^\/api\/traces\/([^/]+)$/);
     if (traceItemMatch && (req.method === 'GET' || req.method === 'DELETE' || req.method === 'PATCH')) {
+      await spaceSnapshots.flushPending();
       await traceRecorder.flush();
       const traceId = decodeURIComponent(traceItemMatch[1]);
       if (req.method === 'DELETE') {
@@ -7347,6 +7428,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       await devPortProxy.close();
       await dockerRelay.stop();
       await hostFsRelay.stop();
+      await spaceSnapshots.flushPending();
       await traceRecorder.flush();
       await agentRunner?.close();
       shadow?.disconnect();

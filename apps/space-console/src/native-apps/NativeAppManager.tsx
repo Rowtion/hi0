@@ -54,10 +54,10 @@ const APP_META: Record<
     titleKey: 'apps.files',
     iconId: 'files',
     defaultRect: (vw, vh) => ({
-      x: Math.max(24, Math.round((vw - 780) / 2) - 40),
-      y: Math.max(60, Math.round((vh - 500) / 2) - 20),
-      width: Math.min(780, vw - 48),
-      height: Math.min(500, vh - 150),
+      x: Math.max(24, Math.round((vw - 980) / 2) - 24),
+      y: Math.max(54, Math.round((vh - 640) / 2) - 10),
+      width: Math.min(980, vw - 48),
+      height: Math.min(640, vh - 136),
     }),
   },
   notes: {
@@ -131,7 +131,7 @@ export function mapRuntimeIdToNativeApp(runtimeAppId: string): NativeAppId | nul
   if (runtimeAppId === 'nautilus' || runtimeAppId === 'files') return 'files';
   if (runtimeAppId === 'gnome-text-editor' || runtimeAppId === 'notes') return 'notes';
   if (runtimeAppId === 'eog' || runtimeAppId === 'loupe' || runtimeAppId === 'papers' || runtimeAppId === 'preview') {
-    return 'preview';
+    return 'files';
   }
   if (runtimeAppId === 'guide' || runtimeAppId === '__hi0_guide__') return 'guide';
   if (runtimeAppId === 'activity' || runtimeAppId === '__hi0_activity__') return 'activity';
@@ -163,6 +163,7 @@ export interface NativeAppManagerProps {
   onClose: (id: NativeAppId) => void;
   onOpenFileInApp: (id: 'notes' | 'preview' | 'files', relPath: string) => void;
   onOpenOutput?: (path: string) => void;
+  onOpenTraceReplay?: (traceId?: string, turnId?: string) => void;
   onGuideAction: (action: GuideActionId) => void;
 }
 
@@ -190,6 +191,7 @@ export function NativeAppManager({
   onClose,
   onOpenFileInApp,
   onOpenOutput,
+  onOpenTraceReplay,
   onGuideAction,
 }: NativeAppManagerProps) {
   const { t } = useI18n();
@@ -236,9 +238,11 @@ export function NativeAppManager({
               {id === 'files' ? (
                 <Hi0FilesApp
                   initialPath={st.targetPath ?? ''}
+                  recentOutputs={recentOutputs}
                   onOpenInNotes={(p) => onOpenFileInApp('notes', p)}
-                  onOpenInPreview={(p) => onOpenFileInApp('preview', p)}
+                  onOpenInPreview={(p) => onOpenFileInApp('files', `__focus__:${p}`)}
                   onOpenInBrowser={onOpenOutput}
+                  onOpenTraceReplay={onOpenTraceReplay}
                 />
               ) : id === 'notes' ? (
                 <Hi0NotesApp openFilePath={st.targetPath} />

@@ -1,16 +1,14 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { LayoutGroup, motion, useReducedMotion } from 'motion/react';
 import {
-  ArrowUpRight,
   Check,
   Copy,
   FileCode2,
   FileImage,
   FileSpreadsheet,
   FileText,
-  Film,
   FolderOpen,
-  Info,
+  GitBranch,
   LayoutGrid,
   List,
   PanelLeftClose,
@@ -18,7 +16,7 @@ import {
 } from 'lucide-react';
 import type { LiveActivityEntry, LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import type { RuntimeResourcesInfo } from '../chat/SettingsModal';
-import { openInFinder, openOnHost } from '../chat/space-types';
+import { openInFinder } from '../chat/space-types';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from '../onboarding/ai-agents';
 import {
   ACTIVITY_IMAGE_EXTS,
@@ -28,14 +26,12 @@ import {
   formatFullTimestamp,
   galleryCategoryOf,
   normalizeWorkspaceRel,
-  parseDelimitedRows,
   resolveEntryOutputs,
   selectRegisteredActivityAgents,
   type ActivityGalleryCategory,
   type ActivityHostClientSummary,
   type ActivityOsUserSummary,
 } from './activity-helpers';
-import { renderHighlightedCode, renderMarkdownDocument } from './editor-render';
 import { classifyWorkspaceFile } from './file-types';
 import { AppWelcomeGate } from '../components/AppWelcomeGate';
 import { OutputsSpatialCanvas } from '../components/OutputsSpatialCanvas';
@@ -53,7 +49,7 @@ export interface Hi0ActivityAppProps {
   onOpenInFiles?: (dirPath: string) => void;
 }
 
-type StageTab = 'preview' | 'gallery' | 'terminal' | 'env';
+type StageTab = 'gallery' | 'terminal' | 'env';
 type StreamFilter = 'all' | 'running';
 
 function resolveBuiltinMeta(id: string) {
@@ -113,13 +109,6 @@ function AgentBrandMark({
   );
 }
 
-interface TextPreviewState {
-  path: string;
-  loading: boolean;
-  content: string | null;
-  error: string | null;
-}
-
 function normalizeCmdSnippet(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim().replace(/(\.\.\.|…)+$/, '').trim();
 }
@@ -158,7 +147,7 @@ export function Hi0ActivityApp({
   resources,
   initialTarget,
   onOpenOutput: _onOpenOutput,
-  onOpenInFiles,
+  onOpenInFiles: _onOpenInFiles,
 }: Hi0ActivityAppProps) {
   const { t, tp, locale } = useI18n();
   const reducedMotion = useReducedMotion() ?? false;
@@ -167,13 +156,12 @@ export function Hi0ActivityApp({
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [streamFilter, setStreamFilter] = useState<StreamFilter>('all');
   const [streamCollapsed, setStreamCollapsed] = useState(false);
-  const [stageTab, setStageTab] = useState<StageTab>(() =>
-    initialTarget && initialTarget !== '__gallery__' ? 'preview' : 'gallery',
-  );
+  const [stageTab, setStageTab] = useState<StageTab>('gallery');
   const [galleryCategory, setGalleryCategory] = useState<ActivityGalleryCategory>('all');
   const [galleryView, setGalleryView] = useState<'canvas' | 'grid'>('canvas');
   const [traceReplayOpen, setTraceReplayOpen] = useState(false);
   const [traceReplayId, setTraceReplayId] = useState<string | null>(null);
+  const [traceReplayTurnId, setTraceReplayTurnId] = useState<string | null>(null);
   const [devPorts, setDevPorts] = useState<
     Array<{ port: number; process: string; alias?: string | null; url: string }>
   >([]);
@@ -197,26 +185,19 @@ export function Hi0ActivityApp({
   const [selectedOutputPath, setSelectedOutputPath] = useState<string | null>(() =>
     initialTarget && initialTarget !== '__gallery__' ? normalizeWorkspaceRel(initialTarget) : null,
   );
-  const [infoOpen, setInfoOpen] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
-  const [brokenImgPath, setBrokenImgPath] = useState<string | null>(null);
-  const [textPreview, setTextPreview] = useState<TextPreviewState>({
-    path: '',
-    loading: false,
-    content: null,
-    error: null,
-  });
 
   // React to external openNativeApp('activity', target) updates
   useEffect(() => {
     if (!initialTarget) return;
     if (initialTarget === '__gallery__') {
       setStageTab('gallery');
+      setSelectedOutputPath(null);
       return;
     }
     setSelectedOutputPath(normalizeWorkspaceRel(initialTarget));
-    setStageTab('preview');
-    setInfoOpen(false);
+    setGalleryView('canvas');
+    setStageTab('gallery');
   }, [initialTarget]);
 
   // Load registered OS user directory via /api/mcp/clients (same source of truth as Settings → OS Users)
@@ -357,66 +338,6 @@ export function Hi0ActivityApp({
   }, [outputByRel, selectedOutputPath]);
 
   const activeOutputRel = activeOutput ? normalizeWorkspaceRel(activeOutput.path) : '';
-  const activeOutputExt = activeOutput ? extOfName(activeOutput.name) : '';
-  const activeOutputClass = useMemo(
-    () => (activeOutput ? classifyWorkspaceFile(activeOutput.name) : null),
-    [activeOutput, locale],
-  );
-  const isDelimitedTable = activeOutputExt === '.csv' || activeOutputExt === '.tsv';
-
-  // Reset image error state when switching file
-  useEffect(() => {
-    setBrokenImgPath(null);
-  }, [activeOutputRel]);
-
-  // Load text content for markdown / code / plain text / csv / tsv previews
-  useEffect(() => {
-    if (stageTab !== 'preview' || !activeOutputRel || !activeOutputClass) return;
-    if (activeOutputClass.kind !== 'editor' && !isDelimitedTable) return;
-
-    let cancelled = false;
-    setTextPreview({ path: activeOutputRel, loading: true, content: null, error: null });
-
-    fetch(`/api/space/text?path=${encodeURIComponent(activeOutputRel)}`)
-      .then(async (res) => {
-        const data = (await res.json().catch(() => null)) as {
-          ok?: boolean;
-          content?: string;
-          error?: string;
-        } | null;
-        if (cancelled) return;
-        if (!res.ok || !data?.ok) {
-          setTextPreview({
-            path: activeOutputRel,
-            loading: false,
-            content: null,
-            error: data?.error || t('activity.error.textPreview'),
-          });
-          return;
-        }
-        setTextPreview({
-          path: activeOutputRel,
-          loading: false,
-          content: data.content ?? '',
-          error: null,
-        });
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setTextPreview({
-            path: activeOutputRel,
-            loading: false,
-            content: null,
-            error: t('activity.error.readFailed'),
-          });
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeOutputClass, activeOutputRel, isDelimitedTable, stageTab, t]);
-
   const selectedAgent = selectedUserId ? agentById.get(selectedUserId) ?? null : null;
   const anyRunning = entries.some((e) => e.status === 'running');
 
@@ -451,204 +372,6 @@ export function Hi0ActivityApp({
     if (cls.isCode) return <FileCode2 size={15} strokeWidth={1.6} />;
     if (ext === '.csv' || ext === '.tsv') return <FileSpreadsheet size={15} strokeWidth={1.6} />;
     return <FileText size={15} strokeWidth={1.6} />;
-  }
-
-  function renderPreviewStage(): ReactNode {
-    if (!activeOutput || !activeOutputRel || !activeOutputClass) {
-      return (
-        <div className="hi0-act-empty">
-          <span>{t('activity.empty.preview')}</span>
-          {fileOutputs.length > 0 ? (
-            <button
-              type="button"
-              className="hi0-act-ghost-btn hi0-act-ghost-btn--bordered"
-              onClick={() => setStageTab('gallery')}
-            >
-              <span>{t('activity.tab.gallery')} ({fileOutputs.length})</span>
-            </button>
-          ) : null}
-        </div>
-      );
-    }
-
-    const fileUrl = `/api/space/file?path=${encodeURIComponent(activeOutputRel)}`;
-    const ext = activeOutputExt;
-
-    if (ACTIVITY_IMAGE_EXTS.has(ext)) {
-      if (brokenImgPath === activeOutputRel) {
-        return (
-          <div className="hi0-act-empty hi0-act-empty--file">
-            <div className="hi0-act-mono">{activeOutput.name}</div>
-            <span>{t('activity.empty.imageUnavailable')}</span>
-          </div>
-        );
-      }
-      return (
-        <div className="hi0-act-preview-media">
-          <div className="hi0-act-figure-head">
-            <span className="hi0-act-figure-name">{activeOutput.name}</span>
-            <span className="hi0-act-mono hi0-act-muted">
-              {activeOutput.size > 0 ? formatByteSize(activeOutput.size) : ''}
-            </span>
-          </div>
-          <img
-            src={fileUrl}
-            alt={activeOutput.name}
-            loading="lazy"
-            decoding="async"
-            className="hi0-act-preview-img"
-            onError={() => setBrokenImgPath(activeOutputRel)}
-          />
-        </div>
-      );
-    }
-
-    if (ext === '.pdf') {
-      return <iframe title={activeOutput.name} src={fileUrl} className="hi0-act-preview-frame" />;
-    }
-
-    if (ext === '.html' || ext === '.htm') {
-      return (
-        <iframe
-          title={activeOutput.name}
-          src={fileUrl}
-          sandbox="allow-scripts"
-          className="hi0-act-preview-frame"
-        />
-      );
-    }
-
-    if (ext === '.mp4' || ext === '.webm' || ext === '.mov') {
-      return (
-        <div className="hi0-act-preview-media">
-          <video src={fileUrl} controls className="hi0-act-preview-img" />
-        </div>
-      );
-    }
-
-    if (ext === '.mp3' || ext === '.wav' || ext === '.ogg' || ext === '.m4a') {
-      return (
-        <div className="hi0-act-preview-media">
-          <audio src={fileUrl} controls />
-        </div>
-      );
-    }
-
-    if (isDelimitedTable) {
-      if (textPreview.loading || textPreview.path !== activeOutputRel) {
-        return <div className="hi0-act-empty">{t('common.loading')}</div>;
-      }
-      if (textPreview.error !== null) {
-        return <div className="hi0-act-empty">{textPreview.error}</div>;
-      }
-      const rows = parseDelimitedRows(textPreview.content ?? '', ext === '.tsv' ? '\t' : ',', 100);
-      if (rows.length === 0) {
-        return <div className="hi0-act-empty">{t('activity.empty.table')}</div>;
-      }
-      const [header, ...body] = rows;
-      const isNumericCell = (val: string) => /^-?\d+(\.\d+)?([eE][+-]?\d+)?%?$/.test(val.trim());
-      return (
-        <div className="hi0-act-table-wrap">
-          <div className="hi0-act-figure-head" style={{ maxWidth: 'none', marginBottom: 10 }}>
-            <span className="hi0-act-figure-name">{activeOutput.name}</span>
-            <span className="hi0-act-mono hi0-act-muted">
-              {tp('activity.table.rows', body.length)} · {header.length} 列
-            </span>
-          </div>
-          <div className="hi0-act-table-scroll">
-            <table className="hi0-act-table">
-              <thead>
-                <tr>
-                  <th className="hi0-act-table__idx">#</th>
-                  {header.map((col, i) => (
-                    <th key={i}>{col}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {body.map((r, ri) => (
-                  <tr key={ri}>
-                    <td className="hi0-act-table__idx">{ri + 1}</td>
-                    {header.map((_, ci) => {
-                      const val = r[ci] ?? '';
-                      return (
-                        <td
-                          key={ci}
-                          className={isNumericCell(val) ? 'hi0-act-table__num' : undefined}
-                          title={val.length > 28 ? val : undefined}
-                        >
-                          {val}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      );
-    }
-
-    if (activeOutputClass.kind === 'editor') {
-      if (textPreview.loading || textPreview.path !== activeOutputRel) {
-        return <div className="hi0-act-empty">{t('common.loading')}</div>;
-      }
-      if (textPreview.error !== null) {
-        return <div className="hi0-act-empty">{textPreview.error}</div>;
-      }
-      const text = textPreview.content ?? '';
-      if (activeOutputClass.isMarkdown) {
-        return (
-          <article className="hi0-act-doc hi0-ed-md-body">
-            {renderMarkdownDocument(text)}
-          </article>
-        );
-      }
-      const lines = text.split('\n');
-      return (
-        <div className="hi0-act-code">
-          {lines.slice(0, 400).map((line, idx) => (
-            <div className="hi0-act-code__line" key={idx}>
-              <span className="hi0-act-code__ln">{idx + 1}</span>
-              <span className="hi0-act-code__src">
-                {renderHighlightedCode(line || ' ', activeOutputClass.language)}
-              </span>
-            </div>
-          ))}
-        </div>
-      );
-    }
-
-    const parentDir = activeOutputRel.includes('/')
-      ? activeOutputRel.slice(0, activeOutputRel.lastIndexOf('/'))
-      : '';
-
-    return (
-      <div className="hi0-act-empty hi0-act-empty--file">
-        <div className="hi0-act-mono">{activeOutput.name}</div>
-        <div className="hi0-act-empty__actions">
-          {onOpenInFiles ? (
-            <button
-              type="button"
-              className="hi0-act-ghost-btn"
-              onClick={() => onOpenInFiles(parentDir)}
-            >
-              <FolderOpen size={13} />
-              <span>{t('activity.revealInFiles')}</span>
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="hi0-act-ghost-btn"
-            onClick={() => void openInFinder(activeOutputRel)}
-          >
-            <ArrowUpRight size={13} />
-            <span>{t('activity.revealInFinder')}</span>
-          </button>
-        </div>
-      </div>
-    );
   }
 
   function renderTerminalStage(): ReactNode {
@@ -765,13 +488,10 @@ export function Hi0ActivityApp({
           <div style={{ position: 'relative', flex: 1, minHeight: 0, minWidth: 0, width: '100%', overflow: 'hidden' }}>
             <OutputsSpatialCanvas
               outputs={scopedOutputs}
-              onOpenOutput={(p) => {
-                setSelectedOutputPath(normalizeWorkspaceRel(p));
-                setStageTab('preview');
-                setInfoOpen(false);
-              }}
-              onOpenTraceReplay={(tid) => {
+              initialFocusPath={selectedOutputPath}
+              onOpenTraceReplay={(tid, turnId) => {
                 setTraceReplayId(tid ?? null);
+                setTraceReplayTurnId(turnId ?? null);
                 setTraceReplayOpen(true);
               }}
             />
@@ -794,8 +514,8 @@ export function Hi0ActivityApp({
                     className="hi0-output-row__main"
                     onClick={() => {
                       setSelectedOutputPath(rel);
-                      setStageTab('preview');
-                      setInfoOpen(false);
+                      setGalleryView('canvas');
+                      setStageTab('gallery');
                     }}
                   >
                     <span className="hi0-output-row__icon" data-tone={visual.tone} aria-hidden="true">
@@ -1191,7 +911,8 @@ export function Hi0ActivityApp({
                     setSelectedActionId(entry.actionId);
                     if (outs.length > 0 && stageTab !== 'terminal') {
                       setSelectedOutputPath(normalizeWorkspaceRel(outs[0].path));
-                      setStageTab('preview');
+                      setGalleryView('canvas');
+                      setStageTab('gallery');
                     } else if (outs.length === 0) {
                       setStageTab('terminal');
                     }
@@ -1203,7 +924,8 @@ export function Hi0ActivityApp({
                       setSelectedActionId(entry.actionId);
                       if (outs.length > 0 && stageTab !== 'terminal') {
                         setSelectedOutputPath(normalizeWorkspaceRel(outs[0].path));
-                        setStageTab('preview');
+                        setGalleryView('canvas');
+                        setStageTab('gallery');
                       } else if (outs.length === 0) {
                         setStageTab('terminal');
                       }
@@ -1254,12 +976,12 @@ export function Hi0ActivityApp({
                             key={o.path}
                             type="button"
                             className="hi0-act-thumb"
-                            data-active={stageTab === 'preview' && activeOutputRel === rel}
+                            data-active={stageTab === 'gallery' && activeOutputRel === rel}
                             onClick={(ev) => {
                               ev.stopPropagation();
                               setSelectedOutputPath(rel);
-                              setStageTab('preview');
-                              setInfoOpen(false);
+                              setGalleryView('canvas');
+                              setStageTab('gallery');
                             }}
                           >
                             <span className="hi0-act-thumb__mini">{renderMiniThumb(o)}</span>
@@ -1298,7 +1020,6 @@ export function Hi0ActivityApp({
               <div className="hi0-act-stage-nav">
                 {(
                   [
-                    { id: 'preview', label: t('activity.tab.preview') },
                     { id: 'gallery', label: t('activity.tab.gallery') },
                     { id: 'terminal', label: t('activity.tab.terminal') },
                     { id: 'env', label: t('activity.tab.env') },
@@ -1313,7 +1034,6 @@ export function Hi0ActivityApp({
                       data-active={isActive}
                       onClick={() => {
                         setStageTab(tab.id);
-                        setInfoOpen(false);
                       }}
                     >
                       {isActive ? (
@@ -1345,16 +1065,17 @@ export function Hi0ActivityApp({
           <div className="hi0-act-stage-actions">
             <button
               type="button"
-              className={streamCollapsed ? 'hi0-act-ghost-btn' : 'hi0-act-icon-btn'}
-              title={isZh ? '查看执行回放与导出' : 'Open Visual Trace Replay'}
-              aria-label={isZh ? '查看执行回放与导出' : 'Open Visual Trace Replay'}
+              className="hi0-act-ghost-btn"
+              title={isZh ? '打开 Space Traces（变更审查与回滚）' : 'Open Space Traces (Diff & Rollback)'}
+              aria-label={isZh ? '打开 Space Traces' : 'Open Space Traces'}
               onClick={() => {
                 setTraceReplayId(null);
+                setTraceReplayTurnId(null);
                 setTraceReplayOpen(true);
               }}
             >
-              <Film size={13.5} aria-hidden="true" />
-              {streamCollapsed ? <span>{isZh ? '回放' : 'Traces'}</span> : null}
+              <GitBranch size={13.5} aria-hidden="true" />
+              <span>Traces</span>
             </button>
             <button
               type="button"
@@ -1365,67 +1086,22 @@ export function Hi0ActivityApp({
             >
               {streamCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
             </button>
-            {stageTab === 'preview' && activeOutputRel ? (
-              <button
-                type="button"
-                className="hi0-act-ghost-btn"
-                title={t('activity.stage.openTitle', { name: activeOutput?.name ?? activeOutputRel })}
-                onClick={() => void openOnHost(activeOutputRel)}
-              >
-                <span>{t('activity.stage.openOnDevice')}</span>
-                <ArrowUpRight size={13} />
-              </button>
-            ) : null}
           </div>
         </div>
 
         <div className="hi0-act-stage-body" data-tab={stageTab}>
-          {stageTab === 'preview'
-            ? renderPreviewStage()
-            : stageTab === 'gallery'
-              ? renderGalleryStage()
-              : stageTab === 'terminal'
-                ? renderTerminalStage()
-                : renderEnvStage()}
+          {stageTab === 'gallery'
+            ? renderGalleryStage()
+            : stageTab === 'terminal'
+              ? renderTerminalStage()
+              : renderEnvStage()}
         </div>
-
-        {stageTab === 'preview' && activeOutput && activeOutputRel ? (
-          <>
-            <button
-              type="button"
-              className="hi0-act-info-btn"
-              title={t('activity.stage.fileInfo')}
-              aria-label={t('activity.stage.fileInfo')}
-              onClick={() => setInfoOpen((v) => !v)}
-            >
-              <Info size={13} />
-            </button>
-            {infoOpen ? (
-              <div className="hi0-act-info-pop">
-                <div className="hi0-act-mono hi0-act-info-pop__path">/workspace/{activeOutputRel}</div>
-                <div className="hi0-act-muted">
-                  {activeOutput.ownerDisplayName || activeOutput.area}
-                  {activeOutput.size > 0 ? ` · ${formatByteSize(activeOutput.size)}` : ''}
-                  {activeOutput.mtimeMs > 0 ? ` · ${formatClockTime(activeOutput.mtimeMs, true)}` : ''}
-                </div>
-                <button
-                  type="button"
-                  className="hi0-act-ghost-btn"
-                  style={{ alignSelf: 'flex-start', paddingLeft: 0, marginTop: 2 }}
-                  onClick={() => void openInFinder(activeOutputRel)}
-                >
-                  <FolderOpen size={12.5} />
-                  <span>{t('activity.revealInFinder')}</span>
-                </button>
-              </div>
-            ) : null}
-          </>
-        ) : null}
       </main>
     </div>
     <TraceReplayModal
       open={traceReplayOpen}
       initialTraceId={traceReplayId}
+      initialTurnId={traceReplayTurnId}
       onClose={() => setTraceReplayOpen(false)}
     />
     </AppWelcomeGate>
