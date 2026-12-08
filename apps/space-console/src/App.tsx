@@ -513,19 +513,22 @@ export function App() {
   });
 
   const [quickLookPath, setQuickLookPath] = useState<string | null>(null);
+  const [quickLookSiblings, setQuickLookSiblings] = useState<LiveWorkspaceOutput[] | null>(null);
 
   const openNativeApp = useCallback(
-    (id: NativeAppId, targetPath?: string | null) => {
+    (id: NativeAppId, targetPath?: string | null, previewSiblings?: LiveWorkspaceOutput[]) => {
       wlandRef.current?.input.blur();
       // Global Preview is a lightweight desktop Quick Look overlay — never hijacks Files window
       if (id === 'preview') {
         const cleanTarget = targetPath ? normalizeWorkspaceRel(targetPath) : '';
         if (cleanTarget) {
+          setQuickLookSiblings(previewSiblings ?? null);
           setQuickLookPath(cleanTarget);
           return;
         }
         const fallbackOutput = recentOutputsRef.current.find((o) => !o.isDirectory);
         if (fallbackOutput) {
+          setQuickLookSiblings(previewSiblings ?? null);
           setQuickLookPath(normalizeWorkspaceRel(fallbackOutput.path));
           return;
         }
@@ -1411,6 +1414,7 @@ export function App() {
       return;
     }
     if (cls.kind === 'preview' || cls.kind === 'editor') {
+      setQuickLookSiblings(null);
       setQuickLookPath(normalizeWorkspaceRel(cleanRel));
       return;
     }
@@ -3375,7 +3379,7 @@ export function App() {
         onFocus={focusNativeApp}
         onMinimize={minimizeNativeApp}
         onClose={closeNativeApp}
-        onOpenFileInApp={(appId, relPath) => openNativeApp(appId, relPath)}
+        onOpenFileInApp={(appId, relPath, siblings) => openNativeApp(appId, relPath, siblings)}
         onOpenOutput={(path) => void handleOpenWorkspaceOutput(path)}
         onGuideAction={handleGuideAction}
       />
@@ -3383,8 +3387,11 @@ export function App() {
       {/* Lightweight Desktop Quick Look Overlay (the single unified preview across Hi0) */}
       <SpaceQuickLookOverlay
         filePath={quickLookPath}
-        recentOutputs={recentOutputs}
-        onClose={() => setQuickLookPath(null)}
+        recentOutputs={quickLookSiblings ?? recentOutputs}
+        onClose={() => {
+          setQuickLookPath(null);
+          setQuickLookSiblings(null);
+        }}
         onSelectPath={(rel) => setQuickLookPath(rel)}
         onEditInNotes={(rel) => openNativeApp('notes', rel)}
       />

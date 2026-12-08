@@ -158,7 +158,11 @@ export interface NativeAppManagerProps {
   onFocus: (id: NativeAppId) => void;
   onMinimize: (id: NativeAppId) => void;
   onClose: (id: NativeAppId) => void;
-  onOpenFileInApp: (id: 'notes' | 'preview' | 'files', relPath: string) => void;
+  onOpenFileInApp: (
+    id: 'notes' | 'preview' | 'files',
+    relPath: string,
+    siblings?: LiveWorkspaceOutput[],
+  ) => void;
   onOpenOutput?: (path: string) => void;
   onGuideAction: (action: GuideActionId) => void;
 }
@@ -233,8 +237,8 @@ export function NativeAppManager({
               {id === 'files' ? (
                 <Hi0FilesApp
                   initialPath={st.targetPath ?? ''}
-                  onOpenInPreview={(p) => onOpenFileInApp('preview', p)}
-                  onOpenInBrowser={onOpenOutput}
+                  recentOutputs={recentOutputs}
+                  onOpenInPreview={(p, siblings) => onOpenFileInApp('preview', p, siblings)}
                 />
               ) : id === 'notes' ? (
                 <Hi0NotesApp openFilePath={st.targetPath} />
