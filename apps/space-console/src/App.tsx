@@ -1833,7 +1833,6 @@ export function App() {
 
   const openNativeDockIds = useMemo(() => {
     const ids = new Set<string>();
-    if (nativeApps.files.open) ids.add('nautilus');
     if (nativeApps.notes.open) ids.add('gnome-text-editor');
     if (nativeApps.preview.open) ids.add('eog');
     if (nativeApps.activity.open) ids.add('__hi0_activity__');
@@ -1841,7 +1840,6 @@ export function App() {
     return ids;
   }, [
     nativeApps.activity.open,
-    nativeApps.files.open,
     nativeApps.guide.open,
     nativeApps.notes.open,
     nativeApps.preview.open,
@@ -1859,7 +1857,7 @@ export function App() {
 
   const pinnedDockItems = useMemo(() => {
     const pinned = dockItems.filter((item) => isPinnedDockApp(item) || pinnedDockSet.has(item.id));
-    const coreOrder = ['nautilus', 'chromium', 'foot'];
+    const coreOrder = ['chromium', 'foot'];
     return [...pinned].sort((a, b) => {
       const ia = coreOrder.indexOf(a.id);
       const ib = coreOrder.indexOf(b.id);
@@ -3138,6 +3136,7 @@ export function App() {
 
         <DockOutputsStack
           open={dockOutputsOpen}
+          windowOpen={nativeApps.files.open}
           onOpenChange={setDockOutputsOpen}
           outputs={recentOutputs}
           unseenCount={unseenOutputsCount}

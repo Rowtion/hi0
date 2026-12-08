@@ -163,7 +163,7 @@ test('computeDockApps includes pinned builtins plus running GUI apps only and ne
 
   assert.deepEqual(
     dock.map((item) => item.id),
-    ['chromium', 'nautilus', 'foot', 'gimp', 'inkscape'],
+    ['chromium', 'foot', 'gimp', 'inkscape'],
   );
   assert.equal(dock.some((item) => item.id === 'git' || item.id === 'ffmpeg'), false);
 });
@@ -383,7 +383,7 @@ test('local-service windows keep dedicated badges while browser tabs resolve to 
   });
   assert.deepEqual(
     dockAfterClose.map((item) => item.id),
-    ['chromium', 'nautilus', 'foot', 'gimp'],
+    ['chromium', 'foot', 'gimp'],
   );
 
   // openNativeAppIds includes open host-native apps (e.g. notes, preview, passwords) in the dynamic dock and drops them on close
@@ -416,7 +416,7 @@ test('local-service windows keep dedicated badges while browser tabs resolve to 
   });
   assert.deepEqual(
     dockWithNativeOpen.map((item) => item.id),
-    ['chromium', 'nautilus', 'foot', 'gnome-text-editor', '__hi0_guide__'],
+    ['chromium', 'foot', 'gnome-text-editor', '__hi0_guide__'],
   );
   const dockWithNativeClosed = computeDockApps(appsWithNative, [], new Set(['__hi0_guide__']), {
     liveWindowsOnly: true,
@@ -424,6 +424,6 @@ test('local-service windows keep dedicated badges while browser tabs resolve to 
   });
   assert.deepEqual(
     dockWithNativeClosed.map((item) => item.id),
-    ['chromium', 'nautilus', 'foot', '__hi0_guide__'],
+    ['chromium', 'foot', '__hi0_guide__'],
   );
 });

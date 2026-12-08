@@ -265,7 +265,7 @@ export const DEFAULT_APPS: GuestAppInfo[] = [
     preinstalled: true,
     running: false,
     pid: null,
-    pinnedInDock: true,
+    pinnedInDock: false,
   },
   {
     id: 'foot',

@@ -16,6 +16,7 @@ import { RollingNumber } from './MotionPrimitives';
 
 export interface DockOutputsStackProps {
   open: boolean;
+  windowOpen?: boolean;
   onOpenChange: (open: boolean) => void;
   outputs: readonly LiveWorkspaceOutput[];
   unseenCount?: number;
@@ -130,6 +131,7 @@ function DockOutputsSculptedIcon({
 
 export function DockOutputsStack({
   open,
+  windowOpen = false,
   onOpenChange,
   outputs,
   unseenCount = 0,
@@ -339,6 +341,7 @@ export function DockOutputsStack({
           size={34}
           thumbUrl={topImage ? buildThumbUrl(topImage) : null}
         />
+        {windowOpen ? <span className="hi0-dock__dot" aria-hidden="true" /> : null}
         {unseenCount > 0 ? (
           <span className="hi0-dock-stack-badge" aria-hidden="true">
             <RollingNumber value={unseenCount > 99 ? '99+' : unseenCount} />

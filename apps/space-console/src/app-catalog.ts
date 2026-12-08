@@ -189,7 +189,7 @@ export const DEFAULT_GUEST_APPS: GuestAppInfo[] = [
     preinstalled: true,
     running: false,
     pid: null,
-    pinnedInDock: true,
+    pinnedInDock: false,
   },
   {
     id: 'foot',
@@ -360,7 +360,8 @@ export function findMatchingWindows(
 
 export function isPinnedDockApp(app: GuestAppInfo): boolean {
   if (!isDesktopGuiApp(app)) return false;
-  return Boolean(app.pinnedInDock) || app.id === 'chromium' || app.id === 'nautilus' || app.id === 'foot';
+  if (app.id === 'nautilus') return false;
+  return Boolean(app.pinnedInDock) || app.id === 'chromium' || app.id === 'foot';
 }
 
 export interface ComputeDockAppsOptions {
