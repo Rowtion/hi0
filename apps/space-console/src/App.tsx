@@ -27,7 +27,6 @@ import {
 } from './ui/arc';
 import { MacScrollArea } from './components/MacScrollArea';
 import { DockOutputsStack } from './components/DockOutputsStack';
-import { TraceReplayModal } from './components/TraceReplayModal';
 import { formatActivitySummary, type LocalizableActivitySummary } from './lib/activity-summary';
 import {
   computeMaxOutputMtimeMs,
@@ -595,15 +594,6 @@ export function App() {
   const [agentActivity, setAgentActivity] = useState<LocalizableActivitySummary | null>(null);
   const [activityEntries, setActivityEntries] = useState<LiveActivityEntry[]>([]);
   const [liveHierarchies, setLiveHierarchies] = useState<LiveActivityHierarchy[]>([]);
-  const [traceReplayModal, setTraceReplayModal] = useState<{
-    open: boolean;
-    traceId: string | null;
-    turnId?: string | null;
-  }>({
-    open: false,
-    traceId: null,
-    turnId: null,
-  });
   const [recentOutputs, setRecentOutputs] = useState<LiveWorkspaceOutput[]>([]);
   const [outputsSeenAtMs, setOutputsSeenAtMs] = useState<number | null>(() => readOutputsSeenAtMs());
   const recentOutputsRef = useRef<LiveWorkspaceOutput[]>([]);
@@ -2850,7 +2840,6 @@ export function App() {
             onPauseAgent={handlePause}
             onResumeAgent={handlePause}
             onOpenOutput={(path) => void handleOpenWorkspaceOutput(path)}
-            onOpenTraceReplay={(traceId) => setTraceReplayModal({ open: true, traceId })}
             onRenamedSession={(traceId, nextTitle) => {
               setLiveHierarchies((prev) =>
                 prev.map((h) => (h.traceId === traceId ? { ...h, traceTitle: nextTitle } : h)),
@@ -2908,16 +2897,6 @@ export function App() {
             onDismissToast={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
           />
 
-          <TraceReplayModal
-            open={traceReplayModal.open}
-            initialTraceId={traceReplayModal.traceId}
-            initialTurnId={traceReplayModal.turnId}
-            onClose={() => setTraceReplayModal({ open: false, traceId: null, turnId: null })}
-            onExportedOutput={(savedPath) => {
-              void handleOpenWorkspaceOutput(savedPath);
-            }}
-          />
-
           <FirstRunContextualTour
             activeCue={activeTourCue}
             onAcknowledgeCue={(cue) => {
@@ -2930,16 +2909,6 @@ export function App() {
               }));
             }}
             onOpenGuide={() => openNativeApp('guide')}
-          />
-
-          <TraceReplayModal
-            open={traceReplayModal.open}
-            initialTraceId={traceReplayModal.traceId}
-            initialTurnId={traceReplayModal.turnId}
-            onClose={() => setTraceReplayModal({ open: false, traceId: null, turnId: null })}
-            onExportedOutput={(savedPath) => {
-              void handleOpenWorkspaceOutput(savedPath);
-            }}
           />
         </>
       ) : null}
@@ -3394,9 +3363,6 @@ export function App() {
         onClose={closeNativeApp}
         onOpenFileInApp={(appId, relPath) => openNativeApp(appId, relPath)}
         onOpenOutput={(path) => void handleOpenWorkspaceOutput(path)}
-        onOpenTraceReplay={(traceId, turnId) =>
-          setTraceReplayModal({ open: true, traceId: traceId ?? null, turnId: turnId ?? null })
-        }
         onGuideAction={handleGuideAction}
       />
 

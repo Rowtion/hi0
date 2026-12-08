@@ -419,42 +419,6 @@
     0 0 0 3.5px var(--hi0-ink-strong, #111318);
 }
 
-.hi0-stage-prov-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--hi0-accent, #1868c4) 28%, transparent);
-  background: var(--hi0-accent-soft, rgba(24, 104, 196, 0.1));
-  color: var(--hi0-accent, #1868c4);
-  font-size: 11px;
-  font-weight: 560;
-  line-height: 1;
-  max-width: 240px;
-  cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
-}
-
-.hi0-stage-prov-pill span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hi0-stage-prov-pill:hover {
-  background: color-mix(in srgb, var(--hi0-accent, #1868c4) 18%, transparent);
-  border-color: color-mix(in srgb, var(--hi0-accent, #1868c4) 45%, transparent);
-}
-
-.hi0-stage-doc__hdr-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  flex-shrink: 0;
-}
-
 .hi0-stage-doc--frame {
   width: min(760px, 94%);
   height: min(620px, 100%);

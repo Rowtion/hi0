@@ -14,9 +14,7 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
-  Film,
   FolderOpen,
-  GitBranch,
   Maximize2,
   RotateCcw,
   X,
@@ -25,14 +23,12 @@ import type { LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import { openInFinder } from '../chat/space-types';
 import { useI18n } from '../i18n';
 import {
-  fetchTraceProvenanceMap,
   normalizeTagPath,
   readSpaceTagMap,
   SPACE_TAG_BY_ID,
   SPACE_TAG_DEFS,
   subscribeSpaceTags,
   toggleFileSpaceTag,
-  type OutputTraceProvenance,
   type SpaceTagColor,
 } from '../lib/space-tags';
 import {
@@ -55,12 +51,11 @@ export interface OutputsSpatialCanvasProps {
   hideInternalTagFilter?: boolean;
   onOpenOutput?: (path: string) => void;
   onOpenInNotes?: (relPath: string) => void;
-  onOpenTraceReplay?: (traceId?: string, turnId?: string) => void;
 }
 
 interface PlacedItem {
   item: LiveWorkspaceOutput;
-  kind: 'image' | 'markdown' | 'data' | 'code' | 'html' | 'pdf' | 'trace' | 'doc';
+  kind: 'image' | 'markdown' | 'data' | 'code' | 'html' | 'pdf' | 'doc';
   x: number;
   y: number;
   w: number;
@@ -99,9 +94,7 @@ function hashString(str: string): number {
 }
 
 function classifyOutputKind(item: LiveWorkspaceOutput): PlacedItem['kind'] {
-  const lower = item.name.toLowerCase();
   const ext = extOfName(item.name);
-  if (lower.endsWith('.hi0-trace.html')) return 'trace';
   if (ACTIVITY_IMAGE_EXTS.has(ext)) return 'image';
   if (ext === '.pdf') return 'pdf';
   if (ext === '.md' || ext === '.markdown' || ext === '.txt') return 'markdown';
@@ -138,7 +131,6 @@ export function OutputsSpatialCanvas({
   hideInternalTagFilter = false,
   onOpenOutput,
   onOpenInNotes,
-  onOpenTraceReplay,
 }: OutputsSpatialCanvasProps) {
   const { locale } = useI18n();
   const isZh = locale.startsWith('zh');
@@ -158,7 +150,6 @@ export function OutputsSpatialCanvas({
   const [focusDelta, setFocusDelta] = useState<FocusOriginDelta>({ dx: 0, dy: 0, scale: 0.72 });
   const [tagMap, setTagMap] = useState<Record<string, SpaceTagColor[]>>(() => readSpaceTagMap());
   const [localTagFilter, setLocalTagFilter] = useState<SpaceTagColor | null>(null);
-  const [provenanceMap, setProvenanceMap] = useState<Record<string, OutputTraceProvenance>>({});
   const [copiedPath, setCopiedPath] = useState(false);
   const [docContent, setDocContent] = useState<{ path: string; loading: boolean; text: string | null }>({
     path: '',
@@ -180,16 +171,6 @@ export function OutputsSpatialCanvas({
   useEffect(() => {
     return subscribeSpaceTags(setTagMap);
   }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    void fetchTraceProvenanceMap().then((map) => {
-      if (!cancelled) setProvenanceMap(map);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [outputs.length]);
 
   useEffect(() => {
     if (initialFocusPath) {
@@ -627,16 +608,6 @@ export function OutputsSpatialCanvas({
           <RotateCcw size={12} aria-hidden="true" />
           <span>{isZh ? '重置视角' : 'Reset view'}</span>
         </button>
-        {onOpenTraceReplay ? (
-          <button
-            type="button"
-            className="hi0-canvas-hud__pill"
-            onClick={() => onOpenTraceReplay()}
-          >
-            <GitBranch size={12} aria-hidden="true" />
-            <span>{isZh ? 'Space Traces' : 'Space Traces'}</span>
-          </button>
-        ) : null}
       </div>
 
       {/* Infinite Spatial World (Compositor-only transform) */}
@@ -732,16 +703,12 @@ export function OutputsSpatialCanvas({
                   <>
                     <div className="hi0-canvas-card__doc-top">
                       <span className="hi0-canvas-card__badge">
-                        {entry.kind === 'trace'
-                          ? 'TRACE'
-                          : extOfName(entry.item.name).replace(/^\./, '').toUpperCase() || 'FILE'}
+                        {extOfName(entry.item.name).replace(/^\./, '').toUpperCase() || 'FILE'}
                       </span>
                       {entry.kind === 'data' ? (
                         <FileSpreadsheet size={13} style={{ opacity: 0.55 }} aria-hidden="true" />
                       ) : entry.kind === 'code' || entry.kind === 'html' ? (
                         <FileCode2 size={13} style={{ opacity: 0.55 }} aria-hidden="true" />
-                      ) : entry.kind === 'trace' ? (
-                        <Film size={13} style={{ opacity: 0.65 }} aria-hidden="true" />
                       ) : (
                         <FileText size={13} style={{ opacity: 0.55 }} aria-hidden="true" />
                       )}
@@ -761,11 +728,7 @@ export function OutputsSpatialCanvas({
                                 {line.trim()}
                               </span>
                             ))
-                        : entry.kind === 'trace'
-                          ? isZh
-                            ? '可交互执行回放文件 · 点击查看'
-                            : 'Interactive visual trace replay'
-                          : formatByteSize(entry.item.size)}
+                        : formatByteSize(entry.item.size)}
                     </div>
                     <div className="hi0-canvas-card__doc-foot">
                       <span className="hi0-canvas-card__owner">
@@ -827,7 +790,6 @@ export function OutputsSpatialCanvas({
               {(() => {
                 const relFocus = normalizeTagPath(focusedPlaced.item.path);
                 const activeTags = tagMap[relFocus] ?? [];
-                const prov = provenanceMap[relFocus] ?? null;
                 return (
                   <>
                     {focusedPlaced.kind === 'image' ? (
@@ -851,7 +813,7 @@ export function OutputsSpatialCanvas({
                           transition={CAMERA_SPRING}
                         />
 
-                        {/* Caption / Metadata + Trace Provenance fades in below */}
+                        {/* Caption / Metadata fades in below */}
                         <motion.div
                           className="hi0-stage-caption"
                           initial={{ opacity: 0, y: reducedMotion ? 0 : 8 }}
@@ -875,18 +837,6 @@ export function OutputsSpatialCanvas({
                               <span>{formatByteSize(focusedPlaced.item.size)}</span>
                             ) : null}
                             <span>{formatFullTimestamp(focusedPlaced.item.mtimeMs)}</span>
-                            {prov && onOpenTraceReplay ? (
-                              <button
-                                type="button"
-                                className="hi0-stage-prov-pill"
-                                onClick={() => onOpenTraceReplay(prov.traceId, prov.turnId)}
-                              >
-                                <GitBranch size={11.5} aria-hidden="true" />
-                                <span>
-                                  #{prov.turnIndex} {prov.turnTitle}
-                                </span>
-                              </button>
-                            ) : null}
                           </div>
                         </motion.div>
                       </div>
@@ -909,19 +859,7 @@ export function OutputsSpatialCanvas({
                       >
                         <header className="hi0-stage-doc__hdr">
                           <h2 className="hi0-stage-doc__title">{focusedPlaced.item.name}</h2>
-                          <div className="hi0-stage-doc__hdr-right">
-                            {prov && onOpenTraceReplay ? (
-                              <button
-                                type="button"
-                                className="hi0-stage-prov-pill"
-                                onClick={() => onOpenTraceReplay(prov.traceId, prov.turnId)}
-                              >
-                                <GitBranch size={11.5} aria-hidden="true" />
-                                <span>#{prov.turnIndex} {prov.turnTitle}</span>
-                              </button>
-                            ) : null}
-                            <span className="hi0-canvas-card__badge">PDF</span>
-                          </div>
+                          <span className="hi0-canvas-card__badge">PDF</span>
                         </header>
                         <iframe
                           src={buildFileUrl(focusedPlaced.item, false)}
@@ -949,24 +887,12 @@ export function OutputsSpatialCanvas({
                       >
                         <header className="hi0-stage-doc__hdr">
                           <h2 className="hi0-stage-doc__title">{focusedPlaced.item.name}</h2>
-                          <div className="hi0-stage-doc__hdr-right">
-                            {prov && onOpenTraceReplay ? (
-                              <button
-                                type="button"
-                                className="hi0-stage-prov-pill"
-                                onClick={() => onOpenTraceReplay(prov.traceId, prov.turnId)}
-                              >
-                                <GitBranch size={11.5} aria-hidden="true" />
-                                <span>#{prov.turnIndex} {prov.turnTitle}</span>
-                              </button>
-                            ) : null}
-                            <span className="hi0-canvas-card__badge">
-                              {focusedPlaced.item.ownerDisplayName ||
-                                (focusedPlaced.item.size > 0
-                                  ? formatByteSize(focusedPlaced.item.size)
-                                  : extOfName(focusedPlaced.item.name).replace(/^\./, '').toUpperCase() || 'FILE')}
-                            </span>
-                          </div>
+                          <span className="hi0-canvas-card__badge">
+                            {focusedPlaced.item.ownerDisplayName ||
+                              (focusedPlaced.item.size > 0
+                                ? formatByteSize(focusedPlaced.item.size)
+                                : extOfName(focusedPlaced.item.name).replace(/^\./, '').toUpperCase() || 'FILE')}
+                          </span>
                         </header>
                         <div className="hi0-stage-doc__body">
                           {docContent.loading ? (
@@ -1150,7 +1076,7 @@ export function OutputsSpatialCanvas({
                 <Download size={13} aria-hidden="true" />
                 <span>{isZh ? '下载' : 'Download'}</span>
               </a>
-              {focusedPlaced.kind === 'html' || focusedPlaced.kind === 'trace' ? (
+              {focusedPlaced.kind === 'html' ? (
                 <a
                   href={buildFileUrl(focusedPlaced.item, false)}
                   target="_blank"

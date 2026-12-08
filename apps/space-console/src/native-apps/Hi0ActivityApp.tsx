@@ -8,7 +8,6 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
-  GitBranch,
   LayoutGrid,
   List,
   PanelLeftClose,
@@ -35,7 +34,6 @@ import {
 import { classifyWorkspaceFile } from './file-types';
 import { AppWelcomeGate } from '../components/AppWelcomeGate';
 import { OutputsSpatialCanvas } from '../components/OutputsSpatialCanvas';
-import { TraceReplayModal } from '../components/TraceReplayModal';
 import { useI18n } from '../i18n';
 import { formatActivitySummary } from '../lib/activity-summary';
 import { formatMcpToolName } from '../lib/trace-i18n';
@@ -159,9 +157,6 @@ export function Hi0ActivityApp({
   const [stageTab, setStageTab] = useState<StageTab>('gallery');
   const [galleryCategory, setGalleryCategory] = useState<ActivityGalleryCategory>('all');
   const [galleryView, setGalleryView] = useState<'canvas' | 'grid'>('canvas');
-  const [traceReplayOpen, setTraceReplayOpen] = useState(false);
-  const [traceReplayId, setTraceReplayId] = useState<string | null>(null);
-  const [traceReplayTurnId, setTraceReplayTurnId] = useState<string | null>(null);
   const [devPorts, setDevPorts] = useState<
     Array<{ port: number; process: string; alias?: string | null; url: string }>
   >([]);
@@ -489,11 +484,6 @@ export function Hi0ActivityApp({
             <OutputsSpatialCanvas
               outputs={scopedOutputs}
               initialFocusPath={selectedOutputPath}
-              onOpenTraceReplay={(tid, turnId) => {
-                setTraceReplayId(tid ?? null);
-                setTraceReplayTurnId(turnId ?? null);
-                setTraceReplayOpen(true);
-              }}
             />
           </div>
         ) : (
@@ -1065,20 +1055,6 @@ export function Hi0ActivityApp({
           <div className="hi0-act-stage-actions">
             <button
               type="button"
-              className="hi0-act-ghost-btn"
-              title={isZh ? '打开 Space Traces（变更审查与回滚）' : 'Open Space Traces (Diff & Rollback)'}
-              aria-label={isZh ? '打开 Space Traces' : 'Open Space Traces'}
-              onClick={() => {
-                setTraceReplayId(null);
-                setTraceReplayTurnId(null);
-                setTraceReplayOpen(true);
-              }}
-            >
-              <GitBranch size={13.5} aria-hidden="true" />
-              <span>Traces</span>
-            </button>
-            <button
-              type="button"
               className="hi0-act-icon-btn"
               data-active={streamCollapsed}
               title={streamCollapsed ? t('activity.stage.showStream') : t('activity.stage.focusPreview')}
@@ -1098,12 +1074,6 @@ export function Hi0ActivityApp({
         </div>
       </main>
     </div>
-    <TraceReplayModal
-      open={traceReplayOpen}
-      initialTraceId={traceReplayId}
-      initialTurnId={traceReplayTurnId}
-      onClose={() => setTraceReplayOpen(false)}
-    />
     </AppWelcomeGate>
   );
 }

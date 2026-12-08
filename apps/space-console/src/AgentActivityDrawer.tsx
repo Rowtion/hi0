@@ -229,7 +229,6 @@ export interface AgentActivityDrawerProps {
   onPauseAgent?: () => void;
   onResumeAgent?: () => void;
   onOpenOutput: (path: string) => void;
-  onOpenTraceReplay?: (traceId: string) => void;
   onRenamedSession?: (traceId: string, nextTitle: string) => void;
   onViewOutputs?: () => void;
   onExpandWindow?: (initialView?: 'stream' | 'gallery') => void;
@@ -497,7 +496,6 @@ export function AgentActivityDrawer({
   liveHierarchies = [],
   onPauseAgent,
   onResumeAgent,
-  onOpenTraceReplay,
   onRenamedSession,
   toasts = [],
   onDismissToast,
@@ -1184,10 +1182,9 @@ export function AgentActivityDrawer({
                         : liveHierarchies.filter((h) => (h.userId || h.client) === userFilter)
                     }
                     entries={entries}
-                    onOpenRun={(traceId) => {
+                    onOpenRun={() => {
                       onOpenChange(false);
-                      if (onOpenTraceReplay) onOpenTraceReplay(traceId);
-                      else onExpandWindow?.('stream');
+                      onExpandWindow?.('stream');
                     }}
                     onOpenOutput={(p) => {
                       onOpenChange(false);

@@ -88,32 +88,3 @@ export function subscribeSpaceTags(cb: (map: Record<string, SpaceTagColor[]>) =>
     window.removeEventListener('storage', handler);
   };
 }
-
-export interface OutputTraceProvenance {
-  path: string;
-  traceId: string;
-  traceTitle: string;
-  turnId: string;
-  turnIndex: number;
-  turnTitle: string;
-  stepSeq: number;
-  client: string;
-  userId?: string;
-  userDisplayName?: string;
-  userColor?: string;
-  at: number;
-}
-
-export async function fetchTraceProvenanceMap(): Promise<Record<string, OutputTraceProvenance>> {
-  try {
-    const res = await fetch('/api/traces/provenance');
-    if (!res.ok) return {};
-    const body = (await res.json()) as {
-      ok?: boolean;
-      provenance?: Record<string, OutputTraceProvenance>;
-    };
-    return body.ok && body.provenance ? body.provenance : {};
-  } catch {
-    return {};
-  }
-}

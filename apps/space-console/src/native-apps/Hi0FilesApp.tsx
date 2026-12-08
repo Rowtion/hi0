@@ -15,7 +15,6 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
-  GitBranch,
   Globe,
   HardDrive,
   LayoutGrid,
@@ -87,7 +86,6 @@ export interface Hi0FilesAppProps {
   onOpenInNotes: (relPath: string) => void;
   onOpenInPreview: (relPath: string) => void;
   onOpenInBrowser?: (workspacePath: string) => void;
-  onOpenTraceReplay?: (traceId?: string, turnId?: string) => void;
 }
 
 const SIDEBAR_ROOTS: Array<{ path: string; labelKey: MessageKey; icon: ReactNode }> = [
@@ -137,7 +135,6 @@ export function Hi0FilesApp({
   onOpenInNotes,
   onOpenInPreview: _onOpenInPreview,
   onOpenInBrowser,
-  onOpenTraceReplay,
 }: Hi0FilesAppProps) {
   const { t, tp, locale, formatDate: formatLocaleDate } = useI18n();
   const isZh = locale.startsWith('zh');
@@ -903,16 +900,6 @@ export function Hi0FilesApp({
                   value={filter}
                   onChange={(ev) => setFilter(ev.target.value)}
                 />
-                {onOpenTraceReplay ? (
-                  <button
-                    type="button"
-                    className="hi0-napp-btn"
-                    onClick={() => onOpenTraceReplay()}
-                  >
-                    <GitBranch size={13} aria-hidden="true" />
-                    <span>Space Traces</span>
-                  </button>
-                ) : null}
                 <button
                   type="button"
                   className="hi0-napp-btn"
@@ -932,7 +919,6 @@ export function Hi0FilesApp({
                 onTagFilterChange={setActiveTagFilter}
                 hideInternalTagFilter
                 onOpenInNotes={onOpenInNotes}
-                onOpenTraceReplay={onOpenTraceReplay}
               />
             </div>
           </div>

@@ -163,7 +163,6 @@ export interface NativeAppManagerProps {
   onClose: (id: NativeAppId) => void;
   onOpenFileInApp: (id: 'notes' | 'preview' | 'files', relPath: string) => void;
   onOpenOutput?: (path: string) => void;
-  onOpenTraceReplay?: (traceId?: string, turnId?: string) => void;
   onGuideAction: (action: GuideActionId) => void;
 }
 
@@ -191,7 +190,6 @@ export function NativeAppManager({
   onClose,
   onOpenFileInApp,
   onOpenOutput,
-  onOpenTraceReplay,
   onGuideAction,
 }: NativeAppManagerProps) {
   const { t } = useI18n();
@@ -242,7 +240,6 @@ export function NativeAppManager({
                   onOpenInNotes={(p) => onOpenFileInApp('notes', p)}
                   onOpenInPreview={(p) => onOpenFileInApp('files', `__focus__:${p}`)}
                   onOpenInBrowser={onOpenOutput}
-                  onOpenTraceReplay={onOpenTraceReplay}
                 />
               ) : id === 'notes' ? (
                 <Hi0NotesApp openFilePath={st.targetPath} />
