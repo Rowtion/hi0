@@ -22,10 +22,11 @@ import { HI0_HOSTFS_FUSE_BOOTSTRAP_PY } from './hostfs-fuse-bootstrap.js';
 const LIBREOFFICE_DEFAULTS_XCD = [
   '<?xml version="1.0" encoding="UTF-8"?>',
   '<oor:data xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:oor="http://openoffice.org/2001/registry">',
+  '  <dependency file="main"/>',
   '  <oor:component-data oor:name="Common" oor:package="org.openoffice.Office">',
   '    <node oor:name="Save">',
   '      <node oor:name="Document">',
-  '        <prop oor:name="WarnAlienFormat" oor:op="replace" oor:finalized="true">',
+  '        <prop oor:name="WarnAlienFormat" oor:finalized="true">',
   '          <value>false</value>',
   '        </prop>',
   '      </node>',
@@ -36,11 +37,18 @@ const LIBREOFFICE_DEFAULTS_XCD = [
 
 const ENSURE_LIBREOFFICE_DEFAULTS_PY = [
   'import os',
-  'd = "/etc/libreoffice/registry"',
-  'p = os.path.join(d, "hi0-defaults.xcd")',
-  'if os.path.isdir(d) and not os.path.exists(p):',
-  `    with open(p, "w", encoding="utf-8") as f: f.write(${JSON.stringify(LIBREOFFICE_DEFAULTS_XCD)})`,
-  '    os.chmod(p, 0o644)',
+  'd = "/usr/lib/libreoffice/share/registry"',
+  'p = os.path.join(d, "zz-hi0-defaults.xcd")',
+  `content = ${JSON.stringify(LIBREOFFICE_DEFAULTS_XCD)}`,
+  'if os.path.isdir(d):',
+  '    existing = open(p, "r", encoding="utf-8").read() if os.path.exists(p) else ""',
+  '    if existing != content:',
+  '        with open(p, "w", encoding="utf-8") as f: f.write(content)',
+  '        os.chmod(p, 0o644)',
+  'stale = "/etc/libreoffice/registry/hi0-defaults.xcd"',
+  'if os.path.exists(stale):',
+  '    try: os.remove(stale)',
+  '    except OSError: pass',
 ].join('\n');
 
 const execFileAsync = promisify(execFile);

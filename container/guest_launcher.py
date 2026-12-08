@@ -4675,7 +4675,7 @@ def _sync_app_themes_and_profiles(mode: str, home_dir: str, updated_files: list[
     except OSError:
         pass
 
-    # 5. LibreOffice (seed first-run defaults only when absent: skip Tip-of-the-Day & Impress Template modal)
+    # 5. LibreOffice (seed first-run defaults only when absent: skip Tip-of-the-Day, Impress Template modal, & Non-standard format warning)
     lo_xcu = os.path.join(home_dir, ".config", "libreoffice", "4", "user", "registrymodifications.xcu")
     try:
         if not os.path.isfile(lo_xcu):
@@ -4685,6 +4685,7 @@ def _sync_app_themes_and_profiles(mode: str, home_dir: str, updated_files: list[
                     '<?xml version="1.0" encoding="UTF-8"?>\n'
                     '<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema">\n'
                     '<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="ShowTipOfTheDay" oor:op="fuse"><value>false</value></prop></item>\n'
+                    '<item oor:path="/org.openoffice.Office.Common/Save/Document"><prop oor:name="WarnAlienFormat" oor:op="fuse"><value>false</value></prop></item>\n'
                     '<item oor:path="/org.openoffice.Office.Impress/Misc/Start"><prop oor:name="ShowTemplateDialog" oor:op="fuse"><value>false</value></prop></item>\n'
                     '</oor:items>\n'
                 )

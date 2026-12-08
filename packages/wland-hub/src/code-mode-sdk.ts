@@ -648,7 +648,7 @@ hi0 SDK (pre-imported in hi0_execute for both Python and JavaScript):
   hi0.phase(title)                                     # Record milestone chapter on Hi0 Dynamic Island
   hi0.deliver(path, title)                             # Publish final user-facing deliverable to Hi0 Outputs Library (human title!)
   hi0.result(value)                                    # Return concise structured summary (JS can also just \`return value\`)
-  hi0.app.list()                                       # Live windows, installed apps, harnessRoots (/host/*), devPorts
+  hi0.app.list()                                       # Live windows[{windowId, appId, title, ...}], installed apps, harnessRoots, devPorts
   hi0.app.launch(app, args?, layout?, bounds?)         # Launch app/URL/file ("maximize"|"left"|"right"|"center")
   hi0.app.window(action, app?, windowId?, layout?)     # focus|close|minimize|maximize|bounds|navigate|list
   hi0.ui.observe(app?, query?, channel?, maxNodes?)    # Accessibility/DOM tree (filter inside script — never dump raw tree to LLM!)
