@@ -219,8 +219,11 @@ function truncateInline(value: string, maxLen: number): string {
 }
 
 export function inferActionTier(tool: McpToolName, input: Record<string, unknown>): ActionTier {
-  if (tool === 'ui_pointer' || tool === 'ui_type' || tool === 'ui_screenshot') {
+  if (tool === 'ui_pointer' || tool === 'ui_type' || tool === 'ui_screenshot' || tool === 'hi0_screenshot') {
     return 'T3';
+  }
+  if (tool === 'hi0_search' || tool === 'hi0_execute') {
+    return 'T0';
   }
   if (tool === 'ui_act') {
     return typeof input.ref === 'string' ? 'T1' : 'T2.5';
@@ -242,6 +245,28 @@ export function describeMcpToolCall(
   tool: McpToolName,
   input: Record<string, unknown>,
 ): DescribedMcpToolCall {
+  if (tool === 'hi0_search') {
+    const q = typeof input.query === 'string' && input.query.trim() ? truncateInline(input.query, 48) : '';
+    return {
+      summary: q ? `Search Hi0 · ${q}` : 'Inspect Hi0 runtime & recipes',
+    };
+  }
+  if (tool === 'hi0_execute') {
+    const explicitTitle =
+      typeof input.title === 'string' && input.title.trim() ? truncateInline(input.title, 72) : '';
+    if (explicitTitle) {
+      return { summary: explicitTitle };
+    }
+    const lang = typeof input.language === 'string' && input.language.toLowerCase() === 'javascript' ? 'JS' : 'Python';
+    return { summary: `Run Hi0 ${lang} script` };
+  }
+  if (tool === 'hi0_screenshot') {
+    const scope = typeof input.target === 'string' ? input.target : 'desktop';
+    return {
+      summary: `Screenshot (${scope})`,
+      summaryI18n: { key: 'activity.tool.screenshot', params: { scope } },
+    };
+  }
   if (tool === 'shell_exec') {
     const jobAction = typeof input.jobAction === 'string' ? input.jobAction : '';
     if (jobAction) {

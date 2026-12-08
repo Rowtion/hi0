@@ -1,5 +1,9 @@
 import { Suspense, lazy } from 'react';
-import type { LiveActivityEntry, LiveWorkspaceOutput } from '../AgentActivityDrawer';
+import type {
+  LiveActivityEntry,
+  LiveActivityHierarchy,
+  LiveWorkspaceOutput,
+} from '../AgentActivityDrawer';
 import { AppIcon } from '../AppIcon';
 import type { GuestAppInfo } from '../app-catalog';
 import { AgentAvatar } from '../chat/AgentAvatar';
@@ -144,6 +148,7 @@ export interface NativeAppManagerProps {
   apps?: GuestAppInfo[];
   recentOutputs: LiveWorkspaceOutput[];
   activityEntries?: LiveActivityEntry[];
+  liveHierarchies?: LiveActivityHierarchy[];
   shellRuns?: import('./Hi0ShellApp').LiveShellRun[];
   shellAutoOpen?: boolean;
   onShellAutoOpenChange?: (next: boolean) => void;
@@ -175,6 +180,7 @@ export function NativeAppManager({
   apps = [],
   recentOutputs,
   activityEntries = [],
+  liveHierarchies = [],
   shellRuns = [],
   shellAutoOpen = false,
   onShellAutoOpenChange,
@@ -251,6 +257,7 @@ export function NativeAppManager({
               ) : id === 'activity' ? (
                 <Hi0ActivityApp
                   entries={activityEntries}
+                  liveHierarchies={liveHierarchies}
                   recentOutputs={recentOutputs}
                   resources={vmResources}
                   initialTarget={st.targetPath}

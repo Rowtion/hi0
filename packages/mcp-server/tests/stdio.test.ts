@@ -64,6 +64,7 @@ test('MCP stdio server speaks initialize, tools/list (12 tools), and tools/call 
       result?: { serverInfo?: { name: string }; instructions?: string };
     };
     assert.equal(init.result?.serverInfo?.name, 'hi0-runtime');
+    assert.match(init.result?.instructions ?? '', /Code Mode/i);
     assert.match(init.result?.instructions ?? '', /pure Wayland/i);
     assert.match(init.result?.instructions ?? '', /XWayland/i);
     assert.match(init.result?.instructions ?? '', /First-connection tip/i);
@@ -71,11 +72,13 @@ test('MCP stdio server speaks initialize, tools/list (12 tools), and tools/call 
     const listed = (await rpc(2, 'tools/list')) as {
       result?: { tools?: Array<{ name: string; description?: string }> };
     };
-    assert.equal(listed.result?.tools?.length, 12);
-    const launchTool = listed.result?.tools?.find((t) => t.name === 'app_launch');
-    const shellTool = listed.result?.tools?.find((t) => t.name === 'shell_exec');
-    assert.match(launchTool?.description ?? '', /pure Wayland|WAYLAND_INCOMPATIBLE/i);
-    assert.match(shellTool?.description ?? '', /Pure Wayland/i);
+    assert.equal(listed.result?.tools?.length, 4);
+    assert.deepEqual(
+      listed.result?.tools?.map((t) => t.name),
+      ['hi0_search', 'hi0_execute', 'hi0_screenshot', 'human_takeover'],
+    );
+    const execTool = listed.result?.tools?.find((t) => t.name === 'hi0_execute');
+    assert.match(execTool?.description ?? '', /hi0\.deliver|Code Mode/i);
 
     const blockedCall = (await rpc(3, 'tools/call', {
       name: 'workspace_files',

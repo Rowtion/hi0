@@ -547,6 +547,30 @@ export abstract class BaseHttpGuestVmDriver {
     };
   }
 
+  /**
+   * Spawn the Hi0 Code Mode supervisor inside the existing isolated Linux guest as unprivileged
+   * `shelluser` using stdin/stdout framing — works identically across Apple Container, Docker,
+   * and WSL with zero container image rebuild required.
+   */
+  buildCodeModeSpawnSpec(runnerPyCode: string, _cwd: string): GuestExecSpec {
+    const base = this.buildAgentBridgeSpawnSpec('/workspace');
+    const args: string[] = [];
+    for (let i = 0; i < base.args.length; i += 1) {
+      const arg = base.args[i];
+      if (arg === 'root' && i > 0 && base.args[i - 1] === '-u') {
+        args.push('shelluser');
+      } else if (arg === '/usr/local/lib/hi0/hi0_agent_bridge.py') {
+        args.push('-u', '-c', runnerPyCode);
+      } else {
+        args.push(arg);
+      }
+    }
+    return {
+      ...base,
+      args,
+    };
+  }
+
   async getEngineDiagnostics(): Promise<EngineDiagnostics> {
     const available = await this.checkContainerCli();
     return { available };

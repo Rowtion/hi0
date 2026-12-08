@@ -34,9 +34,13 @@ import './activity-hierarchy.css';
 export interface ActivityHierarchyPanelProps {
   hierarchies: readonly LiveActivityHierarchy[];
   entries: readonly LiveActivityEntry[];
-  onOpenRun: (traceId: string) => void;
+  onOpenRun?: (traceId: string) => void;
   onOpenOutput: (path: string) => void;
   onRenamedSession?: (traceId: string, nextTitle: string) => void;
+  /** Embedded inside standalone Activity window: show all phases, omit "Open run" footer, allow selecting L4 steps */
+  embedded?: boolean;
+  selectedActionId?: string | null;
+  onSelectStep?: (entry: LiveActivityEntry) => void;
 }
 
 function formatClockElapsed(ms: number): string {
@@ -119,6 +123,9 @@ export function ActivityHierarchyPanel({
   onOpenRun,
   onOpenOutput,
   onRenamedSession,
+  embedded = false,
+  selectedActionId = null,
+  onSelectStep,
 }: ActivityHierarchyPanelProps) {
   const { locale } = useI18n();
   const isZh = locale.startsWith('zh');
@@ -181,11 +188,15 @@ export function ActivityHierarchyPanel({
     ? Math.max(active.turnElapsedMs, nowTick - active.turnStartedAt)
     : active.turnElapsedMs;
   const localizedActivePhaseTitle = activePhase ? formatTracePhaseTitle(activePhase, locale) : '';
-  const heroTitle = localizedActivePhaseTitle || active.turnTitle || active.traceTitle;
+  const heroTitle = isRunning
+    ? localizedActivePhaseTitle || active.turnTitle || active.traceTitle
+    : active.traceTitle || active.turnTitle || localizedActivePhaseTitle;
   const showTurnSubtitle =
     active.turnTitle &&
     active.turnTitle !== active.traceTitle &&
     active.turnTitle !== heroTitle;
+  const visiblePhases = embedded ? active.phases : active.phases.slice(-8);
+  const segmentPhases = active.phases.slice(-12);
 
   const commitRename = async () => {
     const clean = draftTitle.trim();
@@ -307,21 +318,10 @@ export function ActivityHierarchyPanel({
           )}
         </div>
         <span className="hi0-hier__step-counter">
-          {active.plan ? (
-            isZh ? (
-              <>
-                第 <RollingNumber value={active.plan.currentStepIndex} /> /{' '}
-                <RollingNumber value={active.plan.totalSteps} /> 步
-              </>
-            ) : (
-              <>
-                Step <RollingNumber value={active.plan.currentStepIndex} /> of{' '}
-                <RollingNumber value={active.plan.totalSteps} />
-              </>
-            )
-          ) : isZh ? (
+          {isZh ? (
             <>
-              <RollingNumber value={active.phases.length} /> 个阶段
+              {isRunning ? '已记录 ' : '共 '}
+              <RollingNumber value={active.phases.length} /> 阶段
             </>
           ) : (
             <>
@@ -331,21 +331,34 @@ export function ActivityHierarchyPanel({
         </span>
       </div>
 
-      {/* Segmented Plan Progress Bar (or calm flow bar when no plan declared) */}
-      {active.plan && active.plan.steps.length > 0 ? (
+      {/* Recorded Segmented Progress Bar (keeps segmented bar style, driven by real recorded phases) */}
+      {segmentPhases.length > 0 ? (
         <div
           className="hi0-hier__segments"
-          style={{ gridTemplateColumns: `repeat(${active.plan.steps.length}, minmax(0, 1fr))` }}
-          aria-label={isZh ? '任务进度' : 'Task progress'}
+          style={{ gridTemplateColumns: `repeat(${segmentPhases.length}, minmax(0, 1fr))` }}
+          aria-label={isZh ? '已记录阶段进度' : 'Recorded phase progress'}
         >
-          {active.plan.steps.map((s) => (
-            <div
-              key={s.index}
-              className="hi0-hier__segment"
-              data-status={s.status}
-              title={`${s.index}. ${s.title}`}
-            />
-          ))}
+          {segmentPhases.map((p) => {
+            const segStatus =
+              p.status === 'running'
+                ? 'active'
+                : p.status === 'error' || p.status === 'blocked'
+                  ? 'error'
+                  : 'done';
+            const segTitle = formatTracePhaseTitle(p, locale);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className="hi0-hier__segment"
+                data-status={segStatus}
+                style={{ border: 'none', padding: 0, cursor: 'pointer' }}
+                title={`${segTitle} (${formatPhaseElapsed(p.elapsedMs, p.status === 'running')})`}
+                aria-label={segTitle}
+                onClick={() => setExpandedPhaseId((cur) => (cur === p.id ? null : p.id))}
+              />
+            );
+          })}
         </div>
       ) : (
         <div className="hi0-hier__flow-bar" aria-hidden="true">
@@ -361,9 +374,9 @@ export function ActivityHierarchyPanel({
       ) : null}
 
       {/* L3 Semantic Phase Milestones (Subway-route spring timeline + staggered L4 drill-down) */}
-      <LayoutGroup id={`hi0-hier-${active.traceId}`}>
+      <LayoutGroup id={`hi0-hier-${embedded ? 'win' : 'di'}-${active.traceId}`}>
         <ul className="hi0-hier__phases">
-          {active.phases.slice(-6).map((phase) => {
+          {visiblePhases.map((phase) => {
             const isExp = expandedPhaseId === phase.id;
             const phaseSteps = stepsByPhase.get(phase.id) ?? [];
             const phaseRunning = phase.status === 'running';
@@ -437,6 +450,21 @@ export function ActivityHierarchyPanel({
                             <motion.div
                               key={step.actionId}
                               className="hi0-hier__l4-row"
+                              data-selected={selectedActionId === step.actionId}
+                              style={
+                                onSelectStep
+                                  ? {
+                                      cursor: 'pointer',
+                                      borderRadius: 8,
+                                      padding: '5px 7px',
+                                      background:
+                                        selectedActionId === step.actionId
+                                          ? 'var(--hi0-accent-soft, rgba(24, 104, 196, 0.1))'
+                                          : undefined,
+                                    }
+                                  : undefined
+                              }
+                              onClick={onSelectStep ? () => onSelectStep(step) : undefined}
                               initial={reducedMotion ? false : { opacity: 0, y: -4 }}
                               animate={{ opacity: 1, y: 0 }}
                               transition={
@@ -517,28 +545,32 @@ export function ActivityHierarchyPanel({
         </ul>
       </LayoutGroup>
 
-      {/* Bottom Action Footer: Summary + Open run ↗ */}
-      <div className="hi0-hier__footer">
-        <span className="hi0-hier__footer-meta">
-          {isZh ? (
-            <>
-              共 <RollingNumber value={active.stepCount} /> 步
-            </>
-          ) : (
-            <>
-              <RollingNumber value={active.stepCount} /> step{active.stepCount === 1 ? '' : 's'}
-            </>
-          )}
-        </span>
-        <button
-          type="button"
-          className="hi0-hier__open-run"
-          onClick={() => onOpenRun(active.traceId)}
-        >
-          <span>{isZh ? '查看运行记录' : 'Open run'}</span>
-          <ArrowUpRight size={13} aria-hidden="true" />
-        </button>
-      </div>
+      {/* Bottom Action Footer: Summary + Open run ↗ (omitted when already inside Activity window) */}
+      {!embedded ? (
+        <div className="hi0-hier__footer">
+          <span className="hi0-hier__footer-meta">
+            {isZh ? (
+              <>
+                共 <RollingNumber value={active.stepCount} /> 步
+              </>
+            ) : (
+              <>
+                <RollingNumber value={active.stepCount} /> step{active.stepCount === 1 ? '' : 's'}
+              </>
+            )}
+          </span>
+          {onOpenRun ? (
+            <button
+              type="button"
+              className="hi0-hier__open-run"
+              onClick={() => onOpenRun(active.traceId)}
+            >
+              <span>{isZh ? '查看运行记录' : 'Open run'}</span>
+              <ArrowUpRight size={13} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

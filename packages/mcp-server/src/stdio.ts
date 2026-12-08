@@ -2,8 +2,10 @@
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import {
+  CODE_MODE_MCP_TOOL_DEFINITIONS,
   HI0_AGENT_PROACTIVE_GUIDE,
   HI0_BEHAVIOR_CHARTER,
+  HI0_CODE_MODE_INSTRUCTIONS,
   HI0_PURE_WAYLAND_POLICY_NOTE,
 } from '@hi0/wland-hub';
 import { MCP_TOOL_CATALOG } from './index.js';
@@ -87,11 +89,36 @@ async function handleToolCall(
       [key: string]: unknown;
     };
 
+    if (
+      body.ok &&
+      name === 'hi0_execute' &&
+      body.data &&
+      typeof body.data.screenshotBase64 === 'string'
+    ) {
+      const imageBase64 = body.data.screenshotBase64;
+      const mimeType =
+        typeof body.data.screenshotMimeType === 'string'
+          ? body.data.screenshotMimeType
+          : 'image/png';
+      const sanitizedData = { ...body.data };
+      delete sanitizedData.screenshotBase64;
+      delete sanitizedData.screenshotMimeType;
+      const summary = { ...body, data: sanitizedData };
+      return {
+        isError: false,
+        content: [
+          { type: 'image', data: imageBase64, mimeType },
+          { type: 'text', text: JSON.stringify(summary) },
+        ],
+      };
+    }
+
     const isImagePayload =
       body.ok &&
       body.data &&
       typeof body.data.dataBase64 === 'string' &&
       (name === 'ui_screenshot' ||
+        name === 'hi0_screenshot' ||
         (name === 'workspace_files' && body.data?.kind === 'image') ||
         (typeof body.data.mimeType === 'string' && body.data.mimeType.startsWith('image/')));
 
@@ -148,7 +175,13 @@ function isConcurrentReadOnlyRequest(msg: JsonRpcRequest): boolean {
   }
   if (method === 'tools/call') {
     const toolName = typeof msg.params?.name === 'string' ? msg.params.name : '';
-    if (toolName === 'app_list' || toolName === 'ui_observe' || toolName === 'ui_screenshot') {
+    if (
+      toolName === 'app_list' ||
+      toolName === 'hi0_search' ||
+      toolName === 'ui_observe' ||
+      toolName === 'ui_screenshot' ||
+      toolName === 'hi0_screenshot'
+    ) {
       return true;
     }
     if (toolName === 'workspace_files') {
@@ -320,11 +353,14 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
         }
         const caps = msg.params?.capabilities as { roots?: unknown } | undefined;
         clientSupportsRoots = Boolean(caps && typeof caps === 'object' && caps.roots !== undefined);
+        const legacyMode = process.env.HI0_MCP_LEGACY_TOOLS === '1';
         sendResult(id, {
           protocolVersion: clientVersion,
           capabilities: { tools: {}, resources: {}, prompts: {} },
           serverInfo: SERVER_INFO,
-          instructions: `Connected to Hi0 (isolated Linux ARM64 desktop). ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, and hi0://apps/<appId>/guide. For login/2FA, call human_takeover (Hi0 never stores passwords). ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}`,
+          instructions: legacyMode
+            ? `Connected to Hi0 (isolated Linux ARM64 desktop). ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, and hi0://apps/<appId>/guide. For login/2FA, call human_takeover (Hi0 never stores passwords). ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}`
+            : `Connected to Hi0 (isolated Linux desktop — Hi0 Code Mode). ${HI0_CODE_MODE_INSTRUCTIONS} ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}`,
         });
         if (!clientSupportsRoots) {
           void syncHarnessRoots();
@@ -338,8 +374,10 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
       }
 
       if (method === 'tools/list') {
+        const legacyMode = process.env.HI0_MCP_LEGACY_TOOLS === '1';
+        const activeTools = legacyMode ? MCP_TOOL_CATALOG : CODE_MODE_MCP_TOOL_DEFINITIONS;
         sendResult(id, {
-          tools: MCP_TOOL_CATALOG.map((t) => ({
+          tools: activeTools.map((t) => ({
             name: t.name,
             description: t.description,
             inputSchema: t.inputSchema,

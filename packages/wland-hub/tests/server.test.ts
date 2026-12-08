@@ -130,8 +130,12 @@ test('hub /api/mcp/tools and /api/mcp/call enforce HUMAN_IN_CONTROL, STALE_EPOCH
   try {
     const toolsRes = await fetch(`${hub.url}/api/mcp/tools`);
     assert.equal(toolsRes.status, 200);
-    const toolsBody = (await toolsRes.json()) as { ok: boolean; tools: Array<{ name: string }> };
-    assert.equal(toolsBody.tools.length, 12);
+    const toolsBody = (await toolsRes.json()) as { ok: boolean; mode?: string; tools: Array<{ name: string }> };
+    assert.equal(toolsBody.mode, 'code');
+    assert.deepEqual(
+      toolsBody.tools.map((t) => t.name),
+      ['hi0_search', 'hi0_execute', 'hi0_screenshot', 'human_takeover'],
+    );
 
     const blockedRes = await fetch(`${hub.url}/api/mcp/call`, {
       method: 'POST',
@@ -253,10 +257,11 @@ test('hub /mcp Streamable HTTP, /api/mcp/connect-info, and /ws/activity stream c
   try {
     const infoRes = await fetch(`${hub.url}/api/mcp/connect-info`);
     assert.equal(infoRes.status, 200);
-    const infoBody = (await infoRes.json()) as { ok: boolean; httpUrl: string; toolCount: number };
+    const infoBody = (await infoRes.json()) as { ok: boolean; httpUrl: string; toolCount: number; mcpToolMode?: string };
     assert.equal(infoBody.ok, true);
     assert.equal(infoBody.httpUrl, `${hub.url}/mcp`);
-    assert.equal(infoBody.toolCount, 12);
+    assert.equal(infoBody.mcpToolMode, 'code');
+    assert.equal(infoBody.toolCount, 4);
 
     // Unregistered external MCP agent must be rejected with 403
     const unregRes = await fetch(`${hub.url}/mcp`, {

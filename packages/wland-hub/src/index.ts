@@ -36,6 +36,9 @@ const NON_GUI_BACKGROUND_TOOLS: ReadonlySet<McpToolName> = new Set([
   'ui_wait',
   'shell_exec',
   'workspace_files',
+  'hi0_search',
+  'hi0_execute',
+  'hi0_screenshot',
 ]);
 
 export function describeControlContext(snap: ArbiterSnapshot): ToolControlContext {
@@ -276,6 +279,10 @@ export class InputArbiter {
 }
 
 export * from './capability-packs.js';
+export * from './code-mode-bridge.js';
+export * from './code-mode-mcp.js';
+export * from './code-mode-recipes.js';
+export * from './code-mode-sdk.js';
 export * from './declared-outputs.js';
 export * from './dev-port-proxy.js';
 export * from './docker-relay.js';

@@ -9,7 +9,11 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
-import type { LiveActivityEntry, LiveWorkspaceOutput } from '../AgentActivityDrawer';
+import type {
+  LiveActivityEntry,
+  LiveActivityHierarchy,
+  LiveWorkspaceOutput,
+} from '../AgentActivityDrawer';
 import type { RuntimeResourcesInfo } from '../chat/SettingsModal';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from '../onboarding/ai-agents';
 import {
@@ -25,6 +29,7 @@ import {
   type ActivityOsUserSummary,
 } from './activity-helpers';
 import { classifyWorkspaceFile } from './file-types';
+import { ActivityHierarchyPanel } from '../components/ActivityHierarchyPanel';
 import { AppWelcomeGate } from '../components/AppWelcomeGate';
 import { useI18n } from '../i18n';
 import { formatActivitySummary } from '../lib/activity-summary';
@@ -32,6 +37,7 @@ import { formatMcpToolName } from '../lib/trace-i18n';
 
 export interface Hi0ActivityAppProps {
   entries: LiveActivityEntry[];
+  liveHierarchies?: LiveActivityHierarchy[];
   recentOutputs: LiveWorkspaceOutput[];
   resources: RuntimeResourcesInfo | null;
   initialTarget?: string | null;
@@ -113,6 +119,7 @@ function isCommandRedundantWithSummary(summary: string, command?: string): boole
 
 export function Hi0ActivityApp({
   entries,
+  liveHierarchies = [],
   recentOutputs,
   resources,
   initialTarget: _initialTarget,
@@ -221,6 +228,11 @@ export function Hi0ActivityApp({
       return true;
     });
   }, [entries, selectedUserId, streamFilter]);
+
+  const scopedHierarchies = useMemo(() => {
+    if (!selectedUserId) return liveHierarchies;
+    return liveHierarchies.filter((h) => (h.userId || h.client || 'agent') === selectedUserId);
+  }, [liveHierarchies, selectedUserId]);
 
   const fileOutputs = useMemo(
     () => recentOutputs.filter((o) => !o.isDirectory),
@@ -577,7 +589,21 @@ export function Hi0ActivityApp({
         </div>
 
         <div className="hi0-act-feed">
-          {scopedEntries.length === 0 ? (
+          {streamFilter === 'all' && scopedHierarchies.length > 0 ? (
+            <div style={{ padding: '12px 14px' }}>
+              <ActivityHierarchyPanel
+                hierarchies={scopedHierarchies}
+                entries={entries}
+                embedded
+                selectedActionId={activeAction?.actionId ?? null}
+                onSelectStep={(step) => {
+                  setSelectedActionId(step.actionId);
+                  setStageTab('terminal');
+                }}
+                onOpenOutput={onOpenOutput}
+              />
+            </div>
+          ) : scopedEntries.length === 0 ? (
             <div className="hi0-act-empty">
               {streamFilter === 'running' ? t('activity.stream.emptyRunning') : t('activity.stream.emptyAll')}
             </div>

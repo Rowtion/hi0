@@ -597,7 +597,7 @@ export class OsUserManager {
     if (user.role === 'admin') {
       return { allowed: true };
     }
-    if (tool === 'shell_exec' && !user.permissions.shellExec) {
+    if ((tool === 'shell_exec' || tool === 'hi0_execute') && !user.permissions.shellExec) {
       return { allowed: false, reason: `用户「${user.displayName}」没有终端执行权限` };
     }
     if (
@@ -615,13 +615,14 @@ export class OsUserManager {
         tool === 'ui_act' ||
         tool === 'ui_pointer' ||
         tool === 'ui_type' ||
-        tool === 'ui_screenshot') &&
+        tool === 'ui_screenshot' ||
+        tool === 'hi0_screenshot') &&
       !user.permissions.desktopControl
     ) {
       // Allow passive observation in readonly preset while blocking interactive GUI mutations
       if (
         user.trustLevel === 'readonly' &&
-        (tool === 'ui_observe' || tool === 'ui_screenshot')
+        (tool === 'ui_observe' || tool === 'ui_screenshot' || tool === 'hi0_screenshot')
       ) {
         return { allowed: true };
       }

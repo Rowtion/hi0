@@ -186,7 +186,27 @@ export const MCP_TOOL_NAMES = [
   'human_takeover',
 ] as const;
 
-export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
+export type PrimitiveMcpToolName = (typeof MCP_TOOL_NAMES)[number];
+
+/** Compact 4-tool Code Mode MCP surface (Cloudflare Code Mode / Programmatic Tool Calling). */
+export const CODE_MODE_TOOL_NAMES = [
+  'hi0_search',
+  'hi0_execute',
+  'hi0_screenshot',
+  'human_takeover',
+] as const;
+
+export type CodeModeToolName = (typeof CODE_MODE_TOOL_NAMES)[number];
+
+/** Complete set of MCP tools executable by Hi0 Hub (12 V1 primitives + Code Mode tools). */
+export const ALL_MCP_TOOL_NAMES = [
+  ...MCP_TOOL_NAMES,
+  'hi0_search',
+  'hi0_execute',
+  'hi0_screenshot',
+] as const;
+
+export type McpToolName = (typeof ALL_MCP_TOOL_NAMES)[number];
 
 export interface ToolError {
   code: ErrorCode;

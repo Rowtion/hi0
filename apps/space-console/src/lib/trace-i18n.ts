@@ -13,6 +13,9 @@ const KNOWN_MCP_TOOLS = new Set([
   'shell_exec',
   'workspace_files',
   'human_takeover',
+  'hi0_search',
+  'hi0_execute',
+  'hi0_screenshot',
 ]);
 
 /**

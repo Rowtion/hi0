@@ -69,6 +69,13 @@ const SHELL_TEST_RE =
 const SHELL_INSTALL_RE = /^\s*(?:hi0-app\s+install|apt(?:-get)?\s+install|pip3?\s+install|npm\s+install|pnpm\s+add)\s+([^\n;&|]+)/i;
 const SHELL_GIT_WRITE_RE = /^\s*git\s+(?:add|commit|push|checkout|switch|merge|rebase)\b/i;
 const URL_RE = /^https?:\/\//i;
+const TEMP_ARTIFACT_RE = /(?:^|\/)(?:\.~lock\.[^/]+#|\.DS_Store|thumbs\.db|[^/]+\.(?:tmp|swp|part))$/i;
+
+export function isNoisePhaseArtifact(filePath: string): boolean {
+  const clean = filePath.trim();
+  if (!clean) return true;
+  return TEMP_ARTIFACT_RE.test(clean);
+}
 
 function compactPath(raw: string): string {
   const clean = raw.replace(/^\/(?:workspace|host|projects)\//, '').replace(/^\/+/, '').trim();
@@ -150,7 +157,38 @@ export function classifyStepForPhase(
   const appArg = typeof input?.app === 'string' ? input.app.trim() : '';
   const urlArg = typeof input?.url === 'string' ? input.url.trim() : '';
   const queryArg = typeof input?.query === 'string' ? input.query.trim() : '';
-  const producedArtifact = entry.savedPath || entry.workspaceDiff?.[0];
+  const isScreenshotTool = tool === 'ui_screenshot' || (tool as string) === 'hi0_screenshot';
+  const rawCandidate = isScreenshotTool
+    ? undefined
+    : entry.savedPath || entry.workspaceDiff?.find((p) => !isNoisePhaseArtifact(p));
+  const producedArtifact = rawCandidate && !isNoisePhaseArtifact(rawCandidate) ? rawCandidate : undefined;
+
+  if ((tool as string) === 'hi0_execute') {
+    const lang = typeof input?.language === 'string' ? input.language.trim().toLowerCase() : 'code';
+    const customTitle = typeof input?.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 64) : '';
+    const label = lang === 'python' ? 'Python' : lang === 'javascript' || lang === 'js' ? 'JavaScript' : 'Code';
+    return {
+      kind: 'run',
+      groupKey: `code-mode:${Date.now()}`,
+      singleTitle:
+        customTitle ||
+        (producedArtifact
+          ? `Ran ${label} → ${basename(producedArtifact)}`
+          : entry.status === 'running'
+            ? `Running ${label} script`
+            : `Ran ${label} script`),
+      ...(producedArtifact ? { target: compactPath(producedArtifact) } : {}),
+    };
+  }
+
+  if ((tool as string) === 'hi0_search') {
+    return {
+      kind: 'inspect',
+      groupKey: 'inspect',
+      singleTitle: queryArg ? `Searched capabilities (${queryArg.slice(0, 24)})` : 'Checked space status',
+      absorbIntoGui: true,
+    };
+  }
 
   if (tool === 'human_takeover') {
     const kind = typeof input?.kind === 'string' && input.kind.trim() ? input.kind.trim() : 'review';
@@ -332,7 +370,7 @@ export function classifyStepForPhase(
     };
   }
 
-  if (tool === 'ui_act' || tool === 'ui_pointer' || tool === 'ui_type' || tool === 'ui_screenshot') {
+  if (tool === 'ui_act' || tool === 'ui_pointer' || tool === 'ui_type' || isScreenshotTool) {
     if (tool === 'ui_act' && action === 'navigate' && urlArg) {
       const host = extractUrlHost(urlArg);
       return {
@@ -343,21 +381,21 @@ export function classifyStepForPhase(
       };
     }
     const label = normalizeAppLabel(appArg || extra?.activeApp || 'Desktop');
-    if (producedArtifact) {
-      return {
-        kind: 'gui',
-        groupKey: `gui:${label}`,
-        singleTitle: `Saved ${basename(producedArtifact)} in ${label}`,
-        target: compactPath(producedArtifact),
-      };
-    }
-    if (tool === 'ui_screenshot') {
+    if (isScreenshotTool) {
       return {
         kind: 'gui',
         groupKey: `gui:${label}`,
         singleTitle: label === 'Desktop' ? 'Captured screen snapshot' : `Inspected ${label} screen`,
         target: label,
         absorbIntoGui: true,
+      };
+    }
+    if (producedArtifact) {
+      return {
+        kind: 'gui',
+        groupKey: `gui:${label}`,
+        singleTitle: `Saved ${basename(producedArtifact)} in ${label}`,
+        target: compactPath(producedArtifact),
       };
     }
     if (tool === 'ui_pointer' && action === 'stroke') {

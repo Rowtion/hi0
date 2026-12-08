@@ -18,6 +18,7 @@ import {
   classifyStepForPhase,
   finalizePlanOnTurnEnd,
   formatCoalescedPhaseTitle,
+  isNoisePhaseArtifact,
   type VisualTracePhase,
   type VisualTracePhaseKind,
   type VisualTracePlan,
@@ -237,7 +238,14 @@ const GUI_CAPTURE_TOOLS = new Set<McpToolName>([
 ]);
 
 /** Housekeeping / probe tools that should not lock in a Session or Turn title. */
-const LOW_SIGNAL_TITLE_TOOLS = new Set<McpToolName>(['app_list', 'ui_observe', 'ui_wait']);
+const LOW_SIGNAL_TITLE_TOOLS = new Set<McpToolName>([
+  'app_list',
+  'ui_observe',
+  'ui_wait',
+  'ui_screenshot',
+  'hi0_search',
+  'hi0_screenshot',
+]);
 
 const SAFE_TRACE_ID_RE = /^[a-z0-9][a-z0-9_-]{3,63}$/i;
 const SAFE_TURN_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
@@ -1328,6 +1336,109 @@ export class VisualTraceRecorder {
   }
 
   /**
+   * Immediately switch/record a live declared phase (used by `hi0.phase(title)` inside Code Mode)
+   * so the Dynamic Island highlights milestone progress in real time even during pure-Python blocks.
+   */
+  declareLivePhase(
+    title: string,
+    context: {
+      sessionId?: string;
+      client?: string;
+      userId?: string;
+      userDisplayName?: string;
+      userColor?: string;
+      workspaceName?: string;
+      now?: number;
+    },
+  ): ActivityLiveHierarchy | null {
+    const cleanTitle = cleanShortTitle(title, 72);
+    if (!cleanTitle || !this.enabled) return null;
+    const now = context.now ?? Date.now();
+    const meta = this.applyDeclaration(
+      { action: 'continue_turn', phaseTitle: cleanTitle },
+      { ...context, now },
+    );
+    if (!meta) return null;
+
+    const bucket = this.activeTraces.get(meta.traceId);
+    const turn = bucket?.trace.turns.find((t) => t.id === meta.turnId);
+    if (!bucket || !turn) return meta.liveHierarchy ?? null;
+
+    const client = context.client?.trim() || context.userId?.trim() || 'agent';
+    const { transportKey, sessionId: transportSessionId } = this.resolveTransportKey(
+      { client, userId: context.userId },
+      context.sessionId,
+    );
+    const pin = this.transportPins.get(transportKey);
+    const groupKey = pin?.declaredPhaseKey || `declared:0:${cleanTitle}`;
+
+    // Close any prior running phases cleanly with their elapsed duration
+    for (const prev of turn.phases) {
+      if (prev.status === 'running') {
+        prev.status = 'ok';
+        prev.finishedAt = Math.max(prev.finishedAt, now);
+        prev.elapsedMs = Math.max(prev.elapsedMs, Math.max(1, now - prev.startedAt));
+      }
+    }
+
+    const lastPhase = turn.phases[turn.phases.length - 1];
+    let activePhase: VisualTracePhase;
+    if (lastPhase && lastPhase.source === 'declared' && lastPhase.groupKey === groupKey) {
+      lastPhase.status = 'running';
+      lastPhase.title = cleanTitle;
+      activePhase = lastPhase;
+    } else {
+      // Absorb an initial lone probe (e.g. hi0_search / app_list) into the first real declared milestone
+      if (
+        turn.phases.length === 1 &&
+        lastPhase &&
+        lastPhase.source === 'coalesced' &&
+        lastPhase.kind === 'inspect' &&
+        lastPhase.stepCount <= 2
+      ) {
+        lastPhase.source = 'declared';
+        lastPhase.kind = 'run';
+        lastPhase.title = cleanTitle;
+        lastPhase.groupKey = groupKey;
+        lastPhase.status = 'running';
+        activePhase = lastPhase;
+      } else {
+        activePhase = {
+          id: `phase_${turn.phases.length + 1}`,
+          index: turn.phases.length + 1,
+          kind: 'run',
+          title: cleanTitle,
+          groupKey,
+          source: 'declared',
+          status: 'running',
+          startedAt: now,
+          finishedAt: now,
+          elapsedMs: 0,
+          stepCount: 0,
+          stepSeqs: [],
+          targets: [],
+          outputs: [],
+          ...(context.userId ? { userId: context.userId } : {}),
+          client,
+        };
+        turn.phases.push(activePhase);
+      }
+    }
+
+    this.queueTraceJsonWrite(bucket);
+    return this.buildLiveHierarchy(bucket, turn, {
+      sessionId: transportSessionId,
+      client,
+      userId: context.userId,
+      userDisplayName: context.userDisplayName,
+      userColor: context.userColor,
+      activePhaseId: activePhase.id,
+      turnStatusOverride: 'running',
+      now,
+    });
+  }
+
+  /**
    * Peek current 4-tier Session / Turn / Phase metadata (plus live running Phase preview)
    * for `activity.start` streaming without mutating any files on disk.
    */
@@ -1399,9 +1510,15 @@ export class VisualTraceRecorder {
         return { phases: cloned, activePhase: created };
       }
 
+      const guiPhaseFull =
+        last &&
+        (last.kind === 'gui' || last.kind === 'browse') &&
+        !classification.absorbIntoGui &&
+        (last.stepCount >= 12 || now - last.finishedAt > 120_000);
       const canFold =
         last &&
         last.source === 'coalesced' &&
+        !guiPhaseFull &&
         ((last.groupKey === classification.groupKey && classification.kind !== 'takeover') ||
           (classification.absorbIntoGui && (last.kind === 'gui' || last.kind === 'browse')));
       if (canFold && last) {
@@ -1412,6 +1529,26 @@ export class VisualTraceRecorder {
           last.targets.push(classification.target);
         }
         last.title = formatCoalescedPhaseTitle(last, classification);
+        return { phases: cloned, activePhase: last };
+      }
+
+      // Absorb an initial lone probe-only inspect phase (e.g. app_list / hi0_search) into the first real work phase
+      if (
+        cloned.length === 1 &&
+        last &&
+        last.source === 'coalesced' &&
+        last.kind === 'inspect' &&
+        last.stepCount <= 2 &&
+        classification.kind !== 'inspect' &&
+        classification.kind !== 'wait'
+      ) {
+        last.kind = classification.kind;
+        last.groupKey = classification.groupKey;
+        last.title = classification.singleTitle;
+        last.status = 'running';
+        last.stepCount += 1;
+        last.finishedAt = now;
+        last.targets = classification.target ? [classification.target] : [];
         return { phases: cloned, activePhase: last };
       }
 
@@ -1855,12 +1992,32 @@ export class VisualTraceRecorder {
         turn.phases.push(phase);
       }
     } else {
+      const guiPhaseFull =
+        lastPhase &&
+        (lastPhase.kind === 'gui' || lastPhase.kind === 'browse') &&
+        !classification.absorbIntoGui &&
+        (lastPhase.stepCount >= 12 || startedAt - lastPhase.finishedAt > 120_000);
       const canCoalesce =
         lastPhase &&
         lastPhase.source === 'coalesced' &&
+        !guiPhaseFull &&
         ((lastPhase.groupKey === classification.groupKey && classification.kind !== 'takeover') ||
           (classification.absorbIntoGui && (lastPhase.kind === 'gui' || lastPhase.kind === 'browse')));
+      const canUpgradeInitialProbe =
+        turn.phases.length === 1 &&
+        lastPhase &&
+        lastPhase.source === 'coalesced' &&
+        lastPhase.kind === 'inspect' &&
+        lastPhase.stepCount <= 2 &&
+        classification.kind !== 'inspect' &&
+        classification.kind !== 'wait';
       if (canCoalesce && lastPhase) {
+        phase = lastPhase;
+      } else if (canUpgradeInitialProbe && lastPhase) {
+        lastPhase.kind = classification.kind;
+        lastPhase.groupKey = classification.groupKey;
+        lastPhase.title = cleanShortTitle(classification.singleTitle);
+        lastPhase.targets = [];
         phase = lastPhase;
       } else {
         phase = {
@@ -1892,15 +2049,31 @@ export class VisualTraceRecorder {
     if (classification.target && !phase.targets.includes(classification.target) && phase.targets.length < 12) {
       phase.targets.push(classification.target);
     }
-    const phaseOutSet = new Set(phase.outputs);
-    if (entry.savedPath) phaseOutSet.add(entry.savedPath);
-    if (entry.workspaceDiff) {
-      for (const p of entry.workspaceDiff) phaseOutSet.add(p);
+    const isScreenshotEntry = entry.tool === 'ui_screenshot' || (entry.tool as string) === 'hi0_screenshot';
+    if (!isScreenshotEntry) {
+      const phaseOutSet = new Set(phase.outputs);
+      if (entry.savedPath && !isNoisePhaseArtifact(entry.savedPath)) {
+        phaseOutSet.add(entry.savedPath);
+      }
+      if (entry.workspaceDiff) {
+        for (const p of entry.workspaceDiff) {
+          if (!isNoisePhaseArtifact(p)) phaseOutSet.add(p);
+        }
+      }
+      phase.outputs = Array.from(phaseOutSet);
     }
-    phase.outputs = Array.from(phaseOutSet);
     if (frameFile) phase.coverFrameFile = frameFile;
     if (entry.status === 'blocked') phase.status = 'blocked';
     else if (entry.status === 'error' && phase.status !== 'blocked') phase.status = 'error';
+    else if (phase.status === 'running') phase.status = 'ok';
+    // Also close any earlier declared running phases left open by pure-code hi0.phase() calls
+    for (const p of turn.phases) {
+      if (p.id !== phase.id && p.status === 'running') {
+        p.status = 'ok';
+        p.finishedAt = Math.max(p.finishedAt, finishedAt);
+        p.elapsedMs = Math.max(p.elapsedMs, Math.max(1, finishedAt - p.startedAt));
+      }
+    }
     if (phase.source === 'coalesced') {
       phase.title = cleanShortTitle(formatCoalescedPhaseTitle(phase, classification));
     }

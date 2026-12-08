@@ -866,3 +866,127 @@ test('4-tier L1-L4 hierarchy coalesces reads/edits/searches/tests/GUI probes int
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Phase 1 fixes: absorbs lone initial app_list, ignores screenshot/lock outputs, caps long GUI runs, and supports live Code Mode phases', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'hi0-trace-phase1-'));
+  try {
+    const rec = new VisualTraceRecorder({
+      getTracesDir: () => tmp,
+    });
+    const t0 = 1_710_000_000_000;
+
+    // 1. Initial lone app_list probe followed by LibreOffice GUI marathon (15 actions + debug screenshots + lockfile)
+    rec.recordCompletedActivity(
+      makeEntry({
+        client: 'Grok Build',
+        tool: 'app_list',
+        tier: 'T0',
+        summary: 'Check status & windows',
+        startedAt: t0,
+        finishedAt: t0 + 250,
+        elapsedMs: 250,
+      }),
+      { sessionId: 'grok_1', input: {} },
+    );
+
+    rec.recordCompletedActivity(
+      makeEntry({
+        client: 'Grok Build',
+        tool: 'app_launch',
+        tier: 'T0',
+        summary: 'Open libreoffice-calc',
+        startedAt: t0 + 1_000,
+        finishedAt: t0 + 1_500,
+        elapsedMs: 500,
+      }),
+      { sessionId: 'grok_1', input: { app: 'libreoffice-calc' } },
+    );
+
+    for (let i = 0; i < 14; i += 1) {
+      rec.recordCompletedActivity(
+        makeEntry({
+          client: 'Grok Build',
+          tool: 'ui_act',
+          tier: 'T2.5',
+          summary: `ui_act · batch ${i}`,
+          workspaceDiff: i === 2 ? ['out/.~lock.saas.xlsx#'] : undefined,
+          startedAt: t0 + 2_000 + i * 1_000,
+          finishedAt: t0 + 2_400 + i * 1_000,
+          elapsedMs: 400,
+        }),
+        { sessionId: 'grok_1', input: { action: 'batch' } },
+      );
+    }
+
+    // Debug screenshot saved to disk MUST NOT enter phase.outputs or hijack title
+    rec.recordCompletedActivity(
+      makeEntry({
+        client: 'Grok Build',
+        tool: 'ui_screenshot',
+        tier: 'T3',
+        summary: 'Screenshot (window) → calc-save.png',
+        savedPath: 'out/calc-save.png',
+        workspaceDiff: ['out/calc-save.png'],
+        startedAt: t0 + 18_000,
+        finishedAt: t0 + 18_200,
+        elapsedMs: 200,
+      }),
+      { sessionId: 'grok_1', input: { scope: 'window', saveAs: 'out/calc-save.png' } },
+    );
+
+    const hierarchies = rec.getLiveHierarchies();
+    assert.equal(hierarchies.length, 1);
+    const phases = hierarchies[0].phases;
+
+    // Initial app_list must be absorbed — NEVER an orphaned "Checked active apps" phase
+    assert.equal(phases.some((p) => p.title === 'Checked active apps'), false);
+    // 15 GUI steps (1 launch + 14 ui_act) + 1 absorbed app_list MUST split at the 12-step cap into >= 2 phases
+    assert.ok(phases.length >= 2, `Expected >= 2 phases after 12-step cap, got ${phases.length}`);
+    // Screenshot & LibreOffice lockfile MUST NEVER appear in any phase outputs or title
+    for (const p of phases) {
+      assert.equal(p.title.includes('calc-save.png'), false, `Screenshot hijacked title: ${p.title}`);
+      assert.equal(p.outputs.some((o) => o.includes('calc-save.png')), false);
+      assert.equal(p.outputs.some((o) => o.includes('.~lock.')), false);
+    }
+
+    // 2. Code Mode declareLivePhase: absorbs lone hi0_search and transitions running phases cleanly
+    rec.recordCompletedActivity(
+      makeEntry({
+        client: 'Cursor',
+        tool: 'hi0_search',
+        tier: 'T0',
+        summary: 'Search Hi0 · spreadsheet',
+        startedAt: t0 + 50_000,
+        finishedAt: t0 + 50_100,
+        elapsedMs: 100,
+      }),
+      { sessionId: 'cursor_cm', input: { query: 'spreadsheet' } },
+    );
+
+    const h1 = rec.declareLivePhase('构建 SaaS 收入模型', {
+      sessionId: 'cursor_cm',
+      client: 'Cursor',
+      userId: 'cursor',
+      now: t0 + 51_000,
+    });
+    assert.ok(h1);
+    assert.equal(h1.phases.length, 1);
+    assert.equal(h1.phases[0].title, '构建 SaaS 收入模型');
+    assert.equal(h1.phases[0].status, 'running');
+
+    const h2 = rec.declareLivePhase('在 LibreOffice 中展示', {
+      sessionId: 'cursor_cm',
+      client: 'Cursor',
+      userId: 'cursor',
+      now: t0 + 53_000,
+    });
+    assert.ok(h2);
+    assert.equal(h2.phases.length, 2);
+    assert.equal(h2.phases[0].status, 'ok');
+    assert.ok(h2.phases[0].elapsedMs >= 2_000);
+    assert.equal(h2.phases[1].title, '在 LibreOffice 中展示');
+    assert.equal(h2.phases[1].status, 'running');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

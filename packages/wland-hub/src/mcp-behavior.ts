@@ -162,16 +162,22 @@ function inferChannel(
   input: Record<string, unknown>,
   result: ToolResponse<unknown>,
 ): EfficiencyChannel {
-  if (tool === 'shell_exec') return 'shell';
+  if (tool === 'shell_exec' || tool === 'hi0_execute') return 'shell';
   if (tool === 'workspace_files') return 'files';
-  if (tool === 'app_list' || tool === 'human_takeover') return 'meta';
+  if (tool === 'app_list' || tool === 'human_takeover' || tool === 'hi0_search') return 'meta';
   const data =
     result.data && typeof result.data === 'object' ? (result.data as Record<string, unknown>) : null;
   const ch = typeof data?.channel === 'string' ? data.channel.toLowerCase() : '';
   if (ch === 'cdp') return 'cdp';
   if (ch === 'atspi') return 'atspi';
   if (ch === 'compositor') return 'compositor';
-  if (tool === 'ui_pointer' || tool === 'ui_screenshot' || tool === 'app_window' || tool === 'app_launch') {
+  if (
+    tool === 'ui_pointer' ||
+    tool === 'ui_screenshot' ||
+    tool === 'hi0_screenshot' ||
+    tool === 'app_window' ||
+    tool === 'app_launch'
+  ) {
     return 'compositor';
   }
   if (typeof input.channel === 'string') {
@@ -203,13 +209,23 @@ function buildTargetSignature(tool: McpToolName, input: Record<string, unknown>)
       ch: input.channel ?? 'auto',
     });
   }
-  if (tool === 'ui_screenshot') {
+  if (tool === 'ui_screenshot' || tool === 'hi0_screenshot') {
     return JSON.stringify({
       t: tool,
-      s: input.scope ?? 'desktop',
+      s: input.scope ?? input.target ?? 'desktop',
       w: input.windowId ?? '',
       app: input.app ?? '',
       reg: input.region ?? null,
+    });
+  }
+  if (tool === 'hi0_execute') {
+    const code = typeof input.code === 'string' ? input.code : '';
+    return JSON.stringify({
+      t: tool,
+      l: input.language ?? 'python',
+      len: code.length,
+      head: code.slice(0, 64),
+      tail: code.slice(-64),
     });
   }
   return `${tool}:${String(input.action ?? '')}`;
@@ -471,7 +487,7 @@ export class McpBehaviorGovernor {
     const prevStep = st.steps[st.steps.length - 1];
     if (
       prevStep &&
-      (tool === 'ui_screenshot' || tool === 'ui_observe') &&
+      (tool === 'ui_screenshot' || tool === 'hi0_screenshot' || tool === 'ui_observe') &&
       prevStep.tool === tool &&
       prevStep.targetSig === targetSig
     ) {
@@ -515,7 +531,7 @@ export class McpBehaviorGovernor {
       const additions: Record<string, unknown> = {};
 
       // Progressive disclosure 1: one-time compact boot manifest on first non-screenshot call
-      if (!st.bootManifestInjected && tool !== 'ui_screenshot') {
+      if (!st.bootManifestInjected && tool !== 'ui_screenshot' && tool !== 'hi0_screenshot' && tool !== 'hi0_search') {
         st.bootManifestInjected = true;
         additions.bootManifest = buildCompactBootManifest({
           workspaceDir: ctx.workspaceDir,

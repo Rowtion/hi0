@@ -1,5 +1,5 @@
 import {
-  MCP_TOOL_NAMES,
+  ALL_MCP_TOOL_NAMES,
   type McpToolName,
   type ToolResponse,
 } from '@hi0/protocol';
@@ -26,7 +26,7 @@ export function createToolDispatcher(
     tool: McpToolName,
     input: Record<string, unknown> = {},
   ): Promise<ToolResponse<unknown>> {
-    if (!MCP_TOOL_NAMES.includes(tool)) {
+    if (!ALL_MCP_TOOL_NAMES.includes(tool)) {
       const snap = arbiter.getSnapshot();
       return {
         ok: false,

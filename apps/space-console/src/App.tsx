@@ -1189,7 +1189,7 @@ export function App() {
               void refreshStatus();
             }
           } else if (msg.type === 'activity.start') {
-            setActivityEntries((prev) => [msg.entry, ...prev.filter((e) => e.actionId !== msg.entry.actionId)].slice(0, 60));
+            setActivityEntries((prev) => [msg.entry, ...prev.filter((e) => e.actionId !== msg.entry.actionId)].slice(0, 500));
             if (msg.liveHierarchy) {
               const incomingH = msg.liveHierarchy;
               setLiveHierarchies((prev) => [incomingH, ...prev.filter((h) => h.traceId !== incomingH.traceId)].slice(0, 12));
@@ -1237,7 +1237,7 @@ export function App() {
             setActivityEntries((prev) => [
               msg.entry,
               ...prev.filter((e) => e.actionId !== msg.entry.actionId),
-            ].slice(0, 60));
+            ].slice(0, 500));
             if (msg.liveHierarchy) {
               const incomingH = msg.liveHierarchy;
               setLiveHierarchies((prev) => [incomingH, ...prev.filter((h) => h.traceId !== incomingH.traceId)].slice(0, 12));
@@ -3346,6 +3346,7 @@ export function App() {
         apps={apps}
         recentOutputs={recentOutputs}
         activityEntries={activityEntries}
+        liveHierarchies={liveHierarchies}
         shellRuns={shellRuns}
         shellAutoOpen={shellAutoOpen}
         onShellAutoOpenChange={setShellAutoOpen}

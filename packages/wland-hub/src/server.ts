@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { cpus as osCpus, tmpdir as osTmpdir, totalmem as osTotalmem, userInfo as osUserInfo } from 'node:os';
-import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { dirname, extname, join, normalize, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -28,9 +28,11 @@ import {
   type ReminderSchedule,
 } from '@hi0/hi0-agent';
 import {
+  ALL_MCP_TOOL_NAMES,
   HubClientCommandSchema,
   MCP_TOOL_NAMES,
   type ControlState,
+  type ErrorCode,
   type HubServerEvent,
   type McpToolName,
   type TakeoverKind,
@@ -38,6 +40,10 @@ import {
 } from '@hi0/protocol';
 import { WebSocket, WebSocketServer } from 'ws';
 import { describeControlContext, InputArbiter } from './index.js';
+import { executeCodeModeScript, isAllowedCodeModeRpcMethod } from './code-mode-bridge.js';
+import { CODE_MODE_MCP_TOOL_DEFINITIONS, HI0_CODE_MODE_INSTRUCTIONS } from './code-mode-mcp.js';
+import { searchCodeModeRecipes } from './code-mode-recipes.js';
+import { HI0_SDK_QUICK_REFERENCE } from './code-mode-sdk.js';
 import {
   checkForHi0Update,
   CURRENT_HI0_VERSION,
@@ -211,6 +217,7 @@ export type VmController = McpVmController & {
   guestArch?: GuestArch;
   isVmRunning?: () => Promise<boolean>;
   buildAgentBridgeSpawnSpec?: (cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
+  buildCodeModeSpawnSpec?: (runnerPyCode: string, cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   buildDockerRelaySpawnSpec?: () => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   buildHostFsRelaySpawnSpec?: () => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   installWslEngine?: () => Promise<{ ok: boolean; needsReboot: boolean; output: string }>;
@@ -258,6 +265,10 @@ export interface HubServerOptions {
   allowedHosts?: string[];
   /** Additional allowed Origin hostname patterns (exact host, `.suffix`, or `*`). */
   allowedOrigins?: string[];
+  /** MCP tool surface exposed via `tools/list`: `'code'` (default 4-tool Code Mode) or `'legacy'` (12 primitives). */
+  mcpToolMode?: 'code' | 'legacy';
+  /** Optional override for Code Mode runner spawn spec (used in isolated tests without a guest VM). */
+  codeModeSpawnSpec?: (runnerPyCode: string, cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
 }
 
 const MAX_WALLPAPER_BYTES = 35 * 1024 * 1024;
@@ -569,6 +580,21 @@ export async function createHubServer(options: HubServerOptions = {}) {
     });
 
   const arbiter = new InputArbiter();
+  const mcpToolMode: 'code' | 'legacy' =
+    options.mcpToolMode ?? (process.env.HI0_MCP_LEGACY_TOOLS === '1' ? 'legacy' : 'code');
+  const activeMcpToolDefinitions =
+    mcpToolMode === 'legacy' ? MCP_TOOL_DEFINITIONS : CODE_MODE_MCP_TOOL_DEFINITIONS;
+  const activeCodeModeAborts = new Set<AbortController>();
+  const abortActiveCodeModeRuns = (): void => {
+    for (const ctrl of activeCodeModeAborts) {
+      try {
+        ctrl.abort();
+      } catch {
+        // Ignore
+      }
+    }
+    activeCodeModeAborts.clear();
+  };
   let lastHumanClientId = options.initialControllerClientId ?? 'local-console';
   const autoYieldOnAgentTask = options.autoYieldOnAgentTask ?? false;
   if (options.initialControlState === 'HUMAN_TAKEOVER') {
@@ -704,6 +730,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
     arbiter.takeover(clientId, { locked: effectiveLocked });
     if (effectiveLocked) {
+      abortActiveCodeModeRuns();
       traceRecorderRef?.markTurnBoundary();
     }
     if (prevState === 'AGENT_CONTROL') {
@@ -1477,6 +1504,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       sessionId?: string;
       turnId?: string;
       turnTitle?: string;
+      nestedCodeMode?: boolean;
     },
   ): Promise<ToolResponse<unknown>> {
     actionSeq += 1;
@@ -1698,6 +1726,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     const shouldDiffWorkspace =
       tool === 'shell_exec' ||
+      tool === 'hi0_execute' ||
       tool === 'workspace_files' ||
       tool === 'ui_screenshot' ||
       tool === 'ui_act' ||
@@ -1784,9 +1813,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     const isBuiltinToolCall = meta?.client === 'hi0-builtin';
+    const isNestedCodeMode = Boolean(meta?.nestedCodeMode);
     const isDemoDirectorCall = meta?.client === 'Hi0 Demo Agent' || meta?.userId === 'hi0-demo';
     const sessionKey = (meta?.sessionId?.trim() || `user:${osUser.id}`).slice(0, 128);
-    const enableShaping = !isBuiltinToolCall && !isDemoDirectorCall;
+    const enableShaping = !isBuiltinToolCall && !isDemoDirectorCall && !isNestedCodeMode;
     let bootApps: GuestAppInfo[] | undefined;
     if (enableShaping && options.vm && !behaviorGovernor.getScorecard(sessionKey)) {
       const nowMs = Date.now();
@@ -1841,7 +1871,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return blockedResult;
     }
 
-    if (autoYieldOnAgentTask && !isBuiltinToolCall) {
+    if (autoYieldOnAgentTask && !isBuiltinToolCall && !isNestedCodeMode) {
       clearExternalAgentIdleTimer();
       activeExternalAgentTools += 1;
       const curSnap = arbiter.getSnapshot();
@@ -1868,18 +1898,21 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     if (!demoMode) {
       if (
-        (tool === 'shell_exec' || tool === 'workspace_files' || tool === 'app_launch') &&
+        (tool === 'shell_exec' || tool === 'hi0_execute' || tool === 'workspace_files' || tool === 'app_launch') &&
         hostFsRelayRef &&
         hostFsRelayRef.getActiveRoots().length > 0 &&
         !hostFsRelayRef.getStatus().running
       ) {
         const needsHostFsSync =
-          (tool === 'shell_exec' &&
+          ((tool === 'shell_exec' || tool === 'hi0_execute') &&
             typeof effectiveInput.cwd === 'string' &&
             effectiveInput.cwd.trim().startsWith('/host')) ||
           (tool === 'shell_exec' &&
             typeof effectiveInput.command === 'string' &&
-            effectiveInput.command.includes('/host/'));
+            effectiveInput.command.includes('/host/')) ||
+          (tool === 'hi0_execute' &&
+            typeof effectiveInput.code === 'string' &&
+            effectiveInput.code.includes('/host/'));
         if (needsHostFsSync) {
           await hostFsRelayRef.ensureStarted().catch(() => false);
         } else {
@@ -1887,12 +1920,17 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
       }
       if (
-        tool === 'shell_exec' &&
+        (tool === 'shell_exec' || tool === 'hi0_execute') &&
         dockerRelayRef &&
         dockerRelayRef.isEnabled() &&
         !dockerRelayRef.getStatus().running
       ) {
-        const cmdText = typeof effectiveInput.command === 'string' ? effectiveInput.command : '';
+        const cmdText =
+          typeof effectiveInput.command === 'string'
+            ? effectiveInput.command
+            : typeof effectiveInput.code === 'string'
+              ? effectiveInput.code
+              : '';
         if (/\bdocker\b/i.test(cmdText)) {
           await dockerRelayRef.ensureStarted().catch(() => false);
         } else {
@@ -1902,67 +1940,355 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     let result: ToolResponse<unknown>;
+    let codeModeDeliveredCount = 0;
     try {
-      result = await mcpRuntime.executeTool(tool, effectiveInput, {
-        userId: osUser.id,
-        sessionId: meta?.sessionId,
-        onShellChunk: appendOutput,
-        ...(fgShellController ? { shellSignal: fgShellController.signal } : {}),
-        onShellBackgroundStart: (info) => {
-          shellRuns.startRun(
-            {
-              runId: info.jobId,
+      if (tool === 'hi0_search') {
+        const appListRes = await mcpRuntime.executeTool('app_list', {}, {
+          userId: osUser.id,
+          sessionId: meta?.sessionId,
+        });
+        if (!appListRes.ok && appListRes.error?.code === 'HUMAN_IN_CONTROL') {
+          result = appListRes;
+        } else {
+          const query = typeof effectiveInput.query === 'string' ? effectiveInput.query.trim() : '';
+          const includeSdk = effectiveInput.includeSdk !== false;
+          const recipes = searchCodeModeRecipes(query);
+          const appListData =
+            appListRes.data && typeof appListRes.data === 'object' && !Array.isArray(appListRes.data)
+              ? (appListRes.data as Record<string, unknown>)
+              : {};
+          const snap = arbiter.getSnapshot();
+          result = {
+            ok: true,
+            epoch: snap.epoch,
+            controlState: snap.state,
+            data: {
+              ...appListData,
+              vmReady: appListRes.ok,
+              ...(!appListRes.ok && appListRes.error?.message ? { vmNote: appListRes.error.message } : {}),
+              mode: 'code_mode',
+              query: query || null,
+              recipes: recipes.map((r) => ({
+                id: r.id,
+                title: r.title,
+                language: r.language,
+                summary: r.summary,
+                example: r.example,
+              })),
+              ...(includeSdk ? { sdkReference: HI0_SDK_QUICK_REFERENCE } : {}),
+              ...(traceRecorderRef?.isEnabled()
+                ? { recentSessions: traceRecorderRef.listRecentSessions(5) }
+                : {}),
+            },
+            disposition: { delivery: 'confirmed', retry: 'safe' },
+          };
+        }
+      } else if (tool === 'hi0_screenshot') {
+        const mappedInput: Record<string, unknown> = {
+          scope: effectiveInput.target === 'window' ? 'window' : 'desktop',
+          ...(typeof effectiveInput.app === 'string' && effectiveInput.app.trim()
+            ? { app: effectiveInput.app.trim() }
+            : {}),
+          ...(Array.isArray(effectiveInput.region) ? { region: effectiveInput.region } : {}),
+        };
+        result = await mcpRuntime.executeTool('ui_screenshot', mappedInput, {
+          userId: osUser.id,
+          sessionId: meta?.sessionId,
+        });
+      } else if (tool === 'hi0_execute') {
+        const blocked = arbiter.guardMcpTool('hi0_execute');
+        if (blocked) {
+          result = blocked;
+        } else {
+          const code = typeof effectiveInput.code === 'string' ? effectiveInput.code : '';
+          const language: 'python' | 'javascript' =
+            typeof effectiveInput.language === 'string' &&
+            effectiveInput.language.trim().toLowerCase() === 'javascript'
+              ? 'javascript'
+              : 'python';
+          const execCwd =
+            typeof effectiveInput.cwd === 'string' && effectiveInput.cwd.trim()
+              ? effectiveInput.cwd.trim()
+              : defaultSessionCwd;
+          const timeoutMs =
+            typeof effectiveInput.timeoutMs === 'number' && Number.isFinite(effectiveInput.timeoutMs)
+              ? effectiveInput.timeoutMs
+              : 60_000;
+          const buildSpawnSpec =
+            options.codeModeSpawnSpec ??
+            (options.vm?.buildCodeModeSpawnSpec
+              ? (runnerPyCode: string, cwd: string) =>
+                  options.vm!.buildCodeModeSpawnSpec!(runnerPyCode, cwd)
+              : null);
+
+          if (!code.trim()) {
+            const snap = arbiter.getSnapshot();
+            result = {
+              ok: false,
+              epoch: snap.epoch,
+              controlState: snap.state,
+              error: { code: 'ACTION_BLOCKED', message: 'hi0_execute requires non-empty `code`.' },
+              disposition: { delivery: 'not_delivered', retry: 'safe' },
+            };
+          } else if (!buildSpawnSpec) {
+            const snap = arbiter.getSnapshot();
+            result = {
+              ok: false,
+              epoch: snap.epoch,
+              controlState: snap.state,
+              error: {
+                code: 'INTERNAL_ERROR',
+                message: 'Hi0 container runtime is not ready for Code Mode execution.',
+              },
+              disposition: { delivery: 'not_delivered', retry: 'safe' },
+            };
+          } else {
+            const abortCtrl = new AbortController();
+            activeCodeModeAborts.add(abortCtrl);
+            try {
+              const wsRootLive = currentSpaceState.spaceDir || options.workspaceDir;
+              const execRes = await executeCodeModeScript({
+                language,
+                code,
+                cwd: execCwd,
+                timeoutMs,
+                buildSpawnSpec,
+                signal: abortCtrl.signal,
+                onOutputChunk: appendOutput,
+                onRpcCall: async (rpcReq) => {
+                  if (rpcReq.method === '__hi0_phase__') {
+                    const phaseTitle =
+                      typeof rpcReq.params?.title === 'string' ? rpcReq.params.title.trim() : '';
+                    if (!phaseTitle) {
+                      return { id: rpcReq.id, ok: false, error: { code: 'ACTION_BLOCKED', message: 'Phase title is required' } };
+                    }
+                    const nextHierarchy = traceRecorderRef?.declareLivePhase(phaseTitle, {
+                      sessionId: meta?.sessionId,
+                      client,
+                      userId: osUser.id,
+                      userDisplayName: osUser.displayName,
+                      userColor: osUser.color,
+                      workspaceName: sessionWorkspaceName,
+                    });
+                    entry.phaseTitle = phaseTitle;
+                    if (nextHierarchy) {
+                      broadcastActivityEvent({
+                        type: 'activity.start',
+                        entry: { ...entry },
+                        liveHierarchy: nextHierarchy,
+                      });
+                    }
+                    return { id: rpcReq.id, ok: true, data: { title: phaseTitle } };
+                  }
+
+                  if (rpcReq.method === '__hi0_deliver__') {
+                    const rawPath = typeof rpcReq.params?.path === 'string' ? rpcReq.params.path.trim() : '';
+                    const rawTitle = typeof rpcReq.params?.title === 'string' ? rpcReq.params.title.trim() : '';
+                    if (!rawPath) {
+                      return {
+                        id: rpcReq.id,
+                        ok: false,
+                        error: { code: 'ACTION_BLOCKED', message: 'Deliverable path is required' },
+                      };
+                    }
+                    const normalizedPath = rawPath.startsWith('/')
+                      ? rawPath
+                      : posix.join(execCwd || '/workspace', rawPath);
+                    const declared = declaredOutputs.declareOutputs(
+                      [{ path: normalizedPath, title: rawTitle }],
+                      {
+                        owner: {
+                          userId: osUser.id,
+                          displayName: osUser.displayName,
+                          color: osUser.color,
+                        },
+                        sessionId: entry.traceId,
+                        turnId: entry.turnId,
+                        wsRoot: wsRootLive,
+                        extraRoots: getEffectiveSpaceRoots(),
+                      },
+                    );
+                    if (declared.length === 0) {
+                      return {
+                        id: rpcReq.id,
+                        ok: false,
+                        error: {
+                          code: 'ACTION_BLOCKED',
+                          message: `Deliverable file not found or outside Hi0 workspace: ${rawPath}`,
+                        },
+                      };
+                    }
+                    codeModeDeliveredCount += declared.length;
+                    return {
+                      id: rpcReq.id,
+                      ok: true,
+                      data: { path: declared[0].path, title: declared[0].title },
+                    };
+                  }
+
+                  if (!isAllowedCodeModeRpcMethod(rpcReq.method)) {
+                    return {
+                      id: rpcReq.id,
+                      ok: false,
+                      error: { code: 'ACTION_BLOCKED', message: `Unsupported RPC method: ${rpcReq.method}` },
+                    };
+                  }
+
+                  const subRes = await runMcpTool(
+                    rpcReq.method as McpToolName,
+                    rpcReq.params && typeof rpcReq.params === 'object' ? rpcReq.params : {},
+                    {
+                      client,
+                      userId: osUser.id,
+                      token: meta?.token,
+                      sessionId: meta?.sessionId,
+                      turnId: meta?.turnId,
+                      turnTitle: meta?.turnTitle,
+                      nestedCodeMode: true,
+                    },
+                  );
+                  if (subRes.ok) {
+                    return { id: rpcReq.id, ok: true, data: subRes.data ?? { ok: true } };
+                  }
+                  return {
+                    id: rpcReq.id,
+                    ok: false,
+                    error: {
+                      code: subRes.error?.code ?? 'INTERNAL_ERROR',
+                      message: subRes.error?.message ?? 'RPC call failed',
+                    },
+                  };
+                },
+              });
+
+              let screenshotPayload: Record<string, unknown> = {};
+              if (execRes.ok && effectiveInput.includeScreenshot === true) {
+                const shotRes = await mcpRuntime
+                  .executeTool('ui_screenshot', { scope: 'desktop' }, {
+                    userId: osUser.id,
+                    sessionId: meta?.sessionId,
+                  })
+                  .catch(() => null);
+                const shotData =
+                  shotRes?.ok && shotRes.data && typeof shotRes.data === 'object'
+                    ? (shotRes.data as Record<string, unknown>)
+                    : null;
+                if (shotData && typeof shotData.dataBase64 === 'string') {
+                  screenshotPayload = {
+                    screenshotBase64: shotData.dataBase64,
+                    screenshotMimeType:
+                      typeof shotData.mimeType === 'string' ? shotData.mimeType : 'image/png',
+                    ...(typeof shotData.width === 'number' ? { screenshotWidth: shotData.width } : {}),
+                    ...(typeof shotData.height === 'number' ? { screenshotHeight: shotData.height } : {}),
+                  };
+                }
+              }
+
+              const snap = arbiter.getSnapshot();
+              const mapErrCode = (raw?: string): ErrorCode => {
+                if (raw === 'TIMEOUT' || raw === 'HUMAN_IN_CONTROL' || raw === 'ACTION_BLOCKED') {
+                  return raw;
+                }
+                return 'INTERNAL_ERROR';
+              };
+
+              result = {
+                ok: execRes.ok,
+                epoch: snap.epoch,
+                controlState: snap.state,
+                data: {
+                  language,
+                  exitCode: execRes.exitCode,
+                  timedOut: execRes.timedOut,
+                  aborted: execRes.aborted,
+                  ...(execRes.result !== undefined ? { result: execRes.result } : {}),
+                  stdoutTail: redactSecretText(execRes.stdoutTail),
+                  stderrTail: redactSecretText(execRes.stderrTail),
+                  elapsedMs: execRes.elapsedMs,
+                  rpcCount: execRes.rpcCount,
+                  deliveredOutputs: execRes.deliveredOutputs,
+                  ...screenshotPayload,
+                },
+                ...(execRes.ok
+                  ? {}
+                  : {
+                      error: {
+                        code: mapErrCode(execRes.error?.code),
+                        message: execRes.error?.message ?? 'Code Mode execution failed',
+                      },
+                    }),
+                disposition: {
+                  delivery: execRes.ok ? 'confirmed' : 'dispatched',
+                  retry: 'safe',
+                },
+              };
+            } finally {
+              activeCodeModeAborts.delete(abortCtrl);
+            }
+          }
+        }
+      } else {
+        result = await mcpRuntime.executeTool(tool, effectiveInput, {
+          userId: osUser.id,
+          sessionId: meta?.sessionId,
+          onShellChunk: appendOutput,
+          ...(fgShellController ? { shellSignal: fgShellController.signal } : {}),
+          onShellBackgroundStart: (info) => {
+            shellRuns.startRun(
+              {
+                runId: info.jobId,
+                actionId,
+                jobId: info.jobId,
+                client,
+                userId: osUser.id,
+                userDisplayName: osUser.displayName,
+                userColor: osUser.color,
+                command: info.command,
+                cwd: info.cwd,
+                background: true,
+                logPath: info.logPath,
+              },
+              info.controller,
+            );
+          },
+          onShellBackgroundChunk: (jobId, stream, chunk) => {
+            shellRuns.appendChunk(jobId, stream, chunk);
+          },
+          onShellBackgroundDone: (jobId, info) => {
+            shellRuns.finishRun(jobId, info);
+          },
+          onHighlight: (rect) => {
+            const hl = { ...rect, space: 'viewport_logical' as const };
+            entry.highlight = hl;
+            seq += 1;
+            broadcastControlEvent({
+              type: 'action.intent',
+              seq,
+              epoch: arbiter.getSnapshot().epoch,
               actionId,
-              jobId: info.jobId,
-              client,
+              tier,
+              tool,
+              summary,
+              ...(summaryI18n ? { summaryI18n } : {}),
+              highlight: hl,
+            });
+            broadcastActivityEvent({
+              type: 'activity.highlight',
+              actionId,
               userId: osUser.id,
               userDisplayName: osUser.displayName,
               userColor: osUser.color,
-              command: info.command,
-              cwd: info.cwd,
-              background: true,
-              logPath: info.logPath,
-            },
-            info.controller,
-          );
-        },
-        onShellBackgroundChunk: (jobId, stream, chunk) => {
-          shellRuns.appendChunk(jobId, stream, chunk);
-        },
-        onShellBackgroundDone: (jobId, info) => {
-          shellRuns.finishRun(jobId, info);
-        },
-        onHighlight: (rect) => {
-          const hl = { ...rect, space: 'viewport_logical' as const };
-          entry.highlight = hl;
-          seq += 1;
-          broadcastControlEvent({
-            type: 'action.intent',
-            seq,
-            epoch: arbiter.getSnapshot().epoch,
-            actionId,
-            tier,
-            tool,
-            summary,
-            ...(summaryI18n ? { summaryI18n } : {}),
-            highlight: hl,
-          });
-          broadcastActivityEvent({
-            type: 'activity.highlight',
-            actionId,
-            userId: osUser.id,
-            userDisplayName: osUser.displayName,
-            userColor: osUser.color,
-            tier,
-            tool,
-            summary,
-            ...(summaryI18n ? { summaryI18n } : {}),
-            highlight: hl,
-          });
-        },
-      });
+              tier,
+              tool,
+              summary,
+              ...(summaryI18n ? { summaryI18n } : {}),
+              highlight: hl,
+            });
+          },
+        });
+      }
     } finally {
-      if (autoYieldOnAgentTask && !isBuiltinToolCall) {
+      if (autoYieldOnAgentTask && !isBuiltinToolCall && !isNestedCodeMode) {
         activeExternalAgentTools = Math.max(0, activeExternalAgentTools - 1);
         const demoDirectorActive = demoDirector?.getSnapshot().status === 'running';
         if (
@@ -1971,7 +2297,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           !demoDirectorActive &&
           arbiter.getSnapshot().state === 'AGENT_CONTROL'
         ) {
-          const isQuickReadOnly = tool === 'app_list';
+          const isQuickReadOnly = tool === 'app_list' || tool === 'hi0_search';
           const hasUnfinishedPlan = Boolean(
             traceRecorderRef
               ?.getLiveHierarchies()
@@ -2217,7 +2543,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       type: 'activity.done',
       entry: { ...entry },
       ...(recordedMeta?.liveHierarchy ? { liveHierarchy: recordedMeta.liveHierarchy } : {}),
-      ...(declaredDeliverables.length > 0 || workspaceDiff.length > 0
+      ...(declaredDeliverables.length > 0 || codeModeDeliveredCount > 0 || workspaceDiff.length > 0
         ? { recentOutputs: listOutputsWithOwners(wsRoot) }
         : {}),
     });
@@ -3035,7 +3361,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/mcp/tools') {
-      sendJson(res, 200, { ok: true, tools: MCP_TOOL_DEFINITIONS });
+      sendJson(res, 200, { ok: true, mode: mcpToolMode, tools: activeMcpToolDefinitions });
       return;
     }
 
@@ -3353,7 +3679,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
         httpUrl: `${hubBase}/mcp`,
         stdioCommand: process.execPath,
         stdioArgs: [stdioScript],
-        toolCount: MCP_TOOL_DEFINITIONS.length,
+        toolCount: activeMcpToolDefinitions.length,
+        mcpToolMode,
         resourceCount: listMcpResources(vmSt?.apps ?? []).length,
         promptCount: MCP_PROMPTS.length,
         controlState: arbiter.getSnapshot().state,
@@ -3519,7 +3846,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         liveHandshake,
         lastSeenAt: user?.lastSeenAt ?? null,
         latencyMs,
-        toolCount: MCP_TOOL_DEFINITIONS.length,
+        toolCount: activeMcpToolDefinitions.length,
         homeDir: user ? osUsers.containerHomePath(user) : `/workspace/users/${rawId}`,
         configPath: builtinClient?.configPath ?? null,
         endpoint: builtinClient?.endpoint ?? `${hubBase}/mcp?user=${encodeURIComponent(rawId)}`,
@@ -3556,6 +3883,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     if (req.method === 'POST' && url.pathname === '/api/control/pause') {
       shadow?.disconnect();
+      abortActiveCodeModeRuns();
       arbiter.pause();
       broadcastControlEvent(makeStateEvent());
       sendJson(res, 200, { ok: true, control: arbiter.getSnapshot() });
@@ -3914,7 +4242,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
               protocolVersion: clientVersion,
               capabilities: { tools: {}, resources: {}, prompts: {} },
               serverInfo: { name: 'hi0-runtime', version: '0.1.8' },
-              instructions: `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Private home: ${osUsers.containerHomePath(resolvedUser)}; shared dir: /workspace/global.${resourceSummary}${devEnvNote} ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec. Resources: hi0://space/overview, hi0://store/catalog, hi0://apps/<appId>/guide. For login/2FA, call human_takeover (Hi0 never stores passwords). ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`,
+              instructions:
+                mcpToolMode === 'legacy'
+                  ? `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Private home: ${osUsers.containerHomePath(resolvedUser)}; shared dir: /workspace/global.${resourceSummary}${devEnvNote} ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec. Resources: hi0://space/overview, hi0://store/catalog, hi0://apps/<appId>/guide. For login/2FA, call human_takeover (Hi0 never stores passwords). ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`
+                  : `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Private home: ${osUsers.containerHomePath(resolvedUser)}; workspace: /workspace.${resourceSummary}${devEnvNote} ${HI0_CODE_MODE_INSTRUCTIONS} ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`,
             },
           });
           res.writeHead(200, {
@@ -3969,7 +4300,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             jsonrpc: '2.0',
             id,
             result: {
-              tools: MCP_TOOL_DEFINITIONS.map((t) => ({
+              tools: activeMcpToolDefinitions.map((t) => ({
                 name: t.name,
                 description: t.description,
                 inputSchema: t.inputSchema,
@@ -4086,7 +4417,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             queryUser || headerUser || sessionMeta?.userId || explicitClient || 'mcp-http';
           const clientName = sessionMeta?.clientName || explicitClient || resolvedUserId;
 
-          if (!MCP_TOOL_NAMES.includes(toolName as McpToolName)) {
+          if (!ALL_MCP_TOOL_NAMES.includes(toolName as McpToolName)) {
             sendJson(res, 200, {
               jsonrpc: '2.0',
               id,
@@ -4120,8 +4451,34 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
           if (
             toolResult.ok &&
+            toolName === 'hi0_execute' &&
+            typeof dataObj?.screenshotBase64 === 'string'
+          ) {
+            const imageBase64 = dataObj.screenshotBase64;
+            const mimeType =
+              typeof dataObj.screenshotMimeType === 'string' ? dataObj.screenshotMimeType : 'image/png';
+            const sanitized = { ...dataObj };
+            delete sanitized.screenshotBase64;
+            delete sanitized.screenshotMimeType;
+            sendJson(res, 200, {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                isError: false,
+                content: [
+                  { type: 'image', data: imageBase64, mimeType },
+                  { type: 'text', text: JSON.stringify({ ...toolResult, data: sanitized }) },
+                ],
+              },
+            });
+            return;
+          }
+
+          if (
+            toolResult.ok &&
             typeof dataObj?.dataBase64 === 'string' &&
             (toolName === 'ui_screenshot' ||
+              toolName === 'hi0_screenshot' ||
               (toolName === 'workspace_files' && dataObj?.kind === 'image') ||
               (typeof dataObj?.mimeType === 'string' && dataObj.mimeType.startsWith('image/')))
           ) {
@@ -4297,7 +4654,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       try {
         const body = await readJsonBody(req);
         const toolName = String(body.tool ?? '');
-        if (!MCP_TOOL_NAMES.includes(toolName as McpToolName)) {
+        if (!ALL_MCP_TOOL_NAMES.includes(toolName as McpToolName)) {
           const snap = arbiter.getSnapshot();
           sendJson(res, 400, {
             ok: false,
@@ -7121,6 +7478,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           await performHumanHandback(parsed.clientId, parsed.clearClipboard);
         } else if (parsed.type === 'control.pause') {
           shadow?.disconnect();
+          abortActiveCodeModeRuns();
           if (hasWaitingExternalTakeover()) {
             resolveHandbackWaiters({ handedBack: false, cancelled: true, clipboardCleared: false });
           }
@@ -7243,6 +7601,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     requestHumanHandoff,
     async close() {
       demoDirector?.stop();
+      abortActiveCodeModeRuns();
       clearExternalAgentIdleTimer();
       resolveHandbackWaiters({ handedBack: false, cancelled: true, clipboardCleared: false });
       for (const pending of pendingFolderLinkRequests.values()) {

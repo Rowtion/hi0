@@ -1,0 +1,343 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { executeCodeModeScript } from '../src/code-mode-bridge.js';
+import { searchCodeModeRecipes } from '../src/code-mode-recipes.js';
+import { createHubServer } from '../src/server.js';
+
+function localPythonSpawnSpec(runnerPyCode: string, _cwd: string) {
+  return {
+    command: 'python3',
+    args: ['-u', '-c', runnerPyCode],
+    env: process.env,
+  };
+}
+
+test('searchCodeModeRecipes matches spreadsheets, webpages, reports, charts, and GUI loops', () => {
+  const calcMatches = searchCodeModeRecipes('libreoffice calc spreadsheet saas excel');
+  assert.ok(calcMatches.length > 0);
+  assert.equal(calcMatches[0].id, 'spreadsheet_calc');
+  assert.match(calcMatches[0].example, /openpyxl/);
+  assert.match(calcMatches[0].example, /hi0\.deliver/);
+
+  const webMatches = searchCodeModeRecipes('interactive html webpage solar system');
+  assert.equal(webMatches[0].id, 'webpage_interactive');
+
+  const pdfMatches = searchCodeModeRecipes('generate pdf research report');
+  assert.equal(pdfMatches[0].id, 'document_pdf_report');
+
+  const chartMatches = searchCodeModeRecipes('matplotlib chart svg image');
+  assert.equal(chartMatches[0].id, 'charts_images_svg');
+
+  const guiMatches = searchCodeModeRecipes('browser form click loop');
+  assert.equal(guiMatches[0].id, 'gui_loop_batch');
+});
+
+test('executeCodeModeScript runs real Python script with bidirectional hi0.* RPC, phase, deliver, and result', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'hi0-cm-py-'));
+  const rpcLog: Array<{ method: string; params: Record<string, unknown> }> = [];
+  try {
+    const res = await executeCodeModeScript({
+      language: 'python',
+      cwd: tmp,
+      timeoutMs: 15_000,
+      buildSpawnSpec: localPythonSpawnSpec,
+      code: `
+print("starting python code mode")
+hi0.phase("构建数据")
+info = hi0.app.list()
+hi0.deliver("/workspace/out/model.xlsx", "SaaS 模型")
+hi0.result({"windowCount": len(info["windows"]), "ok": True})
+`,
+      onRpcCall: async (req) => {
+        rpcLog.push({ method: req.method, params: req.params });
+        if (req.method === '__hi0_phase__') {
+          return { id: req.id, ok: true, data: { title: req.params.title } };
+        }
+        if (req.method === 'app_list') {
+          return { id: req.id, ok: true, data: { windows: [{ id: 'w1' }, { id: 'w2' }] } };
+        }
+        if (req.method === '__hi0_deliver__') {
+          return { id: req.id, ok: true, data: { path: 'out/model.xlsx', title: String(req.params.title) } };
+        }
+        return { id: req.id, ok: true, data: {} };
+      },
+    });
+
+    assert.equal(res.ok, true, `Expected ok, got stderr: ${res.stderrTail}`);
+    assert.equal(res.exitCode, 0);
+    assert.deepEqual(res.result, { windowCount: 2, ok: true });
+    assert.match(res.stdoutTail, /starting python code mode/);
+    assert.equal(res.rpcCount, 3);
+    assert.deepEqual(res.deliveredOutputs, [{ path: 'out/model.xlsx', title: 'SaaS 模型' }]);
+    assert.deepEqual(
+      rpcLog.map((r) => r.method),
+      ['__hi0_phase__', 'app_list', '__hi0_deliver__'],
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('executeCodeModeScript runs real JavaScript script with parallel Promise.all RPC and return value', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'hi0-cm-js-'));
+  try {
+    const res = await executeCodeModeScript({
+      language: 'javascript',
+      cwd: tmp,
+      timeoutMs: 15_000,
+      buildSpawnSpec: localPythonSpawnSpec,
+      code: `
+await hi0.phase("并行读取状态");
+const [apps, files] = await Promise.all([
+  hi0.app.list(),
+  hi0.files.list('/workspace/out'),
+]);
+return { apps: apps.count, files: files.items.length };
+`,
+      onRpcCall: async (req) => {
+        if (req.method === 'app_list') return { id: req.id, ok: true, data: { count: 3 } };
+        if (req.method === 'workspace_files') return { id: req.id, ok: true, data: { items: ['a', 'b'] } };
+        return { id: req.id, ok: true, data: {} };
+      },
+    });
+
+    assert.equal(res.ok, true, `Expected ok, got stderr: ${res.stderrTail}`);
+    assert.deepEqual(res.result, { apps: 3, files: 2 });
+    assert.equal(res.rpcCount, 3);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('executeCodeModeScript enforces RPC quota, timeout, and AbortSignal cancellation', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'hi0-cm-limits-'));
+  try {
+    // 1. RPC quota
+    const quotaRes = await executeCodeModeScript({
+      language: 'python',
+      cwd: tmp,
+      timeoutMs: 10_000,
+      maxRpcCalls: 2,
+      buildSpawnSpec: localPythonSpawnSpec,
+      code: `
+hi0.app.list()
+hi0.app.list()
+hi0.app.list()
+`,
+      onRpcCall: async (req) => ({ id: req.id, ok: true, data: {} }),
+    });
+    assert.equal(quotaRes.ok, false);
+    assert.match(quotaRes.stderrTail, /Exceeded maximum 2/);
+
+    // 2. Timeout kills long-running script cleanly
+    const timeoutRes = await executeCodeModeScript({
+      language: 'python',
+      cwd: tmp,
+      timeoutMs: 1_200,
+      buildSpawnSpec: localPythonSpawnSpec,
+      code: `
+import time
+time.sleep(15)
+`,
+      onRpcCall: async (req) => ({ id: req.id, ok: true, data: {} }),
+    });
+    assert.equal(timeoutRes.ok, false);
+    assert.equal(timeoutRes.timedOut, true);
+    assert.equal(timeoutRes.error?.code, 'TIMEOUT');
+
+    // 3. AbortSignal simulates human Lock / Takeover mid-execution
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 350);
+    const abortRes = await executeCodeModeScript({
+      language: 'python',
+      cwd: tmp,
+      timeoutMs: 15_000,
+      signal: ac.signal,
+      buildSpawnSpec: localPythonSpawnSpec,
+      code: `
+import time
+time.sleep(15)
+`,
+      onRpcCall: async (req) => ({ id: req.id, ok: true, data: {} }),
+    });
+    assert.equal(abortRes.ok, false);
+    assert.equal(abortRes.aborted, true);
+    assert.equal(abortRes.error?.code, 'HUMAN_IN_CONTROL');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Hub MCP exposes 4-tool Code Mode by default, executes hi0_execute end-to-end, populates Outputs Library, and aborts on human takeover lock', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'hi0-cm-hub-'));
+  mkdirSync(join(wsDir, 'out'), { recursive: true });
+  writeFileSync(join(wsDir, 'out', 'seed.txt'), 'seed-content', 'utf8');
+
+  const hub = await createHubServer({
+    port: 0,
+    workspaceDir: wsDir,
+    initialControlState: 'AGENT_CONTROL',
+    codeModeSpawnSpec: localPythonSpawnSpec,
+  });
+
+  try {
+    // Register external MCP user
+    const reg = await fetch(`${hub.url}/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'grok-build', displayName: 'Grok Build' }),
+    });
+    assert.equal(reg.ok, true);
+
+    const mcpPost = async (method: string, params: Record<string, unknown> = {}, sessionId?: string) => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Hi0-User': 'grok-build',
+        'X-Hi0-Client': 'Grok Build',
+      };
+      if (sessionId) headers['Mcp-Session-Id'] = sessionId;
+      const res = await fetch(`${hub.url}/mcp`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      });
+      return {
+        status: res.status,
+        sessionId: res.headers.get('mcp-session-id') ?? sessionId ?? '',
+        body: (await res.json()) as { result?: Record<string, unknown>; error?: unknown },
+      };
+    };
+
+    // 1. Initialize & tools/list expose compact 4-tool Code Mode
+    const init = await mcpPost('initialize', {
+      protocolVersion: '2024-11-05',
+      clientInfo: { name: 'Grok Build' },
+    });
+    assert.equal(init.status, 200);
+    assert.match(String(init.body.result?.instructions ?? ''), /Code Mode/i);
+
+    const list = await mcpPost('tools/list', {}, init.sessionId);
+    const tools = (list.body.result?.tools ?? []) as Array<{ name: string }>;
+    assert.deepEqual(
+      tools.map((t) => t.name),
+      ['hi0_search', 'hi0_execute', 'hi0_screenshot', 'human_takeover'],
+    );
+
+    // 2. hi0_search returns spreadsheet recipe + SDK reference
+    const searchRes = await mcpPost(
+      'tools/call',
+      {
+        name: 'hi0_search',
+        arguments: {
+          query: 'spreadsheet calc',
+          declare: { action: 'new_session', sessionTitle: 'SaaS 收入模型', turnTitle: '构建模型' },
+        },
+      },
+      init.sessionId,
+    );
+    const searchText = ((searchRes.body.result?.content as Array<{ text: string }>)[0]?.text ?? '');
+    const searchJson = JSON.parse(searchText) as { ok: boolean; data?: { recipes?: Array<{ id: string }>; sdkReference?: string } };
+    assert.equal(searchJson.ok, true);
+    assert.equal(searchJson.data?.recipes?.[0]?.id, 'spreadsheet_calc');
+    assert.match(searchJson.data?.sdkReference ?? '', /hi0\.deliver/);
+
+    // 3. hi0_execute runs Python script, writes file, calls hi0.phase + hi0.files.read + hi0.deliver
+    const outFile = join(wsDir, 'out', 'saas_report.md');
+    const execRes = await mcpPost(
+      'tools/call',
+      {
+        name: 'hi0_execute',
+        arguments: {
+          language: 'python',
+          title: '生成 SaaS 渠道收入报告',
+          code: `
+hi0.phase("写入并交付报告")
+seed = hi0.files.read("out/seed.txt")
+with open(${JSON.stringify(outFile)}, "w", encoding="utf-8") as f:
+    f.write("# SaaS Report\\n" + str(seed.get("content", "")))
+hi0.deliver("out/saas_report.md", "SaaS 渠道收入报告")
+hi0.result({"seedLen": len(str(seed.get("content", "")))})
+`,
+        },
+      },
+      init.sessionId,
+    );
+    const execText = ((execRes.body.result?.content as Array<{ text: string }>)[0]?.text ?? '');
+    const execJson = JSON.parse(execText) as {
+      ok: boolean;
+      data?: {
+        result?: { seedLen: number };
+        deliveredOutputs?: Array<{ path: string; title: string }>;
+      };
+    };
+    assert.equal(execJson.ok, true, execText);
+    assert.equal(execJson.data?.result?.seedLen, 'seed-content'.length);
+    assert.deepEqual(execJson.data?.deliveredOutputs, [
+      { path: '/workspace/out/saas_report.md', title: 'SaaS 渠道收入报告' },
+    ]);
+
+    // 4. Verify Strategy A Outputs Library contains the delivered artifact with human title
+    const outputsRes = await fetch(`${hub.url}/api/activity`);
+    const outputsJson = (await outputsRes.json()) as {
+      ok: boolean;
+      recentOutputs: Array<{ path: string; title?: string }>;
+    };
+    assert.equal(outputsJson.ok, true);
+    const delivered = outputsJson.recentOutputs.find(
+      (o) => o.path === '/workspace/out/saas_report.md' || o.path === 'out/saas_report.md',
+    );
+    assert.ok(delivered, 'Expected saas_report.md in Strategy A Outputs Library');
+    assert.equal(delivered.title, 'SaaS 渠道收入报告');
+
+    // 5. Verify human Lock / Takeover aborts an in-flight hi0_execute script immediately
+    const longCallPromise = mcpPost(
+      'tools/call',
+      {
+        name: 'hi0_execute',
+        arguments: {
+          language: 'python',
+          code: 'import time\ntime.sleep(20)',
+        },
+      },
+      init.sessionId,
+    );
+    await new Promise((r) => setTimeout(r, 350));
+    const lockRes = await fetch(`${hub.url}/api/control/takeover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked: true }),
+    });
+    assert.equal(lockRes.ok, true);
+
+    const abortedResp = await longCallPromise;
+    const abortedText = ((abortedResp.body.result?.content as Array<{ text: string }>)[0]?.text ?? '');
+    const abortedJson = JSON.parse(abortedText) as { ok: boolean; error?: { code: string } };
+    assert.equal(abortedJson.ok, false);
+    assert.equal(abortedJson.error?.code, 'HUMAN_IN_CONTROL');
+  } finally {
+    await hub.close();
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('Hub supports mcpToolMode: "legacy" exposing all 12 classic primitive tools', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'hi0-cm-legacy-'));
+  const hub = await createHubServer({
+    port: 0,
+    workspaceDir: wsDir,
+    mcpToolMode: 'legacy',
+  });
+  try {
+    const res = await fetch(`${hub.url}/api/mcp/tools`);
+    const body = (await res.json()) as { ok: boolean; mode: string; tools: Array<{ name: string }> };
+    assert.equal(body.ok, true);
+    assert.equal(body.mode, 'legacy');
+    assert.equal(body.tools.length, 12);
+  } finally {
+    await hub.close();
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});

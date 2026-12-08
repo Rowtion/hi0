@@ -47,7 +47,7 @@ import {
   resolvePixelVariantForPhase,
 } from './components/MotionPrimitives';
 import './components/dynamic-island-morph.css';
-import { t, useI18n, type LocaleId, type MessageKey } from './i18n';
+import { t, useI18n, type LocaleId } from './i18n';
 import { formatActivitySummary } from './lib/activity-summary';
 import { formatTracePhaseTitle } from './lib/trace-i18n';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from './onboarding/ai-agents';
@@ -265,17 +265,6 @@ const DRAWER_STREAM_PREVIEW_LIMIT = 8;
 const DRAWER_FILE_PREVIEW_LIMIT = 12;
 
 type ArtifactCategory = 'all' | 'images' | 'docs' | 'data' | 'code' | 'media' | 'logs' | 'other';
-
-const ARTIFACT_CATEGORIES: ReadonlyArray<{ id: ArtifactCategory; labelKey: MessageKey }> = [
-  { id: 'all', labelKey: 'drawer.category.all' },
-  { id: 'images', labelKey: 'drawer.category.images' },
-  { id: 'docs', labelKey: 'drawer.category.docs' },
-  { id: 'data', labelKey: 'drawer.category.data' },
-  { id: 'code', labelKey: 'drawer.category.code' },
-  { id: 'media', labelKey: 'drawer.category.media' },
-  { id: 'logs', labelKey: 'drawer.category.logs' },
-  { id: 'other', labelKey: 'drawer.category.other' },
-];
 
 interface TimelineGroup {
   key: string;
@@ -527,7 +516,6 @@ export function AgentActivityDrawer({
       onViewOutputs?.();
     }
   }, [open, activeTab, recentOutputs, onViewOutputs]);
-  const [outputFilter, setOutputFilter] = useState<ArtifactCategory>('all');
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const islandRef = useRef<HTMLDivElement>(null);
@@ -650,28 +638,6 @@ export function AgentActivityDrawer({
     if (userFilter === 'all') return recentOutputs;
     return recentOutputs.filter((f) => f.ownerUserId === userFilter);
   }, [recentOutputs, userFilter]);
-
-  const categoryCounts = useMemo(() => {
-    const counts: Record<ArtifactCategory, number> = {
-      all: userScopedOutputs.length,
-      images: 0,
-      docs: 0,
-      data: 0,
-      code: 0,
-      media: 0,
-      logs: 0,
-      other: 0,
-    };
-    for (const f of userScopedOutputs) {
-      counts[classifyArtifact(f.name)] += 1;
-    }
-    return counts;
-  }, [userScopedOutputs]);
-
-  const filteredOutputs = useMemo(() => {
-    if (outputFilter === 'all') return userScopedOutputs;
-    return userScopedOutputs.filter((f) => classifyArtifact(f.name) === outputFilter);
-  }, [userScopedOutputs, outputFilter]);
 
   const okStepCount = useMemo(
     () => visibleEntries.filter((e) => e.status === 'ok').length,
@@ -1369,49 +1335,26 @@ export function AgentActivityDrawer({
 
             {outputsMounted ? (
               <div className="hi0-island__outputs-wrap" hidden={activeTab !== 'outputs'}>
-                {(visibleEntries.length > 0 || userScopedOutputs.length > 0) ? (
+                {visibleEntries.length > 0 ? (
                   <div className="hi0-runcard__bar">
-                    {visibleEntries.length > 0 ? (
-                      <div className="hi0-runcard__stats">
-                        <span>{tp('drawer.meta.steps', visibleEntries.length)}</span>
-                        <span className="hi0-runcard__sep">·</span>
-                        <span>{t('drawer.meta.succeeded', { count: okStepCount })}</span>
-                        <span className="hi0-runcard__sep">·</span>
-                        <span>{tp('drawer.meta.outputs', userScopedOutputs.length)}</span>
-                      </div>
-                    ) : null}
-                    <div className="hi0-runcard__filters" role="group" aria-label={t('drawer.artifactCategoryAria')}>
-                      {ARTIFACT_CATEGORIES.map((cat) => {
-                        const count = categoryCounts[cat.id];
-                        const isEmpty = cat.id !== 'all' && count === 0;
-                        return (
-                          <button
-                            key={cat.id}
-                            type="button"
-                            className="hi0-runcard__chip"
-                            data-active={outputFilter === cat.id}
-                            data-empty={isEmpty}
-                            disabled={isEmpty}
-                            onClick={() => {
-                              startTransition(() => setOutputFilter(cat.id));
-                            }}
-                          >
-                            {t(cat.labelKey)} {count}
-                          </button>
-                        );
-                      })}
+                    <div className="hi0-runcard__stats">
+                      <span>{tp('drawer.meta.steps', visibleEntries.length)}</span>
+                      <span className="hi0-runcard__sep">·</span>
+                      <span>{t('drawer.meta.succeeded', { count: okStepCount })}</span>
+                      <span className="hi0-runcard__sep">·</span>
+                      <span>{tp('drawer.meta.outputs', userScopedOutputs.length)}</span>
                     </div>
                   </div>
                 ) : null}
 
-                {filteredOutputs.length > 0 ? (
+                {userScopedOutputs.length > 0 ? (
                   <MacScrollArea
                     className="hi0-outputs-scroll"
                     onWheel={(ev) => ev.stopPropagation()}
                   >
                     <div className="hi0-outputs-body">
                     <ul className="hi0-activity-outputs hi0-island__outputs-list">
-                      {filteredOutputs.slice(0, DRAWER_FILE_PREVIEW_LIMIT).map((file) => {
+                      {userScopedOutputs.slice(0, DRAWER_FILE_PREVIEW_LIMIT).map((file) => {
                         const isFresh = latestChangedPaths.includes(file.path);
                         const relForFinder = file.path.replace(/^\/workspace\/?/, '');
                         return (
@@ -1457,9 +1400,9 @@ export function AgentActivityDrawer({
                     </ul>
 
                     {(() => {
-                      const shownCount = Math.min(filteredOutputs.length, DRAWER_FILE_PREVIEW_LIMIT);
-                      const hiddenCount = Math.max(0, filteredOutputs.length - shownCount);
-                      if (!onExpandWindow || (hiddenCount === 0 && filteredOutputs.length < 3)) {
+                      const shownCount = Math.min(userScopedOutputs.length, DRAWER_FILE_PREVIEW_LIMIT);
+                      const hiddenCount = Math.max(0, userScopedOutputs.length - shownCount);
+                      if (!onExpandWindow || (hiddenCount === 0 && userScopedOutputs.length < 3)) {
                         return null;
                       }
                       return (
