@@ -4157,20 +4157,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
           return;
         }
 
-        // Per MCP Streamable HTTP spec: reject stale/unknown Mcp-Session-Id with 404
-        // so clients (Cursor, Grok Bot, Claude Code, etc.) automatically re-initialize
-        // and refresh tools/list after a Hi0 restart or upgrade.
-        if (method !== 'initialize' && sessionId && !httpMcpSessions.has(sessionId)) {
-          sendJson(res, 404, {
-            jsonrpc: '2.0',
-            id,
-            error: {
-              code: -32001,
-              message: 'MCP session expired or server restarted; re-initialize and refresh tools/list.',
-            },
-          });
-          return;
-        }
+        // Gracefully re-adopt unknown/post-restart Mcp-Session-Id headers instead of returning
+        // HTTP 404, because several real-world HTTP MCP clients (e.g. Grok Bot) do not
+        // automatically re-run `initialize` on 404 and instead get stuck reporting expired sessions.
 
         if (method === 'initialize') {
           const clientVersion =

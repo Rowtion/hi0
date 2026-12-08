@@ -394,7 +394,7 @@ hi0.result({"localWait": w1.get("local"), "chunks": b.get("chunks"), "executed":
         body: JSON.stringify({ id: 'cursor', displayName: 'Cursor' }),
       });
 
-      // Stale session from before Hub restart MUST return HTTP 404
+      // Post-restart unknown Mcp-Session-Id MUST be gracefully accepted (never brick clients that don't auto-reinit on 404)
       const staleRes = await fetch(`${hub.url}/mcp?user=cursor`, {
         method: 'POST',
         headers: {
@@ -403,7 +403,7 @@ hi0.result({"localWait": w1.get("local"), "chunks": b.get("chunks"), "executed":
         },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
       });
-      assert.equal(staleRes.status, 404);
+      assert.equal(staleRes.status, 200);
 
       // Fresh initialize + hi0_search(workspacePath=chineseHostDir) auto-mounts /host/未命名文件夹
       const initRes = await fetch(`${hub.url}/mcp?user=cursor`, {
