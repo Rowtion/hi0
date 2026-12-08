@@ -1070,15 +1070,17 @@ export class VisualTraceRecorder {
       const init = deriveInitialSessionTitle(
         client,
         context.workspaceName,
-        declaration.sessionTitle || declaration.turnTitle,
+        declaration.sessionTitle || declaration.turnTitle || declaration.phaseTitle,
       );
-      const sessionTitle = declaration.sessionTitle || declaration.turnTitle || init.title;
-      const turnTitle = declaration.turnTitle || declaration.sessionTitle || sessionTitle;
+      const sessionTitle =
+        declaration.sessionTitle || declaration.turnTitle || declaration.phaseTitle || init.title;
+      const turnTitle =
+        declaration.turnTitle || declaration.sessionTitle || declaration.phaseTitle || sessionTitle;
       const bucket = this.createActiveBucket(tracesRoot, sessionTitle, {
         sessionId: transportSessionId,
         workspaceName: context.workspaceName,
         customTitle: Boolean(declaration.sessionTitle || declaration.turnTitle),
-        promoted: true,
+        promoted: Boolean(declaration.sessionTitle || declaration.turnTitle || declaration.phaseTitle || init.promoted),
         source: 'declared',
       });
       if (client && !bucket.trace.clients.includes(client)) {

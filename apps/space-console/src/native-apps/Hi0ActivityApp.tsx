@@ -586,15 +586,6 @@ export function Hi0ActivityApp({
             </div>
           ) : null}
 
-          {step.code
-            ? renderCodeBlock(
-                step.code,
-                `${(step.language ?? 'python').toUpperCase()}${step.cwd ? ` · ${step.cwd}` : ''}`,
-                step.actionId,
-                !opts.standalone,
-              )
-            : null}
-
           {paramLines.length > 0 ? (
             <div className="hi0-tui-section">
               <div className="hi0-tui-section__head">
@@ -643,21 +634,21 @@ export function Hi0ActivityApp({
             </div>
           ) : null}
 
-          {step.resultPreview ? (
-            <div className="hi0-tui-section">
-              <div className="hi0-tui-section__head">
-                <span className="hi0-tui-section__label">▸ {isZh ? '返回' : 'RESULT'}</span>
-              </div>
-              <pre className="hi0-tui-pre hi0-tui-pre--result">{step.resultPreview}</pre>
-            </div>
-          ) : null}
-
           {step.errorMessage ? (
             <div className="hi0-tui-error">
               <span className="hi0-tui-error__tag">
                 ✗ {step.errorCode || 'ERROR'}
               </span>
               <span className="hi0-tui-error__msg">{step.errorMessage}</span>
+            </div>
+          ) : null}
+
+          {step.resultPreview ? (
+            <div className="hi0-tui-section">
+              <div className="hi0-tui-section__head">
+                <span className="hi0-tui-section__label">▸ {isZh ? '返回' : 'RESULT'}</span>
+              </div>
+              <pre className="hi0-tui-pre hi0-tui-pre--result">{step.resultPreview}</pre>
             </div>
           ) : null}
 
@@ -677,6 +668,15 @@ export function Hi0ActivityApp({
               ))}
             </div>
           ) : null}
+
+          {step.code
+            ? renderCodeBlock(
+                step.code,
+                `${(step.language ?? 'python').toUpperCase()}${step.cwd ? ` · ${step.cwd}` : ''}`,
+                step.actionId,
+                !opts.standalone,
+              )
+            : null}
 
           {!hasDetails && opts.standalone ? (
             <div className="hi0-tui-quiet">
