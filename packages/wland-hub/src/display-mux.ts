@@ -115,6 +115,9 @@ interface SurfaceBufferLog {
 
 const MAX_SURFACE_BUFFER_BYTES = 6 * 1024 * 1024;
 const MAX_SURFACE_BUFFER_FRAMES = 32;
+const SHADOW_VIEWER_CLIENT_ID = '__hi0_shadow__';
+const MAX_VIEWER_ACK_BUFFERED_BYTES = 4 * 1024 * 1024;
+const MAX_DEFERRED_SHADOW_ACKS = 64;
 
 export class DisplayProtocolLedger {
   private features: Buffer[] = [];
@@ -293,6 +296,8 @@ export class DisplayMux {
   private viewers = new Map<number, ViewerRecord>();
   private activeViewportViewerId: number | null = null;
   private ackedSerials = new Set<string>();
+  private deferredShadowAcks = new Map<string, Buffer>();
+  private pendingBackpressureAcks: Array<{ timer: ReturnType<typeof setTimeout>; viewerId: number }> = [];
   private nextViewerId = 1;
   private closing = false;
 
@@ -352,10 +357,14 @@ export class DisplayMux {
   private removeViewer(viewerId: number, reason: string): void {
     if (!this.viewers.delete(viewerId)) return;
     this.log(`[hi0-mux] viewer[${viewerId}] ${reason} remaining=${this.viewers.size}`);
+    this.clearBackpressureTimersForViewer(viewerId);
     if (this.viewers.size === 0) {
       this.activeViewportViewerId = null;
       this.closeUpstream();
       return;
+    }
+    if (!this.hasSyncedRealViewer() && this.deferredShadowAcks.size > 0) {
+      this.flushDeferredShadowAcks();
     }
     if (this.activeViewportViewerId === viewerId) {
       const next = this.viewers.values().next().value;
@@ -367,6 +376,77 @@ export class DisplayMux {
         }
       }
     }
+  }
+
+  private isShadowViewer(clientId: string): boolean {
+    return clientId === SHADOW_VIEWER_CLIENT_ID;
+  }
+
+  private hasSyncedRealViewer(): boolean {
+    for (const v of this.viewers.values()) {
+      if (!this.isShadowViewer(v.clientId) && v.syncedSent && v.ws.readyState === WebSocket.OPEN) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private markAcked(key: string): void {
+    this.ackedSerials.add(key);
+    this.deferredShadowAcks.delete(key);
+    if (this.ackedSerials.size > 4096) {
+      const oldest = this.ackedSerials.values().next().value;
+      if (oldest) this.ackedSerials.delete(oldest);
+    }
+  }
+
+  private flushDeferredShadowAcks(): void {
+    const out: Buffer[] = [];
+    for (const [key, frame] of this.deferredShadowAcks.entries()) {
+      if (this.ackedSerials.has(key)) continue;
+      this.markAcked(key);
+      out.push(frame);
+    }
+    this.deferredShadowAcks.clear();
+    if (out.length > 0) {
+      this.sendToUpstream(out.length === 1 ? out[0] : Buffer.concat(out));
+    }
+  }
+
+  private clearBackpressureTimersForViewer(viewerId?: number): void {
+    const keep: Array<{ timer: ReturnType<typeof setTimeout>; viewerId: number }> = [];
+    for (const entry of this.pendingBackpressureAcks) {
+      if (viewerId === undefined || entry.viewerId === viewerId) {
+        clearTimeout(entry.timer);
+      } else {
+        keep.push(entry);
+      }
+    }
+    this.pendingBackpressureAcks = keep;
+  }
+
+  private scheduleBackpressuredAck(viewer: ViewerRecord, key: string, frame: Buffer, attempt = 0): void {
+    const entry: { timer: ReturnType<typeof setTimeout>; viewerId: number } = {
+      viewerId: viewer.id,
+      timer: setTimeout(() => {
+        this.pendingBackpressureAcks = this.pendingBackpressureAcks.filter((e) => e !== entry);
+        if (this.closing || !this.upstream || this.ackedSerials.has(key)) return;
+        const stillAlive = this.viewers.get(viewer.id);
+        if (!stillAlive || stillAlive.ws.readyState !== WebSocket.OPEN) {
+          if (!this.hasSyncedRealViewer() && this.deferredShadowAcks.size > 0) {
+            this.flushDeferredShadowAcks();
+          }
+          return;
+        }
+        if (stillAlive.ws.bufferedAmount > MAX_VIEWER_ACK_BUFFERED_BYTES && attempt < 10) {
+          this.scheduleBackpressuredAck(stillAlive, key, frame, attempt + 1);
+          return;
+        }
+        this.markAcked(key);
+        this.sendToUpstream(frame);
+      }, 32),
+    };
+    this.pendingBackpressureAcks.push(entry);
   }
 
   private isViewerAllowedInput(viewerId: number): boolean {
@@ -418,6 +498,8 @@ export class DisplayMux {
     this.upstreamFramesReceived = false;
     this.pendingUpstream = [];
     this.ackedSerials.clear();
+    this.deferredShadowAcks.clear();
+    this.clearBackpressureTimersForViewer();
 
     const up = this.createUpstream(this.upstreamWsUrl);
     this.upstream = up;
@@ -493,6 +575,8 @@ export class DisplayMux {
     this.pendingUpstream = [];
     this.activeViewportViewerId = null;
     this.ackedSerials.clear();
+    this.deferredShadowAcks.clear();
+    this.clearBackpressureTimersForViewer();
     this.ledger.reset();
     if (up) {
       try {
@@ -526,11 +610,26 @@ export class DisplayMux {
       if (t === FRAME_ACK && frame.length >= 9) {
         const key = `${frame.readUInt32LE(1)}:${frame.readUInt32LE(5)}`;
         if (this.ackedSerials.has(key)) continue;
-        this.ackedSerials.add(key);
-        if (this.ackedSerials.size > 4096) {
-          const oldest = this.ackedSerials.values().next().value;
-          if (oldest) this.ackedSerials.delete(oldest);
+        // Never let the headless shadow viewer short-circuit frame pacing while a real UI viewer is attached
+        if (this.isShadowViewer(viewer.clientId) && this.hasSyncedRealViewer()) {
+          if (!this.deferredShadowAcks.has(key)) {
+            this.deferredShadowAcks.set(key, Buffer.from(frame));
+            if (this.deferredShadowAcks.size > MAX_DEFERRED_SHADOW_ACKS) {
+              const oldest = this.deferredShadowAcks.keys().next().value;
+              if (oldest) this.deferredShadowAcks.delete(oldest);
+            }
+          }
+          continue;
         }
+        // Pace upstream frame emission when a real viewer's outbound WebSocket buffer is backed up
+        if (
+          !this.isShadowViewer(viewer.clientId) &&
+          viewer.ws.bufferedAmount > MAX_VIEWER_ACK_BUFFERED_BYTES
+        ) {
+          this.scheduleBackpressuredAck(viewer, key, Buffer.from(frame));
+          continue;
+        }
+        this.markAcked(key);
         outFrames.push(frame);
         continue;
       }

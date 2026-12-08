@@ -2583,9 +2583,47 @@ def activate_browser_tab(tab_id: str) -> dict:
     return list_browser_tabs()
 
 
+def close_all_browser_tabs() -> dict:
+    global BROWSER_ACTIVE_TAB_ID, CDP_CLIENT
+    with BROWSER_TABS_LOCK:
+        BROWSER_TABS[:] = []
+        BROWSER_ACTIVE_TAB_ID = None
+    if CDP_CLIENT is not None and not CDP_CLIENT._closed:
+        try:
+            CDP_CLIENT.call("Browser.close", {})
+        except Exception:
+            pass
+    deadline = time.time() + 0.35
+    while time.time() < deadline:
+        running, _ = is_running("chromium")
+        if not running:
+            break
+        time.sleep(0.05)
+    running, _ = is_running("chromium")
+    if running:
+        _terminate_stale_chromium()
+    if CDP_CLIENT is not None:
+        try:
+            CDP_CLIENT.close()
+        except Exception:
+            pass
+        CDP_CLIENT = None
+    return {"ok": True, "activeTabId": None, "tabs": []}
+
+
 def close_browser_tab(tab_id: str) -> dict:
     global BROWSER_ACTIVE_TAB_ID
     target_id: str | None = None
+    remaining = 0
+    # Reconcile first if tab has no bound targetId yet
+    if CDP_CLIENT is not None and not CDP_CLIENT._closed:
+        try:
+            targets = CDP_CLIENT.get_targets()
+            live_pages = [t for t in targets if t.get("type") == "page"]
+            with BROWSER_TABS_LOCK:
+                _reconcile_browser_tabs_locked(live_pages)
+        except Exception:
+            pass
     with BROWSER_TABS_LOCK:
         idx = next((i for i, t in enumerate(BROWSER_TABS) if t["id"] == tab_id), -1)
         if idx >= 0:
@@ -2596,6 +2634,9 @@ def close_browser_tab(tab_id: str) -> dict:
                     BROWSER_ACTIVE_TAB_ID = BROWSER_TABS[min(idx, len(BROWSER_TABS) - 1)]["id"]
                 else:
                     BROWSER_ACTIVE_TAB_ID = None
+        remaining = len(BROWSER_TABS)
+    if remaining == 0:
+        return close_all_browser_tabs()
     if target_id and CDP_CLIENT is not None and not CDP_CLIENT._closed:
         try:
             CDP_CLIENT.call("Target.closeTarget", {"targetId": target_id})
@@ -6236,6 +6277,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "Missing tab id"})
                 return
             res = activate_browser_tab(tab_id)
+            self._send_json(200 if res.get("ok") else 400, res)
+            return
+        if path == "/browser/close-all":
+            res = close_all_browser_tabs()
             self._send_json(200 if res.get("ok") else 400, res)
             return
         if path == "/browser/tabs/close":

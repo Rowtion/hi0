@@ -463,3 +463,82 @@ test('DisplayMux promotes interactive human viewer over passive shadow viewer wi
   await new Promise<void>((r) => frontWss.close(() => r()));
   await new Promise<void>((r) => mockUpstream.close(() => r()));
 });
+
+test('DisplayMux paces FRAME_ACK off real UI viewers so shadow viewer cannot flood upstream, and flushes on disconnect', async () => {
+  const upstreamAcks: Array<{ conn: number; serial: number }> = [];
+
+  const mockUpstream = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise<void>((r) => mockUpstream.once('listening', r));
+  const upPort = (mockUpstream.address() as { port: number }).port;
+
+  mockUpstream.on('connection', (ws) => {
+    ws.on('message', (data) => {
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      for (const f of splitStreamV2Frames(buf)) {
+        if (f[0] === FRAME_CALL && f.readUInt16LE(1) === 1) {
+          ws.send(
+            Buffer.concat([encodeFeature(4), encodeConnOpen(7), encodeSurface(7, 1), encodeEvent(13)]),
+            { binary: true },
+          );
+        } else if (f[0] === FRAME_ACK && f.length >= 9) {
+          upstreamAcks.push({ conn: f.readUInt32LE(1), serial: f.readUInt32LE(5) });
+        }
+      }
+    });
+  });
+
+  const mux = new DisplayMux({
+    upstreamWsUrl: `ws://127.0.0.1:${upPort}/ws`,
+    canForwardInput: () => true,
+  });
+
+  const frontWss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise<void>((r) => frontWss.once('listening', r));
+  const frontPort = (frontWss.address() as { port: number }).port;
+  frontWss.on('connection', (ws, req) => {
+    const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+    mux.attachViewer(ws, u.searchParams.get('clientId') ?? 'local-console');
+  });
+
+  const connectAndSync = (clientId: string) =>
+    new Promise<WebSocket>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${frontPort}/ws/display?clientId=${clientId}`);
+      ws.on('open', () => ws.send(encodeCall(1, Buffer.alloc(12)), { binary: true }));
+      ws.on('message', (d) => {
+        const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
+        if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) {
+          resolve(ws);
+        }
+      });
+    });
+
+  const humanWs = await connectAndSync('local-console');
+  const shadowWs = await connectAndSync('__hi0_shadow__');
+
+  // Shadow ACK must NOT short-circuit while real viewer is attached
+  shadowWs.send(encodeAck(7, 100), { binary: true });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(upstreamAcks.length, 0, 'Shadow ACK must be deferred while a real UI viewer is attached');
+
+  // Real viewer ACK forwards immediately (once)
+  humanWs.send(encodeAck(7, 100), { binary: true });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(upstreamAcks, [{ conn: 7, serial: 100 }]);
+
+  // Deferred shadow ACK for next serial flushes cleanly when the real viewer disconnects
+  shadowWs.send(encodeAck(7, 101), { binary: true });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(upstreamAcks.length, 1);
+
+  humanWs.close();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(upstreamAcks, [
+    { conn: 7, serial: 100 },
+    { conn: 7, serial: 101 },
+  ]);
+
+  shadowWs.close();
+  mux.close();
+  await new Promise<void>((r) => frontWss.close(() => r()));
+  await new Promise<void>((r) => mockUpstream.close(() => r()));
+});

@@ -3266,6 +3266,27 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/browser/close-all') {
+      if (!options.vm) {
+        sendJson(res, 501, { ok: false, error: 'Browser controller not configured', tabs: [] });
+        return;
+      }
+      try {
+        if ('closeAllBrowser' in options.vm && typeof options.vm.closeAllBrowser === 'function') {
+          const result = await options.vm.closeAllBrowser();
+          sendJson(res, result.ok ? 200 : 400, result);
+        } else if ('browserRequest' in options.vm && typeof options.vm.browserRequest === 'function') {
+          const result = await options.vm.browserRequest('POST', '/browser/close-all', {});
+          sendJson(res, result.ok ? 200 : 400, result);
+        } else {
+          sendJson(res, 501, { ok: false, error: 'Browser controller not configured', tabs: [] });
+        }
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
     if (
       (req.method === 'GET' && url.pathname === '/api/browser/tabs') ||
       (req.method === 'POST' &&

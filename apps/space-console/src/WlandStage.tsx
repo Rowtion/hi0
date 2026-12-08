@@ -158,6 +158,10 @@ interface BrowserSyncBridge {
   minimized: boolean;
   maximized: boolean;
   viewportSize: { width: number; height: number } | null;
+  closingTabIds: Set<string>;
+  closingAll: boolean;
+  tabVisibleMap: Map<string, boolean>;
+  onClearClosingState: () => void;
   onSyncBrowser: (
     liveTabs: Array<{ id: string; appId: string; title: string; key: string }>,
     topZ: number,
@@ -928,21 +932,55 @@ function syncAllWindows(
     vw.element.dataset.agentBusy = String(isAgentExecuting);
   }
 
-  // Mount active Hi0 Browser tab inside Hi0BrowserWindow's viewport
+  // Mount active Hi0 Browser tab inside Hi0BrowserWindow's viewport & throttle hidden tabs
+  let visibleBrowserTabs = liveBrowserTabs;
   if (browserBridge) {
-    if (liveBrowserTabs.length === 0) {
+    const liveTabIdSet = new Set(liveBrowserTabs.map((t) => t.id));
+    // Clean up closingTabIds that have actually disappeared from Wayland
+    for (const closingId of Array.from(browserBridge.closingTabIds)) {
+      if (!liveTabIdSet.has(closingId)) {
+        browserBridge.closingTabIds.delete(closingId);
+      }
+    }
+    // If all closing tabs are gone, or a brand-new unseen tab arrived, lift the closingAll suppression
+    const hasBrandNewTab = liveBrowserTabs.some((t) => !browserBridge.closingTabIds.has(t.id));
+    if (browserBridge.closingAll && (liveBrowserTabs.length === 0 || hasBrandNewTab)) {
+      browserBridge.onClearClosingState();
+    }
+    visibleBrowserTabs = liveBrowserTabs.filter((t) => !browserBridge.closingTabIds.has(t.id));
+
+    // Clean stale keys from tabVisibleMap
+    const liveBrowserKeys = new Set(liveBrowserTabs.map((t) => t.key));
+    for (const k of Array.from(browserBridge.tabVisibleMap.keys())) {
+      if (!liveBrowserKeys.has(k)) {
+        browserBridge.tabVisibleMap.delete(k);
+      }
+    }
+
+    if (visibleBrowserTabs.length === 0) {
       zCoord.windowZMap.delete(BROWSER_CAPSULE_KEY);
     }
     const browserZ =
-      liveBrowserTabs.length > 0
+      visibleBrowserTabs.length > 0
         ? zCoord.getOrAssignKey(BROWSER_CAPSULE_KEY, wasInitialized && !browserBridge.minimized)
         : 0;
     const effectiveTabId =
-      (browserBridge.activeTabId && liveBrowserTabs.some((t) => t.id === browserBridge.activeTabId)
+      (browserBridge.activeTabId && visibleBrowserTabs.some((t) => t.id === browserBridge.activeTabId)
         ? browserBridge.activeTabId
-        : liveBrowserTabs[0]?.id) ?? null;
+        : visibleBrowserTabs[0]?.id) ?? null;
+
     for (const item of liveBrowserTabs) {
-      const isActive = !browserBridge.minimized && item.id === effectiveTabId;
+      const isClosing = browserBridge.closingTabIds.has(item.id);
+      const isActive = !isClosing && !browserBridge.minimized && item.id === effectiveTabId;
+      const prevVis = browserBridge.tabVisibleMap.get(item.key);
+      if (prevVis !== isActive) {
+        browserBridge.tabVisibleMap.set(item.key, isActive);
+        try {
+          wl.engine.setVisible(item.vw.conn, item.vw.surface, isActive);
+        } catch {
+          // Ignore closing surface
+        }
+      }
       if (isActive && browserBridge.viewportEl) {
         if (item.vw.element.parentElement !== browserBridge.viewportEl) {
           browserBridge.viewportEl.appendChild(item.vw.element);
@@ -952,14 +990,17 @@ function syncAllWindows(
         item.vw.element.style.top = '0px';
         item.vw.element.dataset.minimized = 'false';
       } else {
+        if (isClosing && hostEl && item.vw.element.parentElement !== hostEl) {
+          hostEl.appendChild(item.vw.element);
+        }
         item.vw.element.style.display = 'none';
         item.vw.element.dataset.minimized = 'true';
       }
     }
     browserBridge.onSyncBrowser(
-      liveBrowserTabs.map(({ id, appId, title, key }) => ({ id, appId, title, key })),
+      visibleBrowserTabs.map(({ id, appId, title, key }) => ({ id, appId, title, key })),
       browserZ,
-      anyBrowserFocused,
+      anyBrowserFocused && visibleBrowserTabs.length > 0,
     );
   }
 
@@ -987,9 +1028,9 @@ function syncAllWindows(
       };
     });
 
-  if (liveBrowserTabs.length > 0 && browserBridge) {
+  if (visibleBrowserTabs.length > 0 && browserBridge) {
     const activeTabInfo =
-      liveBrowserTabs.find((t) => t.id === browserBridge.activeTabId) ?? liveBrowserTabs[0];
+      visibleBrowserTabs.find((t) => t.id === browserBridge.activeTabId) ?? visibleBrowserTabs[0];
     const baseEntry = entries.find((e) => e.key === activeTabInfo.key);
     if (baseEntry) {
       nonBrowserEntries.push({
@@ -1248,13 +1289,30 @@ export function WlandStage({
   const browserMinimizedRef = useRef(browserMinimized);
   const browserMaximizedRef = useRef(browserMaximized);
   const browserPinnedRef = useRef(browserPinned);
+  const apiBrowserTabsRef = useRef(apiBrowserTabs);
+  const liveBrowserTabsRef = useRef(liveBrowserTabs);
+  const browserClosingIdsRef = useRef<Set<string>>(new Set());
+  const browserClosingAllRef = useRef(false);
+  const browserClosingAllTimerRef = useRef<number | null>(null);
+  const browserTabVisibleRef = useRef<Map<string, boolean>>(new Map());
   browserActiveTabIdRef.current = browserActiveTabId;
   browserMinimizedRef.current = browserMinimized;
   browserMaximizedRef.current = browserMaximized;
   browserPinnedRef.current = browserPinned;
+  apiBrowserTabsRef.current = apiBrowserTabs;
+  liveBrowserTabsRef.current = liveBrowserTabs;
+
+  const clearBrowserClosingState = () => {
+    browserClosingAllRef.current = false;
+    if (browserClosingAllTimerRef.current !== null) {
+      window.clearTimeout(browserClosingAllTimerRef.current);
+      browserClosingAllTimerRef.current = null;
+    }
+  };
 
   const refreshBrowserTabsRef = useRef<() => Promise<void>>(async () => {});
   refreshBrowserTabsRef.current = async () => {
+    if (browserClosingAllRef.current) return;
     try {
       const res = await fetch('/api/browser/tabs');
       if (!res.ok) return;
@@ -1263,12 +1321,14 @@ export function WlandStage({
         activeTabId?: string | null;
         tabs?: BrowserTabItem[];
       };
+      if (browserClosingAllRef.current) return;
       if (data.ok && Array.isArray(data.tabs)) {
-        setApiBrowserTabs(data.tabs);
-        if (data.activeTabId) {
+        const filtered = data.tabs.filter((t) => !browserClosingIdsRef.current.has(t.id));
+        setApiBrowserTabs(filtered);
+        if (data.activeTabId && !browserClosingIdsRef.current.has(data.activeTabId)) {
           setBrowserActiveTabId((prev) => {
-            if (prev && data.tabs!.some((t) => t.id === prev)) return prev;
-            return data.activeTabId ?? null;
+            if (prev && filtered.some((t) => t.id === prev)) return prev;
+            return data.activeTabId ?? filtered[0]?.id ?? null;
           });
         }
       }
@@ -1302,6 +1362,10 @@ export function WlandStage({
     minimized: browserMinimizedRef.current,
     maximized: browserMaximizedRef.current,
     viewportSize: browserViewportSizeRef.current,
+    closingTabIds: browserClosingIdsRef.current,
+    closingAll: browserClosingAllRef.current,
+    tabVisibleMap: browserTabVisibleRef.current,
+    onClearClosingState: clearBrowserClosingState,
     onSyncBrowser: (tabs, topZ, anyFocused) => {
       setLiveBrowserTabs((prev) => {
         if (
@@ -1335,6 +1399,15 @@ export function WlandStage({
     onMinimizeBrowser: () => {
       setBrowserMinimized(true);
       browserMinimizedRef.current = true;
+      const wl = wlandRef.current;
+      if (wl) {
+        for (const w of wl.windows()) {
+          if (parseBrowserTabId(w.appId)) {
+            w.setVisible(false);
+            browserTabVisibleRef.current.set(w.key, false);
+          }
+        }
+      }
       try {
         sessionStorage.setItem('hi0.browser.minimized', '1');
       } catch {
@@ -1345,23 +1418,46 @@ export function WlandStage({
     },
     onCloseBrowser: () => {
       const wl = wlandRef.current;
-      const tabIds = new Set<string>();
-      for (const t of apiBrowserTabs) tabIds.add(t.id);
+      const host = containerRef.current;
+      browserClosingAllRef.current = true;
+      if (browserClosingAllTimerRef.current !== null) {
+        window.clearTimeout(browserClosingAllTimerRef.current);
+      }
+      browserClosingAllTimerRef.current = window.setTimeout(() => {
+        browserClosingAllRef.current = false;
+        browserClosingAllTimerRef.current = null;
+        browserClosingIdsRef.current.clear();
+        publishCurrent();
+      }, 6000);
+
+      for (const t of apiBrowserTabsRef.current) {
+        browserClosingIdsRef.current.add(t.id);
+      }
+      for (const t of liveBrowserTabsRef.current) {
+        browserClosingIdsRef.current.add(t.id);
+      }
       if (wl) {
+        const vwByKey = new Map(wl.view.windows().map((vw) => [vw.key, vw]));
         for (const w of wl.windows()) {
           const tid = parseBrowserTabId(w.appId);
-          if (tid) {
-            tabIds.add(tid);
+          const isAnyChromium = Boolean(tid) || /^chrom/i.test((w.appId ?? '').trim());
+          if (!isAnyChromium) continue;
+          if (tid) browserClosingIdsRef.current.add(tid);
+          const vw = vwByKey.get(w.key);
+          if (vw) {
+            vw.element.style.display = 'none';
+            if (host && vw.element.parentElement !== host) {
+              host.appendChild(vw.element);
+            }
+          }
+          browserTabVisibleRef.current.set(w.key, false);
+          try {
+            w.setVisible(false);
             w.close();
+          } catch {
+            // Ignore already closing window
           }
         }
-      }
-      for (const tid of tabIds) {
-        void fetch('/api/browser/tabs/close', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: tid }),
-        }).catch(() => null);
       }
       try {
         sessionStorage.removeItem('hi0.browser.minimized');
@@ -1372,6 +1468,18 @@ export function WlandStage({
       setLiveBrowserTabs([]);
       setBrowserActiveTabId(null);
       setBrowserMinimized(false);
+      browserMinimizedRef.current = false;
+      browserActiveTabIdRef.current = null;
+
+      void fetch('/api/browser/close-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+        .catch(() => null)
+        .finally(() => {
+          requestAnimationFrame(() => publishCurrent());
+        });
     },
   });
 
@@ -2065,15 +2173,16 @@ export function WlandStage({
 
   const hasBrowserWindow = !isAgentControl && liveBrowserTabs.length > 0;
 
-  // Poll /api/browser/tabs while Hi0 Browser is active so titles, URLs, and history stay fresh
+  // Poll /api/browser/tabs while Hi0 Browser is visible so titles, URLs, and history stay fresh
   useEffect(() => {
-    if (!hasBrowserWindow) return;
+    if (!hasBrowserWindow || browserMinimized) return;
     void refreshBrowserTabsRef.current();
     const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || browserMinimizedRef.current) return;
       void refreshBrowserTabsRef.current();
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [hasBrowserWindow, liveBrowserTabs.length]);
+  }, [hasBrowserWindow, browserMinimized, liveBrowserTabs.length]);
 
   // Re-sync Wayland tab mounting whenever Hi0BrowserWindow mounts or active tab / visibility changes
   useEffect(() => {
@@ -2136,6 +2245,7 @@ export function WlandStage({
   };
 
   const handleBrowserNewTab = (url?: string) => {
+    clearBrowserClosingState();
     void fetch('/api/browser/tabs/new', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2144,7 +2254,12 @@ export function WlandStage({
       .then((r) => r.json())
       .then((data: { ok?: boolean; tab?: BrowserTabItem; tabs?: BrowserTabItem[] }) => {
         if (data.ok) {
-          if (Array.isArray(data.tabs)) setApiBrowserTabs(data.tabs);
+          if (data.tab?.id) {
+            browserClosingIdsRef.current.delete(data.tab.id);
+          }
+          if (Array.isArray(data.tabs)) {
+            setApiBrowserTabs(data.tabs.filter((t) => !browserClosingIdsRef.current.has(t.id)));
+          }
           if (data.tab?.id) {
             setBrowserActiveTabId(data.tab.id);
             browserActiveTabIdRef.current = data.tab.id;
@@ -2156,6 +2271,46 @@ export function WlandStage({
   };
 
   const handleBrowserCloseTab = (tabId: string) => {
+    const remainingTabs = mergedBrowserTabs.filter((t) => t.id !== tabId);
+    if (remainingTabs.length === 0) {
+      buildBrowserBridge().onCloseBrowser();
+      return;
+    }
+
+    // Immediately suppress & hide the closed tab so it never flashes back while Chromium tears it down
+    browserClosingIdsRef.current.add(tabId);
+    const wl = wlandRef.current;
+    if (wl) {
+      for (const w of wl.windows()) {
+        if (parseBrowserTabId(w.appId) === tabId) {
+          browserTabVisibleRef.current.set(w.key, false);
+          try {
+            w.setVisible(false);
+            w.close();
+          } catch {
+            // Ignore
+          }
+        }
+      }
+    }
+
+    const closingIdx = mergedBrowserTabs.findIndex((t) => t.id === tabId);
+    const nextActiveId =
+      browserActiveTabIdRef.current === tabId
+        ? (remainingTabs[Math.min(Math.max(closingIdx, 0), remainingTabs.length - 1)]?.id ?? null)
+        : browserActiveTabIdRef.current;
+
+    setApiBrowserTabs((prev) => prev.filter((t) => t.id !== tabId));
+    setLiveBrowserTabs((prev) => prev.filter((t) => t.id !== tabId));
+    if (nextActiveId !== browserActiveTabIdRef.current) {
+      setBrowserActiveTabId(nextActiveId);
+      browserActiveTabIdRef.current = nextActiveId;
+    }
+    requestAnimationFrame(() => {
+      publishCurrent();
+      if (nextActiveId) fitActiveBrowserTab(true, nextActiveId);
+    });
+
     void fetch('/api/browser/tabs/close', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2163,10 +2318,10 @@ export function WlandStage({
     })
       .then((r) => r.json())
       .then((data: { ok?: boolean; activeTabId?: string | null; tabs?: BrowserTabItem[] }) => {
-        if (data.ok) {
-          if (Array.isArray(data.tabs)) setApiBrowserTabs(data.tabs);
-          setBrowserActiveTabId(data.activeTabId ?? null);
-          browserActiveTabIdRef.current = data.activeTabId ?? null;
+        if (data.ok && !browserClosingAllRef.current) {
+          if (Array.isArray(data.tabs)) {
+            setApiBrowserTabs(data.tabs.filter((t) => !browserClosingIdsRef.current.has(t.id)));
+          }
           requestAnimationFrame(() => publishCurrent());
         }
       })
@@ -2516,17 +2671,7 @@ export function WlandStage({
               }}
               onRectChange={setBrowserRect}
               onToggleMaximize={() => setBrowserMaximized((v) => !v)}
-              onMinimize={() => {
-                setBrowserMinimized(true);
-                browserMinimizedRef.current = true;
-                try {
-                  sessionStorage.setItem('hi0.browser.minimized', '1');
-                } catch {
-                  // Ignore
-                }
-                setBrowserFocused(false);
-                requestAnimationFrame(() => publishCurrent());
-              }}
+              onMinimize={() => buildBrowserBridge().onMinimizeBrowser()}
               onCloseAll={() => buildBrowserBridge().onCloseBrowser()}
               onOpenCapsule={(anchor) => toggleCapsuleStable(BROWSER_CAPSULE_KEY, anchor)}
               onSelectTab={handleBrowserSelectTab}

@@ -51,6 +51,38 @@ const ENSURE_LIBREOFFICE_DEFAULTS_PY = [
   '    except OSError: pass',
 ].join('\n');
 
+const FORCE_CLOSE_CHROMIUM_PY = [
+  'import os, signal, subprocess, time',
+  'profile = "/var/lib/hi0-browser-profile"',
+  'def live_pids():',
+  '    r = subprocess.run(["pgrep", "-f", f"--user-data-dir={profile}"], capture_output=True, text=True)',
+  '    out = []',
+  '    for tok in (r.stdout or "").split():',
+  '        if not tok.isdigit(): continue',
+  '        pid = int(tok)',
+  '        if pid == os.getpid(): continue',
+  '        try:',
+  '            st = open(f"/proc/{pid}/stat", "r").read()',
+  '            state = st[st.rfind(")") + 2:st.rfind(")") + 3]',
+  '            if state != "Z": out.append(pid)',
+  '        except OSError: pass',
+  '    return out',
+  'pids = live_pids()',
+  'if pids:',
+  '    for p in pids:',
+  '        try: os.kill(p, signal.SIGTERM)',
+  '        except OSError: pass',
+  '    deadline = time.time() + 0.45',
+  '    while time.time() < deadline and live_pids():',
+  '        time.sleep(0.05)',
+  '    for p in live_pids():',
+  '        try: os.kill(p, signal.SIGKILL)',
+  '        except OSError: pass',
+  'for lock in ("SingletonLock", "SingletonSocket", "SingletonCookie"):',
+  '    try: os.unlink(os.path.join(profile, lock))',
+  '    except OSError: pass',
+].join('\n');
+
 const execFileAsync = promisify(execFile);
 
 export interface GuestAppInfo {
@@ -1424,6 +1456,65 @@ export abstract class BaseHttpGuestVmDriver {
     }
   }
 
+  private async forceTerminateChromiumInGuest(): Promise<void> {
+    try {
+      const base = this.buildAgentBridgeSpawnSpec('/workspace');
+      const args: string[] = [];
+      for (const arg of base.args) {
+        if (arg === '-i') continue;
+        if (arg === '/usr/local/lib/hi0/hi0_agent_bridge.py') {
+          args.push('-c', FORCE_CLOSE_CHROMIUM_PY);
+        } else {
+          args.push(arg);
+        }
+      }
+      await execFileAsync(base.command, args, { env: base.env, timeout: 4_000 }).catch(() => undefined);
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  async closeAllBrowser(): Promise<Record<string, unknown>> {
+    let handledByLauncher = false;
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/browser/close-all`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+        signal: AbortSignal.timeout(3_000),
+      });
+      if (res.ok) {
+        handledByLauncher = true;
+      }
+    } catch {
+      // Older guest_launcher without /browser/close-all or congested CDP pipe
+    }
+    if (!handledByLauncher) {
+      try {
+        const tabsRes = await this.browserRequest('GET', '/browser/tabs');
+        const tabs = Array.isArray(tabsRes.tabs) ? tabsRes.tabs : [];
+        await Promise.all(
+          tabs.map((t) => {
+            const id = typeof (t as { id?: unknown })?.id === 'string' ? (t as { id: string }).id : '';
+            return id
+              ? fetch(`http://127.0.0.1:${this.launcherPort}/browser/tabs/close`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ id }),
+                  signal: AbortSignal.timeout(2_500),
+                }).catch(() => null)
+              : Promise.resolve(null);
+          }),
+        );
+      } catch {
+        // Proceed straight to guaranteed process termination
+      }
+    }
+    await new Promise((r) => setTimeout(r, 140));
+    await this.forceTerminateChromiumInGuest();
+    return { ok: true, activeTabId: null, tabs: [] };
+  }
+
   async browserRequest(
     method: 'GET' | 'POST',
     subpath: string,
@@ -1436,7 +1527,18 @@ export abstract class BaseHttpGuestVmDriver {
         body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
         signal: AbortSignal.timeout(10_000),
       });
-      return (await res.json()) as Record<string, unknown>;
+      const json = (await res.json()) as Record<string, unknown>;
+      // If closing the last tab, guarantee Chromium actually exits (prevents zombie window resurrection)
+      if (
+        method === 'POST' &&
+        subpath === '/browser/tabs/close' &&
+        Array.isArray(json.tabs) &&
+        json.tabs.length === 0
+      ) {
+        await new Promise((r) => setTimeout(r, 140));
+        await this.forceTerminateChromiumInGuest();
+      }
+      return json;
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
