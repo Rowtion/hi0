@@ -1,9 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { cpus as osCpus, tmpdir as osTmpdir, totalmem as osTotalmem, userInfo as osUserInfo } from 'node:os';
-import { dirname, extname, join, normalize, posix, resolve } from 'node:path';
+import { basename, dirname, extname, join, normalize, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -1986,6 +1986,22 @@ export async function createHubServer(options: HubServerOptions = {}) {
             appListRes.data && typeof appListRes.data === 'object' && !Array.isArray(appListRes.data)
               ? (appListRes.data as Record<string, unknown>)
               : {};
+          // Compact verbose app metadata (~8KB -> ~1.2KB) so external LLMs reason faster on Turn 1
+          const rawApps = Array.isArray(appListData.apps) ? appListData.apps : [];
+          const compactApps = rawApps
+            .map((item) => {
+              if (!item || typeof item !== 'object') return null;
+              const obj = item as Record<string, unknown>;
+              const id = typeof obj.id === 'string' ? obj.id : '';
+              if (!id) return null;
+              const title = typeof obj.title === 'string' && obj.title !== id ? obj.title : undefined;
+              const running = obj.running === true ? true : undefined;
+              return { id, ...(title ? { title } : {}), ...(running ? { running } : {}) };
+            })
+            .filter(Boolean);
+          const recentDeliverables = listOutputsWithOwners(currentSpaceState.spaceDir || options.workspaceDir)
+            .slice(0, 6)
+            .map((o) => ({ path: o.path, title: o.title || o.name }));
           const snap = arbiter.getSnapshot();
           result = {
             ok: true,
@@ -1993,6 +2009,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             controlState: snap.state,
             data: {
               ...appListData,
+              apps: compactApps,
               vmReady: appListRes.ok,
               ...(!appListRes.ok && appListRes.error?.message ? { vmNote: appListRes.error.message } : {}),
               mode: 'code_mode',
@@ -2007,6 +2024,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
                 example: r.example,
               })),
               ...(includeSdk ? { sdkReference: HI0_SDK_QUICK_REFERENCE } : {}),
+              ...(recentDeliverables.length > 0 ? { recentDeliverables } : {}),
               ...(traceRecorderRef?.isEnabled()
                 ? { recentSessions: traceRecorderRef.listRecentSessions(5) }
                 : {}),
@@ -2150,10 +2168,48 @@ export async function createHubServer(options: HubServerOptions = {}) {
                       };
                     }
                     codeModeDeliveredCount += declared.length;
+                    // Dual-guarantee host workspace sync: if this session bound a writable host workspace
+                    // folder and the deliverable was saved in /workspace (e.g. fallback), also mirror a
+                    // copy directly into the user's host project folder so it's never empty.
+                    let hostCopyPath: string | undefined;
+                    if (
+                      sessionPrimaryRoot?.hostPath &&
+                      !sessionPrimaryRoot.readOnly &&
+                      wsRootLive
+                    ) {
+                      try {
+                        const resolvedSrc = resolveSafeSpacePath(
+                          wsRootLive,
+                          declared[0].path,
+                          getEffectiveSpaceRoots(),
+                        );
+                        if (
+                          resolvedSrc &&
+                          existsSync(resolvedSrc) &&
+                          statSync(resolvedSrc).isFile()
+                        ) {
+                          const normHostRoot = resolve(sessionPrimaryRoot.hostPath);
+                          const normSrc = resolve(resolvedSrc);
+                          const alreadyInHost =
+                            normSrc === normHostRoot || normSrc.startsWith(`${normHostRoot}/`) || normSrc.startsWith(`${normHostRoot}\\`);
+                          if (!alreadyInHost && existsSync(normHostRoot) && statSync(normHostRoot).isDirectory()) {
+                            const dest = join(normHostRoot, basename(normSrc));
+                            copyFileSync(normSrc, dest);
+                            hostCopyPath = dest;
+                          }
+                        }
+                      } catch {
+                        // Non-fatal fallback copy
+                      }
+                    }
                     return {
                       id: rpcReq.id,
                       ok: true,
-                      data: { path: declared[0].path, title: declared[0].title },
+                      data: {
+                        path: declared[0].path,
+                        title: declared[0].title,
+                        ...(hostCopyPath ? { hostCopyPath } : {}),
+                      },
                     };
                   }
 

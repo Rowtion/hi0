@@ -441,6 +441,32 @@ hi0.result({"localWait": w1.get("local"), "chunks": b.get("chunks"), "executed":
       assert.equal(searchData.ok, true);
       assert.equal(searchData.data?.defaultCwd, '/host/未命名文件夹');
       assert.equal(searchData.data?.mountedWorkspace?.containerPath, '/host/未命名文件夹');
+
+      // Dual-guarantee host workspace copy: delivering a /workspace/out file mirrors it into the bound host folder
+      mkdirSync(join(wsDir, 'out'), { recursive: true });
+      const wsFile = join(wsDir, 'out', 'model.xlsx');
+      writeFileSync(wsFile, 'excel-bytes', 'utf8');
+      const deliverRes = await fetch(`${hub.url}/mcp?user=cursor`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: {
+            name: 'hi0_execute',
+            arguments: {
+              language: 'python',
+              code: 'hi0.deliver("/workspace/out/model.xlsx", "2026 SaaS 模型")',
+            },
+          },
+        }),
+      });
+      assert.equal(deliverRes.status, 200);
+      const { existsSync, readFileSync } = await import('node:fs');
+      const mirroredPath = join(chineseHostDir, 'model.xlsx');
+      assert.equal(existsSync(mirroredPath), true, 'Expected delivered file mirrored into host workspace folder');
+      assert.equal(readFileSync(mirroredPath, 'utf8'), 'excel-bytes');
     } finally {
       await hub.close();
     }

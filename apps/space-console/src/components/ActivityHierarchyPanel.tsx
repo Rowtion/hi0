@@ -14,7 +14,6 @@ import {
   Globe,
   Hand,
   MousePointerClick,
-  Pencil,
   Search,
   Terminal,
 } from 'lucide-react';
@@ -122,7 +121,6 @@ export function ActivityHierarchyPanel({
   entries,
   onOpenRun,
   onOpenOutput,
-  onRenamedSession,
   embedded = false,
   selectedActionId = null,
   onSelectStep,
@@ -132,19 +130,17 @@ export function ActivityHierarchyPanel({
   const reducedMotion = useReducedMotion() ?? false;
   const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
   const [expandedPhaseId, setExpandedPhaseId] = useState<string | null>(null);
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [draftTitle, setDraftTitle] = useState('');
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   const active = useMemo(() => {
     if (hierarchies.length === 0) return null;
-    if (selectedTraceId) {
+    if (embedded && selectedTraceId) {
       const found = hierarchies.find((h) => h.traceId === selectedTraceId);
       if (found) return found;
     }
     return hierarchies[0];
-  }, [hierarchies, selectedTraceId]);
+  }, [hierarchies, embedded, selectedTraceId]);
 
   const isRunning = active?.turnStatus === 'running';
 
@@ -197,24 +193,9 @@ export function ActivityHierarchyPanel({
     active.turnTitle !== heroTitle;
   const visiblePhases = embedded ? active.phases : active.phases.slice(-8);
   const segmentPhases = active.phases.slice(-12);
-
-  const commitRename = async () => {
-    const clean = draftTitle.trim();
-    setEditingTitle(false);
-    if (!clean || clean === active.traceTitle) return;
-    try {
-      const res = await fetch(`/api/traces/${encodeURIComponent(active.traceId)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: clean }),
-      });
-      if (res.ok) {
-        onRenamedSession?.(active.traceId, clean);
-      }
-    } catch {
-      // Non-fatal
-    }
-  };
+  const showBreadcrumbSessionTitle = Boolean(
+    active.traceTitle && active.traceTitle.trim() && active.traceTitle.trim() !== heroTitle.trim(),
+  );
 
   const handleCopy = (cmd: string) => {
     void navigator.clipboard?.writeText(cmd).then(() => {
@@ -225,8 +206,8 @@ export function ActivityHierarchyPanel({
 
   return (
     <div className="hi0-hier">
-      {/* Multi-User / Multi-Session Switcher Pills */}
-      {hierarchies.length > 1 ? (
+      {/* Multi-Session Switcher Pills — shown ONLY inside standalone Activity window, never in Dynamic Island */}
+      {embedded && hierarchies.length > 1 ? (
         <div className="hi0-hier__switcher" role="tablist" aria-label={isZh ? '活跃会话切换' : 'Active sessions'}>
           {hierarchies.map((h) => {
             const isSel = h.traceId === active.traceId;
@@ -241,7 +222,6 @@ export function ActivityHierarchyPanel({
                 onClick={() => {
                   setSelectedTraceId(h.traceId);
                   setExpandedPhaseId(null);
-                  setEditingTitle(false);
                 }}
               >
                 <span
@@ -284,38 +264,16 @@ export function ActivityHierarchyPanel({
         <RollingNumber value={formatClockElapsed(elapsedMs)} className="hi0-hier__clock" />
       </div>
 
-      {/* Subbar: Agent Name · L1 Session Title (inline rename) | Step X of Y */}
+      {/* Subbar: Agent Name (plus non-duplicate Session Title when running a sub-phase) | Phase Count */}
       <div className="hi0-hier__subbar">
         <div className="hi0-hier__breadcrumb">
           <span className="hi0-hier__agent-name">{displayAgent}</span>
-          <span className="hi0-hier__sep">›</span>
-          {editingTitle ? (
-            <input
-              className="hi0-hier__rename-input"
-              value={draftTitle}
-              autoFocus
-              maxLength={72}
-              onChange={(ev) => setDraftTitle(ev.target.value)}
-              onBlur={() => void commitRename()}
-              onKeyDown={(ev) => {
-                if (ev.key === 'Enter') void commitRename();
-                if (ev.key === 'Escape') setEditingTitle(false);
-              }}
-            />
-          ) : (
-            <button
-              type="button"
-              className="hi0-hier__session-title-btn"
-              title={isZh ? '点击重命名 Session' : 'Click to rename Session'}
-              onClick={() => {
-                setDraftTitle(active.traceTitle);
-                setEditingTitle(true);
-              }}
-            >
+          {showBreadcrumbSessionTitle ? (
+            <>
+              <span className="hi0-hier__sep">›</span>
               <span className="hi0-hier__session-title-text">{active.traceTitle}</span>
-              <Pencil size={10} style={{ opacity: 0.45, flexShrink: 0 }} aria-hidden="true" />
-            </button>
-          )}
+            </>
+          ) : null}
         </div>
         <span className="hi0-hier__step-counter">
           {isZh ? (

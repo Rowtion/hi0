@@ -291,6 +291,17 @@ test('resolveWindowAppBadge pins static App icon & label regardless of dynamic w
     label: 'Chromium',
     iconUrl: '/api/apps/chromium/icon',
   });
+
+  // Generic LibreOffice modal dialogs (`soffice.bin`) disambiguate cleanly rather than matching Impress
+  const loApps = [
+    { id: 'libreoffice-impress', title: 'LibreOffice Impress', kind: 'desktop' as const, wmAppIds: ['libreoffice-impress', 'soffice.bin'] },
+    { id: 'libreoffice-calc', title: 'LibreOffice Calc', kind: 'desktop' as const, wmAppIds: ['libreoffice-calc', 'soffice.bin'] },
+  ];
+  const calcDialog = resolveWindowAppBadge('soffice.bin', loApps, '2026.xlsx - LibreOffice Calc');
+  assert.equal(calcDialog.id, 'libreoffice-calc');
+  const neutralDialog = resolveWindowAppBadge('soffice.bin', loApps, 'Non-standard file format');
+  assert.equal(neutralDialog.id, 'libreoffice-startcenter');
+  assert.equal(neutralDialog.label, 'LibreOffice');
 });
 
 test('resolveUnifiedAppCategory unifies store, builtin, sideloaded .desktop, and uncategorized apps into 5+1 categories', () => {

@@ -535,6 +535,34 @@ export function resolveWindowAppBadge(
   const lower = rawAppId.toLowerCase();
   const guiApps = apps.filter((a) => a.kind !== 'cli');
 
+  // 0a. Generic LibreOffice modal dialogs report `soffice.bin`; disambiguate via title
+  // so Calc save/format dialogs never inherit an arbitrary Impress/Writer badge.
+  if (lower === 'soffice.bin' || lower === 'soffice') {
+    const tLower = (winTitle || '').toLowerCase();
+    const targetId =
+      tLower.includes('calc') || tLower.includes('.xlsx') || tLower.includes('.ods') || tLower.includes('.csv')
+        ? 'libreoffice-calc'
+        : tLower.includes('writer') || tLower.includes('.docx') || tLower.includes('.odt')
+          ? 'libreoffice-writer'
+          : tLower.includes('impress') || tLower.includes('.pptx') || tLower.includes('.odp')
+            ? 'libreoffice-impress'
+            : 'libreoffice-startcenter';
+    const matchedLo = guiApps.find((a) => a.id.toLowerCase() === targetId);
+    if (matchedLo) {
+      return {
+        id: matchedLo.id,
+        label: formatAppTitle(matchedLo, localeOverride),
+        iconUrl: `/api/apps/${encodeURIComponent(matchedLo.id)}/icon`,
+      };
+    }
+    const knownLo = KNOWN_WINDOW_APP_LABELS[targetId] ?? KNOWN_WINDOW_APP_LABELS['libreoffice-startcenter'];
+    return {
+      id: knownLo.id,
+      label: resolveKnownWindowLabel(knownLo, localeOverride),
+      iconUrl: `/api/apps/${encodeURIComponent(knownLo.id)}/icon`,
+    };
+  }
+
   // 0. Exact wmAppIds whitelist match (StoreAppSpecV2 canonical binding)
   if (lower) {
     const normLower = normalizeChromeAppId(lower);

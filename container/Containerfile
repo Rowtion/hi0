@@ -57,6 +57,7 @@ RUN set -eu; \
     iptables \
     sudo \
     python3 \
+    python3-openpyxl \
     $gpu_pkgs \
  && if apt-cache show xwayland-satellite >/dev/null 2>&1; then \
       DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xwayland-satellite; \

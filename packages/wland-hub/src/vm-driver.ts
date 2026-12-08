@@ -17,6 +17,31 @@ import {
   type LinkedHostFolder,
 } from './space-config.js';
 import { ensureAppleContainerKernelFromMirror } from './apple-container-installer.js';
+import { HI0_HOSTFS_FUSE_BOOTSTRAP_PY } from './hostfs-fuse-bootstrap.js';
+
+const LIBREOFFICE_DEFAULTS_XCD = [
+  '<?xml version="1.0" encoding="UTF-8"?>',
+  '<oor:data xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:oor="http://openoffice.org/2001/registry">',
+  '  <oor:component-data oor:name="Common" oor:package="org.openoffice.Office">',
+  '    <node oor:name="Save">',
+  '      <node oor:name="Document">',
+  '        <prop oor:name="WarnAlienFormat" oor:op="replace" oor:finalized="true">',
+  '          <value>false</value>',
+  '        </prop>',
+  '      </node>',
+  '    </node>',
+  '  </oor:component-data>',
+  '</oor:data>',
+].join('\n');
+
+const ENSURE_LIBREOFFICE_DEFAULTS_PY = [
+  'import os',
+  'd = "/etc/libreoffice/registry"',
+  'p = os.path.join(d, "hi0-defaults.xcd")',
+  'if os.path.isdir(d) and not os.path.exists(p):',
+  `    with open(p, "w", encoding="utf-8") as f: f.write(${JSON.stringify(LIBREOFFICE_DEFAULTS_XCD)})`,
+  '    os.chmod(p, 0o644)',
+].join('\n');
 
 const execFileAsync = promisify(execFile);
 
@@ -537,13 +562,17 @@ export abstract class BaseHttpGuestVmDriver {
 
   buildHostFsRelaySpawnSpec(): GuestExecSpec {
     const spec = this.buildAgentBridgeSpawnSpec('/workspace');
+    const args: string[] = [];
+    for (const arg of spec.args) {
+      if (arg === '/usr/local/lib/hi0/hi0_agent_bridge.py') {
+        args.push('-u', '-c', HI0_HOSTFS_FUSE_BOOTSTRAP_PY);
+      } else {
+        args.push(arg);
+      }
+    }
     return {
       ...spec,
-      args: spec.args.map((arg) =>
-        arg === '/usr/local/lib/hi0/hi0_agent_bridge.py'
-          ? '/usr/local/lib/hi0/hi0_hostfs_fuse.py'
-          : arg,
-      ),
+      args,
     };
   }
 
@@ -759,8 +788,33 @@ export abstract class BaseHttpGuestVmDriver {
     }
   }
 
+  private libreOfficeDefaultsApplied = false;
+
+  private async ensureLibreOfficeNoAlienWarning(): Promise<void> {
+    if (this.libreOfficeDefaultsApplied) return;
+    this.libreOfficeDefaultsApplied = true;
+    try {
+      const base = this.buildAgentBridgeSpawnSpec('/workspace');
+      const args: string[] = [];
+      for (const arg of base.args) {
+        if (arg === '-i') continue;
+        if (arg === '/usr/local/lib/hi0/hi0_agent_bridge.py') {
+          args.push('-c', ENSURE_LIBREOFFICE_DEFAULTS_PY);
+        } else {
+          args.push(arg);
+        }
+      }
+      await execFileAsync(base.command, args, { env: base.env, timeout: 4_000 }).catch(() => undefined);
+    } catch {
+      // Non-fatal
+    }
+  }
+
   async launchApp(app: string, args?: string[]): Promise<LaunchAppResult> {
     const trimmedApp = app.trim();
+    if (/^(?:libreoffice|soffice|scalc|swriter|simpress)/i.test(trimmedApp)) {
+      await this.ensureLibreOfficeNoAlienWarning();
+    }
     const browserTabUrl =
       /^https?:\/\//i.test(trimmedApp) && (!args || args.length === 0)
         ? trimmedApp
