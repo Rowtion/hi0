@@ -145,7 +145,7 @@ export function Hi0ActivityApp({
   resources,
   initialTarget,
   onOpenOutput: _onOpenOutput,
-  onOpenInFiles: _onOpenInFiles,
+  onOpenInFiles,
 }: Hi0ActivityAppProps) {
   const { t, tp, locale } = useI18n();
   const reducedMotion = useReducedMotion() ?? false;
@@ -160,21 +160,14 @@ export function Hi0ActivityApp({
   const [devPorts, setDevPorts] = useState<
     Array<{ port: number; process: string; alias?: string | null; url: string }>
   >([]);
-  const [hostFsInfo, setHostFsInfo] = useState<{
-    running: boolean;
-    mountpoint: string;
-    sessions: Array<{
+  const [hostFsSessions, setHostFsSessions] = useState<
+    Array<{
       sessionId: string;
       client?: string;
-      roots: Array<{ name: string; hostPath: string; guestPath: string }>;
-    }>;
-  } | null>(null);
-  const [dockerRelayInfo, setDockerRelayInfo] = useState<{
-    enabled: boolean;
-    active: boolean;
-    guestSocketPath: string;
-  } | null>(null);
-  const [togglingDocker, setTogglingDocker] = useState(false);
+      userId?: string;
+      roots: Array<{ mountName: string; name: string; hostPath: string; containerPath: string }>;
+    }>
+  >([]);
   const isZh = locale.startsWith('zh');
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
   const [selectedOutputPath, setSelectedOutputPath] = useState<string | null>(() =>
@@ -225,41 +218,29 @@ export function Hi0ActivityApp({
     };
   }, []);
 
-  // Poll Second-OS Dev Bridge status (HostFS /host, Portless devPorts, Docker Relay) when Env tab is open
+  // Poll active agent session directories and running web preview ports when Env tab is open
   useEffect(() => {
     if (stageTab !== 'env') return;
     let cancelled = false;
-    const loadBridge = async () => {
+    const loadRuntimeEnv = async () => {
       try {
-        const [portsRes, hostFsRes, dockerRes] = await Promise.all([
+        const [portsRes, hostFsRes] = await Promise.all([
           fetch('/api/dev-ports').then((r) => (r.ok ? r.json() : null)).catch(() => null),
           fetch('/api/hostfs/status').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          fetch('/api/docker-relay/status').then((r) => (r.ok ? r.json() : null)).catch(() => null),
         ]);
         if (cancelled) return;
         if (portsRes?.ok && Array.isArray(portsRes.ports)) {
           setDevPorts(portsRes.ports);
         }
-        if (hostFsRes?.ok) {
-          setHostFsInfo({
-            running: Boolean(hostFsRes.running),
-            mountpoint: String(hostFsRes.mountpoint || '/host'),
-            sessions: Array.isArray(hostFsRes.sessions) ? hostFsRes.sessions : [],
-          });
-        }
-        if (dockerRes?.ok) {
-          setDockerRelayInfo({
-            enabled: Boolean(dockerRes.enabled),
-            active: Boolean(dockerRes.active),
-            guestSocketPath: String(dockerRes.guestSocketPath || '/run/hi0-docker/docker.sock'),
-          });
+        if (hostFsRes?.ok && Array.isArray(hostFsRes.sessions)) {
+          setHostFsSessions(hostFsRes.sessions);
         }
       } catch {
         // Non-fatal
       }
     };
-    void loadBridge();
-    const timer = window.setInterval(() => void loadBridge(), 6_000);
+    void loadRuntimeEnv();
+    const timer = window.setInterval(() => void loadRuntimeEnv(), 6_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -619,151 +600,96 @@ export function Hi0ActivityApp({
             <div className="hi0-act-env__empty">{t('activity.env.noAgents')}</div>
           ) : (
             <div className="hi0-act-env__list">
-              {agents.map((a) => (
-                <div className="hi0-act-env__row" key={a.id}>
-                  <div>
-                    <div className="hi0-act-env__name">
-                      <AgentBrandMark id={a.id} color={a.color} size={15} colored />
-                      <span>{a.name}</span>
+              {agents.map((a) => {
+                const matchedRoots = hostFsSessions
+                  .filter(
+                    (s) =>
+                      s.userId === a.id ||
+                      (s.client && s.client.toLowerCase() === a.id.toLowerCase()) ||
+                      (s.client && s.client.toLowerCase() === a.name.toLowerCase()),
+                  )
+                  .flatMap((s) => s.roots);
+                const primaryRoot = matchedRoots[0];
+                return (
+                  <div className="hi0-act-env__row" key={a.id}>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="hi0-act-env__name">
+                        <AgentBrandMark id={a.id} color={a.color} size={15} colored />
+                        <span>{a.name}</span>
+                      </div>
+                      <div className="hi0-act-env__desc hi0-act-mono">
+                        {primaryRoot ? (
+                          onOpenInFiles ? (
+                            <button
+                              type="button"
+                              style={{
+                                padding: 0,
+                                border: 'none',
+                                background: 'transparent',
+                                color: 'var(--hi0-accent, #1868c4)',
+                                font: 'inherit',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                              title={primaryRoot.hostPath}
+                              onClick={() => onOpenInFiles(`host/${primaryRoot.mountName}`)}
+                            >
+                              {primaryRoot.hostPath}
+                              {matchedRoots.length > 1 ? ` (+${matchedRoots.length - 1})` : ''}
+                            </button>
+                          ) : (
+                            primaryRoot.hostPath
+                          )
+                        ) : (
+                          '/workspace'
+                        )}
+                      </div>
                     </div>
-                    <div className="hi0-act-env__desc hi0-act-mono">
-                      {a.homeDir ? `/workspace/${normalizeWorkspaceRel(a.homeDir)}` : `/workspace/users/${a.id}`}
+                    <div className="hi0-act-env__right">
+                      <span className="hi0-act-mono hi0-act-muted" title={formatFullTimestamp(a.lastSeenAt)}>
+                        {a.lastSeenAt > 0 ? formatClockTime(a.lastSeenAt) : tp('activity.env.actionCount', a.actionCount)}
+                      </span>
                     </div>
                   </div>
-                  <div className="hi0-act-env__right">
-                    <span className="hi0-act-mono hi0-act-muted" title={formatFullTimestamp(a.lastSeenAt)}>
-                      {a.lastSeenAt > 0 ? formatClockTime(a.lastSeenAt) : tp('activity.env.actionCount', a.actionCount)}
-                    </span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
 
-        {/* Second-OS Dev Bridge: HostFS /host Roots, Portless Dev Ports, Docker Socket Relay */}
-        <div>
-          <div className="hi0-act-env__title">
-            {isZh ? 'Second-OS 开发桥接' : 'Second-OS Dev Bridge'}
-          </div>
-          <div className="hi0-act-env__list">
-            <div className="hi0-act-env__row">
-              <div>
-                <div className="hi0-act-env__name">
-                  {isZh ? 'HostFS 动态工作区 (/host)' : 'HostFS Harness Roots (/host)'}
-                </div>
-                <div className="hi0-act-env__desc hi0-act-mono">
-                  {hostFsInfo && hostFsInfo.sessions.length > 0
-                    ? hostFsInfo.sessions
-                        .flatMap((s) => s.roots.map((r) => `${r.guestPath} → ${r.hostPath}`))
-                        .slice(0, 3)
-                        .join(' · ')
-                    : isZh
-                      ? '外部 Agent 连接后自动零重启挂载工作目录'
-                      : 'Auto-mounted with zero restart when external agents connect'}
-                </div>
-              </div>
-              <div className="hi0-act-env__right">
-                <span className="hi0-act-trust-tag">
-                  {hostFsInfo?.running
-                    ? isZh
-                      ? 'FUSE 运行中'
-                      : 'FUSE Active'
-                    : isZh
-                      ? '按需待命'
-                      : 'On Demand'}
-                </span>
-              </div>
+        {devPorts.length > 0 ? (
+          <div>
+            <div className="hi0-act-env__title">
+              {isZh ? '本地预览服务' : 'Local Web Services'}
             </div>
-
-            <div className="hi0-act-env__row">
-              <div>
-                <div className="hi0-act-env__name">
-                  {isZh ? 'Portless 开发端口 (*.hi0.localhost)' : 'Portless Dev Ports (*.hi0.localhost)'}
+            <div className="hi0-act-env__list">
+              {devPorts.map((dp) => (
+                <div className="hi0-act-env__row" key={dp.port}>
+                  <div>
+                    <div className="hi0-act-env__name">
+                      {dp.alias || dp.process || `Port ${dp.port}`}
+                    </div>
+                    <div className="hi0-act-env__desc hi0-act-mono">
+                      :{dp.port}
+                      {dp.process ? ` · ${dp.process}` : ''}
+                    </div>
+                  </div>
+                  <div className="hi0-act-env__right">
+                    <a
+                      href={dp.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="hi0-act-filter-chip"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      {isZh ? '打开 ↗' : 'Open ↗'}
+                    </a>
+                  </div>
                 </div>
-                <div className="hi0-act-env__desc hi0-act-mono">
-                  {devPorts.length > 0 ? (
-                    <span style={{ display: 'inline-flex', gap: 8, flexWrap: 'wrap' }}>
-                      {devPorts.map((dp) => (
-                        <a
-                          key={dp.port}
-                          href={dp.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          style={{ color: 'var(--hi0-accent, #1868c4)', textDecoration: 'none' }}
-                        >
-                          {dp.alias || dp.port} ({dp.process || 'http'}) ↗
-                        </a>
-                      ))}
-                    </span>
-                  ) : isZh ? (
-                    '容器内启动 Web 服务后自动暴露'
-                  ) : (
-                    'Auto-exposed when guest web servers listen'
-                  )}
-                </div>
-              </div>
-              <div className="hi0-act-env__right">
-                <span className="hi0-act-mono hi0-act-muted">
-                  {devPorts.length > 0 ? `${devPorts.length} active` : '0'}
-                </span>
-              </div>
-            </div>
-
-            <div className="hi0-act-env__row">
-              <div>
-                <div className="hi0-act-env__name">
-                  {isZh ? '宿主机 Docker 代理' : 'Host Docker Socket Relay'}
-                </div>
-                <div className="hi0-act-env__desc hi0-act-mono">
-                  {dockerRelayInfo?.guestSocketPath || '/run/hi0-docker/docker.sock'}
-                </div>
-              </div>
-              <div className="hi0-act-env__right">
-                <button
-                  type="button"
-                  className="hi0-act-filter-chip"
-                  data-active={Boolean(dockerRelayInfo?.enabled)}
-                  disabled={togglingDocker || !dockerRelayInfo}
-                  onClick={async () => {
-                    if (!dockerRelayInfo || togglingDocker) return;
-                    setTogglingDocker(true);
-                    try {
-                      const res = await fetch('/api/docker-relay/toggle', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ enabled: !dockerRelayInfo.enabled }),
-                      });
-                      const body = (await res.json()) as {
-                        ok?: boolean;
-                        enabled?: boolean;
-                        active?: boolean;
-                        guestSocketPath?: string;
-                      };
-                      if (body.ok) {
-                        setDockerRelayInfo({
-                          enabled: Boolean(body.enabled),
-                          active: Boolean(body.active),
-                          guestSocketPath: String(body.guestSocketPath || dockerRelayInfo.guestSocketPath),
-                        });
-                      }
-                    } finally {
-                      setTogglingDocker(false);
-                    }
-                  }}
-                >
-                  {dockerRelayInfo?.enabled
-                    ? isZh
-                      ? '已开启'
-                      : 'Enabled'
-                    : isZh
-                      ? '已关闭'
-                      : 'Off'}
-                </button>
-              </div>
+              ))}
             </div>
           </div>
-        </div>
+        ) : null}
       </div>
     );
   }

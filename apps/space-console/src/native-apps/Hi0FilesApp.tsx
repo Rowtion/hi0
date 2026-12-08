@@ -728,40 +728,7 @@ export function Hi0FilesApp({
         <div className="hi0-napp-side__sep" />
 
         <div className="hi0-napp-side__head">
-          <span>{isZh ? '标签' : 'Tags'}</span>
-        </div>
-        {SPACE_TAG_DEFS.map((tag) => {
-          const active = viewMode === 'canvas' && activeTagFilter === tag.id;
-          const count = tagCounts[tag.id] ?? 0;
-          return (
-            <button
-              key={tag.id}
-              type="button"
-              className="hi0-napp-side__item"
-              data-active={active}
-              onClick={() => {
-                setViewMode('canvas');
-                setCanvasFocusPath(null);
-                setActiveTagFilter((cur) => (cur === tag.id ? null : tag.id));
-              }}
-            >
-              <span
-                className="hi0-tag-dot"
-                style={{ backgroundColor: tag.hex, width: 10, height: 10 }}
-                aria-hidden="true"
-              />
-              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {isZh ? tag.zh : tag.en}
-              </span>
-              {count > 0 ? <span className="hi0-files-badge">{count}</span> : null}
-            </button>
-          );
-        })}
-
-        <div className="hi0-napp-side__sep" />
-
-        <div className="hi0-napp-side__head">
-          <span>{isZh ? '固定工作空间' : 'Workspace'}</span>
+          <span>{isZh ? 'Hi0 空间' : 'Hi0 Space'}</span>
         </div>
         {SIDEBAR_ROOTS.map((root) => {
           const active =
@@ -784,44 +751,10 @@ export function Hi0FilesApp({
           );
         })}
 
-        {sessionHostRoots.length > 0 ? (
-          <>
-            <div className="hi0-napp-side__sep" />
-            <div className="hi0-napp-side__head">
-              <span>{isZh ? 'Agent 会话目录' : 'Agent Sessions'}</span>
-            </div>
-            {sessionHostRoots.map((root) => {
-              const folderPath = `host/${root.mountName}`;
-              const active =
-                viewMode === 'browse' &&
-                (cwd === folderPath || cwd.startsWith(`${folderPath}/`));
-              return (
-                <button
-                  key={root.mountName}
-                  type="button"
-                  className="hi0-napp-side__item"
-                  data-active={active}
-                  title={`${root.client} · ${root.hostPath} → ${root.containerPath}`}
-                  onClick={() => {
-                    setViewMode('browse');
-                    setCwd(folderPath);
-                  }}
-                >
-                  <Globe size={13.5} aria-hidden="true" />
-                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {root.name}
-                  </span>
-                  <span className="hi0-files-badge">{root.client}</span>
-                </button>
-              );
-            })}
-          </>
-        ) : null}
-
         <div className="hi0-napp-side__sep" />
 
         <div className="hi0-napp-side__head">
-          <span>{t('files.sidebar.fromHost')}</span>
+          <span>{isZh ? '本机目录' : 'Host Folders'}</span>
           <button
             type="button"
             className="hi0-napp-side__add"
@@ -846,7 +779,7 @@ export function Hi0FilesApp({
               type="text"
               className="hi0-napp-input"
               aria-label={t('files.sidebar.addHostFolder')}
-              placeholder="~/Projects/wgcna"
+              placeholder="~/Projects/app"
               value={hostPathDraft}
               autoFocus
               onChange={(ev) => setHostPathDraft(ev.target.value)}
@@ -870,68 +803,146 @@ export function Hi0FilesApp({
           </form>
         ) : null}
 
-        {linkedFolders.length === 0 && !addingHostPath ? (
-          <button
-            type="button"
-            className="hi0-napp-side__hint"
-            disabled={linkingHostFolder}
-            onClick={() => void handleAddHostFolderClick()}
-          >
-            <Link2 size={13} aria-hidden="true" />
-            <span>{t('files.sidebar.addHostFolder')}</span>
-          </button>
-        ) : (
-          linkedFolders.map((folder) => {
-            const folderPath = `projects/${folder.mountName}`;
-            const active =
-              viewMode === 'browse' &&
-              (cwd === folderPath || cwd.startsWith(`${folderPath}/`));
-            const confirming = confirmUnlinkId === folder.id;
-            return (
-              <div
-                key={folder.id}
-                className="hi0-napp-side__linked-row"
+        {sessionHostRoots.map((root) => {
+          const folderPath = `host/${root.mountName}`;
+          const active =
+            viewMode === 'browse' &&
+            (cwd === folderPath || cwd.startsWith(`${folderPath}/`));
+          return (
+            <button
+              key={`session-${root.mountName}`}
+              type="button"
+              className="hi0-napp-side__item"
+              data-active={active}
+              title={`${root.client} · ${root.hostPath}`}
+              onClick={() => {
+                setViewMode('browse');
+                setCwd(folderPath);
+              }}
+            >
+              <Globe size={13.5} aria-hidden="true" />
+              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {root.name}
+              </span>
+              <span className="hi0-files-badge">{root.client}</span>
+            </button>
+          );
+        })}
+
+        {linkedFolders.map((folder) => {
+          const folderPath = `projects/${folder.mountName}`;
+          const active =
+            viewMode === 'browse' &&
+            (cwd === folderPath || cwd.startsWith(`${folderPath}/`));
+          const confirming = confirmUnlinkId === folder.id;
+          return (
+            <div
+              key={folder.id}
+              className="hi0-napp-side__linked-row"
+              data-active={active}
+              title={folder.hostPath}
+            >
+              <button
+                type="button"
+                className="hi0-napp-side__item hi0-napp-side__item--linked"
                 data-active={active}
-                title={`${folder.hostPath} → /projects/${folder.mountName}`}
+                onClick={() => {
+                  setViewMode('browse');
+                  setCwd(folderPath);
+                }}
               >
+                <Link2 size={13.5} aria-hidden="true" />
+                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {folder.name}
+                </span>
+              </button>
+              {confirming ? (
                 <button
                   type="button"
-                  className="hi0-napp-side__item hi0-napp-side__item--linked"
-                  data-active={active}
-                  onClick={() => {
-                    setViewMode('browse');
-                    setCwd(folderPath);
-                  }}
+                  className="hi0-napp-side__unlink-confirm"
+                  disabled={linkingHostFolder}
+                  onClick={() => void handleUnlinkHostFolder(folder)}
                 >
-                  <Link2 size={13.5} aria-hidden="true" />
-                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {folder.name}
-                  </span>
+                  {t('files.sidebar.unshare')}
                 </button>
-                {confirming ? (
-                  <button
-                    type="button"
-                    className="hi0-napp-side__unlink-confirm"
-                    disabled={linkingHostFolder}
-                    onClick={() => void handleUnlinkHostFolder(folder)}
-                  >
-                    {t('files.sidebar.unshare')}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="hi0-napp-side__unlink"
-                    title={t('files.sidebar.unshareTitle')}
-                    aria-label={t('files.sidebar.unshareAria', { name: folder.name })}
-                    onClick={() => setConfirmUnlinkId(folder.id)}
-                  >
-                    <X size={11.5} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
+              ) : (
+                <button
+                  type="button"
+                  className="hi0-napp-side__unlink"
+                  title={t('files.sidebar.unshareTitle')}
+                  aria-label={t('files.sidebar.unshareAria', { name: folder.name })}
+                  onClick={() => setConfirmUnlinkId(folder.id)}
+                >
+                  <X size={11.5} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          );
+        })}
+
+        <div className="hi0-napp-side__sep" />
+
+        <div className="hi0-napp-side__head">
+          <span>
+            {isZh ? '标签' : 'Tags'}
+            {activeTagFilter
+              ? ` · ${
+                  isZh
+                    ? SPACE_TAG_DEFS.find((d) => d.id === activeTagFilter)?.zh
+                    : SPACE_TAG_DEFS.find((d) => d.id === activeTagFilter)?.en
+                }`
+              : ''}
+          </span>
+          {activeTagFilter ? (
+            <button
+              type="button"
+              className="hi0-napp-side__add"
+              title={isZh ? '清除标签筛选' : 'Clear tag filter'}
+              aria-label={isZh ? '清除标签筛选' : 'Clear tag filter'}
+              onClick={() => setActiveTagFilter(null)}
+            >
+              <X size={11.5} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+        <div
+          className="hi0-napp-side__tag-row"
+          role="group"
+          aria-label={isZh ? '颜色标签筛选' : 'Filter by color tag'}
+        >
+          {SPACE_TAG_DEFS.map((tag) => {
+            const active = viewMode === 'canvas' && activeTagFilter === tag.id;
+            const count = tagCounts[tag.id] ?? 0;
+            const label = isZh ? tag.zh : tag.en;
+            return (
+              <button
+                key={tag.id}
+                type="button"
+                className="hi0-napp-side__tag-dot"
+                data-active={active}
+                data-has-items={count > 0}
+                style={{ backgroundColor: tag.hex }}
+                title={count > 0 ? `${label} (${count})` : label}
+                aria-label={count > 0 ? `${label} (${count})` : label}
+                aria-pressed={active}
+                onClick={() => {
+                  setViewMode('canvas');
+                  setCanvasFocusPath(null);
+                  setActiveTagFilter((cur) => (cur === tag.id ? null : tag.id));
+                }}
+              >
+                {active ? (
+                  <Check
+                    size={9.5}
+                    strokeWidth={3}
+                    color={tag.id === 'yellow' ? '#1c1f26' : '#ffffff'}
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </button>
             );
-          })
-        )}
+          })}
+        </div>
 
         <div className="hi0-napp-side__sep" />
 

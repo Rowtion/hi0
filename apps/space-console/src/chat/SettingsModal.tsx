@@ -690,6 +690,8 @@ export function SettingsModal({
   const [envData, setEnvData] = useState<ContainerEnvSnapshot | null>(null);
   const [envLoading, setEnvLoading] = useState(false);
   const [envError, setEnvError] = useState<string | null>(null);
+  const [dockerRelayEnabled, setDockerRelayEnabled] = useState<boolean | null>(null);
+  const [dockerRelayBusy, setDockerRelayBusy] = useState(false);
   const [pySearch, setPySearch] = useState('');
   const [cliSearch, setCliSearch] = useState('');
   const [servicesSearch, setServicesSearch] = useState('');
@@ -859,11 +861,19 @@ export function SettingsModal({
     setEnvLoading(true);
     setEnvError(null);
     try {
-      const [res] = await Promise.all([
+      const [res, dockerRes] = await Promise.all([
         fetch('/api/system/env'),
+        demoMode
+          ? Promise.resolve(null)
+          : fetch('/api/docker-relay/status')
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null),
         loadCapabilities(),
         loadStoreCatalogMeta(),
       ]);
+      if (dockerRes && typeof (dockerRes as { enabled?: unknown }).enabled === 'boolean') {
+        setDockerRelayEnabled(Boolean((dockerRes as { enabled?: boolean }).enabled));
+      }
       const data = (await res.json().catch(() => ({ ok: false }))) as ContainerEnvSnapshot & {
         error?: string;
       };
@@ -877,7 +887,28 @@ export function SettingsModal({
     } finally {
       setEnvLoading(false);
     }
-  }, [loadCapabilities, loadStoreCatalogMeta, t]);
+  }, [demoMode, loadCapabilities, loadStoreCatalogMeta, t]);
+
+  const handleToggleDockerRelay = useCallback(async () => {
+    if (dockerRelayBusy || dockerRelayEnabled === null || demoMode) return;
+    setDockerRelayBusy(true);
+    try {
+      const res = await fetch('/api/docker-relay/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !dockerRelayEnabled }),
+      });
+      const body = (await res.json().catch(() => ({ ok: false }))) as {
+        ok?: boolean;
+        enabled?: boolean;
+      };
+      if (body.ok && typeof body.enabled === 'boolean') {
+        setDockerRelayEnabled(body.enabled);
+      }
+    } finally {
+      setDockerRelayBusy(false);
+    }
+  }, [demoMode, dockerRelayBusy, dockerRelayEnabled]);
 
   const handleInstallPreset = async (preset: CapabilityPresetItem) => {
     setPresetBusyId(preset.id);
@@ -2336,6 +2367,44 @@ export function SettingsModal({
                               </div>
                             );
                           })}
+                        </div>
+                      </div>
+                    ) : null}
+                    {!demoMode && dockerRelayEnabled !== null ? (
+                      <div>
+                        <div className="hi0-macset__section-label">
+                          {locale.startsWith('zh') ? '本机协同' : 'Host Integration'}
+                        </div>
+                        <div className="hi0-macset__group">
+                          <div className="hi0-macset__row">
+                            <span className="hi0-macset__row-text">
+                              <span className="hi0-macset__row-title">
+                                {locale.startsWith('zh') ? '允许容器使用本机 Docker' : 'Share Host Docker'}
+                              </span>
+                            </span>
+                            <span className="hi0-macset__row-right">
+                              {dockerRelayEnabled ? (
+                                <ArcBadge tone="success">
+                                  {t('settings.env.capEnabledBadge')}
+                                </ArcBadge>
+                              ) : null}
+                              <ArcButton
+                                size="sm"
+                                variant={dockerRelayEnabled ? 'secondary' : 'primary'}
+                                loading={dockerRelayBusy}
+                                disabled={dockerRelayBusy}
+                                onClick={() => void handleToggleDockerRelay()}
+                              >
+                                {dockerRelayEnabled
+                                  ? locale.startsWith('zh')
+                                    ? '关闭'
+                                    : 'Disable'
+                                  : locale.startsWith('zh')
+                                    ? '开启'
+                                    : 'Enable'}
+                              </ArcButton>
+                            </span>
+                          </div>
                         </div>
                       </div>
                     ) : null}
