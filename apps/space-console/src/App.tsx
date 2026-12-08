@@ -1357,10 +1357,6 @@ export function App() {
     handleTakeover(false);
   }, [handleTakeover]);
 
-  const handleStopAgent = useCallback(() => {
-    handleTakeover(false);
-  }, [handleTakeover]);
-
   const handleLockHuman = useCallback(() => {
     handleTakeover(true);
   }, [handleTakeover]);
@@ -2825,14 +2821,7 @@ export function App() {
             recentClientCount={recentMcpClients.length}
             blockedNotice={blockedNotice}
             onDismissBlocked={() => setBlockedNotice(null)}
-            onClearActivity={() => {
-              setActivityEntries([]);
-              setLiveHierarchies([]);
-              setBlockedNotice(null);
-              void fetch('/api/activity', { method: 'DELETE' }).catch(() => null);
-            }}
             onHandback={handleHandback}
-            onTakeover={handleStopAgent}
             onLockHuman={handleLockHuman}
             onUnlockHuman={handleUnlockHuman}
             onPauseAgent={handlePause}

@@ -225,9 +225,7 @@ export interface AgentActivityDrawerProps {
   recentClientCount: number;
   blockedNotice: BlockedAgentNotice | null;
   onDismissBlocked: () => void;
-  onClearActivity: () => void;
   onHandback: () => void;
-  onTakeover: () => void;
   onLockHuman: () => void;
   onUnlockHuman?: () => void;
   onPauseAgent?: () => void;
@@ -464,9 +462,7 @@ export function AgentActivityDrawer({
   recentClientCount,
   blockedNotice,
   onDismissBlocked,
-  onClearActivity,
   onHandback,
-  onTakeover,
   onLockHuman,
   onUnlockHuman,
   onOpenOutput,
@@ -540,10 +536,10 @@ export function AgentActivityDrawer({
 
   const islandState: 'blocked' | 'working' | 'locked' | 'human' | 'ready' = isBlocked
     ? 'blocked'
-    : runningEntry || isAgentMode
-      ? 'working'
-      : isLockedMode
-        ? 'locked'
+    : isLockedMode
+      ? 'locked'
+      : runningEntry || isAgentMode
+        ? 'working'
         : isTemporaryHuman
           ? 'human'
           : 'ready';
@@ -682,7 +678,7 @@ export function AgentActivityDrawer({
     ? 'expanded'
     : isBlocked && blockedNotice
       ? 'alert'
-      : isLockedMode && !runningEntry
+      : isLockedMode
         ? 'locked'
         : runningEntry || entries.length > 0 || starterMode
           ? 'compact'
@@ -1003,17 +999,7 @@ export function AgentActivityDrawer({
                       </LayoutGroup>
 
                       <div className="hi0-di-expanded__tools">
-                        {isAgentMode || runningEntry ? (
-                          <button
-                            type="button"
-                            className="hi0-di-control-btn hi0-di-control-btn--stop"
-                            onClick={onTakeover}
-                            title={t('drawer.action.takeover')}
-                          >
-                            <Hand size={11.5} aria-hidden="true" />
-                            <span>{t('drawer.action.takeover')}</span>
-                          </button>
-                        ) : isLockedMode ? (
+                        {isLockedMode ? (
                           <motion.button
                             key="lock-active"
                             type="button"
@@ -1044,18 +1030,6 @@ export function AgentActivityDrawer({
                             onClick={onLockHuman}
                           >
                             <Lock size={11.5} aria-hidden="true" />
-                          </button>
-                        ) : null}
-                        {entries.length > 0 ? (
-                          <button
-                            type="button"
-                            className="hi0-di-micro-btn"
-                            onClick={() => {
-                              setExpandedKey(null);
-                              onClearActivity();
-                            }}
-                          >
-                            {t('common.clear')}
                           </button>
                         ) : null}
                         {onExpandWindow ? (
