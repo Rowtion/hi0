@@ -161,6 +161,8 @@ import { DeclaredOutputsStore } from './declared-outputs.js';
 import {
   describeMcpToolCall,
   diffWorkspaceTree,
+  formatToolInputPreview,
+  formatToolResultPreview,
   inferActionTier,
   resolveWorkspaceOpenTarget,
   snapshotWorkspaceTree,
@@ -1676,6 +1678,24 @@ export async function createHubServer(options: HubServerOptions = {}) {
                 : defaultSessionCwd,
           }
         : {}),
+      ...(tool === 'hi0_execute' && typeof effectiveInput.code === 'string'
+        ? {
+            language:
+              typeof effectiveInput.language === 'string' &&
+              effectiveInput.language.trim().toLowerCase() === 'javascript'
+                ? ('javascript' as const)
+                : ('python' as const),
+            code: redactSecretText(effectiveInput.code).slice(0, 8_000),
+            cwd:
+              typeof effectiveInput.cwd === 'string' && effectiveInput.cwd.trim()
+                ? effectiveInput.cwd.trim()
+                : defaultSessionCwd,
+          }
+        : {}),
+      ...(() => {
+        const rawPreview = formatToolInputPreview(tool, effectiveInput);
+        return rawPreview ? { inputPreview: redactSecretText(rawPreview) } : {};
+      })(),
       status: 'running',
       startedAt,
       outputTail: '',
@@ -2503,7 +2523,50 @@ export async function createHubServer(options: HubServerOptions = {}) {
           entry.strokeCount = rd.strokeCount;
         }
       }
-      if (tool === 'shell_exec' && result.data && typeof result.data === 'object') {
+      if (tool === 'hi0_execute' && result.data && typeof result.data === 'object') {
+        const cm = result.data as {
+          exitCode?: unknown;
+          stdoutTail?: unknown;
+          stderrTail?: unknown;
+          rpcCount?: unknown;
+          deliveredOutputs?: unknown;
+        };
+        if (typeof cm.exitCode === 'number') {
+          entry.exitCode = cm.exitCode;
+        }
+        if (typeof cm.rpcCount === 'number') {
+          entry.rpcCount = cm.rpcCount;
+        }
+        if (Array.isArray(cm.deliveredOutputs) && cm.deliveredOutputs.length > 0) {
+          const validDeliverables = cm.deliveredOutputs
+            .filter(
+              (d): d is { path: string; title: string } =>
+                Boolean(d) &&
+                typeof d === 'object' &&
+                typeof (d as { path?: unknown }).path === 'string',
+            )
+            .map((d) => ({
+              path: d.path,
+              title: typeof d.title === 'string' ? d.title : '',
+            }));
+          if (validDeliverables.length > 0) {
+            entry.deliveredOutputs = validDeliverables;
+          }
+        }
+        const combined = [
+          typeof cm.stdoutTail === 'string' ? cm.stdoutTail : '',
+          typeof cm.stderrTail === 'string' ? cm.stderrTail : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        if (!entry.outputTail && combined) {
+          entry.outputTail = redactSecretText(combined).slice(-MAX_OUTPUT_TAIL_CHARS);
+        }
+        const rawResPreview = formatToolResultPreview(tool, result.data);
+        if (rawResPreview) {
+          entry.resultPreview = redactSecretText(rawResPreview);
+        }
+      } else if (tool === 'shell_exec' && result.data && typeof result.data === 'object') {
         const sh = result.data as { exitCode?: unknown; stdout?: unknown; stderr?: unknown };
         if (typeof sh.exitCode === 'number') {
           entry.exitCode = sh.exitCode;
@@ -2531,11 +2594,39 @@ export async function createHubServer(options: HubServerOptions = {}) {
             ...(combined ? { outputFallback: combined } : {}),
           });
         }
+      } else if (result.data !== undefined) {
+        const rawResPreview = formatToolResultPreview(tool, result.data);
+        if (rawResPreview) {
+          entry.resultPreview = redactSecretText(rawResPreview);
+        }
       }
     } else {
       entry.errorCode = result.error?.code;
       entry.errorMessage = result.error?.message;
       entry.status = result.error?.code === 'HUMAN_IN_CONTROL' ? 'blocked' : 'error';
+      if (tool === 'hi0_execute' && result.data && typeof result.data === 'object') {
+        const cm = result.data as {
+          exitCode?: unknown;
+          stdoutTail?: unknown;
+          stderrTail?: unknown;
+          rpcCount?: unknown;
+        };
+        if (typeof cm.exitCode === 'number') {
+          entry.exitCode = cm.exitCode;
+        }
+        if (typeof cm.rpcCount === 'number') {
+          entry.rpcCount = cm.rpcCount;
+        }
+        const combined = [
+          typeof cm.stdoutTail === 'string' ? cm.stdoutTail : '',
+          typeof cm.stderrTail === 'string' ? cm.stderrTail : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        if (!entry.outputTail && combined) {
+          entry.outputTail = redactSecretText(combined).slice(-MAX_OUTPUT_TAIL_CHARS);
+        }
+      }
       if (fgShellRunId) {
         shellRuns.finishRun(fgShellRunId, {
           status: fgShellController?.signal.aborted ? 'cancelled' : 'failed',

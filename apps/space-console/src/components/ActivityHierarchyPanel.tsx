@@ -17,7 +17,12 @@ import {
   Search,
   Terminal,
 } from 'lucide-react';
-import type { LiveActivityEntry, LiveActivityHierarchy, LiveTracePhaseKind } from '../AgentActivityDrawer';
+import type {
+  LiveActivityEntry,
+  LiveActivityHierarchy,
+  LiveTracePhase,
+  LiveTracePhaseKind,
+} from '../AgentActivityDrawer';
 import { useI18n } from '../i18n';
 import { formatActivitySummary } from '../lib/activity-summary';
 import { formatMcpToolName, formatTracePhaseTitle } from '../lib/trace-i18n';
@@ -36,9 +41,13 @@ export interface ActivityHierarchyPanelProps {
   onOpenRun?: (traceId: string) => void;
   onOpenOutput: (path: string) => void;
   onRenamedSession?: (traceId: string, nextTitle: string) => void;
-  /** Embedded inside standalone Activity window: show all phases, omit "Open run" footer, allow selecting L4 steps */
+  /** Embedded inside standalone Activity window: show all phases, omit "Open run" footer, allow selecting Session/Phase/Step */
   embedded?: boolean;
+  selectedTraceId?: string | null;
+  selectedPhaseId?: string | null;
   selectedActionId?: string | null;
+  onSelectSession?: (hierarchy: LiveActivityHierarchy) => void;
+  onSelectPhase?: (hierarchy: LiveActivityHierarchy, phase: LiveTracePhase) => void;
   onSelectStep?: (entry: LiveActivityEntry) => void;
 }
 
@@ -122,25 +131,30 @@ export function ActivityHierarchyPanel({
   onOpenRun,
   onOpenOutput,
   embedded = false,
+  selectedTraceId: controlledTraceId,
+  selectedPhaseId = null,
   selectedActionId = null,
+  onSelectSession,
+  onSelectPhase,
   onSelectStep,
 }: ActivityHierarchyPanelProps) {
   const { locale } = useI18n();
   const isZh = locale.startsWith('zh');
   const reducedMotion = useReducedMotion() ?? false;
-  const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
+  const [internalTraceId, setInternalTraceId] = useState<string | null>(null);
+  const effectiveTraceId = controlledTraceId !== undefined ? controlledTraceId : internalTraceId;
   const [expandedPhaseId, setExpandedPhaseId] = useState<string | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   const active = useMemo(() => {
     if (hierarchies.length === 0) return null;
-    if (embedded && selectedTraceId) {
-      const found = hierarchies.find((h) => h.traceId === selectedTraceId);
+    if (embedded && effectiveTraceId) {
+      const found = hierarchies.find((h) => h.traceId === effectiveTraceId);
       if (found) return found;
     }
     return hierarchies[0];
-  }, [hierarchies, embedded, selectedTraceId]);
+  }, [hierarchies, embedded, effectiveTraceId]);
 
   const isRunning = active?.turnStatus === 'running';
 
@@ -220,8 +234,9 @@ export function ActivityHierarchyPanel({
                 className="hi0-hier__session-pill"
                 data-active={isSel}
                 onClick={() => {
-                  setSelectedTraceId(h.traceId);
+                  setInternalTraceId(h.traceId);
                   setExpandedPhaseId(null);
+                  onSelectSession?.(h);
                 }}
               >
                 <span
@@ -241,7 +256,24 @@ export function ActivityHierarchyPanel({
       ) : null}
 
       {/* Hero Bar: Pixel Matrix / Agent Avatar + Morphing Active Phase Title + Rolling Clock */}
-      <div className="hi0-hier__hero">
+      <div
+        className="hi0-hier__hero"
+        data-clickable={Boolean(embedded && onSelectSession)}
+        data-selected={Boolean(embedded && onSelectSession && !selectedPhaseId && !selectedActionId)}
+        role={embedded && onSelectSession ? 'button' : undefined}
+        tabIndex={embedded && onSelectSession ? 0 : undefined}
+        onClick={embedded && onSelectSession ? () => onSelectSession(active) : undefined}
+        onKeyDown={
+          embedded && onSelectSession
+            ? (ev) => {
+                if (ev.key === 'Enter' || ev.key === ' ') {
+                  ev.preventDefault();
+                  onSelectSession(active);
+                }
+              }
+            : undefined
+        }
+      >
         <div className="hi0-hier__hero-left">
           <div className="hi0-hier__avatar-ring" data-running={isRunning}>
             <AgentAvatarSmall userId={active.userId} client={active.client} color={active.userColor} />
@@ -313,7 +345,10 @@ export function ActivityHierarchyPanel({
                 style={{ border: 'none', padding: 0, cursor: 'pointer' }}
                 title={`${segTitle} (${formatPhaseElapsed(p.elapsedMs, p.status === 'running')})`}
                 aria-label={segTitle}
-                onClick={() => setExpandedPhaseId((cur) => (cur === p.id ? null : p.id))}
+                onClick={() => {
+                  setExpandedPhaseId((cur) => (cur === p.id ? null : p.id));
+                  onSelectPhase?.(active, p);
+                }}
               />
             );
           })}
@@ -336,6 +371,7 @@ export function ActivityHierarchyPanel({
         <ul className="hi0-hier__phases">
           {visiblePhases.map((phase) => {
             const isExp = expandedPhaseId === phase.id;
+            const isPhaseSelected = Boolean(embedded && selectedPhaseId === phase.id && !selectedActionId);
             const phaseSteps = stepsByPhase.get(phase.id) ?? [];
             const phaseRunning = phase.status === 'running';
             const phaseTitle = formatTracePhaseTitle(phase, locale);
@@ -346,13 +382,25 @@ export function ActivityHierarchyPanel({
                 transition={{ type: 'spring', stiffness: 380, damping: 34, mass: 0.8 }}
                 className="hi0-hier__phase-item"
                 data-expanded={isExp}
+                data-selected={isPhaseSelected}
               >
                 <button
                   type="button"
                   className="hi0-hier__phase-btn"
                   data-status={phase.status}
                   aria-expanded={isExp}
-                  onClick={() => setExpandedPhaseId((cur) => (cur === phase.id ? null : phase.id))}
+                  onClick={() => {
+                    if (embedded && onSelectPhase) {
+                      if (!isExp) {
+                        setExpandedPhaseId(phase.id);
+                      } else if (isPhaseSelected) {
+                        setExpandedPhaseId(null);
+                      }
+                      onSelectPhase(active, phase);
+                    } else {
+                      setExpandedPhaseId((cur) => (cur === phase.id ? null : phase.id));
+                    }
+                  }}
                 >
                   <span className="hi0-hier__phase-icon">
                     {phaseRunning ? (
@@ -455,7 +503,10 @@ export function ActivityHierarchyPanel({
                                     type="button"
                                     className="hi0-runcard__copy-btn"
                                     aria-label={isZh ? '复制命令' : 'Copy command'}
-                                    onClick={() => handleCopy(step.command!)}
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      handleCopy(step.command!);
+                                    }}
                                   >
                                     {copiedCmd === step.command ? (
                                       <Check size={11} aria-hidden="true" />
@@ -472,7 +523,10 @@ export function ActivityHierarchyPanel({
                                       key={p}
                                       type="button"
                                       className="hi0-hier__l4-file"
-                                      onClick={() => onOpenOutput(p)}
+                                      onClick={(ev) => {
+                                        ev.stopPropagation();
+                                        onOpenOutput(p);
+                                      }}
                                     >
                                       <FileText size={10.5} aria-hidden="true" />
                                       <span>{p.split('/').pop() || p}</span>

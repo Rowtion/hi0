@@ -169,6 +169,12 @@ export interface LiveActivityEntry {
   summaryI18n?: ActivitySummaryI18n;
   command?: string;
   cwd?: string;
+  code?: string;
+  language?: 'python' | 'javascript';
+  inputPreview?: string;
+  resultPreview?: string;
+  rpcCount?: number;
+  deliveredOutputs?: Array<{ path: string; title: string }>;
   savedPath?: string;
   strokeCount?: number;
   status: 'running' | 'ok' | 'error' | 'blocked';

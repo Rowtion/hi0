@@ -62,6 +62,19 @@
   justify-content: space-between;
   gap: 10px;
   padding: 2px 2px 0;
+  border-radius: 10px;
+  transition: background-color 120ms ease;
+}
+.hi0-hier__hero[data-clickable='true'] {
+  cursor: pointer;
+  padding: 6px 8px;
+  margin: -4px -6px 0;
+}
+.hi0-hier__hero[data-clickable='true']:hover {
+  background: var(--hi0-control-hover, #eaeaef);
+}
+.hi0-hier__hero[data-selected='true'] {
+  background: var(--hi0-accent-soft, #edf4fe);
 }
 
 .hi0-hier__hero-left {
@@ -328,10 +341,15 @@
 
 .hi0-hier__phase-item {
   border-radius: 9px;
-  transition: background-color 120ms ease;
+  border: 1px solid transparent;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 .hi0-hier__phase-item[data-expanded='true'] {
   background: var(--hi0-sunken, #efeff2);
+}
+.hi0-hier__phase-item[data-selected='true'] {
+  background: var(--hi0-accent-soft, #edf4fe);
+  border-color: color-mix(in srgb, var(--hi0-accent, #1868c4) 28%, transparent);
 }
 
 .hi0-hier__phase-btn {

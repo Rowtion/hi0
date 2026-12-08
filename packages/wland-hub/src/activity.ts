@@ -78,6 +78,18 @@ export interface ActivityEntry {
   summaryI18n?: ActivitySummaryI18n;
   command?: string;
   cwd?: string;
+  /** Source script executed by `hi0_execute` (redacted & bounded for TUI inspection). */
+  code?: string;
+  /** Script language for `hi0_execute` (`python` | `javascript`). */
+  language?: 'python' | 'javascript';
+  /** Compact TUI-formatted tool parameters (for non-shell/non-code tools). */
+  inputPreview?: string;
+  /** Compact TUI-formatted return result (e.g. `hi0.result(...)`, window info, observe summary). */
+  resultPreview?: string;
+  /** Nested `hi0.*` RPC count executed inside `hi0_execute`. */
+  rpcCount?: number;
+  /** User-facing deliverables published via `hi0.deliver(...)` during this action. */
+  deliveredOutputs?: Array<{ path: string; title: string }>;
   savedPath?: string;
   strokeCount?: number;
   status: 'running' | 'ok' | 'error' | 'blocked';
@@ -524,6 +536,158 @@ export function summarizeMcpToolCall(
   input: Record<string, unknown>,
 ): string {
   return describeMcpToolCall(tool, input).summary;
+}
+
+function compactValueForTui(value: unknown, maxLen = 240): string {
+  if (typeof value === 'string') {
+    const clean = value.replace(/\r\n/g, '\n');
+    return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+  }
+  try {
+    const json = JSON.stringify(value);
+    if (!json) return String(value);
+    return json.length > maxLen ? `${json.slice(0, maxLen - 1)}…` : json;
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * Formats non-shell / non-code MCP tool arguments into crisp key-value lines for TUI inspection.
+ */
+export function formatToolInputPreview(
+  tool: McpToolName,
+  input: Record<string, unknown>,
+): string | undefined {
+  if (tool === 'shell_exec' || tool === 'hi0_execute') return undefined;
+  const lines: string[] = [];
+  for (const [key, val] of Object.entries(input)) {
+    if (key.startsWith('_') || key === 'declare' || val === undefined || val === null || val === '') {
+      continue;
+    }
+    if (tool === 'ui_type' && key === 'text' && input.sensitive === true) {
+      lines.push(`${key}: [REDACTED]`);
+      continue;
+    }
+    if (Array.isArray(val) && val.length === 0) continue;
+    lines.push(`${key}: ${compactValueForTui(val, 220)}`);
+    if (lines.length >= 10) break;
+  }
+  if (lines.length === 0) return undefined;
+  return lines.join('\n').slice(0, 1400);
+}
+
+function stripHeavyFieldsForPreview(value: unknown, depth = 0): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    if (value.length > 360) return `${value.slice(0, 359)}…`;
+    return value;
+  }
+  if (typeof value !== 'object') return value;
+  if (depth >= 3) return Array.isArray(value) ? `[${value.length} items]` : '{…}';
+  if (Array.isArray(value)) {
+    const capped = value.slice(0, 8).map((item) => stripHeavyFieldsForPreview(item, depth + 1));
+    if (value.length > 8) capped.push(`… (+${value.length - 8} more)`);
+    return capped;
+  }
+  const out: Record<string, unknown> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (
+      k === 'dataBase64' ||
+      k === 'screenshotBase64' ||
+      k === 'sdkReference' ||
+      k === 'bootManifest' ||
+      k === '_hi0TraceHint' ||
+      v === undefined
+    ) {
+      continue;
+    }
+    out[k] = stripHeavyFieldsForPreview(v, depth + 1);
+    count += 1;
+    if (count >= 12) break;
+  }
+  return out;
+}
+
+/**
+ * Formats structured MCP tool return payloads into concise, readable TUI output
+ * (omitting base64 screenshots / giant SDK blobs).
+ */
+export function formatToolResultPreview(tool: McpToolName, data: unknown): string | undefined {
+  if (data === null || data === undefined) return undefined;
+  if (typeof data !== 'object') {
+    return compactValueForTui(data, 1200);
+  }
+  const rd = data as Record<string, unknown>;
+  if (tool === 'hi0_execute') {
+    if (rd.result === undefined) return undefined;
+    try {
+      const text =
+        typeof rd.result === 'string' ? rd.result : JSON.stringify(rd.result, null, 2);
+      return text.length > 2000 ? `${text.slice(0, 1999)}…` : text;
+    } catch {
+      return String(rd.result);
+    }
+  }
+  if (tool === 'hi0_search') {
+    const apps = Array.isArray(rd.apps) ? rd.apps.length : 0;
+    const wins = Array.isArray(rd.windows) ? rd.windows.length : 0;
+    const recipes = Array.isArray(rd.recipes) ? rd.recipes : [];
+    const recipeIds = recipes
+      .map((r) => (r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string' ? (r as { id: string }).id : ''))
+      .filter(Boolean);
+    const lines = [
+      `vm: ${rd.vmReady === false ? 'not ready' : 'ready'} · apps: ${apps} · windows: ${wins}`,
+      ...(typeof rd.defaultCwd === 'string' ? [`cwd: ${rd.defaultCwd}`] : []),
+      ...(recipeIds.length > 0 ? [`recipes: ${recipeIds.join(', ')}`] : []),
+    ];
+    return lines.join('\n');
+  }
+  if (tool === 'app_list') {
+    const apps = Array.isArray(rd.apps) ? rd.apps.length : 0;
+    const wins = Array.isArray(rd.windows) ? rd.windows : [];
+    const winTitles = wins
+      .slice(0, 5)
+      .map((w) => {
+        if (!w || typeof w !== 'object') return '';
+        const obj = w as Record<string, unknown>;
+        return [obj.app, obj.title].filter((x) => typeof x === 'string' && x).join(' · ');
+      })
+      .filter(Boolean);
+    return [
+      `apps: ${apps} · open windows: ${wins.length}`,
+      ...winTitles.map((t) => `  - ${t}`),
+    ].join('\n');
+  }
+  if (tool === 'ui_observe') {
+    const nodes = Array.isArray(rd.nodes) ? rd.nodes.length : 0;
+    const lines = [
+      ...(typeof rd.channel === 'string' ? [`channel: ${rd.channel}`] : []),
+      ...(typeof rd.title === 'string' && rd.title ? [`title: ${rd.title}`] : []),
+      ...(typeof rd.url === 'string' && rd.url ? [`url: ${rd.url}`] : []),
+      `nodes: ${nodes}`,
+    ];
+    return lines.join('\n');
+  }
+  if (tool === 'ui_screenshot' || tool === 'hi0_screenshot') {
+    const w = typeof rd.width === 'number' ? rd.width : null;
+    const h = typeof rd.height === 'number' ? rd.height : null;
+    const parts = [
+      w && h ? `${w}×${h}` : '',
+      typeof rd.mimeType === 'string' ? rd.mimeType : '',
+      typeof rd.savedPath === 'string' && rd.savedPath ? `→ ${rd.savedPath}` : '',
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(' · ') : undefined;
+  }
+  try {
+    const cleaned = stripHeavyFieldsForPreview(rd);
+    const json = JSON.stringify(cleaned, null, 2);
+    if (!json || json === '{}') return undefined;
+    return json.length > 1600 ? `${json.slice(0, 1599)}…` : json;
+  } catch {
+    return undefined;
+  }
 }
 
 const MAX_SCAN_ENTRIES = 600;

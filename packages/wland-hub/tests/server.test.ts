@@ -6,7 +6,12 @@ import test from 'node:test';
 import { WebSocket } from 'ws';
 import { createHubServer, filterViewerStreamMessage } from '../src/server.ts';
 import { computeCenteredStripLayout, ShadowCompositor } from '../src/shadow-compositor.ts';
-import { describeMcpToolCall, summarizeMcpToolCall } from '../src/activity.ts';
+import {
+  describeMcpToolCall,
+  formatToolInputPreview,
+  formatToolResultPreview,
+  summarizeMcpToolCall,
+} from '../src/activity.ts';
 
 function encodeCall(op: number, payload: Buffer = Buffer.alloc(0)): Buffer {
   const frame = Buffer.alloc(7 + payload.length);
@@ -483,6 +488,35 @@ test('describeMcpToolCall emits structured i18n keys and English fallbacks with 
     assert.equal(desc.summaryI18n?.key, c.key);
     assert.doesNotMatch(desc.summary, /[\u4e00-\u9fff]/);
   }
+});
+
+test('formatToolInputPreview and formatToolResultPreview produce crisp TUI summaries without leaking secrets or base64', () => {
+  assert.equal(formatToolInputPreview('hi0_execute', { code: 'print(1)' }), undefined);
+  assert.equal(formatToolInputPreview('shell_exec', { command: 'ls' }), undefined);
+
+  const launchPreview = formatToolInputPreview('app_launch', {
+    app: 'chromium',
+    args: ['file:///workspace/out/report.html'],
+    layout: 'maximize',
+  });
+  assert.ok(launchPreview?.includes('app: chromium'));
+  assert.ok(launchPreview?.includes('layout: maximize'));
+
+  const sensitiveType = formatToolInputPreview('ui_type', { text: 's3cr3t', sensitive: true });
+  assert.ok(sensitiveType?.includes('text: [REDACTED]'));
+  assert.equal(sensitiveType?.includes('s3cr3t'), false);
+
+  const execRes = formatToolResultPreview('hi0_execute', { result: { ok: true, count: 3 } });
+  assert.ok(execRes?.includes('"ok": true'));
+  assert.ok(execRes?.includes('"count": 3'));
+
+  const shotRes = formatToolResultPreview('hi0_screenshot', {
+    width: 1360,
+    height: 810,
+    mimeType: 'image/png',
+    dataBase64: 'AAAA'.repeat(200),
+  });
+  assert.equal(shotRes, '1360×810 · image/png');
 });
 
 test('ShadowCompositor.setViewport resizes output and keeps strip windows within synced desktop bounds', () => {
