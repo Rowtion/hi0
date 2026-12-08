@@ -13,7 +13,7 @@ import {
   selectCdpTargetForApp,
   type McpVmController,
 } from '../src/mcp-runtime.js';
-import { createHubServer } from '../src/server.js';
+import { computeExternalAgentIdleYieldMs, createHubServer } from '../src/server.js';
 import { AppleContainerVmDriver } from '../src/vm-driver.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -895,6 +895,94 @@ test('server autoYieldOnAgentTask automatically yields back to unlocked Idle aft
   } finally {
     await hub.close();
   }
+});
+
+test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-task LLM thinking pauses', () => {
+  // Mid-task probes & non-delivering runs must keep AGENT_CONTROL for 3 full minutes
+  assert.equal(
+    computeExternalAgentIdleYieldMs({
+      tool: 'hi0_search',
+      demoMode: false,
+      hasUnfinishedPlan: false,
+      deliveredOutputsCount: 0,
+      callSucceeded: true,
+    }),
+    180_000,
+  );
+  assert.equal(
+    computeExternalAgentIdleYieldMs({
+      tool: 'app_list',
+      demoMode: false,
+      hasUnfinishedPlan: false,
+      deliveredOutputsCount: 0,
+      callSucceeded: true,
+    }),
+    180_000,
+  );
+  assert.equal(
+    computeExternalAgentIdleYieldMs({
+      tool: 'hi0_execute',
+      demoMode: false,
+      hasUnfinishedPlan: false,
+      deliveredOutputsCount: 0,
+      callSucceeded: true,
+    }),
+    180_000,
+  );
+  // Failed execution (even if partial output delivered) keeps full 3m window for retry
+  assert.equal(
+    computeExternalAgentIdleYieldMs({
+      tool: 'hi0_execute',
+      demoMode: false,
+      hasUnfinishedPlan: false,
+      deliveredOutputsCount: 1,
+      callSucceeded: false,
+    }),
+    180_000,
+  );
+  // Unfinished declared plan keeps full 3m window even after an intermediate delivery
+  assert.equal(
+    computeExternalAgentIdleYieldMs({
+      tool: 'hi0_execute',
+      demoMode: false,
+      hasUnfinishedPlan: true,
+      deliveredOutputsCount: 1,
+      callSucceeded: true,
+    }),
+    180_000,
+  );
+  // Successful delivery with no unfinished plan yields cleanly after a 45s verification window
+  assert.equal(
+    computeExternalAgentIdleYieldMs({
+      tool: 'hi0_execute',
+      demoMode: false,
+      hasUnfinishedPlan: false,
+      deliveredOutputsCount: 1,
+      callSucceeded: true,
+    }),
+    45_000,
+  );
+  // Demo mode stays snappy
+  assert.equal(
+    computeExternalAgentIdleYieldMs({
+      tool: 'hi0_search',
+      demoMode: true,
+      hasUnfinishedPlan: false,
+      deliveredOutputsCount: 0,
+      callSucceeded: true,
+    }),
+    1_500,
+  );
+  assert.equal(
+    computeExternalAgentIdleYieldMs({
+      tool: 'hi0_execute',
+      demoMode: true,
+      hasUnfinishedPlan: false,
+      deliveredOutputsCount: 0,
+      callSucceeded: true,
+    }),
+    3_000,
+  );
 });
 
 test('idle yield between ui_observe and ui_act preserves epoch, while real human takeover still invalidates stale refs', async () => {

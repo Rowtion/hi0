@@ -258,24 +258,33 @@ export interface MorphingLabelProps {
   text: string;
   className?: string;
   title?: string;
+  multiline?: boolean;
 }
 
 /**
  * Vertical-roll text swap with subtle 3px blur cross-fade for live Dynamic Island & button status changes.
  */
-export function MorphingLabel({ text, className, title }: MorphingLabelProps) {
+export function MorphingLabel({ text, className, title, multiline = false }: MorphingLabelProps) {
   const reducedMotion = useReducedMotion() ?? false;
 
   if (reducedMotion) {
     return (
-      <span className={className} title={title ?? text}>
+      <span
+        className={className}
+        data-multiline={multiline ? 'true' : undefined}
+        title={title ?? text}
+      >
         {text}
       </span>
     );
   }
 
   return (
-    <span className={className ? `hi0-morph-label ${className}` : 'hi0-morph-label'} title={title ?? text}>
+    <span
+      className={className ? `hi0-morph-label ${className}` : 'hi0-morph-label'}
+      data-multiline={multiline ? 'true' : undefined}
+      title={title ?? text}
+    >
       <AnimatePresence mode="popLayout" initial={false}>
         <motion.span
           key={text}

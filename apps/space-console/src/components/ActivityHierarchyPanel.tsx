@@ -259,7 +259,7 @@ export function ActivityHierarchyPanel({
               <PhaseKindIcon kind={activePhase.kind} size={14} />
             </span>
           ) : null}
-          <MorphingLabel text={heroTitle} className="hi0-hier__hero-title" title={heroTitle} />
+          <MorphingLabel text={heroTitle} className="hi0-hier__hero-title" title={heroTitle} multiline />
         </div>
         <RollingNumber value={formatClockElapsed(elapsedMs)} className="hi0-hier__clock" />
       </div>
@@ -271,7 +271,7 @@ export function ActivityHierarchyPanel({
           {showBreadcrumbSessionTitle ? (
             <>
               <span className="hi0-hier__sep">›</span>
-              <span className="hi0-hier__session-title-text">{active.traceTitle}</span>
+              <span className="hi0-hier__session-title-text" title={active.traceTitle}>{active.traceTitle}</span>
             </>
           ) : null}
         </div>

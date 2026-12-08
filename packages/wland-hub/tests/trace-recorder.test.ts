@@ -973,8 +973,13 @@ test('Phase 1 fixes: absorbs lone initial app_list, ignores screenshot/lock outp
     assert.equal(h1.phases.length, 1);
     assert.equal(h1.phases[0].title, '构建 SaaS 收入模型');
     assert.equal(h1.phases[0].status, 'running');
+    // Session & Turn hero titles must promote past the initial low-signal `Search Hi0 · ...` probe
+    assert.equal(h1.traceTitle, '构建 SaaS 收入模型');
+    assert.equal(h1.turnTitle, '构建 SaaS 收入模型');
 
-    const h2 = rec.declareLivePhase('在 LibreOffice 中展示', {
+    const longEnglishPhase =
+      'Fetch top 10 Hacker News stories, build a dark-mode interactive dashboard, and verify category filters in Chromium';
+    const h2 = rec.declareLivePhase(longEnglishPhase, {
       sessionId: 'cursor_cm',
       client: 'Cursor',
       userId: 'cursor',
@@ -984,7 +989,7 @@ test('Phase 1 fixes: absorbs lone initial app_list, ignores screenshot/lock outp
     assert.equal(h2.phases.length, 2);
     assert.equal(h2.phases[0].status, 'ok');
     assert.ok(h2.phases[0].elapsedMs >= 2_000);
-    assert.equal(h2.phases[1].title, '在 LibreOffice 中展示');
+    assert.equal(h2.phases[1].title, longEnglishPhase);
     assert.equal(h2.phases[1].status, 'running');
   } finally {
     rmSync(tmp, { recursive: true, force: true });

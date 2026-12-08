@@ -691,14 +691,14 @@ export function AgentActivityDrawer({
   const targetWidth: number | 'auto' =
     morphMode === 'expanded'
       ? starterMode
-        ? 432
-        : 416
+        ? 448
+        : 520
       : morphMode === 'alert'
-        ? 326
+        ? 356
         : morphMode === 'compact'
           ? starterMode
-            ? 244
-            : 274
+            ? 248
+            : 316
           : 'auto';
 
   const targetHeight: number | 'auto' =

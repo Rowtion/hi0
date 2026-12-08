@@ -218,6 +218,39 @@ function truncateInline(value: string, maxLen: number): string {
   return `${oneLine.slice(0, maxLen - 1)}…`;
 }
 
+/**
+ * Formats an `app_launch` target argument (local file URL, container path, or web URL)
+ * into a concise, human-readable label for Dynamic Island L4 steps without chopping filenames
+ * behind repetitive `file:///workspace/out/` prefixes.
+ */
+export function formatLaunchArgForSummary(raw: string): string {
+  const clean = raw.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (/^file:\/\//i.test(clean)) {
+    let pathPart = clean.replace(/^file:\/\//i, '');
+    try {
+      pathPart = decodeURIComponent(pathPart);
+    } catch {
+      // Keep original if malformed escape sequence
+    }
+    const stripped = pathPart
+      .replace(/^\/workspace\/out\//, '')
+      .replace(/^\/workspace\/global\//, '')
+      .replace(/^\/workspace\//, '')
+      .replace(/^\/host\/[^/]+\//, '');
+    return truncateInline(stripped || pathPart, 84);
+  }
+  if (/^\/(?:workspace|host)\//.test(clean)) {
+    const stripped = clean
+      .replace(/^\/workspace\/out\//, '')
+      .replace(/^\/workspace\/global\//, '')
+      .replace(/^\/workspace\//, '')
+      .replace(/^\/host\/[^/]+\//, '');
+    return truncateInline(stripped || clean, 84);
+  }
+  return truncateInline(clean, 84);
+}
+
 export function inferActionTier(tool: McpToolName, input: Record<string, unknown>): ActionTier {
   if (tool === 'ui_pointer' || tool === 'ui_type' || tool === 'ui_screenshot' || tool === 'hi0_screenshot') {
     return 'T3';
@@ -246,14 +279,14 @@ export function describeMcpToolCall(
   input: Record<string, unknown>,
 ): DescribedMcpToolCall {
   if (tool === 'hi0_search') {
-    const q = typeof input.query === 'string' && input.query.trim() ? truncateInline(input.query, 48) : '';
+    const q = typeof input.query === 'string' && input.query.trim() ? truncateInline(input.query, 72) : '';
     return {
       summary: q ? `Search Hi0 · ${q}` : 'Inspect Hi0 runtime & recipes',
     };
   }
   if (tool === 'hi0_execute') {
     const explicitTitle =
-      typeof input.title === 'string' && input.title.trim() ? truncateInline(input.title, 72) : '';
+      typeof input.title === 'string' && input.title.trim() ? truncateInline(input.title, 140) : '';
     if (explicitTitle) {
       return { summary: explicitTitle };
     }
@@ -281,7 +314,7 @@ export function describeMcpToolCall(
             summaryI18n: { key: 'activity.tool.bgJob', params: { action: jobAction } },
           };
     }
-    const cmd = typeof input.command === 'string' ? truncateInline(input.command, 72) : '';
+    const cmd = typeof input.command === 'string' ? truncateInline(input.command, 110) : '';
     if (input.background === true) {
       const targetCmd = cmd || 'shell';
       return {
@@ -294,7 +327,7 @@ export function describeMcpToolCall(
   if (tool === 'app_launch') {
     const app = typeof input.app === 'string' ? input.app.trim() : '';
     const args = Array.isArray(input.args) ? input.args.map(String).filter(Boolean) : [];
-    const arg = args.length > 0 ? truncateInline(args[0], 42) : '';
+    const arg = args.length > 0 ? formatLaunchArgForSummary(args[0]) : '';
     if (!app) {
       return {
         summary: arg ? `Open app ${arg}` : 'Open app',
@@ -322,7 +355,7 @@ export function describeMcpToolCall(
   if (tool === 'app_window') {
     const action = typeof input.action === 'string' ? input.action : 'list';
     if (action === 'navigate' && typeof input.url === 'string') {
-      const url = truncateInline(input.url, 56);
+      const url = truncateInline(input.url, 88);
       return {
         summary: `Visit ${url}`,
         summaryI18n: { key: 'activity.tool.windowNavigate', params: { url } },
@@ -359,7 +392,7 @@ export function describeMcpToolCall(
   if (tool === 'ui_act') {
     const action = typeof input.action === 'string' ? input.action : 'act';
     if (action === 'navigate' && typeof input.url === 'string') {
-      const url = truncateInline(input.url, 56);
+      const url = truncateInline(input.url, 88);
       return {
         summary: `Navigate ${url}`,
         summaryI18n: { key: 'activity.tool.actNavigate', params: { url } },

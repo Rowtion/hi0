@@ -271,6 +271,34 @@ export interface HubServerOptions {
   codeModeSpawnSpec?: (runnerPyCode: string, cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
 }
 
+export interface ExternalAgentIdleYieldContext {
+  tool: McpToolName;
+  demoMode: boolean;
+  hasUnfinishedPlan: boolean;
+  deliveredOutputsCount: number;
+  callSucceeded: boolean;
+}
+
+/**
+ * Computes the idle grace period before external MCP `AGENT_CONTROL` smoothly yields back
+ * to unlocked Idle.
+ *
+ * External LLMs (especially reasoning / Code Mode models) routinely spend 20-120s thinking
+ * and writing scripts between `hi0_search` -> `hi0_execute` -> verification turns. Holding
+ * control for 3 minutes mid-task prevents jarring takeover dropouts while still yielding
+ * automatically after task delivery (45s) or abandoned sessions (3m).
+ */
+export function computeExternalAgentIdleYieldMs(ctx: ExternalAgentIdleYieldContext): number {
+  const isQuickReadOnly = ctx.tool === 'app_list' || ctx.tool === 'hi0_search';
+  if (ctx.demoMode) {
+    return isQuickReadOnly ? 1_500 : 3_000;
+  }
+  if (ctx.callSucceeded && ctx.deliveredOutputsCount > 0 && !ctx.hasUnfinishedPlan) {
+    return 45_000;
+  }
+  return 180_000;
+}
+
 const MAX_WALLPAPER_BYTES = 35 * 1024 * 1024;
 const WALLPAPER_MIME_BY_EXT: Record<string, string> = {
   '.jpg': 'image/jpeg',
@@ -609,6 +637,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
   let activeExternalAgentTools = 0;
   let builtinAgentHoldingControl = false;
   let externalAgentIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  let externalAgentIdleDelayMs = 180_000;
 
   function clearExternalAgentIdleTimer(): void {
     if (externalAgentIdleTimer) {
@@ -620,6 +649,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
   function scheduleExternalAgentIdleYield(delayMs: number): void {
     clearExternalAgentIdleTimer();
     const safeDelay = Math.max(0, delayMs);
+    externalAgentIdleDelayMs = safeDelay;
     externalAgentIdleTimer = setTimeout(() => {
       externalAgentIdleTimer = null;
       if (
@@ -633,6 +663,17 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
     }, safeDelay);
     externalAgentIdleTimer.unref?.();
+  }
+
+  function touchExternalAgentIdleTimer(): void {
+    if (
+      externalAgentIdleTimer &&
+      activeExternalAgentTools === 0 &&
+      !builtinAgentHoldingControl &&
+      arbiter.getSnapshot().state === 'AGENT_CONTROL'
+    ) {
+      scheduleExternalAgentIdleYield(externalAgentIdleDelayMs);
+    }
   }
 
   interface HandbackWaitResolution {
@@ -1984,7 +2025,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
     }
 
-    let result: ToolResponse<unknown>;
+    let result: ToolResponse<unknown> | undefined;
     let codeModeDeliveredCount = 0;
     try {
       if (tool === 'hi0_search') {
@@ -2400,7 +2441,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
           !demoDirectorActive &&
           arbiter.getSnapshot().state === 'AGENT_CONTROL'
         ) {
-          const isQuickReadOnly = tool === 'app_list' || tool === 'hi0_search';
           const hasUnfinishedPlan = Boolean(
             traceRecorderRef
               ?.getLiveHierarchies()
@@ -2411,15 +2451,16 @@ export async function createHubServer(options: HubServerOptions = {}) {
                   h.plan.steps.some((s) => s.status === 'active' || s.status === 'pending'),
               ),
           );
-          const defaultDelayMs = demoMode
-            ? isQuickReadOnly
-              ? 1500
-              : 3000
-            : hasUnfinishedPlan
-              ? 45000
-              : isQuickReadOnly
-                ? 12000
-                : 25000;
+          const deliveredOutputsCount =
+            codeModeDeliveredCount +
+            (Array.isArray(workDeclaration?.outputs) ? workDeclaration.outputs.length : 0);
+          const defaultDelayMs = computeExternalAgentIdleYieldMs({
+            tool,
+            demoMode,
+            hasUnfinishedPlan,
+            deliveredOutputsCount,
+            callSucceeded: Boolean(result?.ok),
+          });
           const idleDelayMs = options.externalAgentIdleYieldMs ?? defaultDelayMs;
           scheduleExternalAgentIdleYield(idleDelayMs);
         }
@@ -4435,6 +4476,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
 
         if (method === 'tools/list') {
+          touchExternalAgentIdleTimer();
           sendJson(res, 200, {
             jsonrpc: '2.0',
             id,
@@ -4473,6 +4515,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
 
         if (method === 'resources/read') {
+          touchExternalAgentIdleTimer();
           const uri = typeof params.uri === 'string' ? params.uri.trim() : '';
           const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
           const resolvedUserId =

@@ -3165,7 +3165,7 @@
 }
 
 .hi0-island__timeline-scroll {
-  max-height: 350px;
+  max-height: min(60vh, 440px);
   overscroll-behavior: contain;
 }
 

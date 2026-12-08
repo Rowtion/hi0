@@ -50,6 +50,11 @@
   overflow: hidden;
 }
 
+.hi0-morph-label[data-multiline='true'] {
+  display: block;
+  flex: 1;
+}
+
 .hi0-morph-label__inner {
   display: block;
   min-width: 0;
@@ -58,6 +63,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   will-change: transform, opacity, filter;
+}
+
+.hi0-morph-label[data-multiline='true'] .hi0-morph-label__inner {
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 /* Shimmer text helper for active working buttons / labels */

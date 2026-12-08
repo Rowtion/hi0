@@ -440,6 +440,12 @@ test('describeMcpToolCall emits structured i18n keys and English fallbacks with 
   const cases = [
     { tool: 'app_list' as const, input: {}, key: 'activity.tool.appList', summary: 'Check status & windows' },
     { tool: 'app_launch' as const, input: { app: 'chromium' }, key: 'activity.tool.appLaunch', summary: 'Open chromium' },
+    {
+      tool: 'app_launch' as const,
+      input: { app: 'chromium', args: ['file:///workspace/out/realtime_metrics_dashboard.html'] },
+      key: 'activity.tool.appLaunchWithArg',
+      summary: 'Open chromium realtime_metrics_dashboard.html',
+    },
     { tool: 'ui_observe' as const, input: {}, key: 'activity.tool.observePage', summary: 'Inspect UI tree · page' },
     { tool: 'ui_observe' as const, input: { app: 'gimp' }, key: 'activity.tool.observeTarget', summary: 'Inspect UI tree · gimp' },
     {

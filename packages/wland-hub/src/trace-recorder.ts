@@ -363,7 +363,7 @@ function isMeaningfulTitleStep(tool: McpToolName, action?: string): boolean {
   return true;
 }
 
-function cleanShortTitle(raw: string, maxLen = 72): string {
+function cleanShortTitle(raw: string, maxLen = 140): string {
   const clean = redactTraceText(raw).replace(/\s+/g, ' ').trim();
   return clean.slice(0, maxLen);
 }
@@ -395,7 +395,7 @@ export function parseTraceWorkDeclaration(raw: unknown): TraceWorkDeclaration | 
   const plan = Array.isArray(obj.plan)
     ? obj.plan
         .filter((s): s is string => typeof s === 'string' && Boolean(s.trim()))
-        .map((s) => cleanShortTitle(s, 64))
+        .map((s) => cleanShortTitle(s, 120))
         .filter(Boolean)
         .slice(0, 12)
     : undefined;
@@ -1351,7 +1351,7 @@ export class VisualTraceRecorder {
       now?: number;
     },
   ): ActivityLiveHierarchy | null {
-    const cleanTitle = cleanShortTitle(title, 72);
+    const cleanTitle = cleanShortTitle(title, 140);
     if (!cleanTitle || !this.enabled) return null;
     const now = context.now ?? Date.now();
     const meta = this.applyDeclaration(
@@ -1363,6 +1363,16 @@ export class VisualTraceRecorder {
     const bucket = this.activeTraces.get(meta.traceId);
     const turn = bucket?.trace.turns.find((t) => t.id === meta.turnId);
     if (!bucket || !turn) return meta.liveHierarchy ?? null;
+
+    // Promote low-signal probe titles (e.g. `Search Hi0 · ...` from Turn 1) once the first real phase arrives
+    if (!turn.customTitle && !bucket.turnTitlePromoted.get(turn.id)) {
+      turn.title = cleanTitle;
+      bucket.turnTitlePromoted.set(turn.id, true);
+    }
+    if (!bucket.trace.customTitle && !bucket.sessionTitlePromoted) {
+      bucket.trace.title = cleanTitle;
+      bucket.sessionTitlePromoted = true;
+    }
 
     const client = context.client?.trim() || context.userId?.trim() || 'agent';
     const { transportKey, sessionId: transportSessionId } = this.resolveTransportKey(
@@ -1863,6 +1873,10 @@ export class VisualTraceRecorder {
         (pin.turnId ? trace.turns.find((t) => t.id === pin.turnId) : undefined) ?? lastTurn;
       if (pinnedTurn) {
         turn = pinnedTurn;
+        if (!turn.customTitle && !bucket.turnTitlePromoted.get(turn.id) && meaningful) {
+          turn.title = deriveStepTitle({ summary: cleanSummary, client: entry.client, tool: entry.tool });
+          bucket.turnTitlePromoted.set(turn.id, true);
+        }
       } else {
         const nextIndex = trace.turns.length + 1;
         turn = {
