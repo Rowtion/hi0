@@ -19,7 +19,7 @@ import {
 import { AppWelcomeGate } from '../components/AppWelcomeGate';
 import { SpaceFilesCanvas, type SpaceCanvasNode } from '../components/SpaceFilesCanvas';
 import { useI18n } from '../i18n';
-import { normalizeWorkspaceRel } from './activity-helpers';
+import { ACTIVITY_IMAGE_EXTS, extOfName, normalizeWorkspaceRel } from './activity-helpers';
 import { classifyWorkspaceFile } from './file-types';
 
 interface SpaceFsEntry {
@@ -46,20 +46,39 @@ export interface Hi0FilesAppProps {
 }
 
 type ActiveScope = 'outputs' | 'dir';
+type KindFilter = 'all' | 'image' | 'doc';
 
-function areaMeta(area: string, isZh: boolean): { label: string; color: string } {
-  switch (area) {
-    case 'out':
-      return { label: isZh ? '空间产出' : 'Outputs', color: '#1868c4' };
-    case 'notes':
-      return { label: isZh ? '文档' : 'Docs', color: '#2f9e66' };
-    case 'downloads':
-      return { label: isZh ? '下载' : 'Downloads', color: '#d97706' };
-    case 'projects':
-      return { label: isZh ? '本机项目' : 'Projects', color: '#7c66dc' };
-    default:
-      return { label: isZh ? '工作空间' : 'Workspace', color: '#525866' };
+function timelineBucket(
+  mtimeMs: number,
+  todayStartMs: number,
+  yesterdayStartMs: number,
+  isZh: boolean,
+): { id: string; label: string; color: string } {
+  if (mtimeMs >= todayStartMs) {
+    return { id: 'today', label: isZh ? '今天' : 'Today', color: '#1868c4' };
   }
+  if (mtimeMs >= yesterdayStartMs) {
+    return { id: 'yesterday', label: isZh ? '昨天' : 'Yesterday', color: '#d97706' };
+  }
+  return { id: 'earlier', label: isZh ? '更早' : 'Earlier', color: '#6b7280' };
+}
+
+function matchesKindFilter(name: string, isDirectory: boolean, kindFilter: KindFilter): boolean {
+  if (kindFilter === 'all') return true;
+  if (isDirectory) return true;
+  const ext = extOfName(name);
+  const isImage = ACTIVITY_IMAGE_EXTS.has(ext);
+  if (kindFilter === 'image') return isImage;
+  // 'doc': readable documents, PDF, HTML, markdown, CSV, code, text (everything non-image previewable)
+  if (isImage) return false;
+  const cls = classifyWorkspaceFile(name);
+  return (
+    ext === '.pdf' ||
+    ext === '.html' ||
+    ext === '.htm' ||
+    cls.kind === 'editor' ||
+    cls.isCode
+  );
 }
 
 export function Hi0FilesApp({
@@ -84,8 +103,11 @@ export function Hi0FilesApp({
   const [entries, setEntries] = useState<SpaceFsEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState('');
+  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [linkedFolders, setLinkedFolders] = useState<LinkedHostFolder[]>([]);
   const [sessionHostRoots, setSessionHostRoots] = useState<SessionHostRootItem[]>([]);
+
+  const filterInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadLinkedFolders = useCallback(async () => {
     const res = await fetchLinkedFolders();
@@ -172,64 +194,13 @@ export function Hi0FilesApp({
   }, [scope, cwd, loadDir]);
 
   const fileOutputs = useMemo(
-    () => recentOutputs.filter((o) => !o.isDirectory),
+    () =>
+      recentOutputs
+        .filter((o) => !o.isDirectory)
+        .slice()
+        .sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0)),
     [recentOutputs],
   );
-
-  // Build unified canvas nodes for the active scope
-  const canvasNodes = useMemo<SpaceCanvasNode[]>(() => {
-    const q = filter.trim().toLowerCase();
-    if (scope === 'outputs') {
-      const list = q
-        ? fileOutputs.filter(
-            (o) => o.name.toLowerCase().includes(q) || o.path.toLowerCase().includes(q),
-          )
-        : fileOutputs;
-      return list.map((o) => {
-        const meta = areaMeta(o.area, isZh);
-        return {
-          path: normalizeWorkspaceRel(o.path),
-          name: o.name,
-          isDirectory: false,
-          size: o.size,
-          mtimeMs: o.mtimeMs,
-          clusterId: o.area || 'workspace',
-          clusterLabel: meta.label,
-          clusterColor: meta.color,
-          ownerDisplayName: o.ownerDisplayName,
-          ownerColor: o.ownerColor,
-        };
-      });
-    }
-
-    const filtered = q
-      ? entries.filter((e) => e.name.toLowerCase().includes(q))
-      : entries;
-    return filtered.map((e) => ({
-      path: normalizeWorkspaceRel(e.path),
-      name: e.name,
-      isDirectory: e.isDirectory,
-      size: e.size,
-      mtimeMs: e.mtimeMs,
-    }));
-  }, [entries, fileOutputs, filter, isZh, scope]);
-
-  // Sibling file list passed to global Quick Look for Left/Right arrow flipping
-  const quickLookSiblings = useMemo<LiveWorkspaceOutput[]>(() => {
-    if (scope === 'outputs') {
-      return fileOutputs;
-    }
-    return canvasNodes
-      .filter((n) => !n.isDirectory)
-      .map((n) => ({
-        path: n.path,
-        name: n.name,
-        area: 'out' as const,
-        size: n.size,
-        mtimeMs: n.mtimeMs,
-        isDirectory: false,
-      }));
-  }, [canvasNodes, fileOutputs, scope]);
 
   // Breadcrumbs when drilled inside a subfolder
   const crumbs = useMemo(() => {
@@ -273,6 +244,110 @@ export function Hi0FilesApp({
   }, [cwd, linkedFolders, scope, sessionHostRoots, t]);
 
   const showFloatingCrumbs = scope === 'dir' && crumbs.length > 1;
+
+  // Keyboard ergonomics: Cmd/Ctrl+F focuses search, Esc clears filter, Backspace goes up folder
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      const isEditing =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable;
+
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'f') {
+        ev.preventDefault();
+        filterInputRef.current?.focus();
+        filterInputRef.current?.select();
+        return;
+      }
+      if (ev.key === 'Escape' && (filter || kindFilter !== 'all')) {
+        setFilter('');
+        setKindFilter('all');
+        if (document.activeElement === filterInputRef.current) {
+          filterInputRef.current?.blur();
+        }
+        return;
+      }
+      if (ev.key === 'Backspace' && !isEditing && showFloatingCrumbs) {
+        const parent = crumbs[crumbs.length - 2];
+        if (parent) {
+          ev.preventDefault();
+          setCwd(parent.path);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [crumbs, filter, kindFilter, showFloatingCrumbs]);
+
+  // Build unified canvas nodes for the active scope
+  const canvasNodes = useMemo<SpaceCanvasNode[]>(() => {
+    const q = filter.trim().toLowerCase();
+    if (scope === 'outputs') {
+      const now = new Date();
+      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const yesterdayStart = todayStart - 86_400_000;
+
+      const list = fileOutputs.filter((o) => {
+        if (!matchesKindFilter(o.name, false, kindFilter)) return false;
+        if (!q) return true;
+        return o.name.toLowerCase().includes(q) || o.path.toLowerCase().includes(q);
+      });
+
+      return list.map((o) => {
+        const bucket = timelineBucket(o.mtimeMs || 0, todayStart, yesterdayStart, isZh);
+        return {
+          path: normalizeWorkspaceRel(o.path),
+          name: o.name,
+          isDirectory: false,
+          size: o.size,
+          mtimeMs: o.mtimeMs,
+          clusterId: bucket.id,
+          clusterLabel: bucket.label,
+          clusterColor: bucket.color,
+          ownerDisplayName: o.ownerDisplayName,
+          ownerColor: o.ownerColor,
+        };
+      });
+    }
+
+    const filtered = entries
+      .filter((e) => {
+        if (!matchesKindFilter(e.name, e.isDirectory, kindFilter)) return false;
+        if (!q) return true;
+        return e.name.toLowerCase().includes(q);
+      })
+      .slice()
+      .sort((a, b) => {
+        if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+        if (a.isDirectory) return a.name.localeCompare(b.name);
+        return (b.mtimeMs || 0) - (a.mtimeMs || 0);
+      });
+
+    return filtered.map((e) => ({
+      path: normalizeWorkspaceRel(e.path),
+      name: e.name,
+      isDirectory: e.isDirectory,
+      size: e.size,
+      mtimeMs: e.mtimeMs,
+    }));
+  }, [entries, fileOutputs, filter, isZh, kindFilter, scope]);
+
+  // Sibling file list passed to global Quick Look for Left/Right arrow flipping
+  const quickLookSiblings = useMemo<LiveWorkspaceOutput[]>(() => {
+    return canvasNodes
+      .filter((n) => !n.isDirectory)
+      .map((n) => ({
+        path: n.path,
+        name: n.name,
+        area: 'out' as const,
+        size: n.size,
+        mtimeMs: n.mtimeMs,
+        isDirectory: false,
+        ownerDisplayName: n.ownerDisplayName,
+        ownerColor: n.ownerColor,
+      }));
+  }, [canvasNodes]);
 
   const activeScopeKey = useMemo(() => {
     if (scope === 'outputs') return 'outputs';
@@ -320,7 +395,7 @@ export function Hi0FilesApp({
   return (
     <AppWelcomeGate appId="files">
       <div className="hi0-files-canvas-shell">
-        {/* Top Minimal Scope & Finder Bar */}
+        {/* Top Minimal Scope, Kind Filter & Finder Bar */}
         <header className="hi0-files-topbar">
           <LayoutGroup id="hi0-files-scope-tabs">
             <div className="hi0-files-scopes" role="tablist" aria-label={isZh ? '文件范围' : 'File scope'}>
@@ -450,10 +525,31 @@ export function Hi0FilesApp({
           </LayoutGroup>
 
           <div className="hi0-files-topbar-right">
+            <div className="hi0-files-kind-seg" role="group" aria-label={isZh ? '按类型筛选' : 'Filter by type'}>
+              {(
+                [
+                  { id: 'all', label: isZh ? '全部' : 'All' },
+                  { id: 'image', label: isZh ? '图片' : 'Images' },
+                  { id: 'doc', label: isZh ? '文档' : 'Docs' },
+                ] as const
+              ).map((k) => (
+                <button
+                  key={k.id}
+                  type="button"
+                  className="hi0-files-kind-btn"
+                  data-active={kindFilter === k.id}
+                  onClick={() => setKindFilter(k.id)}
+                >
+                  {k.label}
+                </button>
+              ))}
+            </div>
+
             <input
+              ref={filterInputRef}
               type="search"
               className="hi0-napp-input"
-              style={{ width: 150, height: 28 }}
+              style={{ width: 132, height: 28 }}
               aria-label={t('files.filterPlaceholder')}
               placeholder={t('files.filterPlaceholder')}
               value={filter}
@@ -486,13 +582,11 @@ export function Hi0FilesApp({
         {/* Full-Bleed Infinite Spatial Canvas */}
         <div style={{ position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden' }}>
           {showFloatingCrumbs ? (
-            <nav
-              className="hi0-sfc-crumbs-float"
-              aria-label={t('files.crumbsAria')}
-            >
+            <nav className="hi0-sfc-crumbs-float" aria-label={t('files.crumbsAria')}>
               <button
                 type="button"
                 className="hi0-sfc-crumb-btn"
+                title={isZh ? '返回上一级 (Backspace)' : 'Up one level (Backspace)'}
                 aria-label={isZh ? '返回上一级' : 'Up one level'}
                 onClick={() => {
                   const parent = crumbs[crumbs.length - 2];
@@ -526,11 +620,12 @@ export function Hi0FilesApp({
           ) : null}
 
           <SpaceFilesCanvas
-            viewKey={`${scope}:${cwd}`}
+            viewKey={`${scope}:${cwd}:${kindFilter}`}
             nodes={canvasNodes}
             loading={scope === 'dir' && loading}
+            topInset={showFloatingCrumbs ? 38 : 0}
             emptyLabel={
-              filter.trim()
+              filter.trim() || kindFilter !== 'all'
                 ? isZh
                   ? '没有匹配的文件'
                   : 'No matching files'

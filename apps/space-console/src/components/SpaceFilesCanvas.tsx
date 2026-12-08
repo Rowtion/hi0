@@ -9,6 +9,8 @@ import {
 } from 'react';
 import { animate, motion, useMotionValue, useReducedMotion } from 'motion/react';
 import {
+  Check,
+  Copy,
   File,
   FileArchive,
   FileAudio,
@@ -19,10 +21,12 @@ import {
   Folder,
   FolderOpen,
   Globe,
+  Maximize2,
   Minus,
   Plus,
   RotateCcw,
 } from 'lucide-react';
+import { openInFinder } from '../chat/space-types';
 import { useI18n } from '../i18n';
 import {
   ACTIVITY_IMAGE_EXTS,
@@ -48,17 +52,30 @@ export interface SpaceCanvasNode {
 }
 
 export interface SpaceFilesCanvasProps {
-  /** Unique key representing the current scope/folder — triggers calm auto-fit when changed */
+  /** Unique key representing the current scope/folder — triggers top-anchored readable framing */
   viewKey: string;
   nodes: readonly SpaceCanvasNode[];
   loading?: boolean;
+  /** Extra top padding when floating breadcrumb bar is visible */
+  topInset?: number;
   emptyLabel?: string;
   onOpenFolder: (relPath: string) => void;
   onOpenFile: (node: SpaceCanvasNode) => void;
   onOpenInFinder?: () => void;
 }
 
-type NodeKind = 'folder' | 'image' | 'pdf' | 'html' | 'markdown' | 'data' | 'code' | 'video' | 'audio' | 'archive' | 'file';
+type NodeKind =
+  | 'folder'
+  | 'image'
+  | 'pdf'
+  | 'html'
+  | 'markdown'
+  | 'data'
+  | 'code'
+  | 'video'
+  | 'audio'
+  | 'archive'
+  | 'file';
 
 interface PlacedNode {
   node: SpaceCanvasNode;
@@ -67,7 +84,6 @@ interface PlacedNode {
   y: number;
   w: number;
   h: number;
-  rotate: number;
 }
 
 interface PlacedCluster {
@@ -79,9 +95,11 @@ interface PlacedCluster {
   y: number;
 }
 
-const MIN_ZOOM = 0.42;
+const MIN_ZOOM = 0.35;
+const READABLE_MIN_ZOOM = 0.78;
 const MAX_ZOOM = 2.2;
-const HOVER_SPRING = { type: 'spring' as const, stiffness: 420, damping: 30, mass: 0.72 };
+const CARD_W = 224;
+const HOVER_SPRING = { type: 'spring' as const, stiffness: 440, damping: 32, mass: 0.72 };
 const CARD_SPRING = { type: 'spring' as const, stiffness: 360, damping: 32, mass: 0.85 };
 
 // Module-level snippet cache so revisiting folders is instant
@@ -103,34 +121,12 @@ function classifyNodeKind(node: SpaceCanvasNode): NodeKind {
   return 'file';
 }
 
-function deterministicHash(seed: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-function cardDimensions(kind: NodeKind, seed: string): { w: number; h: number; rotate: number } {
-  const h = deterministicHash(seed);
-  const tilt = (((h % 21) - 10) / 10) * 1.15; // subtle organic ±1.15 deg
-  if (kind === 'folder') {
-    return { w: 196, h: 118, rotate: 0 };
-  }
-  if (kind === 'image') {
-    const variant = h % 3;
-    if (variant === 0) return { w: 238, h: 192, rotate: tilt };
-    if (variant === 1) return { w: 214, h: 216, rotate: tilt };
-    return { w: 252, h: 178, rotate: tilt };
-  }
-  if (kind === 'pdf' || kind === 'html') {
-    return { w: 212, h: 162, rotate: tilt * 0.7 };
-  }
-  if (kind === 'markdown' || kind === 'code' || kind === 'data') {
-    return { w: 224, h: 174, rotate: tilt * 0.8 };
-  }
-  return { w: 204, h: 136, rotate: tilt * 0.5 };
+function cardHeight(kind: NodeKind): number {
+  if (kind === 'folder') return 112;
+  if (kind === 'image') return 196;
+  if (kind === 'markdown' || kind === 'code' || kind === 'data') return 168;
+  if (kind === 'pdf' || kind === 'html') return 154;
+  return 134;
 }
 
 function layoutNodes(nodes: readonly SpaceCanvasNode[]): {
@@ -142,12 +138,14 @@ function layoutNodes(nodes: readonly SpaceCanvasNode[]): {
     return { placed: [], clusters: [], bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0 } };
   }
 
-  // Group by explicit clusterId if present, otherwise Folders + Files
   const hasExplicitClusters = nodes.some((n) => Boolean(n.clusterId));
   const groups: Array<{ id: string; label: string; color: string; items: SpaceCanvasNode[] }> = [];
 
   if (hasExplicitClusters) {
-    const byId = new Map<string, { id: string; label: string; color: string; items: SpaceCanvasNode[] }>();
+    const byId = new Map<
+      string,
+      { id: string; label: string; color: string; items: SpaceCanvasNode[] }
+    >();
     for (const n of nodes) {
       const cid = n.clusterId || 'default';
       let g = byId.get(cid);
@@ -176,11 +174,12 @@ function layoutNodes(nodes: readonly SpaceCanvasNode[]): {
 
   const placed: PlacedNode[] = [];
   const clusters: PlacedCluster[] = [];
-  const GAP_X = 24;
-  const GAP_Y = 24;
-  const GROUP_GAP_Y = 44;
+  const GAP_X = 18;
+  const GAP_Y = 18;
+  const GROUP_GAP_Y = 36;
+  const COLS = 4;
 
-  let cursorY = 40;
+  let cursorY = 24;
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -188,7 +187,7 @@ function layoutNodes(nodes: readonly SpaceCanvasNode[]): {
 
   for (const group of groups) {
     const count = group.items.length;
-    const cols = count <= 2 ? count : count <= 4 ? 2 : count <= 9 ? 3 : 4;
+    const cols = Math.min(COLS, Math.max(1, count));
 
     if (group.label) {
       clusters.push({
@@ -196,58 +195,36 @@ function layoutNodes(nodes: readonly SpaceCanvasNode[]): {
         label: group.label,
         color: group.color,
         count,
-        x: 40,
+        x: 24,
         y: cursorY,
       });
-      minX = Math.min(minX, 40);
+      minX = Math.min(minX, 24);
       minY = Math.min(minY, cursorY);
-      cursorY += 28;
+      cursorY += 26;
     }
 
-    const colY = new Array<number>(cols).fill(cursorY);
-    const colWidths = new Array<number>(cols).fill(228);
-
-    // Pre-pass column max widths for clean non-overlapping masonry columns
-    const prepared = group.items.map((node, idx) => {
-      const kind = classifyNodeKind(node);
-      const dim = cardDimensions(kind, node.path);
-      const col = idx % cols;
-      colWidths[col] = Math.max(colWidths[col], dim.w);
-      return { node, kind, dim };
-    });
-
-    const colX: number[] = [];
-    let accX = 40;
-    for (let c = 0; c < cols; c++) {
-      colX.push(accX);
-      accX += colWidths[c] + GAP_X;
-    }
-
-    for (const item of prepared) {
-      // Pick shortest column so rows feel organically balanced
-      let targetCol = 0;
-      for (let c = 1; c < cols; c++) {
-        if (colY[c] < colY[targetCol]) targetCol = c;
+    // Strict left-to-right row order so newest item is ALWAYS top-left (#1)
+    let rowY = cursorY;
+    for (let start = 0; start < count; start += cols) {
+      const slice = group.items.slice(start, start + cols);
+      let rowMaxH = 0;
+      for (let c = 0; c < slice.length; c++) {
+        const node = slice[c];
+        const kind = classifyNodeKind(node);
+        const h = cardHeight(kind);
+        const x = 24 + c * (CARD_W + GAP_X);
+        const y = rowY;
+        placed.push({ node, kind, x, y, w: CARD_W, h });
+        rowMaxH = Math.max(rowMaxH, h);
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x + CARD_W);
+        maxY = Math.max(maxY, y + h);
       }
-      const x = colX[targetCol] + Math.round((colWidths[targetCol] - item.dim.w) / 2);
-      const y = colY[targetCol];
-      placed.push({
-        node: item.node,
-        kind: item.kind,
-        x,
-        y,
-        w: item.dim.w,
-        h: item.dim.h,
-        rotate: item.dim.rotate,
-      });
-      colY[targetCol] = y + item.dim.h + GAP_Y;
-      minX = Math.min(minX, x);
-      minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x + item.dim.w);
-      maxY = Math.max(maxY, y + item.dim.h);
+      rowY += rowMaxH + GAP_Y;
     }
 
-    cursorY = Math.max(...colY) + GROUP_GAP_Y - GAP_Y;
+    cursorY = rowY + GROUP_GAP_Y - GAP_Y;
   }
 
   return {
@@ -272,6 +249,14 @@ function buildThumbUrl(node: SpaceCanvasNode): string {
   return `/api/space/thumb?path=${encodeURIComponent(rel)}&w=520${qs}`;
 }
 
+function toDisplayPath(rel: string): string {
+  const clean = normalizeWorkspaceRel(rel);
+  if (clean.startsWith('host/') || clean.startsWith('projects/')) {
+    return `/${clean}`;
+  }
+  return `/workspace/${clean}`;
+}
+
 function formatShortDate(ms: number, locale: string): string {
   if (!ms || !Number.isFinite(ms)) return '';
   try {
@@ -291,6 +276,7 @@ export function SpaceFilesCanvas({
   viewKey,
   nodes,
   loading = false,
+  topInset = 0,
   emptyLabel,
   onOpenFolder,
   onOpenFile,
@@ -306,6 +292,8 @@ export function SpaceFilesCanvas({
   const zoom = useMotionValue(1);
   const [zoomPct, setZoomPct] = useState(100);
   const [dragging, setDragging] = useState(false);
+  const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const [isOverviewMode, setIsOverviewMode] = useState(false);
 
   const dragRef = useRef<{
     active: boolean;
@@ -329,18 +317,47 @@ export function SpaceFilesCanvas({
 
   const { placed, clusters, bounds } = useMemo(() => layoutNodes(nodes), [nodes]);
 
-  const computeFitTransform = useCallback(() => {
+  /**
+   * Default readable framing: fits horizontally at comfortable 78%-100% scale
+   * anchored to the top so newest files are immediately crisp and legible.
+   */
+  const computeReadableTransform = useCallback(() => {
     const el = containerRef.current;
     if (!el || placed.length === 0) {
       return { x: 0, y: 0, s: 1 };
     }
-    const vw = el.clientWidth || 860;
+    const vw = el.clientWidth || 880;
     const vh = el.clientHeight || 540;
     const contentW = Math.max(1, bounds.maxX - bounds.minX);
     const contentH = Math.max(1, bounds.maxY - bounds.minY);
-    const padX = 56;
-    const padTop = 58;
-    const padBottom = 64;
+    const padX = 32;
+    const padTop = 24 + topInset;
+    const padBottom = 56;
+    const availW = Math.max(240, vw - padX * 2);
+    const availH = Math.max(200, vh - padTop - padBottom);
+    const s = Math.max(READABLE_MIN_ZOOM, Math.min(1, availW / contentW));
+    const cx = bounds.minX + contentW / 2;
+    const x = Math.round(vw / 2 - cx * s);
+    // Gently center vertically when there is only 1-2 short rows; otherwise anchor cleanly to top
+    const scaledH = contentH * s;
+    const extraY = scaledH < availH ? Math.min(44, Math.round((availH - scaledH) * 0.25)) : 0;
+    const y = Math.round(padTop + extraY - bounds.minY * s);
+    return { x, y, s };
+  }, [bounds, placed.length, topInset]);
+
+  /** Bird's-eye overview framing: fits every card on the board into the viewport */
+  const computeOverviewTransform = useCallback(() => {
+    const el = containerRef.current;
+    if (!el || placed.length === 0) {
+      return { x: 0, y: 0, s: 1 };
+    }
+    const vw = el.clientWidth || 880;
+    const vh = el.clientHeight || 540;
+    const contentW = Math.max(1, bounds.maxX - bounds.minX);
+    const contentH = Math.max(1, bounds.maxY - bounds.minY);
+    const padX = 40;
+    const padTop = 30 + topInset;
+    const padBottom = 60;
     const availW = Math.max(200, vw - padX * 2);
     const availH = Math.max(200, vh - padTop - padBottom);
     const s = Math.max(MIN_ZOOM, Math.min(1, availW / contentW, availH / contentH));
@@ -349,35 +366,50 @@ export function SpaceFilesCanvas({
     const x = Math.round(vw / 2 - cx * s);
     const y = Math.round(padTop + availH / 2 - cy * s);
     return { x, y, s };
-  }, [bounds, placed.length]);
+  }, [bounds, placed.length, topInset]);
 
-  const fitView = useCallback(
-    (instant = false) => {
-      const { x, y, s } = computeFitTransform();
-      setZoomPct(Math.round(s * 100));
+  const applyTransform = useCallback(
+    (target: { x: number; y: number; s: number }, instant = false) => {
+      setZoomPct(Math.round(target.s * 100));
       if (instant || reducedMotion) {
-        panX.set(x);
-        panY.set(y);
-        zoom.set(s);
+        panX.set(target.x);
+        panY.set(target.y);
+        zoom.set(target.s);
       } else {
         const spring = { type: 'spring' as const, stiffness: 320, damping: 32, mass: 0.8 };
-        animate(panX, x, spring);
-        animate(panY, y, spring);
-        animate(zoom, s, spring);
+        animate(panX, target.x, spring);
+        animate(panY, target.y, spring);
+        animate(zoom, target.s, spring);
       }
     },
-    [computeFitTransform, panX, panY, zoom, reducedMotion],
+    [panX, panY, zoom, reducedMotion],
   );
 
-  // Auto-fit when switching scope / folder or when items first arrive
+  const resetReadableView = useCallback(
+    (instant = false) => {
+      setIsOverviewMode(false);
+      applyTransform(computeReadableTransform(), instant);
+    },
+    [applyTransform, computeReadableTransform],
+  );
+
+  const fitOverview = useCallback(
+    (instant = false) => {
+      setIsOverviewMode(true);
+      applyTransform(computeOverviewTransform(), instant);
+    },
+    [applyTransform, computeOverviewTransform],
+  );
+
+  // Auto-frame at readable top-anchored scale when switching scope / folder / filter
   const lastFitKeyRef = useRef<string>('');
   useEffect(() => {
     const key = `${viewKey}::${placed.length > 0 ? 'ready' : 'empty'}`;
     if (key === lastFitKeyRef.current) return;
     lastFitKeyRef.current = key;
-    const raf = window.requestAnimationFrame(() => fitView(true));
+    const raf = window.requestAnimationFrame(() => resetReadableView(true));
     return () => window.cancelAnimationFrame(raf);
-  }, [viewKey, placed.length, fitView]);
+  }, [viewKey, placed.length, resetReadableView]);
 
   // Lazily fetch crisp text snippets for markdown/code/csv cards (capped concurrency, cached)
   useEffect(() => {
@@ -444,6 +476,7 @@ export function SpaceFilesCanvas({
       panY.set(py - (py - panY.get()) * ratio);
       zoom.set(clamped);
       setZoomPct(Math.round(clamped * 100));
+      setIsOverviewMode(false);
     },
     [panX, panY, zoom],
   );
@@ -460,7 +493,11 @@ export function SpaceFilesCanvas({
 
   const onPointerDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
     if (ev.button !== 0) return;
-    if ((ev.target as HTMLElement).closest('.hi0-sfc-hud, .hi0-sfc-crumbs-float, .hi0-sfc-empty')) {
+    if (
+      (ev.target as HTMLElement).closest(
+        '.hi0-sfc-hud, .hi0-sfc-crumbs-float, .hi0-sfc-empty, .hi0-sfc-card__actions',
+      )
+    ) {
       return;
     }
     dragRef.current = {
@@ -506,7 +543,6 @@ export function SpaceFilesCanvas({
       } catch {
         // Ignore
       }
-      // Clear moved flag on next tick so the trailing click event on a card is suppressed
       window.setTimeout(() => {
         dragRef.current.moved = false;
       }, 0);
@@ -524,13 +560,55 @@ export function SpaceFilesCanvas({
     }
   };
 
-  const handleCardClick = (entry: PlacedNode) => {
+  const handleCardOpen = (entry: PlacedNode) => {
     if (dragRef.current.moved) return;
     if (entry.node.isDirectory) {
       onOpenFolder(normalizeWorkspaceRel(entry.node.path));
     } else {
       onOpenFile(entry.node);
     }
+  };
+
+  const handleCopyPath = (rel: string) => {
+    const display = toDisplayPath(rel);
+    void navigator.clipboard?.writeText(display).then(() => {
+      setCopiedPath(rel);
+      window.setTimeout(() => {
+        setCopiedPath((cur) => (cur === rel ? null : cur));
+      }, 1200);
+    });
+  };
+
+  const renderHoverActions = (rel: string, isDir: boolean) => {
+    const isCopied = copiedPath === rel;
+    return (
+      <div
+        className="hi0-sfc-card__actions"
+        data-copied={isCopied}
+        onPointerDown={(ev) => ev.stopPropagation()}
+        onClick={(ev) => ev.stopPropagation()}
+      >
+        <button
+          type="button"
+          className="hi0-sfc-act-btn"
+          data-copied={isCopied}
+          title={isCopied ? (isZh ? '已复制路径' : 'Copied') : isZh ? '复制路径' : 'Copy path'}
+          aria-label={isZh ? '复制路径' : 'Copy path'}
+          onClick={() => handleCopyPath(rel)}
+        >
+          {isCopied ? <Check size={12.5} aria-hidden="true" /> : <Copy size={12.5} aria-hidden="true" />}
+        </button>
+        <button
+          type="button"
+          className="hi0-sfc-act-btn"
+          title={isDir ? (isZh ? '在 Finder 打开' : 'Open in Finder') : isZh ? '在 Finder 显示' : 'Reveal in Finder'}
+          aria-label={isDir ? (isZh ? '在 Finder 打开' : 'Open in Finder') : isZh ? '在 Finder 显示' : 'Reveal in Finder'}
+          onClick={() => void openInFinder(rel)}
+        >
+          <FolderOpen size={12.5} aria-hidden="true" />
+        </button>
+      </div>
+    );
   };
 
   return (
@@ -544,7 +622,9 @@ export function SpaceFilesCanvas({
       onPointerCancel={onPointerUp}
       onWheel={onWheel}
       onDoubleClick={(ev) => {
-        if (ev.target === ev.currentTarget) fitView(false);
+        if (ev.target !== ev.currentTarget) return;
+        if (isOverviewMode) resetReadableView(false);
+        else fitOverview(false);
       }}
     >
       {placed.length > 0 ? (
@@ -570,19 +650,32 @@ export function SpaceFilesCanvas({
             const ext = extOfName(entry.node.name).replace(/^\./, '').toUpperCase();
             const snippet = snippets[rel];
 
+            const sharedCardHandlers = {
+              role: 'button' as const,
+              tabIndex: 0,
+              onClick: () => handleCardOpen(entry),
+              onKeyDown: (ev: React.KeyboardEvent) => {
+                if (ev.target !== ev.currentTarget) return;
+                if (ev.key === 'Enter' || ev.key === ' ') {
+                  ev.preventDefault();
+                  handleCardOpen(entry);
+                }
+              },
+            };
+
             if (entry.kind === 'folder') {
               return (
-                <motion.button
+                <motion.div
                   key={rel}
-                  type="button"
                   className="hi0-sfc-card hi0-sfc-card--folder"
                   style={{ left: entry.x, top: entry.y, width: entry.w, height: entry.h }}
                   initial={false}
-                  whileHover={reducedMotion ? undefined : { scale: 1.03, y: -2, transition: HOVER_SPRING }}
-                  whileTap={reducedMotion ? undefined : { scale: 0.985 }}
+                  whileHover={reducedMotion ? undefined : { scale: 1.02, y: -2, transition: HOVER_SPRING }}
+                  whileTap={reducedMotion ? undefined : { scale: 0.99 }}
                   transition={CARD_SPRING}
-                  onClick={() => handleCardClick(entry)}
+                  {...sharedCardHandlers}
                 >
+                  {renderHoverActions(rel, true)}
                   <div className="hi0-sfc-folder-tab" aria-hidden="true" />
                   <div className="hi0-sfc-folder-body">
                     <div className="hi0-sfc-folder-top">
@@ -597,24 +690,23 @@ export function SpaceFilesCanvas({
                       </div>
                     </div>
                   </div>
-                </motion.button>
+                </motion.div>
               );
             }
 
             if (entry.kind === 'image') {
               return (
-                <motion.button
+                <motion.div
                   key={rel}
-                  type="button"
                   className="hi0-sfc-card hi0-sfc-card--image"
                   style={{ left: entry.x, top: entry.y, width: entry.w, height: entry.h }}
                   initial={false}
-                  animate={{ rotate: entry.rotate }}
-                  whileHover={reducedMotion ? undefined : { scale: 1.03, rotate: 0, transition: HOVER_SPRING }}
+                  whileHover={reducedMotion ? undefined : { scale: 1.02, y: -2, transition: HOVER_SPRING }}
                   whileTap={reducedMotion ? undefined : { scale: 0.99 }}
                   transition={CARD_SPRING}
-                  onClick={() => handleCardClick(entry)}
+                  {...sharedCardHandlers}
                 >
+                  {renderHoverActions(rel, false)}
                   <div className="hi0-sfc-img-frame">
                     <img
                       src={buildThumbUrl(entry.node)}
@@ -640,7 +732,7 @@ export function SpaceFilesCanvas({
                       <span className="hi0-sfc-img-size">{formatByteSize(entry.node.size)}</span>
                     ) : null}
                   </div>
-                </motion.button>
+                </motion.div>
               );
             }
 
@@ -656,18 +748,17 @@ export function SpaceFilesCanvas({
                       : 'neutral';
 
             return (
-              <motion.button
+              <motion.div
                 key={rel}
-                type="button"
                 className="hi0-sfc-card hi0-sfc-card--doc"
                 style={{ left: entry.x, top: entry.y, width: entry.w, height: entry.h }}
                 initial={false}
-                animate={{ rotate: entry.rotate }}
-                whileHover={reducedMotion ? undefined : { scale: 1.03, rotate: 0, transition: HOVER_SPRING }}
+                whileHover={reducedMotion ? undefined : { scale: 1.02, y: -2, transition: HOVER_SPRING }}
                 whileTap={reducedMotion ? undefined : { scale: 0.99 }}
                 transition={CARD_SPRING}
-                onClick={() => handleCardClick(entry)}
+                {...sharedCardHandlers}
               >
+                {renderHoverActions(rel, false)}
                 <div className="hi0-sfc-doc-top">
                   <span className="hi0-sfc-badge" data-tone={badgeTone}>
                     {ext || 'FILE'}
@@ -736,7 +827,7 @@ export function SpaceFilesCanvas({
                   </span>
                   {entry.node.size > 0 ? <span>{formatByteSize(entry.node.size)}</span> : null}
                 </div>
-              </motion.button>
+              </motion.div>
             );
           })}
         </motion.div>
@@ -750,11 +841,7 @@ export function SpaceFilesCanvas({
               : emptyLabel || (isZh ? '此空间暂无文件' : 'No files here yet')}
           </span>
           {onOpenInFinder && !loading ? (
-            <button
-              type="button"
-              className="hi0-files-finder-btn"
-              onClick={onOpenInFinder}
-            >
+            <button type="button" className="hi0-files-finder-btn" onClick={onOpenInFinder}>
               <FolderOpen size={13} aria-hidden="true" />
               <span>{isZh ? '在 Finder 打开' : 'Open in Finder'}</span>
             </button>
@@ -780,8 +867,8 @@ export function SpaceFilesCanvas({
           <button
             type="button"
             className="hi0-sfc-hud__btn"
-            title={isZh ? '适配画布' : 'Fit to view'}
-            onClick={() => fitView(false)}
+            title={isZh ? '恢复可读视图' : 'Reset readable view'}
+            onClick={() => resetReadableView(false)}
           >
             {zoomPct}%
           </button>
@@ -796,11 +883,15 @@ export function SpaceFilesCanvas({
           <button
             type="button"
             className="hi0-sfc-hud__btn"
-            title={isZh ? '重置视角' : 'Reset view'}
-            aria-label={isZh ? '重置视角' : 'Reset view'}
-            onClick={() => fitView(false)}
+            title={isOverviewMode ? (isZh ? '恢复可读视图' : 'Readable view') : isZh ? '适配全览' : 'Fit all'}
+            aria-label={isZh ? '适配全览' : 'Fit all'}
+            onClick={() => (isOverviewMode ? resetReadableView(false) : fitOverview(false))}
           >
-            <RotateCcw size={11.5} aria-hidden="true" />
+            {isOverviewMode ? (
+              <RotateCcw size={11.5} aria-hidden="true" />
+            ) : (
+              <Maximize2 size={11} aria-hidden="true" />
+            )}
           </button>
         </div>
       ) : null}

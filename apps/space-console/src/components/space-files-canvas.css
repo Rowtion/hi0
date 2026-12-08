@@ -1,4 +1,4 @@
-/* Hi0 Infinite Canvas File Browser — Full-Bleed Spatial Surface */
+/* Hi0 Infinite Canvas File Browser — Practical Work-Bench Spatial Surface */
 
 .hi0-sfc-root {
   position: relative;
@@ -13,7 +13,7 @@
   background-color: var(--hi0-bg-subtle, #f6f7f9);
   background-image: radial-gradient(
     circle,
-    color-mix(in srgb, var(--hi0-ink, #1c1f26) 13%, transparent) 1px,
+    color-mix(in srgb, var(--hi0-ink, #1c1f26) 12%, transparent) 1px,
     transparent 1px
   );
   background-size: 22px 22px;
@@ -23,7 +23,7 @@
   background-color: var(--hi0-bg, #111318);
   background-image: radial-gradient(
     circle,
-    rgba(255, 255, 255, 0.09) 1px,
+    rgba(255, 255, 255, 0.08) 1px,
     transparent 1px
   );
 }
@@ -40,7 +40,7 @@
   will-change: transform;
 }
 
-/* Spatial Cluster Label */
+/* Spatial Section / Timeline Label */
 .hi0-sfc-cluster {
   position: absolute;
   top: 0;
@@ -70,13 +70,14 @@
   opacity: 0.65;
 }
 
-/* Base Spatial Card */
+/* Base Spatial Card — Crisp Upright Alignment */
 .hi0-sfc-card {
   position: absolute;
   margin: 0;
   padding: 0;
+  box-sizing: border-box;
   border: 1px solid var(--hi0-border, rgba(17, 19, 24, 0.09));
-  border-radius: 14px;
+  border-radius: 13px;
   background: var(--hi0-card, #ffffff);
   color: var(--hi0-ink, #1c1f26);
   text-align: left;
@@ -85,34 +86,95 @@
   display: flex;
   flex-direction: column;
   box-shadow:
-    0 6px 20px rgba(17, 19, 24, 0.07),
-    0 1px 3px rgba(17, 19, 24, 0.05);
-  transition: box-shadow 180ms ease, border-color 180ms ease;
+    0 4px 16px rgba(17, 19, 24, 0.06),
+    0 1px 2px rgba(17, 19, 24, 0.04);
+  transition: box-shadow 160ms ease, border-color 160ms ease;
 }
 
 :root[data-theme='dark'] .hi0-sfc-card {
   box-shadow:
-    0 8px 24px rgba(0, 0, 0, 0.34),
-    0 1px 3px rgba(0, 0, 0, 0.22);
+    0 6px 20px rgba(0, 0, 0, 0.32),
+    0 1px 2px rgba(0, 0, 0, 0.22);
 }
 
 .hi0-sfc-card:hover {
-  border-color: color-mix(in srgb, var(--hi0-accent, #1868c4) 45%, var(--hi0-border, rgba(17, 19, 24, 0.14)));
+  border-color: color-mix(in srgb, var(--hi0-accent, #1868c4) 48%, var(--hi0-border, rgba(17, 19, 24, 0.14)));
   box-shadow:
-    0 16px 36px rgba(17, 19, 24, 0.13),
-    0 3px 8px rgba(17, 19, 24, 0.06);
+    0 14px 32px rgba(17, 19, 24, 0.12),
+    0 2px 6px rgba(17, 19, 24, 0.06);
   z-index: 4;
 }
 
 :root[data-theme='dark'] .hi0-sfc-card:hover {
   box-shadow:
-    0 18px 40px rgba(0, 0, 0, 0.5),
-    0 3px 10px rgba(0, 0, 0, 0.3);
+    0 16px 36px rgba(0, 0, 0, 0.48),
+    0 2px 8px rgba(0, 0, 0, 0.28);
 }
 
 .hi0-sfc-card:focus-visible {
   outline: 2px solid var(--hi0-accent, #1868c4);
   outline-offset: 2px;
+}
+
+/* Hover Quick Actions Micro-Pill (invisible at rest, 1-click Copy Path & Reveal in Finder) */
+.hi0-sfc-card__actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--hi0-card, #ffffff) 92%, transparent);
+  border: 1px solid var(--hi0-border, rgba(17, 19, 24, 0.11));
+  backdrop-filter: blur(10px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-2px);
+  transition: opacity 130ms ease, transform 130ms ease;
+}
+
+.hi0-sfc-card--folder .hi0-sfc-card__actions {
+  top: 20px;
+  right: 9px;
+}
+
+.hi0-sfc-card:hover .hi0-sfc-card__actions,
+.hi0-sfc-card:focus-within .hi0-sfc-card__actions,
+.hi0-sfc-card__actions[data-copied='true'] {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.hi0-sfc-act-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--hi0-ink-secondary, #525866);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.hi0-sfc-act-btn:hover {
+  background: var(--hi0-control-hover, rgba(17, 19, 24, 0.08));
+  color: var(--hi0-ink-strong, #111318);
+}
+
+.hi0-sfc-act-btn[data-copied='true'] {
+  color: #1f8a52;
+}
+
+:root[data-theme='dark'] .hi0-sfc-act-btn[data-copied='true'] {
+  color: #4cc38a;
 }
 
 /* Folder Card — Tactile macOS Folder Silhouette */
@@ -128,8 +190,8 @@
 }
 
 .hi0-sfc-folder-tab {
-  width: 68px;
-  height: 12px;
+  width: 72px;
+  height: 11px;
   margin-left: 12px;
   border-radius: 7px 7px 0 0;
   background: color-mix(in srgb, var(--hi0-accent, #1868c4) 22%, var(--hi0-card, #ffffff));
@@ -144,21 +206,21 @@
 .hi0-sfc-folder-body {
   flex: 1;
   min-height: 0;
-  border-radius: 14px;
-  padding: 14px 15px 13px;
+  border-radius: 13px;
+  padding: 13px 14px 12px;
   background: linear-gradient(
     180deg,
-    color-mix(in srgb, var(--hi0-accent, #1868c4) 10%, var(--hi0-card, #ffffff)) 0%,
+    color-mix(in srgb, var(--hi0-accent, #1868c4) 9%, var(--hi0-card, #ffffff)) 0%,
     var(--hi0-card, #ffffff) 100%
   );
   border: 1px solid color-mix(in srgb, var(--hi0-accent, #1868c4) 20%, var(--hi0-border, rgba(17, 19, 24, 0.09)));
   box-shadow:
-    0 6px 20px rgba(17, 19, 24, 0.07),
-    0 1px 3px rgba(17, 19, 24, 0.05);
+    0 4px 16px rgba(17, 19, 24, 0.06),
+    0 1px 2px rgba(17, 19, 24, 0.04);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  transition: box-shadow 180ms ease, border-color 180ms ease;
+  transition: box-shadow 160ms ease, border-color 160ms ease;
 }
 
 :root[data-theme='dark'] .hi0-sfc-folder-body {
@@ -168,14 +230,14 @@
     var(--hi0-card, #1c1f27) 100%
   );
   box-shadow:
-    0 8px 24px rgba(0, 0, 0, 0.34),
-    0 1px 3px rgba(0, 0, 0, 0.22);
+    0 6px 20px rgba(0, 0, 0, 0.32),
+    0 1px 2px rgba(0, 0, 0, 0.22);
 }
 
 .hi0-sfc-card--folder:hover .hi0-sfc-folder-body {
   border-color: color-mix(in srgb, var(--hi0-accent, #1868c4) 55%, transparent);
   box-shadow:
-    0 14px 32px rgba(17, 19, 24, 0.13),
+    0 12px 28px rgba(17, 19, 24, 0.12),
     0 2px 6px rgba(17, 19, 24, 0.06);
 }
 
@@ -193,7 +255,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  margin-top: 8px;
+  margin-top: 6px;
 }
 
 .hi0-sfc-folder-meta {
@@ -202,9 +264,9 @@
   margin-top: 2px;
 }
 
-/* Image Card */
+/* Image Card — Full Uncropped Preview Inside Soft Matte Frame */
 .hi0-sfc-card--image {
-  padding: 5px;
+  padding: 6px;
   background: var(--hi0-card, #ffffff);
 }
 
@@ -213,15 +275,27 @@
   flex: 1;
   min-height: 0;
   width: 100%;
-  border-radius: 10px;
+  border-radius: 9px;
   overflow: hidden;
-  background: var(--hi0-sunken, #efeff2);
+  background: var(--hi0-sunken, #f1f2f5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  box-sizing: border-box;
+}
+
+:root[data-theme='dark'] .hi0-sfc-img-frame {
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .hi0-sfc-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  border-radius: 6px;
+  object-fit: contain;
   display: block;
   pointer-events: none;
 }
@@ -231,7 +305,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 6px 3px;
+  padding: 7px 5px 2px;
   font-size: 11.5px;
   font-weight: 550;
   color: var(--hi0-ink-strong, #111318);
@@ -377,7 +451,7 @@
   gap: 2px;
   padding: 3px 5px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--hi0-card, #ffffff) 90%, transparent);
+  background: color-mix(in srgb, var(--hi0-card, #ffffff) 92%, transparent);
   border: 1px solid var(--hi0-border, rgba(17, 19, 24, 0.1));
   backdrop-filter: blur(12px);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
@@ -579,6 +653,44 @@
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+/* Compact Segmented Type Filter (All / Images / Docs) */
+.hi0-files-kind-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--hi0-ink, #1c1f26) 5%, transparent);
+}
+
+.hi0-files-kind-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--hi0-ink-secondary, #525866);
+  font-size: 11.5px;
+  font-weight: 530;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.hi0-files-kind-btn:hover {
+  color: var(--hi0-ink-strong, #111318);
+}
+
+.hi0-files-kind-btn[data-active='true'] {
+  background: var(--hi0-card, #ffffff);
+  color: var(--hi0-ink-strong, #111318);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(17, 19, 24, 0.08);
+}
+
+:root[data-theme='dark'] .hi0-files-kind-btn[data-active='true'] {
+  background: rgba(255, 255, 255, 0.12);
 }
 
 .hi0-files-finder-btn {
