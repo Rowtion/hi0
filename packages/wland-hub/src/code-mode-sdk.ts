@@ -598,6 +598,15 @@ def main():
             np_parts = [npm_mods] + ([p for p in prev_np.split(":") if p and p != npm_mods] if prev_np else [])
             env["NODE_PATH"] = ":".join(np_parts)
 
+        # Ensure matplotlib renders CJK labels cleanly out-of-the-box (Debian NotoSansCJK .ttc indexes as Noto Sans CJK JP)
+        mpl_rc_path = os.path.join(run_dir, "matplotlibrc")
+        try:
+            with open(mpl_rc_path, "w", encoding="utf-8") as _mf:
+                _mf.write("font.sans-serif: Noto Sans CJK JP, Noto Sans CJK SC, WenQuanYi Zen Hei, DejaVu Sans\naxes.unicode_minus: False\n")
+            env.setdefault("MATPLOTLIBRC", mpl_rc_path)
+        except OSError:
+            pass
+
         env["PYTHONUNBUFFERED"] = "1"
 
         if cwd.startswith("/host/") and not os.path.isdir(cwd):
