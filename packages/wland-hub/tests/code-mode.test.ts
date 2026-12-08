@@ -436,11 +436,16 @@ hi0.result({"localWait": w1.get("local"), "chunks": b.get("chunks"), "executed":
       const searchRpc = (await searchRes.json()) as { result: { content: Array<{ text: string }> } };
       const searchData = JSON.parse(searchRpc.result.content[0].text) as {
         ok: boolean;
-        data?: { defaultCwd?: string; mountedWorkspace?: { containerPath: string; hostPath: string } };
+        data?: {
+          defaultCwd?: string;
+          mountedWorkspace?: { containerPath: string; hostPath: string; syncMode?: string };
+        };
       };
       assert.equal(searchData.ok, true);
-      assert.equal(searchData.data?.defaultCwd, '/host/未命名文件夹');
+      // Without a FUSE VM running, defaultCwd safely falls back to /workspace/out with syncMode=deliver_mirror
+      assert.equal(searchData.data?.defaultCwd, '/workspace/out');
       assert.equal(searchData.data?.mountedWorkspace?.containerPath, '/host/未命名文件夹');
+      assert.equal(searchData.data?.mountedWorkspace?.syncMode, 'deliver_mirror');
 
       // Dual-guarantee host workspace copy: delivering a /workspace/out file mirrors it into the bound host folder
       mkdirSync(join(wsDir, 'out'), { recursive: true });

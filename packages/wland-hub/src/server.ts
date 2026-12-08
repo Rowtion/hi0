@@ -1543,11 +1543,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
     // Extract optional JSON work declaration (Option A: unified across all 12 MCP tools)
     const workDeclaration = parseTraceWorkDeclaration(input.declare);
 
-    // Align default working directory to the external Agent session's /host/<project> root when present,
-    // otherwise use Hi0's unified fixed /workspace (no legacy /workspace/users/<id> silos).
+    // Align default working directory to the external Agent session's /host/<project> root when FUSE is active,
+    // otherwise use Hi0's unified fixed /workspace (deliverables still mirror to bound host workspace via hi0.deliver).
     const rootSessionKey = meta?.sessionId || `user:${osUser.id}`;
     let sessionPrimaryRoot = hostFsRelayRef?.getSessionRoots(rootSessionKey)[0];
-    let defaultSessionCwd = sessionPrimaryRoot?.containerPath || '/workspace';
+    let defaultSessionCwd =
+      sessionPrimaryRoot && hostFsRelayRef?.getStatus().running
+        ? sessionPrimaryRoot.containerPath
+        : '/workspace';
     const effectiveInput: Record<string, unknown> = { ...input };
     delete effectiveInput.declare;
     if (
@@ -1895,7 +1898,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
       hostFsRelayRef?.touchSession(meta.sessionId);
     }
 
-    let mountedWorkspaceInfo: { hostPath: string; containerPath: string; name: string } | null = null;
+    let mountedWorkspaceInfo: {
+      hostPath: string;
+      containerPath: string;
+      name: string;
+      syncMode: 'fuse_mount' | 'deliver_mirror';
+      note?: string;
+    } | null = null;
     if (!demoMode) {
       if (
         (tool === 'hi0_search' || tool === 'hi0_execute') &&
@@ -1914,15 +1923,22 @@ export async function createHubServer(options: HubServerOptions = {}) {
         );
         if (mounted.length > 0) {
           sessionPrimaryRoot = mounted[0];
-          defaultSessionCwd = mounted[0].containerPath;
+          if (!hostFsRelayRef.getStatus().running) {
+            await hostFsRelayRef.ensureStarted().catch(() => false);
+          }
+          const fuseActive = hostFsRelayRef.getStatus().running;
+          defaultSessionCwd = fuseActive ? mounted[0].containerPath : '/workspace/out';
           mountedWorkspaceInfo = {
             hostPath: mounted[0].hostPath,
             containerPath: mounted[0].containerPath,
             name: mounted[0].name,
+            syncMode: fuseActive ? 'fuse_mount' : 'deliver_mirror',
+            ...(!fuseActive
+              ? {
+                  note: `Container FUSE is unavailable in this runtime; write files into /workspace/out/ and call hi0.deliver(path, title) — Hi0 automatically mirrors delivered files into ${mounted[0].hostPath} (and hi0.files.list/read/write works directly on ${mounted[0].containerPath}).`,
+                }
+              : {}),
           };
-          if (!hostFsRelayRef.getStatus().running) {
-            await hostFsRelayRef.ensureStarted().catch(() => false);
-          }
         }
       }
       if (
