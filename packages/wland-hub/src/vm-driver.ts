@@ -924,32 +924,15 @@ export abstract class BaseHttpGuestVmDriver {
   }
 
   async pollVaultEvents(): Promise<GuestVaultEvent[]> {
-    try {
-      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/vault/events`, {
-        signal: AbortSignal.timeout(2_500),
-      });
-      if (!res.ok) return [];
-      const body = (await res.json()) as { ok?: boolean; events?: GuestVaultEvent[] };
-      return body.ok && Array.isArray(body.events) ? body.events : [];
-    } catch {
-      return [];
-    }
+    // Zero-custody password policy: password vault capture has been permanently removed.
+    return [];
   }
 
   async replyGitCredential(
-    reqId: string,
-    reply: { found: boolean; username?: string; password?: string },
+    _reqId: string,
+    _reply: { found: boolean; username?: string; password?: string },
   ): Promise<void> {
-    try {
-      await fetch(`http://127.0.0.1:${this.launcherPort}/vault/git-credential/reply`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reqId, ...reply }),
-        signal: AbortSignal.timeout(2_500),
-      });
-    } catch {
-      // Ignore if container stopped
-    }
+    // Zero-custody password policy: no-op.
   }
 
   async installApp(

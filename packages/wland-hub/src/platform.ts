@@ -120,14 +120,37 @@ export function isWindowsDriveRoot(inputPath: string): boolean {
 }
 
 /**
- * Executable / script extensions that must NEVER be launched directly by host OS
- * from Space ("reveal" in file manager instead).
+ * Executable / script / bundle / launcher extensions that must NEVER be launched
+ * directly by host OS from Space ("reveal" in file manager instead), regardless of
+ * whether the target is a regular file or a macOS bundle directory (e.g. `.app`).
  */
 export const UNSAFE_DIRECT_OPEN_EXT_RE =
-  /\.(sh|bash|zsh|command|tool|app|dmg|pkg|mpkg|deb|appimage|run|bin|exe|msi|msix|bat|cmd|com|cpl|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|pif|scr|reg|scpt|applescript|workflow|action)$/i;
+  /\.(sh|bash|zsh|command|tool|terminal|inetloc|webloc|fileloc|app|dmg|pkg|mpkg|xip|deb|appimage|run|bin|exe|msi|msix|bat|cmd|com|cpl|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|pif|scr|reg|scpt|scptd|applescript|workflow|action|osax|prefpane|qlgenerator|saver|wdgt|plugin|bundle|kext|jar|desktop|appref-ms|gadget|inf|msc|msp|mst|ocx|dll|dylib|so)$/i;
 
 export function isUnsafeDirectOpenFile(filePath: string): boolean {
   return UNSAFE_DIRECT_OPEN_EXT_RE.test(filePath.toLowerCase());
+}
+
+/**
+ * Check whether a Space target (file OR directory) must never be opened/executed
+ * directly by the host OS. On macOS, `.app`, `.workflow`, `.action`, `.pkg`, `.scptd`,
+ * and any directory containing `Contents/Info.plist` are executable bundles despite
+ * `statSync(path).isFile() === false`.
+ */
+export function isUnsafeDirectOpenTarget(
+  targetPath: string,
+  isFile: boolean,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (isUnsafeDirectOpenFile(targetPath)) return true;
+  if (!isFile && platform === 'darwin') {
+    try {
+      if (existsSync(join(targetPath, 'Contents', 'Info.plist'))) return true;
+    } catch {
+      // Ignore stat errors
+    }
+  }
+  return false;
 }
 
 /**
@@ -182,20 +205,19 @@ export async function openPathInHostFileManager(
 ): Promise<'reveal' | 'open'> {
   const platform = options.platform ?? process.platform;
   const run = options.execFn ?? execFileAsync;
-  const effectiveMode: 'reveal' | 'open' =
-    options.isFile && (options.mode === 'reveal' || isUnsafeDirectOpenFile(targetPath))
-      ? 'reveal'
-      : options.mode;
+  const isUnsafe = isUnsafeDirectOpenTarget(targetPath, options.isFile, platform);
+  const shouldReveal = isUnsafe || (options.isFile && options.mode === 'reveal');
+  const effectiveMode: 'reveal' | 'open' = shouldReveal ? 'reveal' : 'open';
 
   if (platform === 'darwin') {
-    const args = options.isFile && effectiveMode === 'reveal' ? ['-R', targetPath] : [targetPath];
+    const args = shouldReveal ? ['-R', targetPath] : [targetPath];
     await run('open', args, { timeout: 5_000 });
     return args[0] === '-R' ? 'reveal' : 'open';
   }
 
   if (platform === 'win32') {
     const winPath = targetPath.replace(/\//g, '\\');
-    if (options.isFile && effectiveMode === 'reveal') {
+    if (shouldReveal) {
       // explorer.exe often exits with code 1 even when it successfully opens the folder & selects the file
       try {
         await run('explorer.exe', [`/select,${winPath}`], { timeout: 5_000 });
@@ -220,7 +242,7 @@ export async function openPathInHostFileManager(
   }
 
   // Linux fallback
-  const linuxTarget = options.isFile && effectiveMode === 'reveal' ? dirname(targetPath) : targetPath;
+  const linuxTarget = shouldReveal ? dirname(targetPath) : targetPath;
   await run('xdg-open', [linuxTarget], { timeout: 5_000 });
   return effectiveMode;
 }
@@ -229,17 +251,27 @@ export async function openExternalUrlOnHost(
   url: string,
   options?: { platform?: NodeJS.Platform; execFn?: typeof execFileAsync },
 ): Promise<void> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    throw new Error('Invalid external URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Disallowed external URL protocol: ${parsed.protocol}`);
+  }
+  const safeUrl = parsed.toString();
   const platform = options?.platform ?? process.platform;
   const run = options?.execFn ?? execFileAsync;
   if (platform === 'darwin') {
-    await run('open', [url], { timeout: 5_000 });
+    await run('open', [safeUrl], { timeout: 5_000 });
     return;
   }
   if (platform === 'win32') {
-    await run('rundll32.exe', ['url.dll,FileProtocolHandler', url], { timeout: 5_000 });
+    await run('rundll32.exe', ['url.dll,FileProtocolHandler', safeUrl], { timeout: 5_000 });
     return;
   }
-  await run('xdg-open', [url], { timeout: 5_000 });
+  await run('xdg-open', [safeUrl], { timeout: 5_000 });
 }
 
 export function killProcessTree(

@@ -24,11 +24,16 @@ const execFileAsync = promisify(execFile);
 export const EXPECTED_APPLE_TEAM_ID = 'DCPB7FM7QK';
 export const EXPECTED_BUNDLE_IDENTIFIER = 'app.hi0.space';
 
-const ALLOWED_UPDATE_DOWNLOAD_HOSTS = new Set([
+const ALLOWED_UPDATE_INITIAL_HOSTS = new Set(['dl.hi0.app']);
+const ALLOWED_UPDATE_REDIRECT_HOSTS = new Set([
   'dl.hi0.app',
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ]);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 export type AppUpdatePhase =
   | 'idle'
@@ -72,9 +77,14 @@ export interface MacAppUpdaterOptions {
   ) => Promise<{ stdout: string; stderr: string }>;
   spawnDetachedFn?: (scriptPath: string) => void;
   stallTimeoutMs?: number;
+  /** Verify Windows Authenticode signature before staging installer (default: true on win32). */
+  verifyWindowsAuthenticode?: boolean;
 }
 
-export function isAllowedUpdateDownloadUrl(rawUrl: string): boolean {
+export function isAllowedUpdateDownloadUrl(
+  rawUrl: string,
+  options?: { allowRedirectHosts?: boolean },
+): boolean {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
@@ -83,7 +93,8 @@ export function isAllowedUpdateDownloadUrl(rawUrl: string): boolean {
   }
   if (parsed.protocol !== 'https:') return false;
   const host = parsed.hostname.toLowerCase();
-  if (ALLOWED_UPDATE_DOWNLOAD_HOSTS.has(host)) return true;
+  if (ALLOWED_UPDATE_INITIAL_HOSTS.has(host)) return true;
+  if (options?.allowRedirectHosts && ALLOWED_UPDATE_REDIRECT_HOSTS.has(host)) return true;
   if (host === 'github.com' && /^\/rowtion\/hi0\/releases\/download\//i.test(parsed.pathname)) {
     return true;
   }
@@ -335,6 +346,7 @@ export class MacAppUpdater {
   private readonly execFileFn: NonNullable<MacAppUpdaterOptions['execFileFn']>;
   private readonly spawnDetachedFn: NonNullable<MacAppUpdaterOptions['spawnDetachedFn']>;
   private readonly stallTimeoutMs: number;
+  private readonly verifyWindowsAuthenticode: boolean;
   private inFlight: Promise<AppUpdateSnapshot> | null = null;
   private stagingRootDir: string | null = null;
   private snapshot: AppUpdateSnapshot;
@@ -361,6 +373,7 @@ export class MacAppUpdater {
     this.spawnDetachedFn =
       options.spawnDetachedFn ?? ((scriptPath) => defaultSpawnDetached(scriptPath, this.platform));
     this.stallTimeoutMs = options.stallTimeoutMs ?? 30_000;
+    this.verifyWindowsAuthenticode = options.verifyWindowsAuthenticode ?? this.platform === 'win32';
     this.snapshot = {
       phase: 'idle',
       targetVersion: null,
@@ -436,9 +449,40 @@ export class MacAppUpdater {
     };
 
     resetTimer();
-    let res: Response;
+    let res: Response | null = null;
+    let currentUrl = url;
+    const MAX_REDIRECTS = 5;
     try {
-      res = await this.fetchFn(url, { redirect: 'follow', signal: controller.signal });
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+        const candidate = await this.fetchFn(currentUrl, {
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+        if (
+          candidate.status === 301 ||
+          candidate.status === 302 ||
+          candidate.status === 303 ||
+          candidate.status === 307 ||
+          candidate.status === 308
+        ) {
+          const location = candidate.headers.get('location');
+          if (!location) {
+            throw new Error(`HTTP ${candidate.status} redirect missing Location header`);
+          }
+          const resolvedNext = new URL(location, currentUrl).toString();
+          if (!isAllowedUpdateDownloadUrl(resolvedNext, { allowRedirectHosts: true })) {
+            throw new Error(`Update redirect points to disallowed host: ${new URL(resolvedNext).hostname}`);
+          }
+          currentUrl = resolvedNext;
+          resetTimer();
+          continue;
+        }
+        res = candidate;
+        break;
+      }
+      if (!res) {
+        throw new Error('Too many redirects while downloading update');
+      }
     } catch (err) {
       if (stallTimer) clearTimeout(stallTimer);
       throw err;
@@ -498,6 +542,23 @@ export class MacAppUpdater {
     }
   }
 
+  private async verifyWindowsInstallerSignature(exePath: string): Promise<void> {
+    const escaped = escapePsSingle(exePath);
+    const { stdout } = await this.execFileFn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `$sig = Get-AuthenticodeSignature -FilePath '${escaped}'; if ($sig.Status -ne 'Valid') { Write-Output ('INVALID:' + $sig.Status); exit 1 }; Write-Output ('VALID:' + $sig.SignerCertificate.Subject)`,
+      ],
+      { timeout: 30_000 },
+    );
+    if (!stdout.trim().startsWith('VALID:')) {
+      throw new Error(`Windows installer Authenticode signature check failed: ${stdout.trim() || 'unknown'}`);
+    }
+  }
+
   private async verifyStagedBundle(stagedAppPath: string): Promise<void> {
     if (!existsSync(join(stagedAppPath, 'Contents', 'Info.plist'))) {
       throw new Error('Staged update is missing Contents/Info.plist');
@@ -508,15 +569,17 @@ export class MacAppUpdater {
       timeout: 60_000,
     });
 
-    // 2. Pin exact Bundle Identifier and Apple Developer Team Identifier
+    // 2. Pin exact Bundle Identifier and Apple Developer Team Identifier (anchored per-line)
     const { stdout, stderr } = await this.execFileFn('codesign', ['-dvv', stagedAppPath], {
       timeout: 20_000,
     });
     const combined = `${stdout}\n${stderr}`;
-    if (!combined.includes(`Identifier=${this.expectedBundleId}`)) {
+    const expectedIdRe = new RegExp(`^Identifier=${escapeRegExp(this.expectedBundleId)}$`, 'm');
+    const expectedTeamRe = new RegExp(`^TeamIdentifier=${escapeRegExp(this.expectedTeamId)}$`, 'm');
+    if (!expectedIdRe.test(combined)) {
       throw new Error(`Unexpected update bundle identifier (expected ${this.expectedBundleId})`);
     }
-    if (!combined.includes(`TeamIdentifier=${this.expectedTeamId}`)) {
+    if (!expectedTeamRe.test(combined)) {
       throw new Error(`Unexpected update Apple Team ID (expected ${this.expectedTeamId})`);
     }
 
@@ -725,6 +788,9 @@ export class MacAppUpdater {
       }
 
       verifyWindowsInstallerSfx(cachedExePath);
+      if (this.verifyWindowsAuthenticode && process.platform === 'win32') {
+        await this.verifyWindowsInstallerSignature(cachedExePath);
+      }
 
       stagingDir = mkdtempSync(join(tmpdir(), 'hi0-win-update-stage-'));
       const stagedExePath = join(stagingDir, `Hi0-${safeVersion}-setup.exe`);

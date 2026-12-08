@@ -584,6 +584,7 @@ test('MacAppUpdater supports Windows in-app self-update with SHA-256, HI0SFX01 v
       targetAppPath: installDir,
       shellPid: 4321,
       platform: 'win32',
+      verifyWindowsAuthenticode: false,
       fetchFn: async () =>
         new Response(sfxBytes, {
           status: 200,

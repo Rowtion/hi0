@@ -655,19 +655,10 @@ Exec={py_bin}
         self.assertNotIn("webapp-custom", by_id)
         self.assertIn("ripgrep", by_id)
 
-        # Vault events queue pops once and leaves nothing behind
-        guest_launcher.pop_vault_events()
-        guest_launcher._enqueue_vault_event(
-            {
-                "kind": "login_form_detected",
-                "domain": "github.com",
-                "url": "https://github.com/login",
-            }
-        )
-        ev1 = guest_launcher.pop_vault_events()
-        self.assertEqual(len(ev1), 1)
-        self.assertEqual(ev1[0]["domain"], "github.com")
-        self.assertEqual(guest_launcher.pop_vault_events(), [])
+        # Zero-custody password policy: browser password capture script & vault event queue must be absent
+        self.assertFalse(hasattr(guest_launcher, "VAULT_CAPTURE_SCRIPT"))
+        self.assertFalse(hasattr(guest_launcher, "pop_vault_events"))
+        self.assertFalse(hasattr(guest_launcher.CdpPipeClient, "_arm_target_vault"))
 
     def test_wsl2_dxg_gpu_acceleration_and_software_fallback(self) -> None:
         gpu_path = os.path.join(self.runtime_dir, "gpu.json")

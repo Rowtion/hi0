@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -417,23 +417,29 @@ export class OsUserManager {
   resolveExisting(rawIdentity: string): OsUser | null {
     const clean = (rawIdentity || '').trim();
     if (!clean) return null;
-    const direct = this.users.get(clean);
-    if (direct) return this.get(direct.id);
+    const lowerClean = clean.toLowerCase();
+    // Never allow external callers to resolve the privileged built-in admin account by name
+    if (lowerClean === 'admin' || lowerClean === 'hi0-builtin') return null;
     const normalized = normalizeUserIdentity(clean);
     if (normalized.id === 'admin') return null;
+    const direct = this.users.get(clean);
+    if (direct && direct.id !== 'admin') return this.get(direct.id);
     const matched = this.users.get(normalized.id);
-    return matched ? this.get(matched.id) : null;
+    return matched && matched.id !== 'admin' ? this.get(matched.id) : null;
   }
 
   resolveByToken(rawToken: string): OsUser | null {
     const clean = (rawToken || '').trim();
     if (!clean || !clean.startsWith('hi0_u_')) return null;
+    const cleanBuf = Buffer.from(clean, 'utf8');
+    let matchedId: string | null = null;
     for (const user of this.users.values()) {
-      if (user.token === clean) {
-        return this.get(user.id);
+      const userBuf = Buffer.from(user.token, 'utf8');
+      if (userBuf.length === cleanBuf.length && timingSafeEqual(userBuf, cleanBuf)) {
+        matchedId = user.id;
       }
     }
-    return null;
+    return matchedId ? this.get(matchedId) : null;
   }
 
   rotateToken(userId: string): { user: PublicOsUser; token: string } | null {
@@ -449,7 +455,7 @@ export class OsUserManager {
   create(input: CreateOsUserInput): OsUser {
     const normalized = normalizeUserIdentity(input.id || input.displayName);
     if (normalized.id === 'admin') {
-      return this.get('admin')!;
+      throw new Error('Cannot create or overwrite built-in admin user');
     }
     const existing = this.users.get(normalized.id);
     if (existing) {

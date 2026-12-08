@@ -1046,189 +1046,7 @@ def reap_retired_procs() -> None:
     _reap_confirmed_orphan_zombies()
 
 
-VAULT_EVENT_BINDING = "__hi0_vault_event"
-VAULT_EVENTS_LOCK = threading.Lock()
-VAULT_EVENTS_QUEUE: list[dict] = []
-VAULT_EVENT_TTL_SEC = 60.0
-GIT_CRED_WAITERS_LOCK = threading.Lock()
-GIT_CRED_WAITERS: dict[str, tuple[threading.Event, dict]] = {}
-
-VAULT_CAPTURE_SCRIPT = r"""
-(() => {
-  if (window.__hi0VaultArmed) return;
-  if (!/^https?:$/i.test(location.protocol)) return;
-  if (location.hostname === '127.0.0.1' && location.pathname.startsWith('/browser/t/')) return;
-  window.__hi0VaultArmed = true;
-
-  const emit = (payload) => {
-    try {
-      if (typeof window.__hi0_vault_event === 'function') {
-        window.__hi0_vault_event(JSON.stringify(payload));
-      }
-    } catch (_) {}
-  };
-
-  const isVisible = (el) => {
-    if (!el || el.disabled || el.type === 'hidden') return false;
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 8 || rect.height < 8) return false;
-    const st = getComputedStyle(el);
-    return st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity || '1') > 0.05;
-  };
-
-  const rememberUser = (val) => {
-    const clean = (val || '').trim();
-    if (!clean || clean.length > 200) return;
-    try {
-      sessionStorage.setItem('__hi0_last_user', JSON.stringify({ v: clean, ts: Date.now() }));
-    } catch (_) {}
-  };
-
-  const recallUser = () => {
-    try {
-      const raw = sessionStorage.getItem('__hi0_last_user');
-      if (!raw) return '';
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed.v === 'string' && Date.now() - Number(parsed.ts || 0) < 180000) {
-        return parsed.v;
-      }
-    } catch (_) {}
-    return '';
-  };
-
-  const isUsernameInput = (el) => {
-    if (!el || el.tagName !== 'INPUT') return false;
-    const t = (el.type || 'text').toLowerCase();
-    if (!['text', 'email', 'tel'].includes(t)) return false;
-    const ac = (el.autocomplete || '').toLowerCase();
-    const key = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
-    if (ac.includes('username') || ac.includes('email')) return true;
-    return /user|login|email|mail|account|phone|账号|邮箱|手机/.test(key);
-  };
-
-  const findUsernameForPassword = (pwEl) => {
-    const root = pwEl.form || document;
-    const inputs = Array.from(root.querySelectorAll('input'));
-    for (const el of inputs) {
-      if (el === pwEl || !isVisible(el)) continue;
-      if (isUsernameInput(el) && el.value && el.value.trim()) return el.value.trim();
-    }
-    const pwIdx = inputs.indexOf(pwEl);
-    for (let i = pwIdx - 1; i >= 0; i -= 1) {
-      const el = inputs[i];
-      const t = (el.type || 'text').toLowerCase();
-      if (['text', 'email', 'tel'].includes(t) && isVisible(el) && el.value && el.value.trim()) {
-        return el.value.trim();
-      }
-    }
-    return recallUser();
-  };
-
-  let lastDetectKey = '';
-  let detectTimer = null;
-  const scanLoginForm = () => {
-    const pws = Array.from(document.querySelectorAll('input[type="password"]')).filter(isVisible);
-    if (pws.length === 0) return;
-    const key = location.origin + location.pathname;
-    if (key === lastDetectKey) return;
-    lastDetectKey = key;
-    emit({
-      type: 'login_form_detected',
-      url: location.href,
-      domain: location.hostname,
-      title: document.title || location.hostname,
-    });
-  };
-  const scheduleScan = () => {
-    if (detectTimer) clearTimeout(detectTimer);
-    detectTimer = setTimeout(scanLoginForm, 450);
-  };
-
-  let lastSubmitSig = '';
-  let lastSubmitAt = 0;
-  const captureFromPassword = (pwEl) => {
-    if (!pwEl) return;
-    const secret = pwEl.value || '';
-    if (!secret || secret.length > 512) return;
-    const username = findUsernameForPassword(pwEl) || '';
-    if (username) rememberUser(username);
-    const sig = location.hostname + '|' + username + '|' + secret.length;
-    const now = Date.now();
-    if (sig === lastSubmitSig && now - lastSubmitAt < 2000) return;
-    lastSubmitSig = sig;
-    lastSubmitAt = now;
-    emit({
-      type: 'credential_submitted',
-      url: location.href,
-      domain: location.hostname,
-      title: document.title || location.hostname,
-      username: username || location.hostname,
-      secret,
-    });
-  };
-
-  document.addEventListener('change', (ev) => {
-    const t = ev.target;
-    if (isUsernameInput(t) && t.value) rememberUser(t.value);
-  }, true);
-
-  document.addEventListener('submit', (ev) => {
-    const form = ev.target;
-    if (!form || !form.querySelectorAll) return;
-    const pws = Array.from(form.querySelectorAll('input[type="password"]')).filter((el) => el.value);
-    if (pws.length > 0) captureFromPassword(pws[0]);
-  }, true);
-
-  document.addEventListener('keydown', (ev) => {
-    if (ev.key !== 'Enter') return;
-    const t = ev.target;
-    if (t && t.tagName === 'INPUT' && (t.type || '').toLowerCase() === 'password' && t.value) {
-      captureFromPassword(t);
-    }
-  }, true);
-
-  document.addEventListener('click', (ev) => {
-    const btn = ev.target && ev.target.closest ? ev.target.closest('button,input[type="submit"],[role="button"]') : null;
-    if (!btn) return;
-    const pws = Array.from(document.querySelectorAll('input[type="password"]')).filter((el) => isVisible(el) && el.value);
-    if (pws.length === 0) return;
-    const label = ((btn.textContent || btn.value || btn.getAttribute('aria-label') || '') + ' ' + (btn.type || '')).toLowerCase();
-    if (btn.type === 'submit' || /sign\s*in|log\s*in|continue|next|submit|登录|登陆|下一步|继续/.test(label)) {
-      captureFromPassword(pws[0]);
-    }
-  }, true);
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', scheduleScan, { once: true });
-  } else {
-    scheduleScan();
-  }
-  try {
-    const mo = new MutationObserver(scheduleScan);
-    mo.observe(document.documentElement || document, { childList: true, subtree: true });
-  } catch (_) {}
-})();
-"""
-
-
-def _enqueue_vault_event(event: dict) -> None:
-    now = time.time()
-    event = {**event, "ts": now}
-    with VAULT_EVENTS_LOCK:
-        VAULT_EVENTS_QUEUE[:] = [
-            e for e in VAULT_EVENTS_QUEUE if now - float(e.get("ts") or 0) <= VAULT_EVENT_TTL_SEC
-        ][-15:]
-        VAULT_EVENTS_QUEUE.append(event)
-
-
-def pop_vault_events() -> list[dict]:
-    now = time.time()
-    with VAULT_EVENTS_LOCK:
-        fresh = [
-            e for e in VAULT_EVENTS_QUEUE if now - float(e.get("ts") or 0) <= VAULT_EVENT_TTL_SEC
-        ]
-        VAULT_EVENTS_QUEUE.clear()
-    return fresh
+# Zero-custody password policy: browser password capture and /vault/* endpoints have been permanently removed.
 
 
 class CdpPipeClient:
@@ -1242,46 +1060,10 @@ class CdpPipeClient:
         self._next_id = 0
         self._waiters: dict[int, tuple[threading.Event, dict]] = {}
         self._sessions: dict[str, str] = {}
-        self._armed_targets: set[str] = set()
         self._active_target_id: str | None = None
         self._closed = False
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
-        threading.Thread(target=self._init_vault_discovery, daemon=True).start()
-
-    def _init_vault_discovery(self) -> None:
-        try:
-            self._send_raw("Target.setDiscoverTargets", {"discover": True}, None, timeout=5.0)
-            for t in self.get_targets():
-                if t.get("type") == "page" and t.get("targetId"):
-                    self._schedule_arm_target(str(t["targetId"]), str(t.get("url") or ""))
-        except Exception:
-            pass
-
-    def _schedule_arm_target(self, target_id: str, url: str = "") -> None:
-        if self._closed or not target_id:
-            return
-        if url and not url.startswith(("http://", "https://")):
-            return
-        if url.startswith(BROWSER_TAB_PREFIX_URL) or url.startswith("http://127.0.0.1:8081/browser/t/"):
-            return
-        with self._state_lock:
-            if target_id in self._armed_targets:
-                return
-            self._armed_targets.add(target_id)
-        threading.Thread(target=self._arm_target_vault, args=(target_id,), daemon=True).start()
-
-    def _arm_target_vault(self, target_id: str) -> None:
-        try:
-            sid = self._ensure_session(target_id)
-            self._send_raw("Runtime.enable", {}, sid, timeout=4.0)
-            self._send_raw("Page.enable", {}, sid, timeout=4.0)
-            self._send_raw("Runtime.addBinding", {"name": VAULT_EVENT_BINDING}, sid, timeout=4.0)
-            self._send_raw("Page.addScriptToEvaluateOnNewDocument", {"source": VAULT_CAPTURE_SCRIPT}, sid, timeout=4.0)
-            self._send_raw("Runtime.evaluate", {"expression": VAULT_CAPTURE_SCRIPT}, sid, timeout=4.0)
-        except Exception:
-            with self._state_lock:
-                self._armed_targets.discard(target_id)
 
     def close(self) -> None:
         self._closed = True
@@ -1330,30 +1112,12 @@ class CdpPipeClient:
                 else:
                     method = msg.get("method")
                     params = msg.get("params") or {}
-                    if method == "Runtime.bindingCalled" and params.get("name") == VAULT_EVENT_BINDING:
-                        raw_payload = params.get("payload")
-                        if isinstance(raw_payload, str) and raw_payload:
-                            try:
-                                parsed_ev = json.loads(raw_payload)
-                                if isinstance(parsed_ev, dict) and parsed_ev.get("type") in (
-                                    "login_form_detected",
-                                    "credential_submitted",
-                                ):
-                                    _enqueue_vault_event(parsed_ev)
-                            except Exception:
-                                pass
-                    elif method in ("Target.targetCreated", "Target.targetInfoChanged"):
-                        info = params.get("targetInfo") or {}
-                        if info.get("type") == "page" and info.get("targetId"):
-                            self._schedule_arm_target(str(info["targetId"]), str(info.get("url") or ""))
-                    elif method in ("Target.targetDestroyed", "Target.detachedFromTarget"):
+                    if method in ("Target.targetDestroyed", "Target.detachedFromTarget"):
                         tid = params.get("targetId")
                         sid = params.get("sessionId")
                         with self._state_lock:
                             if tid and tid in self._sessions:
                                 del self._sessions[tid]
-                            if tid:
-                                self._armed_targets.discard(tid)
                             if tid and self._active_target_id == tid:
                                 self._active_target_id = None
                             if sid:
@@ -6044,7 +5808,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "issues": get_recent_launch_issues(req_app)})
             return
         if path == "/vault/events":
-            self._send_json(200, {"ok": True, "events": pop_vault_events()})
+            self._send_json(410, {"ok": False, "error": "Password vault capture has been removed (zero-custody policy)."})
             return
         if path == "/env":
             try:
@@ -6187,53 +5951,11 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send_json(500, {"ok": False, "error": str(exc)})
             return
-        if path == "/vault/git-credential":
-            proto = str(body.get("protocol") or "").strip().lower()
-            host = str(body.get("host") or "").strip().lower()
-            if proto != "https" or not host or len(host) > 253:
-                self._send_json(400, {"ok": False, "found": False})
-                return
-            req_id = f"gitcred-{hashlib.sha1(f'{time.time()}-{host}-{os.getpid()}'.encode()).hexdigest()[:12]}"
-            ev = threading.Event()
-            holder: dict = {}
-            with GIT_CRED_WAITERS_LOCK:
-                GIT_CRED_WAITERS[req_id] = (ev, holder)
-            _enqueue_vault_event(
-                {
-                    "type": "git_credential_request",
-                    "reqId": req_id,
-                    "protocol": proto,
-                    "host": host,
-                }
+        if path in ("/vault/git-credential", "/vault/git-credential/reply"):
+            self._send_json(
+                410,
+                {"ok": False, "found": False, "error": "Vault credential helper is disabled (zero-custody policy)."},
             )
-            ev.wait(timeout=65.0)
-            with GIT_CRED_WAITERS_LOCK:
-                GIT_CRED_WAITERS.pop(req_id, None)
-            if holder.get("found") and holder.get("username") and holder.get("password"):
-                self._send_json(
-                    200,
-                    {
-                        "ok": True,
-                        "found": True,
-                        "username": str(holder["username"]),
-                        "password": str(holder["password"]),
-                    },
-                )
-            else:
-                self._send_json(200, {"ok": True, "found": False})
-            return
-        if path == "/vault/git-credential/reply":
-            req_id = str(body.get("reqId") or "").strip()
-            with GIT_CRED_WAITERS_LOCK:
-                waiter = GIT_CRED_WAITERS.get(req_id)
-            if waiter is not None:
-                ev, holder = waiter
-                holder["found"] = bool(body.get("found"))
-                if holder["found"]:
-                    holder["username"] = str(body.get("username") or "")
-                    holder["password"] = str(body.get("password") or "")
-                ev.set()
-            self._send_json(200, {"ok": True})
             return
         if path == "/install":
             raw_pkgs = body.get("packages")

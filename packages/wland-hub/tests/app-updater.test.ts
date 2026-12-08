@@ -37,14 +37,22 @@ function createFakeAppBundle(dir: string, name = 'Hi0.app'): string {
   return appPath;
 }
 
-test('isAllowedUpdateDownloadUrl permits only official Hi0 release HTTPS hosts', () => {
+test('isAllowedUpdateDownloadUrl permits only official Hi0 release HTTPS hosts (redirect hosts only on redirects)', () => {
   assert.equal(isAllowedUpdateDownloadUrl('https://dl.hi0.app/Hi0-0.1.3.dmg'), true);
   assert.equal(
     isAllowedUpdateDownloadUrl('https://github.com/Rowtion/hi0/releases/download/v0.1.3/Hi0-0.1.3.dmg'),
     true,
   );
+  // Arbitrary GitHub release CDN assets are NOT allowed as initial URLs (prevents arbitrary repo downloads)
   assert.equal(
     isAllowedUpdateDownloadUrl('https://objects.githubusercontent.com/some/asset.dmg'),
+    false,
+  );
+  // Redirect hops from official GitHub release URLs to GitHub's CDN remain allowed
+  assert.equal(
+    isAllowedUpdateDownloadUrl('https://objects.githubusercontent.com/some/asset.dmg', {
+      allowRedirectHosts: true,
+    }),
     true,
   );
   assert.equal(isAllowedUpdateDownloadUrl('http://dl.hi0.app/Hi0-0.1.3.dmg'), false);
@@ -300,7 +308,23 @@ test('Hub HTTP endpoints expose update-status, update-download, and update-apply
     },
   });
 
-  const hub = await createHubServer({ port: 0, appUpdater: updater });
+  const hub = await createHubServer({
+    port: 0,
+    appUpdater: updater,
+    checkForUpdate: async () => ({
+      ok: true,
+      currentVersion: '0.1.2',
+      latestVersion: '0.1.3',
+      updateAvailable: true,
+      releaseName: 'Hi0 v0.1.3',
+      releaseUrl: 'https://github.com/Rowtion/hi0/releases/tag/v0.1.3',
+      downloadUrl: 'https://dl.hi0.app/Hi0-0.1.3.dmg',
+      sha256: sha256Hex(dmgBytes),
+      sizeBytes: dmgBytes.byteLength,
+      publishedAt: null,
+      notes: '',
+    }),
+  });
   try {
     const base = `http://127.0.0.1:${hub.port}`;
     const statusRes = await fetch(`${base}/api/system/update-status`);

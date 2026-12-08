@@ -71,7 +71,7 @@ import {
   getDefaultBaseDataDir,
   getDefaultGuestArch,
   getHostPlatform,
-  isUnsafeDirectOpenFile,
+  isUnsafeDirectOpenTarget,
   openExternalUrlOnHost,
   openPathInHostFileManager,
   type GuestArch,
@@ -123,6 +123,7 @@ import {
 } from './docker-relay.js';
 import { parseTraceWorkDeclaration, VisualTraceRecorder } from './trace-recorder.js';
 import {
+  normalizeUserIdentity,
   OsUserManager,
   toPublicOsUser,
   type OsUser,
@@ -251,6 +252,8 @@ export interface HubServerOptions {
   bootstrap?: RuntimeBootstrapManager;
   appleContainerInstaller?: AppleContainerInstaller;
   appUpdater?: MacAppUpdater;
+  /** Optional update checker override for deterministic tests. */
+  checkForUpdate?: typeof checkForHi0Update;
   openInFinder?: (args: string[]) => Promise<void>;
   /**
    * Online private preview mode (`HI0_DEMO_MODE=1`): locks resource quotas,
@@ -457,6 +460,7 @@ function matchesHostPattern(hostname: string, extraPatterns: readonly string[]):
 
 function isAllowedOrigin(
   origin: string | undefined,
+  serverPort: number,
   extraAllowedOrigins: readonly string[] = [],
 ): boolean {
   if (!origin) return true;
@@ -464,7 +468,35 @@ function isAllowedOrigin(
   try {
     const url = new URL(origin);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
-    return matchesHostPattern(url.hostname, extraAllowedOrigins);
+    const lowerHost = url.hostname.toLowerCase();
+    const effectivePort = url.port
+      ? Number(url.port)
+      : url.protocol === 'https:'
+        ? 443
+        : 80;
+    // Localhost origins MUST match this Hub's exact bound port (prevents cross-port CSRF/WS hijacking
+    // from untrusted dev servers running on other local ports, e.g. 127.0.0.1:3000).
+    if (lowerHost === '127.0.0.1' || lowerHost === 'localhost') {
+      if (serverPort > 0 && effectivePort === serverPort) return true;
+      const devConsolePort = Number(process.env.HI0_CONSOLE_PORT ?? '');
+      if (Number.isInteger(devConsolePort) && devConsolePort > 0 && effectivePort === devConsolePort) {
+        return true;
+      }
+      const hostWithPort = `${lowerHost}:${effectivePort}`;
+      return extraAllowedOrigins.some((pat) => pat === '*' || pat === hostWithPort);
+    }
+    const hostWithPort = `${lowerHost}:${effectivePort}`;
+    for (const pat of extraAllowedOrigins) {
+      if (pat === '*') return true;
+      if (pat.includes(':')) {
+        if (hostWithPort === pat) return true;
+      } else if (pat.startsWith('.')) {
+        if (lowerHost === pat.slice(1) || lowerHost.endsWith(pat)) return true;
+      } else if (lowerHost === pat) {
+        return true;
+      }
+    }
+    return false;
   } catch {
     return false;
   }
@@ -480,11 +512,20 @@ function isAllowedHost(
 }
 
 const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
+const DISALLOWED_CSRF_CONTENT_TYPE_RE = /^(?:text\/plain|application\/x-www-form-urlencoded|multipart\/form-data)(?:\s*;|$)/i;
 
 async function readJsonBody(
   req: IncomingMessage,
   maxBytes = MAX_JSON_BODY_BYTES,
 ): Promise<Record<string, unknown>> {
+  const contentType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'].trim() : '';
+  if (contentType && DISALLOWED_CSRF_CONTENT_TYPE_RE.test(contentType)) {
+    const err = new Error('Content-Type must be application/json') as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = 415;
+    throw err;
+  }
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   for await (const chunk of req) {
@@ -501,7 +542,13 @@ async function readJsonBody(
   }
   const text = Buffer.concat(chunks).toString('utf8').trim();
   if (!text) return {};
-  return JSON.parse(text) as Record<string, unknown>;
+  const parsed: unknown = JSON.parse(text);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    const err = new Error('JSON body must be an object') as Error & { statusCode?: number };
+    err.statusCode = 400;
+    throw err;
+  }
+  return parsed as Record<string, unknown>;
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -874,14 +921,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
     );
   }
 
-  function extractBearerToken(req: IncomingMessage, url: URL): string | undefined {
+  function extractBearerToken(req: IncomingMessage, _url: URL): string | undefined {
     const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
     if (/^Bearer\s+/i.test(auth)) {
       const tok = auth.replace(/^Bearer\s+/i, '').trim();
       if (tok) return tok;
     }
-    const qTok = (url.searchParams.get('token') ?? '').trim();
-    return qTok || undefined;
+    const hdrTok = typeof req.headers['x-hi0-token'] === 'string' ? req.headers['x-hi0-token'].trim() : '';
+    return hdrTok || undefined;
   }
 
   const hostCpuCores = Math.max(2, osCpus().length || 4);
@@ -1548,6 +1595,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
       turnId?: string;
       turnTitle?: string;
       nestedCodeMode?: boolean;
+      /** True ONLY for in-process trusted callers (built-in runner / un-aliased local console REST). */
+      trustedInternalAdmin?: boolean;
     },
   ): Promise<ToolResponse<unknown>> {
     actionSeq += 1;
@@ -1555,12 +1604,26 @@ export async function createHubServer(options: HubServerOptions = {}) {
     const startedAt = Date.now();
     const intentEpoch = arbiter.getSnapshot().epoch;
 
-    const tokenUser = meta?.token ? osUsers.resolveByToken(meta.token) : null;
+    const rawToken = meta?.token?.trim() || '';
+    const tokenUser = rawToken ? osUsers.resolveByToken(rawToken) : null;
+    // Fail closed: if a caller explicitly supplied an invalid or revoked token, never fall back to identity headers
+    if (rawToken && !tokenUser) {
+      const snap = arbiter.getSnapshot();
+      return {
+        ok: false,
+        error: {
+          code: 'ACTION_BLOCKED',
+          message: 'Invalid or revoked Hi0 user token.',
+        },
+        epoch: intentEpoch,
+        controlState: snap.state,
+        disposition: { delivery: 'not_delivered', retry: 'safe' },
+      };
+    }
     const rawIdentity = (meta?.userId || meta?.client || '').trim();
-    const isInternalAdmin = !rawIdentity || rawIdentity === 'hi0-builtin' || rawIdentity === 'admin';
     const resolvedOsUser: OsUser | null =
       tokenUser ??
-      (isInternalAdmin
+      (meta?.trustedInternalAdmin
         ? osUsers.get('admin')!
         : demoMode
           ? osUsers.resolveOrCreate(rawIdentity || 'preview-agent', 'mcp-host')
@@ -2309,6 +2372,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
                       turnId: meta?.turnId,
                       turnTitle: meta?.turnTitle,
                       nestedCodeMode: true,
+                      trustedInternalAdmin: Boolean(meta?.trustedInternalAdmin && osUser.id === 'admin'),
                     },
                   );
                   if (subRes.ok) {
@@ -2957,6 +3021,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           sessionId: activeBuiltinTurn?.sessionId ?? 'hi0-builtin',
           turnId: activeBuiltinTurn?.turnId,
           turnTitle: activeBuiltinTurn?.turnTitle,
+          trustedInternalAdmin: true,
         }),
       getControlState: () => arbiter.getSnapshot().state,
       ...(fxAcp ? { fxAcp, defaultApprovalPolicyMode: 'full-access' as const } : {}),
@@ -3071,9 +3136,24 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     if (
       !isAllowedHost(req.headers.host, extraAllowedHosts) ||
-      !isAllowedOrigin(req.headers.origin, extraAllowedOrigins)
+      !isAllowedOrigin(req.headers.origin, actualPort ?? port, extraAllowedOrigins)
     ) {
       sendJson(res, 403, { ok: false, error: 'Forbidden host or origin' });
+      return;
+    }
+    const secFetchSite =
+      typeof req.headers['sec-fetch-site'] === 'string'
+        ? req.headers['sec-fetch-site'].trim().toLowerCase()
+        : '';
+    if (
+      secFetchSite === 'cross-site' &&
+      req.method &&
+      req.method !== 'GET' &&
+      req.method !== 'HEAD' &&
+      req.method !== 'OPTIONS' &&
+      extraAllowedOrigins.length === 0
+    ) {
+      sendJson(res, 403, { ok: false, error: 'Cross-site state mutation forbidden' });
       return;
     }
 
@@ -3331,6 +3411,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           'Content-Length': String(resolved.data.byteLength),
           'Cache-Control': 'public, max-age=86400',
           'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
         });
         res.end(resolved.data);
       } catch {
@@ -4211,6 +4292,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
           sendJson(res, 400, { ok: false, error: 'Missing displayName or id' });
           return;
         }
+        const normalizedTarget = normalizeUserIdentity(id || displayName);
+        if (normalizedTarget.id === 'admin') {
+          sendJson(res, 403, { ok: false, error: 'Cannot create or overwrite built-in admin user' });
+          return;
+        }
+        const alreadyExisted = Boolean(osUsers.get(normalizedTarget.id));
         const perms =
           body.permissions && typeof body.permissions === 'object' && !Array.isArray(body.permissions)
             ? (body.permissions as Record<string, unknown>)
@@ -4264,7 +4351,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
         sendJson(res, 200, {
           ok: true,
           user: toPublicOsUser(osUsers.get(user.id) ?? user),
-          token: user.token,
+          // Only disclose secret token once on initial non-admin creation; never leak existing tokens on re-POST
+          ...(!alreadyExisted && user.role !== 'admin' ? { token: user.token } : {}),
           users: osUsers.list(),
         });
       } catch (err) {
@@ -4276,6 +4364,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
     const userRotateMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/rotate-token$/);
     if (userRotateMatch && req.method === 'POST') {
       const targetId = decodeURIComponent(userRotateMatch[1]);
+      if (targetId.trim().toLowerCase() === 'admin') {
+        sendJson(res, 403, { ok: false, error: 'Cannot rotate built-in admin token via HTTP API' });
+        return;
+      }
       const rotated = osUsers.rotateToken(targetId);
       if (!rotated) {
         sendJson(res, 404, { ok: false, error: `User not found: ${targetId}` });
@@ -4403,6 +4495,17 @@ export async function createHubServer(options: HubServerOptions = {}) {
           const info = params.clientInfo as { name?: unknown } | undefined;
           const bearerToken = extractBearerToken(req, url);
           const tokenUser = bearerToken ? osUsers.resolveByToken(bearerToken) : null;
+          if (bearerToken && !tokenUser) {
+            sendJson(res, 403, {
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: -32001,
+                message: 'Invalid or revoked Hi0 Bearer token.',
+              },
+            });
+            return;
+          }
           const rawIdentity =
             queryUser ||
             headerUser ||
@@ -4537,6 +4640,17 @@ export async function createHubServer(options: HubServerOptions = {}) {
         {
           const bearerToken = extractBearerToken(req, url);
           const tokenUser = bearerToken ? osUsers.resolveByToken(bearerToken) : null;
+          if (bearerToken && !tokenUser) {
+            sendJson(res, 403, {
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: -32001,
+                message: 'Invalid or revoked Hi0 Bearer token.',
+              },
+            });
+            return;
+          }
           const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
           const callerIdentity =
             queryUser || headerUser || sessionMeta?.userId || explicitClient || (demoMode ? 'external-agent' : '');
@@ -4963,11 +5077,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
             : typeof body.sessionId === 'string'
               ? body.sessionId.trim()
               : undefined;
+        const isAnonymousLocalOwnerCall = !bearerToken && !userHeader && !clientHeader;
         const result = await runMcpTool(tool, input, {
           client: clientHeader,
           userId: userHeader,
           token: bearerToken,
           sessionId: sessionHeader,
+          trustedInternalAdmin: isAnonymousLocalOwnerCall,
         });
         sendJson(res, 200, result);
       } catch (err) {
@@ -5227,9 +5343,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
         const mode = body.mode === 'open' ? 'open' : 'reveal';
         const isFile = statSync(target).isFile();
-        const isUnsafeDirectOpen = isUnsafeDirectOpenFile(target);
-        const openArgs =
-          isFile && (mode === 'reveal' || isUnsafeDirectOpen) ? ['-R', target] : [target];
+        const isUnsafeDirectOpen = isUnsafeDirectOpenTarget(target, isFile);
+        const shouldReveal = isUnsafeDirectOpen || (isFile && mode === 'reveal');
+        const openArgs = shouldReveal ? ['-R', target] : [target];
         await openInFinder(openArgs);
         sendJson(res, 200, { ok: true, path: target, mode: openArgs[0] === '-R' ? 'reveal' : 'open' });
       } catch (err) {
@@ -5604,33 +5720,26 @@ export async function createHubServer(options: HubServerOptions = {}) {
         });
         return;
       }
-      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
-      let version = typeof body.version === 'string' ? body.version.trim() : '';
-      let downloadUrl = typeof body.url === 'string' ? body.url.trim() : '';
-      let sha256 = typeof body.sha256 === 'string' ? body.sha256.trim() : null;
-      let sizeBytes =
-        typeof body.sizeBytes === 'number' && Number.isFinite(body.sizeBytes) ? body.sizeBytes : null;
-
-      if (!version || !downloadUrl) {
-        const latest = await checkForHi0Update({ force: true });
-        if (!latest.ok || !latest.updateAvailable || !latest.latestVersion || !latest.downloadUrl) {
-          sendJson(res, 400, {
-            ok: false,
-            error: latest.error || 'No newer version available',
-          });
-          return;
-        }
-        version = latest.latestVersion;
-        downloadUrl = latest.downloadUrl;
-        sha256 = latest.sha256 ?? null;
-        sizeBytes = latest.sizeBytes ?? null;
+      // Consume body if present (enforces JSON Content-Type CSRF guard), but NEVER trust caller-supplied URL or SHA-256.
+      await readJsonBody(req);
+      const checkFn = options.checkForUpdate ?? checkForHi0Update;
+      let latest = await checkFn({ force: false });
+      if (!latest.ok || !latest.updateAvailable || !latest.latestVersion || !latest.downloadUrl) {
+        latest = await checkFn({ force: true });
+      }
+      if (!latest.ok || !latest.updateAvailable || !latest.latestVersion || !latest.downloadUrl) {
+        sendJson(res, 400, {
+          ok: false,
+          error: latest.error || 'No newer version available',
+        });
+        return;
       }
 
       const updater = appUpdater.startDownload({
-        version,
-        url: downloadUrl,
-        sha256,
-        sizeBytes,
+        version: latest.latestVersion,
+        url: latest.downloadUrl,
+        sha256: latest.sha256 ?? null,
+        sizeBytes: latest.sizeBytes ?? null,
       });
       sendJson(res, 200, { ok: true, updater });
       return;
@@ -6175,6 +6284,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/space/shell') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      if (arbiter.getSnapshot().state === 'PAUSED') {
+        sendJson(res, 403, { ok: false, error: 'Session is paused' });
+        return;
+      }
       if (!options.vm?.execShell) {
         sendJson(res, 501, { ok: false, error: 'Container shell unavailable' });
         return;
@@ -6193,7 +6310,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
         });
         sendJson(res, 200, { ok: true, ...result });
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        const e = err as Error & { statusCode?: number };
+        const status = typeof e?.statusCode === 'number' ? e.statusCode : 500;
+        sendJson(res, status, { ok: false, error: e instanceof Error ? e.message : String(err) });
       }
       return;
     }
@@ -6393,6 +6512,22 @@ export async function createHubServer(options: HubServerOptions = {}) {
           return;
         }
         const ext = extname(target).toLowerCase();
+        const SAFE_THUMB_EXTS = new Set([
+          '.png',
+          '.jpg',
+          '.jpeg',
+          '.webp',
+          '.gif',
+          '.bmp',
+          '.tiff',
+          '.tif',
+          '.avif',
+          '.ico',
+        ]);
+        if (!SAFE_THUMB_EXTS.has(ext)) {
+          sendJson(res, 415, { ok: false, error: 'Unsupported thumbnail file type' });
+          return;
+        }
         const thumbCapable =
           process.platform === 'darwin' &&
           st.size > 48 * 1024 &&
@@ -6428,6 +6563,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
         res.writeHead(200, {
           'Content-Type': serveMime,
           'Content-Length': outStat.size,
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
           ETag: etag,
           'Cache-Control': url.searchParams.has('t')
             ? 'public, max-age=31536000, immutable'
@@ -6469,20 +6606,36 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
         const contentType = lookupMimeType(target);
         const fileExt = extname(target).toLowerCase();
-        const isActiveMarkup =
+        const isInteractiveHtml =
           fileExt === '.html' ||
           fileExt === '.htm' ||
           fileExt === '.xhtml' ||
-          fileExt === '.svg' ||
+          fileExt === '.mhtml' ||
+          fileExt === '.mht' ||
           contentType.startsWith('text/html') ||
-          contentType.startsWith('image/svg+xml');
+          contentType.startsWith('application/xhtml+xml');
+        const isStaticMarkup =
+          fileExt === '.svg' ||
+          fileExt === '.svgz' ||
+          fileExt === '.xml' ||
+          fileExt === '.xsl' ||
+          fileExt === '.xslt' ||
+          contentType.startsWith('image/svg+xml') ||
+          contentType.startsWith('application/xml') ||
+          contentType.startsWith('text/xml');
+        const isPdf = fileExt === '.pdf' || contentType.startsWith('application/pdf');
+        const cspHeader = isInteractiveHtml
+          ? 'sandbox allow-scripts'
+          : isStaticMarkup
+            ? "default-src 'none'; sandbox"
+            : isPdf
+              ? "default-src 'none'; object-src 'self'; script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+              : undefined;
         res.writeHead(200, {
           'Content-Type': contentType,
           'Content-Length': st.size,
           'X-Content-Type-Options': 'nosniff',
-          ...(isActiveMarkup
-            ? { 'Content-Security-Policy': 'sandbox allow-scripts' }
-            : {}),
+          ...(cspHeader ? { 'Content-Security-Policy': cspHeader } : {}),
           ETag: etag,
           'Cache-Control': url.searchParams.has('t')
             ? 'private, max-age=300'
@@ -7674,6 +7827,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
         res.writeHead(200, {
           'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
           'Cache-Control': cacheControl,
+          'X-Content-Type-Options': 'nosniff',
+          ...(ext === '.html'
+            ? {
+                'X-Frame-Options': 'DENY',
+                'Content-Security-Policy': "frame-ancestors 'none'",
+              }
+            : {}),
         });
         createReadStream(filePath).pipe(res);
         return;
@@ -7808,7 +7968,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     if (
       !isAllowedHost(req.headers.host, extraAllowedHosts) ||
-      !isAllowedOrigin(req.headers.origin, extraAllowedOrigins)
+      !isAllowedOrigin(req.headers.origin, actualPort ?? port, extraAllowedOrigins)
     ) {
       console.error(
         `[hi0-hub] WS upgrade rejected 403 host=${String(req.headers.host)} origin=${String(req.headers.origin)}`,
