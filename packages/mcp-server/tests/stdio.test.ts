@@ -197,6 +197,18 @@ test('MCP stdio server queries client roots/list, syncs to Hub /host, and follow
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: 'cursor-test', displayName: 'Cursor Test' }),
     });
+    // Approve project-alpha and project-beta as human-linked host folders (A2 security boundary)
+    for (const [hostPath, name] of [
+      [repoA, 'project-alpha'],
+      [repoB, 'project-beta'],
+    ] as const) {
+      const linkRes = await fetch(`${hub.url}/api/space/linked-folders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostPath, name }),
+      });
+      assert.equal(linkRes.status, 200);
+    }
 
     await rpc(1, 'initialize', {
       protocolVersion: '2024-11-05',

@@ -660,6 +660,11 @@ Exec={py_bin}
         self.assertFalse(hasattr(guest_launcher, "pop_vault_events"))
         self.assertFalse(hasattr(guest_launcher.CdpPipeClient, "_arm_target_vault"))
 
+        # P1-1: new-tab HTML escapes tab_id attribute to prevent reflected HTML/XSS injection
+        rendered_newtab = guest_launcher._render_browser_newtab_html('"><script>alert(1)</script>')
+        self.assertNotIn("<script>alert(1)</script>", rendered_newtab)
+        self.assertIn("&quot;&gt;&lt;script&gt;", rendered_newtab)
+
     def test_wsl2_dxg_gpu_acceleration_and_software_fallback(self) -> None:
         gpu_path = os.path.join(self.runtime_dir, "gpu.json")
         with mock.patch.object(guest_launcher, "GPU_STATUS_PATH", gpu_path), \

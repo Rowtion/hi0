@@ -4581,7 +4581,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
           users: osUsers.list(),
         });
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: (err as Error).message });
+        const e = err as Error & { statusCode?: number };
+        const status =
+          typeof e?.statusCode === 'number' && e.statusCode >= 400 && e.statusCode < 600
+            ? e.statusCode
+            : 400;
+        sendJson(res, status, { ok: false, error: e.message });
       }
       return;
     }
