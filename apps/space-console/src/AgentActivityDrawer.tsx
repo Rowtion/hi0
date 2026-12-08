@@ -686,7 +686,7 @@ export function AgentActivityDrawer({
       ? 'alert'
       : isLockedMode
         ? 'locked'
-        : runningEntry || entries.length > 0 || starterMode
+        : runningEntry || isAgentMode || starterMode
           ? 'compact'
           : 'idle';
 
@@ -825,9 +825,7 @@ export function AgentActivityDrawer({
               >
                 <span
                   className="hi0-di-status-dot"
-                  data-tone={
-                    morphMode === 'locked' ? 'amber' : isAgentMode ? 'ready' : 'idle'
-                  }
+                  data-tone={morphMode === 'locked' ? 'amber' : 'ready'}
                   aria-hidden="true"
                 />
                 <MorphingLabel

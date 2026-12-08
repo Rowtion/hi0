@@ -288,7 +288,7 @@ export interface ExternalAgentIdleYieldContext {
  * External LLMs (especially reasoning / Code Mode models) routinely spend 20-120s thinking
  * and writing scripts between `hi0_search` -> `hi0_execute` -> verification turns. Holding
  * control for 3 minutes mid-task prevents jarring takeover dropouts while still yielding
- * automatically after task delivery (45s) or abandoned sessions (3m).
+ * promptly after final task delivery (15s) or abandoned sessions (3m).
  */
 export function computeExternalAgentIdleYieldMs(ctx: ExternalAgentIdleYieldContext): number {
   const isQuickReadOnly = ctx.tool === 'app_list' || ctx.tool === 'hi0_search';
@@ -296,7 +296,7 @@ export function computeExternalAgentIdleYieldMs(ctx: ExternalAgentIdleYieldConte
     return isQuickReadOnly ? 1_500 : 3_000;
   }
   if (ctx.callSucceeded && ctx.deliveredOutputsCount > 0 && !ctx.hasUnfinishedPlan) {
-    return 45_000;
+    return 15_000;
   }
   return 180_000;
 }

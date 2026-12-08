@@ -951,7 +951,7 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
     }),
     180_000,
   );
-  // Successful delivery with no unfinished plan yields cleanly after a 45s verification window
+  // Successful delivery with no unfinished plan yields promptly after a 15s verification window
   assert.equal(
     computeExternalAgentIdleYieldMs({
       tool: 'hi0_execute',
@@ -960,7 +960,7 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
       deliveredOutputsCount: 1,
       callSucceeded: true,
     }),
-    45_000,
+    15_000,
   );
   // Demo mode stays snappy
   assert.equal(
