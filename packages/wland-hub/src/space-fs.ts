@@ -92,6 +92,7 @@ export function isProtectedSpacePath(relPath: string): boolean {
   if (!clean) return true;
   if (clean === '.hi0' || clean.startsWith('.hi0/')) return true;
   if (clean === 'projects' || /^projects\/[^/]+$/.test(clean)) return true;
+  if (clean === 'host' || /^host\/[^/]+$/.test(clean)) return true;
   if (!clean.includes('/') && PROTECTED_SPACE_ROOTS.has(clean)) return true;
   return false;
 }

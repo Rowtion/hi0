@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { ActivityEntry } from '../src/activity.ts';
 import { createHubServer } from '../src/server.ts';
-import { renderVisualTracePlayerHtml } from '../src/trace-player.ts';
 import {
   isPrivacySensitiveStep,
   parseTraceWorkDeclaration,
@@ -124,21 +123,13 @@ test('VisualTraceRecorder skips idle/privacy frames, throttles keyframes, enforc
     assert.ok(rec.steps[2].frameFile);
     assert.equal(rec.steps[3].frameFile, undefined);
 
-    // 5. Curate & export: exclude step #2 (login) -> permanently stripped from HTML + XSS safe
+    // 5. Curate excludes sensitive step cleanly
     const curated = recorder.buildCuratedTrace(traceId, {
-      title: 'Clean Demo </script>',
+      title: 'Clean Demo',
       excludeSeqs: [2],
     })!;
     assert.equal(curated.trace.stepCount, 3);
     assert.equal(curated.trace.steps.some((s) => s.summary.includes('Fill saved login')), false);
-    const html = renderVisualTracePlayerHtml(curated.trace, {
-      mode: 'standalone',
-      framesBase64: curated.framesBase64,
-    });
-    assert.equal(html.includes('Fill saved login'), false);
-    assert.equal(html.includes('<script>alert(1)</script>'), false);
-    assert.ok(html.includes('data:image/jpeg;base64,'));
-    assert.ok(html.includes('https://hi0.app'));
 
     // 6. Quota retention: maxTraces=2 evicts oldest when 3rd trace starts
     fakeCommitSeq = 2;
@@ -157,7 +148,7 @@ test('VisualTraceRecorder skips idle/privacy frames, throttles keyframes, enforc
   }
 });
 
-test('Hub serves /api/traces lifecycle, interactive player HTML, and curated standalone export', async () => {
+test('Hub serves in-memory live execution stream without writing .hi0/traces to disk', async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'hi0-trace-hub-'));
   const wsDir = join(tmp, 'space');
   mkdirSync(wsDir, { recursive: true });
@@ -181,7 +172,6 @@ test('Hub serves /api/traces lifecycle, interactive player HTML, and curated sta
   });
 
   try {
-    // Execute two MCP actions to auto-record a trace
     await fetch(`${hub.url}/api/mcp/call`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -199,67 +189,23 @@ test('Hub serves /api/traces lifecycle, interactive player HTML, and curated sta
       }),
     });
 
-    const listRes = await fetch(`${hub.url}/api/traces`);
-    assert.equal(listRes.status, 200);
-    const listBody = (await listRes.json()) as {
+    const liveRes = await fetch(`${hub.url}/api/traces/live`);
+    assert.equal(liveRes.status, 200);
+    const liveBody = (await liveRes.json()) as {
       ok: boolean;
-      enabled: boolean;
-      traces: Array<{ id: string; stepCount: number }>;
+      hierarchies: Array<{ traceId: string; stepCount: number }>;
     };
-    assert.equal(listBody.ok, true);
-    assert.equal(listBody.enabled, true);
-    assert.equal(listBody.traces.length, 1);
-    assert.equal(listBody.traces[0].stepCount, 2);
-    const traceId = listBody.traces[0].id;
+    assert.equal(liveBody.ok, true);
+    assert.equal(liveBody.hierarchies.length, 1);
+    assert.equal(liveBody.hierarchies[0].stepCount, 2);
 
-    // Secret in command must be redacted in stored trace
-    const detailRes = await fetch(`${hub.url}/api/traces/${encodeURIComponent(traceId)}`);
-    const detailBody = (await detailRes.json()) as {
-      ok: boolean;
-      trace: { steps: Array<{ command?: string }> };
-    };
-    assert.equal(detailBody.ok, true);
-    assert.equal(detailBody.trace.steps[0].command?.includes('superSecretToken1234567890'), false);
+    // Must NOT persist trace files or JPEG frames to disk
+    assert.equal(existsSync(join(wsDir, '.hi0', 'traces')), false);
 
-    // Local interactive player serves valid HTML
+    // Player & export endpoints are removed
+    const traceId = liveBody.hierarchies[0].traceId;
     const playerRes = await fetch(`${hub.url}/api/traces/${encodeURIComponent(traceId)}/player`);
-    assert.equal(playerRes.status, 200);
-    assert.match(playerRes.headers.get('content-type') ?? '', /text\/html/i);
-    const playerHtml = await playerRes.text();
-    assert.ok(playerHtml.includes('Export Shareable HTML'));
-
-    // Export standalone HTML directly to /workspace/out with step #1 excluded
-    const exportRes = await fetch(`${hub.url}/api/traces/${encodeURIComponent(traceId)}/export`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        format: 'html',
-        title: 'My Hi0 Share Demo',
-        excludeSeqs: [1],
-        saveToOut: true,
-      }),
-    });
-    assert.equal(exportRes.status, 200);
-    const exportBody = (await exportRes.json()) as {
-      ok: boolean;
-      savedPath: string;
-      stepCount: number;
-    };
-    assert.equal(exportBody.ok, true);
-    assert.equal(exportBody.stepCount, 1);
-    const exportedAbs = join(wsDir, 'out', `${traceId}.hi0-trace.html`);
-    assert.equal(existsSync(exportedAbs), true);
-    const exportedHtml = readFileSync(exportedAbs, 'utf8');
-    assert.ok(exportedHtml.includes('My Hi0 Share Demo'));
-    assert.equal(exportedHtml.includes('superSecretToken'), false);
-
-    // Start new run & delete trace cleanly
-    const newRes = await fetch(`${hub.url}/api/traces/new`, { method: 'POST' });
-    assert.equal(newRes.status, 200);
-    const delRes = await fetch(`${hub.url}/api/traces/${encodeURIComponent(traceId)}`, {
-      method: 'DELETE',
-    });
-    assert.equal(((await delRes.json()) as { ok: boolean }).ok, true);
+    assert.equal(playerRes.status, 404);
   } finally {
     await hub.close();
     rmSync(tmp, { recursive: true, force: true });

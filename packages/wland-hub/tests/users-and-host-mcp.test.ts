@@ -356,7 +356,7 @@ test('Hub /mcp?user= auto-registers OS user, defaults shell cwd to user home, an
     });
     const callJson = (await callRes.json()) as { result: { isError: boolean } };
     assert.equal(callJson.result.isError, false);
-    assert.equal(observedCwds[0], '/workspace/users/claude-code');
+    assert.equal(observedCwds[0], '/workspace');
 
     // 3. Revoke shellExec permission via PATCH /api/users/claude-code -> subsequent shell_exec blocked!
     const patchRes = await fetch(`${hub.url}/api/users/claude-code`, {

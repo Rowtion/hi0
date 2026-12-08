@@ -508,6 +508,7 @@ export class VisualTraceRecorder {
 
   private enabled: boolean;
   private activeTraces = new Map<string, ActiveTraceBucket>();
+  private memoryArchive = new Map<string, VisualTraceRecord>();
   private transportPins = new Map<string, TransportPin>();
   private lastActiveTraceId: string | null = null;
   private lastFrameCapturedAt = 0;
@@ -781,6 +782,10 @@ export class VisualTraceRecorder {
 
   private queueTraceJsonWrite(bucket: ActiveTraceBucket, tracesRoot?: string): void {
     const traceDir = bucket.traceDir;
+    if (traceDir.startsWith('__memory__')) {
+      this.memoryArchive.set(bucket.trace.id, JSON.parse(JSON.stringify(bucket.trace)) as VisualTraceRecord);
+      return;
+    }
     const jsonSnapshot = JSON.stringify(bucket.trace, null, 2);
     this.persistQueue = this.persistQueue
       .then(() => {
@@ -1974,24 +1979,28 @@ export class VisualTraceRecorder {
       pin.pendingBackfillSteps += 1;
     }
 
-    // Snapshot JSON string synchronously; write JPEG + trace.json + retention check asynchronously
-    const jsonSnapshot = JSON.stringify(trace, null, 2);
-    const shouldEnforceQuota = createdNewTrace || (Boolean(frameFile) && trace.frameCount % 20 === 0);
+    if (tracesRoot === '__memory__') {
+      this.memoryArchive.set(trace.id, JSON.parse(JSON.stringify(trace)) as VisualTraceRecord);
+    } else {
+      // Snapshot JSON string synchronously; write JPEG + trace.json + retention check asynchronously
+      const jsonSnapshot = JSON.stringify(trace, null, 2);
+      const shouldEnforceQuota = createdNewTrace || (Boolean(frameFile) && trace.frameCount % 20 === 0);
 
-    this.persistQueue = this.persistQueue
-      .then(() => {
-        mkdirSync(join(traceDir, 'frames'), { recursive: true });
-        if (frameFile && frameBufferToWrite) {
-          writeFileSync(join(traceDir, 'frames', frameFile), frameBufferToWrite);
-        }
-        writeFileSync(join(traceDir, 'trace.json'), jsonSnapshot, 'utf8');
-        if (shouldEnforceQuota) {
-          this.enforceRetentionQuota(tracesRoot);
-        }
-      })
-      .catch(() => {
-        // Never crash Hub on trace persistence failure
-      });
+      this.persistQueue = this.persistQueue
+        .then(() => {
+          mkdirSync(join(traceDir, 'frames'), { recursive: true });
+          if (frameFile && frameBufferToWrite) {
+            writeFileSync(join(traceDir, 'frames', frameFile), frameBufferToWrite);
+          }
+          writeFileSync(join(traceDir, 'trace.json'), jsonSnapshot, 'utf8');
+          if (shouldEnforceQuota) {
+            this.enforceRetentionQuota(tracesRoot);
+          }
+        })
+        .catch(() => {
+          // Never crash Hub on trace persistence failure
+        });
+    }
 
     return {
       ...(sessionId ? { sessionId } : {}),
@@ -2094,7 +2103,7 @@ export class VisualTraceRecorder {
 
   private ensureTracesRoot(): string | null {
     const dir = this.getTracesDir();
-    if (!dir) return null;
+    if (!dir) return '__memory__';
     const abs = resolve(dir);
     try {
       mkdirSync(abs, { recursive: true });
@@ -2118,8 +2127,11 @@ export class VisualTraceRecorder {
     const now = Date.now();
     const stamp = new Date(now).toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const id = `tr_${stamp}_${randomBytes(3).toString('hex')}`;
-    const traceDir = join(tracesRoot, id);
-    mkdirSync(join(traceDir, 'frames'), { recursive: true });
+    const isMemoryOnly = tracesRoot === '__memory__';
+    const traceDir = isMemoryOnly ? `__memory__/${id}` : join(tracesRoot, id);
+    if (!isMemoryOnly) {
+      mkdirSync(join(traceDir, 'frames'), { recursive: true });
+    }
 
     const trace: VisualTraceRecord = {
       version: 1,
@@ -2153,7 +2165,9 @@ export class VisualTraceRecorder {
     };
 
     this.registerActiveBucket(bucket);
-    this.enforceRetentionQuota(tracesRoot);
+    if (tracesRoot !== '__memory__') {
+      this.enforceRetentionQuota(tracesRoot);
+    }
     return bucket;
   }
 
@@ -2198,6 +2212,51 @@ export class VisualTraceRecorder {
     const tracesRoot = this.ensureTracesRoot();
     if (!tracesRoot) return [];
     const activeIds = new Set<string>(this.activeTraces.keys());
+    const toSummary = (raw: VisualTraceRecord, sizeBytes: number): VisualTraceSummary => {
+      const lastFramed = [...(raw.steps ?? [])].reverse().find((s) => s.frameFile);
+      const turns = Array.isArray(raw.turns) ? raw.turns : [];
+      return {
+        id: raw.id,
+        ...(raw.sessionId ? { sessionId: raw.sessionId } : {}),
+        title: raw.title || raw.id,
+        ...(raw.source ? { source: raw.source } : {}),
+        ...(raw.workspaceName ? { workspaceName: raw.workspaceName } : {}),
+        createdAt: raw.createdAt || 0,
+        updatedAt: raw.updatedAt || raw.createdAt || 0,
+        clients: Array.isArray(raw.clients) ? raw.clients : [],
+        turnCount: raw.turnCount ?? turns.length,
+        stepCount: raw.stepCount ?? raw.steps?.length ?? 0,
+        frameCount: raw.frameCount ?? 0,
+        totalExecMs: raw.totalExecMs ?? 0,
+        totalLlmGapMs: raw.totalLlmGapMs ?? 0,
+        wallClockMs: raw.wallClockMs ?? 0,
+        outputs: Array.isArray(raw.outputs) ? raw.outputs : [],
+        recentTurns: turns.slice(-5).map((t) => ({
+          id: t.id,
+          index: t.index,
+          title: t.title,
+          ...(t.source ? { source: t.source } : {}),
+          phaseCount: Array.isArray(t.phases) ? t.phases.length : 0,
+          stepCount: t.stepCount,
+          status: t.status,
+          ...(t.plan ? { plan: t.plan } : {}),
+        })),
+        ...(lastFramed?.frameFile ? { coverFrameFile: lastFramed.frameFile } : {}),
+        sizeBytes,
+        active: activeIds.has(raw.id),
+      };
+    };
+
+    if (tracesRoot === '__memory__') {
+      const merged = new Map<string, VisualTraceRecord>(this.memoryArchive);
+      for (const [id, b] of this.activeTraces.entries()) {
+        merged.set(id, b.trace);
+      }
+      return Array.from(merged.values())
+        .map((raw) => toSummary(raw, 0))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+    }
+
     const list: VisualTraceSummary[] = [];
     for (const ent of readdirSync(tracesRoot, { withFileTypes: true })) {
       if (!ent.isDirectory() || !SAFE_TRACE_ID_RE.test(ent.name)) continue;
@@ -2206,39 +2265,8 @@ export class VisualTraceRecorder {
       if (!existsSync(jsonPath)) continue;
       try {
         const raw = JSON.parse(readFileSync(jsonPath, 'utf8')) as VisualTraceRecord;
-        const lastFramed = [...(raw.steps ?? [])].reverse().find((s) => s.frameFile);
-        const traceId = raw.id || ent.name;
-        const turns = Array.isArray(raw.turns) ? raw.turns : [];
-        list.push({
-          id: traceId,
-          ...(raw.sessionId ? { sessionId: raw.sessionId } : {}),
-          title: raw.title || ent.name,
-          ...(raw.source ? { source: raw.source } : {}),
-          ...(raw.workspaceName ? { workspaceName: raw.workspaceName } : {}),
-          createdAt: raw.createdAt || 0,
-          updatedAt: raw.updatedAt || raw.createdAt || 0,
-          clients: Array.isArray(raw.clients) ? raw.clients : [],
-          turnCount: raw.turnCount ?? turns.length,
-          stepCount: raw.stepCount ?? raw.steps?.length ?? 0,
-          frameCount: raw.frameCount ?? 0,
-          totalExecMs: raw.totalExecMs ?? 0,
-          totalLlmGapMs: raw.totalLlmGapMs ?? 0,
-          wallClockMs: raw.wallClockMs ?? 0,
-          outputs: Array.isArray(raw.outputs) ? raw.outputs : [],
-          recentTurns: turns.slice(-5).map((t) => ({
-            id: t.id,
-            index: t.index,
-            title: t.title,
-            ...(t.source ? { source: t.source } : {}),
-            phaseCount: Array.isArray(t.phases) ? t.phases.length : 0,
-            stepCount: t.stepCount,
-            status: t.status,
-            ...(t.plan ? { plan: t.plan } : {}),
-          })),
-          ...(lastFramed?.frameFile ? { coverFrameFile: lastFramed.frameFile } : {}),
-          sizeBytes: dirSizeBytes(dir),
-          active: activeIds.has(traceId),
-        });
+        if (!raw.id) raw.id = ent.name;
+        list.push(toSummary(raw, dirSizeBytes(dir)));
       } catch {
         // Skip corrupt trace
       }
@@ -2247,6 +2275,10 @@ export class VisualTraceRecorder {
   }
 
   private readTraceFromDisk(tracesRoot: string, traceId: string): VisualTraceRecord | null {
+    if (tracesRoot === '__memory__') {
+      const mem = this.memoryArchive.get(traceId);
+      return mem ? (JSON.parse(JSON.stringify(mem)) as VisualTraceRecord) : null;
+    }
     const jsonPath = join(tracesRoot, traceId, 'trace.json');
     if (!existsSync(jsonPath)) return null;
     try {
@@ -2292,10 +2324,15 @@ export class VisualTraceRecorder {
     if (!SAFE_TRACE_ID_RE.test(traceId)) return false;
     const tracesRoot = this.ensureTracesRoot();
     if (!tracesRoot) return false;
-    const dir = join(tracesRoot, traceId);
-    const existed = existsSync(dir) || this.activeTraces.has(traceId);
+    const isMemoryOnly = tracesRoot === '__memory__';
+    const dir = isMemoryOnly ? '' : join(tracesRoot, traceId);
+    const existed =
+      (!isMemoryOnly && existsSync(dir)) ||
+      this.activeTraces.has(traceId) ||
+      this.memoryArchive.has(traceId);
     if (!existed) return false;
     this.activeTraces.delete(traceId);
+    this.memoryArchive.delete(traceId);
     for (const [k, p] of Array.from(this.transportPins.entries())) {
       if (p.traceId === traceId) {
         this.transportPins.delete(k);
@@ -2305,7 +2342,7 @@ export class VisualTraceRecorder {
       const next = Array.from(this.activeTraces.values()).pop();
       this.lastActiveTraceId = next?.trace.id ?? null;
     }
-    if (existsSync(dir)) {
+    if (!isMemoryOnly && existsSync(dir)) {
       rmSync(dir, { recursive: true, force: true });
     }
     return true;
@@ -2314,9 +2351,12 @@ export class VisualTraceRecorder {
   clearAllTraces(): number {
     const tracesRoot = this.ensureTracesRoot();
     if (!tracesRoot) return 0;
+    const memCount = Math.max(this.activeTraces.size, this.memoryArchive.size);
     this.transportPins.clear();
     this.activeTraces.clear();
+    this.memoryArchive.clear();
     this.lastActiveTraceId = null;
+    if (tracesRoot === '__memory__') return memCount;
     let removed = 0;
     for (const ent of readdirSync(tracesRoot, { withFileTypes: true })) {
       if (!ent.isDirectory() || !SAFE_TRACE_ID_RE.test(ent.name)) continue;

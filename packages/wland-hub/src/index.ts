@@ -287,7 +287,6 @@ export * from './platform.js';
 export * from './runtime-bootstrap.js';
 export * from './shadow-compositor.js';
 export * from './trace-phases.js';
-export * from './trace-player.js';
 export * from './trace-recorder.js';
 export * from './vm-driver.js';
 export * from './vm-driver-factory.js';

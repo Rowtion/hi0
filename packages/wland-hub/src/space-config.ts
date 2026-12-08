@@ -371,15 +371,15 @@ export function resolveSafeSpacePath(
   linkedFolders: readonly LinkedHostFolder[] = [],
 ): string {
   const normalized = relPath.replace(/\\/g, '/').trim();
-  const projectMatch = normalized.match(/^\/?projects\/([^/]+)(?:\/(.*))?$/);
-  if (projectMatch) {
-    const mountName = projectMatch[1];
-    const subRel = (projectMatch[2] ?? '').replace(/^\/+/, '');
+  const externalMatch = normalized.match(/^\/?(?:projects|host)\/([^/]+)(?:\/(.*))?$/);
+  if (externalMatch) {
+    const mountName = externalMatch[1];
+    const subRel = (externalMatch[2] ?? '').replace(/^\/+/, '');
     const linked = linkedFolders.find(
       (f) => f.mountName === mountName || f.id === mountName,
     );
     if (!linked) {
-      throw new Error(`Linked host folder not found: ${mountName}`);
+      throw new Error(`Host folder not found: ${mountName}`);
     }
     return resolveInsideRoot(linked.hostPath, subRel, relPath);
   }

@@ -24,7 +24,6 @@ import {
   RefreshCw,
   RotateCcw,
   Trash2,
-  Users,
   X,
 } from 'lucide-react';
 import {
@@ -93,18 +92,22 @@ const SIDEBAR_ROOTS: Array<{ path: string; labelKey: MessageKey; icon: ReactNode
   { path: 'out', labelKey: 'files.sidebar.outputs', icon: <Package size={14} aria-hidden="true" /> },
   { path: 'downloads', labelKey: 'files.sidebar.downloads', icon: <Download size={14} aria-hidden="true" /> },
   { path: 'notes', labelKey: 'files.sidebar.notes', icon: <FileText size={14} aria-hidden="true" /> },
-  { path: 'users', labelKey: 'files.sidebar.users', icon: <Users size={14} aria-hidden="true" /> },
-  { path: 'global', labelKey: 'files.sidebar.global', icon: <Globe size={14} aria-hidden="true" /> },
 ];
+
+interface SessionHostRootItem {
+  mountName: string;
+  name: string;
+  hostPath: string;
+  containerPath: string;
+  client: string;
+}
 
 const PROTECTED_ROOT_NAMES = new Set([
   '.hi0',
   'downloads',
-  'global',
   'input',
   'notes',
   'out',
-  'users',
 ]);
 
 function formatSize(bytes: number): string {
@@ -169,6 +172,7 @@ export function Hi0FilesApp({
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [notice, setNotice] = useState<FilesNotice | null>(null);
   const [linkedFolders, setLinkedFolders] = useState<LinkedHostFolder[]>([]);
+  const [sessionHostRoots, setSessionHostRoots] = useState<SessionHostRootItem[]>([]);
   const [linkingHostFolder, setLinkingHostFolder] = useState(false);
   const [addingHostPath, setAddingHostPath] = useState(false);
   const [hostPathDraft, setHostPathDraft] = useState('');
@@ -192,6 +196,40 @@ export function Hi0FilesApp({
     const res = await fetchLinkedFolders();
     if (res.ok) {
       setLinkedFolders(res.linkedFolders);
+    }
+  }, []);
+
+  const loadSessionHostRoots = useCallback(async () => {
+    try {
+      const res = await fetch('/api/hostfs/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        sessions?: Array<{
+          client?: string;
+          roots?: Array<{ mountName: string; name: string; hostPath: string; containerPath: string }>;
+        }>;
+      };
+      if (!data.ok || !Array.isArray(data.sessions)) return;
+      const seen = new Set<string>();
+      const list: SessionHostRootItem[] = [];
+      for (const s of data.sessions) {
+        const clientName = s.client || 'Agent';
+        for (const r of s.roots ?? []) {
+          if (!r.mountName || seen.has(r.mountName)) continue;
+          seen.add(r.mountName);
+          list.push({
+            mountName: r.mountName,
+            name: r.name || r.mountName,
+            hostPath: r.hostPath,
+            containerPath: r.containerPath || `/host/${r.mountName}`,
+            client: clientName,
+          });
+        }
+      }
+      setSessionHostRoots(list);
+    } catch {
+      // Ignore transient refresh errors
     }
   }, []);
 
@@ -252,7 +290,12 @@ export function Hi0FilesApp({
   useEffect(() => {
     void loadTrash();
     void loadLinkedFolders();
-  }, [loadTrash, loadLinkedFolders]);
+    void loadSessionHostRoots();
+    const timer = window.setInterval(() => {
+      void loadSessionHostRoots();
+    }, 8_000);
+    return () => window.clearInterval(timer);
+  }, [loadTrash, loadLinkedFolders, loadSessionHostRoots]);
 
   useEffect(() => {
     if (initialPath.startsWith('__focus__:')) {
@@ -577,7 +620,10 @@ export function Hi0FilesApp({
   };
 
   const handleCopyPath = (relPath: string) => {
-    const full = relPath.startsWith('projects/') ? `/${relPath}` : `/workspace/${relPath}`;
+    const full =
+      relPath.startsWith('projects/') || relPath.startsWith('host/')
+        ? `/${relPath}`
+        : `/workspace/${relPath}`;
     void navigator.clipboard?.writeText(full).catch(() => {});
     setCopiedPath(relPath);
     window.setTimeout(() => {
@@ -711,7 +757,7 @@ export function Hi0FilesApp({
         <div className="hi0-napp-side__sep" />
 
         <div className="hi0-napp-side__head">
-          <span>{isZh ? '目录' : 'Folders'}</span>
+          <span>{isZh ? '固定工作空间' : 'Workspace'}</span>
         </div>
         {SIDEBAR_ROOTS.map((root) => {
           const active =
@@ -733,6 +779,40 @@ export function Hi0FilesApp({
             </button>
           );
         })}
+
+        {sessionHostRoots.length > 0 ? (
+          <>
+            <div className="hi0-napp-side__sep" />
+            <div className="hi0-napp-side__head">
+              <span>{isZh ? 'Agent 会话目录' : 'Agent Sessions'}</span>
+            </div>
+            {sessionHostRoots.map((root) => {
+              const folderPath = `host/${root.mountName}`;
+              const active =
+                viewMode === 'browse' &&
+                (cwd === folderPath || cwd.startsWith(`${folderPath}/`));
+              return (
+                <button
+                  key={root.mountName}
+                  type="button"
+                  className="hi0-napp-side__item"
+                  data-active={active}
+                  title={`${root.client} · ${root.hostPath} → ${root.containerPath}`}
+                  onClick={() => {
+                    setViewMode('browse');
+                    setCwd(folderPath);
+                  }}
+                >
+                  <Globe size={13.5} aria-hidden="true" />
+                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {root.name}
+                  </span>
+                  <span className="hi0-files-badge">{root.client}</span>
+                </button>
+              );
+            })}
+          </>
+        ) : null}
 
         <div className="hi0-napp-side__sep" />
 

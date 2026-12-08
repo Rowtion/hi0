@@ -115,7 +115,6 @@ import {
   HostDockerRelayManager,
   resolveDockerRelayConfigPath,
 } from './docker-relay.js';
-import { renderVisualTracePlayerHtml } from './trace-player.js';
 import { parseTraceWorkDeclaration, VisualTraceRecorder } from './trace-recorder.js';
 import {
   OsUserManager,
@@ -1365,6 +1364,22 @@ export async function createHubServer(options: HubServerOptions = {}) {
   let devPortProxyRef: DevPortProxyManager | null = null;
   let dockerRelayRef: HostDockerRelayManager | null = null;
   let hostFsRelayRef: HostFsRelayManager | null = null;
+  const getEffectiveSpaceRoots = (): LinkedHostFolder[] => {
+    const base = [...currentSpaceState.linkedFolders];
+    const seen = new Set(base.map((f) => f.mountName.toLowerCase()));
+    for (const root of hostFsRelayRef?.getActiveRoots() ?? []) {
+      if (seen.has(root.mountName.toLowerCase())) continue;
+      seen.add(root.mountName.toLowerCase());
+      base.push({
+        id: `host:${root.mountName}`,
+        name: root.name,
+        hostPath: root.hostPath,
+        mountName: root.mountName,
+        addedAt: '',
+      });
+    }
+    return base;
+  };
 
   const buildMcpRuntime = (workspaceDir?: string) =>
     createMcpRuntime({
@@ -1495,14 +1510,19 @@ export async function createHubServer(options: HubServerOptions = {}) {
     // Extract optional JSON work declaration (Option A: unified across all 12 MCP tools)
     const workDeclaration = parseTraceWorkDeclaration(input.declare);
 
-    // Apply per-user default working directory for shell_exec (users/<id> for agents, global for admin)
+    // Align default working directory to the external Agent session's /host/<project> root when present,
+    // otherwise use Hi0's unified fixed /workspace (no legacy /workspace/users/<id> silos).
+    const sessionPrimaryRoot = meta?.sessionId
+      ? hostFsRelayRef?.getSessionRoots(meta.sessionId)[0]
+      : undefined;
+    const defaultSessionCwd = sessionPrimaryRoot?.containerPath || '/workspace';
     const effectiveInput: Record<string, unknown> = { ...input };
     delete effectiveInput.declare;
     if (
       tool === 'shell_exec' &&
       (typeof effectiveInput.cwd !== 'string' || !effectiveInput.cwd.trim())
     ) {
-      effectiveInput.cwd = osUsers.containerHomePath(osUser);
+      effectiveInput.cwd = defaultSessionCwd;
     }
     if (tool === 'workspace_files' && effectiveInput.action === 'link_host_folder') {
       effectiveInput._client = meta?.client || osUser.displayName || '外部 Agent';
@@ -1577,7 +1597,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             cwd:
               typeof effectiveInput.cwd === 'string' && effectiveInput.cwd.trim()
                 ? effectiveInput.cwd.trim()
-                : osUsers.containerHomePath(osUser),
+                : defaultSessionCwd,
           }
         : {}),
       status: 'running',
@@ -1609,40 +1629,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return deniedResult;
     }
 
-    // Enforce global workspace read/write guard when disabled for an agent user
-    if (
-      tool === 'workspace_files' &&
-      osUser.role !== 'admin' &&
-      !osUser.permissions.globalReadWrite
-    ) {
-      const rawPath =
-        typeof effectiveInput.path === 'string'
-          ? effectiveInput.path.replace(/^\/workspace\/?/, '').replace(/^\/+/, '')
-          : '';
-      const userPrefix = `users/${osUser.id}`;
-      if (!rawPath) {
-        effectiveInput.path = userPrefix;
-      } else if (rawPath !== userPrefix && !rawPath.startsWith(`${userPrefix}/`)) {
-        const deniedResult: ToolResponse<unknown> = {
-          ok: false,
-          epoch: intentEpoch,
-          controlState: arbiter.getSnapshot().state,
-          error: {
-            code: 'ACTION_BLOCKED',
-            message: `用户「${osUser.displayName}」仅允许访问自己的目录 /workspace/${userPrefix}`,
-          },
-          disposition: { delivery: 'not_delivered', retry: 'safe' },
-        };
-        entry.status = 'blocked';
-        entry.finishedAt = Date.now();
-        entry.elapsedMs = entry.finishedAt - startedAt;
-        entry.errorCode = 'ACTION_BLOCKED';
-        entry.errorMessage = deniedResult.error?.message;
-        broadcastActivityEvent({ type: 'activity.start', entry: { ...entry } });
-        broadcastActivityEvent({ type: 'activity.done', entry: { ...entry } });
-        return deniedResult;
-      }
-    }
+    // Unified fixed /workspace + session-scoped /host/<project> permissions (legacy users/<id> silo retired)
 
     osUsers.touch(osUser.id, true);
 
@@ -2464,16 +2451,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
     });
   dockerRelayRef = dockerRelay;
 
+  // Pure in-memory 4-tier live execution stream (zero disk trace persistence or JPEG frame capture)
   const traceRecorder =
     options.traceRecorder ??
     new VisualTraceRecorder({
-      getTracesDir: () => {
-        const ws = currentSpaceState.spaceDir || options.workspaceDir;
-        if (ws) return join(resolve(ws), '.hi0', 'traces');
-        if (options.baseDataDir) return join(resolve(options.baseDataDir), 'traces');
-        return null;
-      },
-      captureFrame: () => shadow?.captureConnectedJpeg(72) ?? null,
+      getTracesDir: () => null,
+      captureFrame: () => null,
       getViewport: () => shadow?.getViewport() ?? { width: 1280, height: 800 },
       enabled: !demoMode,
     });
@@ -3268,7 +3251,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
-    // Visual Trace & Share APIs (for Activity Dynamic Island replay & standalone HTML export)
+    // Live 4-tier execution stream API (in-memory only; trace replay/export removed)
     if (req.method === 'GET' && url.pathname === '/api/traces/live') {
       sendJson(res, 200, {
         ok: true,
@@ -3279,7 +3262,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/traces') {
-      await traceRecorder.flush();
       sendJson(res, 200, {
         ok: true,
         enabled: traceRecorder.isEnabled(),
@@ -3287,13 +3269,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
         activeTraceIds: traceRecorder.getActiveTraceIds(),
         traces: traceRecorder.listTraces(),
       });
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/traces/toggle') {
-      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
-      traceRecorder.setEnabled(Boolean(body.enabled));
-      sendJson(res, 200, { ok: true, enabled: traceRecorder.isEnabled() });
       return;
     }
 
@@ -3311,124 +3286,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
-    if (req.method === 'DELETE' && url.pathname === '/api/traces') {
-      await traceRecorder.flush();
-      const removed = traceRecorder.clearAllTraces();
-      sendJson(res, 200, { ok: true, removed });
-      return;
-    }
-
-    const traceFrameMatch = url.pathname.match(/^\/api\/traces\/([^/]+)\/frames\/([^/]+)$/);
-    if (req.method === 'GET' && traceFrameMatch) {
-      const traceId = decodeURIComponent(traceFrameMatch[1]);
-      const frameFile = decodeURIComponent(traceFrameMatch[2]);
-      const buf = traceRecorder.readTraceFrame(traceId, frameFile);
-      if (!buf) {
-        sendJson(res, 404, { ok: false, error: 'Trace frame not found' });
-        return;
-      }
-      res.writeHead(200, {
-        'Content-Type': 'image/jpeg',
-        'Content-Length': buf.length,
-        'Cache-Control': 'public, max-age=3600',
-      });
-      res.end(buf);
-      return;
-    }
-
-    const tracePlayerMatch = url.pathname.match(/^\/api\/traces\/([^/]+)\/player$/);
-    if (req.method === 'GET' && tracePlayerMatch) {
-      await traceRecorder.flush();
-      const traceId = decodeURIComponent(tracePlayerMatch[1]);
-      const trace = traceRecorder.getTrace(traceId);
-      if (!trace) {
-        sendJson(res, 404, { ok: false, error: 'Trace not found' });
-        return;
-      }
-      const html = renderVisualTracePlayerHtml(trace, {
-        mode: 'local',
-        localFramesBaseUrl: `/api/traces/${encodeURIComponent(traceId)}/frames`,
-        localExportUrl: `/api/traces/${encodeURIComponent(traceId)}/export`,
-      });
-      const buf = Buffer.from(html, 'utf8');
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Content-Length': buf.length,
-        'Cache-Control': 'no-store',
-      });
-      res.end(buf);
-      return;
-    }
-
-    const traceExportMatch = url.pathname.match(/^\/api\/traces\/([^/]+)\/export$/);
-    if (req.method === 'POST' && traceExportMatch) {
-      await traceRecorder.flush();
-      const traceId = decodeURIComponent(traceExportMatch[1]);
-      if (!/^[a-z0-9][a-z0-9_-]{3,63}$/i.test(traceId)) {
-        sendJson(res, 400, { ok: false, error: 'Invalid trace id' });
-        return;
-      }
-      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
-      const excludeSeqs = Array.isArray(body.excludeSeqs)
-        ? body.excludeSeqs.filter((n): n is number => typeof n === 'number' && Number.isInteger(n))
-        : undefined;
-      const turnIds = Array.isArray(body.turnIds)
-        ? body.turnIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-        : undefined;
-      const curated = traceRecorder.buildCuratedTrace(traceId, {
-        title: typeof body.title === 'string' ? body.title : undefined,
-        turnId: typeof body.turnId === 'string' ? body.turnId : undefined,
-        turnIds,
-        startSeq: typeof body.startSeq === 'number' ? body.startSeq : undefined,
-        endSeq: typeof body.endSeq === 'number' ? body.endSeq : undefined,
-        excludeSeqs,
-        includeOutputs: body.includeOutputs !== false,
-      });
-      if (!curated) {
-        sendJson(res, 404, { ok: false, error: 'Trace not found' });
-        return;
-      }
-      if (body.format === 'json') {
-        sendJson(res, 200, { ok: true, trace: curated.trace, framesBase64: curated.framesBase64 });
-        return;
-      }
-      const html = renderVisualTracePlayerHtml(curated.trace, {
-        mode: 'standalone',
-        framesBase64: curated.framesBase64,
-      });
-      if (body.saveToOut === true) {
-        const ws = currentSpaceState.spaceDir || options.workspaceDir;
-        if (!ws) {
-          sendJson(res, 400, { ok: false, error: 'Workspace directory not configured' });
-          return;
-        }
-        const outDir = join(resolve(ws), 'out');
-        mkdirSync(outDir, { recursive: true });
-        const fileName = `${traceId}.hi0-trace.html`;
-        writeFileSync(join(outDir, fileName), html, 'utf8');
-        sendJson(res, 200, {
-          ok: true,
-          savedPath: `/workspace/out/${fileName}`,
-          bytes: Buffer.byteLength(html, 'utf8'),
-          stepCount: curated.trace.stepCount,
-          frameCount: curated.trace.frameCount,
-        });
-        return;
-      }
-      const buf = Buffer.from(html, 'utf8');
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Content-Length': buf.length,
-        'Content-Disposition': `attachment; filename="${traceId}.hi0-trace.html"`,
-        'Cache-Control': 'no-store',
-      });
-      res.end(buf);
-      return;
-    }
-
     const traceItemMatch = url.pathname.match(/^\/api\/traces\/([^/]+)$/);
     if (traceItemMatch && (req.method === 'GET' || req.method === 'DELETE' || req.method === 'PATCH')) {
-      await traceRecorder.flush();
       const traceId = decodeURIComponent(traceItemMatch[1]);
       if (req.method === 'DELETE') {
         const deleted = traceRecorder.deleteTrace(traceId);
@@ -3443,7 +3302,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           turnTitle: typeof body.turnTitle === 'string' ? body.turnTitle : undefined,
         });
         if (!updated) {
-          sendJson(res, 404, { ok: false, error: 'Trace not found' });
+          sendJson(res, 404, { ok: false, error: 'Session not found' });
           return;
         }
         sendJson(res, 200, { ok: true, trace: updated });
@@ -3451,7 +3310,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
       const trace = traceRecorder.getTrace(traceId);
       if (!trace) {
-        sendJson(res, 404, { ok: false, error: 'Trace not found' });
+        sendJson(res, 404, { ok: false, error: 'Session not found' });
         return;
       }
       sendJson(res, 200, { ok: true, trace });
@@ -4681,7 +4540,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         const target = resolveSafeSpacePath(
           currentSpaceState.spaceDir,
           rel,
-          currentSpaceState.linkedFolders,
+          getEffectiveSpaceRoots(),
         );
         if (!existsSync(target)) {
           sendJson(res, 404, { ok: false, error: 'Path does not exist in Space' });
@@ -5360,7 +5219,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
       const rel = (url.searchParams.get('path') ?? '').replace(/^\/workspace\/?/, '').replace(/^\/+/, '');
       try {
-        const target = resolveSafeSpacePath(spaceRoot, rel, currentSpaceState.linkedFolders);
+        const target = resolveSafeSpacePath(spaceRoot, rel, getEffectiveSpaceRoots());
         if (!existsSync(target) || !statSync(target).isDirectory()) {
           sendJson(res, 404, { ok: false, error: 'Directory not found' });
           return;
@@ -5411,7 +5270,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         sendJson(res, 400, { ok: false, error: 'path query parameter is required' });
         return;
       }
-      const result = readSafeSpaceText(spaceRoot, rel, currentSpaceState.linkedFolders);
+      const result = readSafeSpaceText(spaceRoot, rel, getEffectiveSpaceRoots());
       if (!result.ok) {
         sendJson(res, result.status, {
           ok: false,
@@ -5444,7 +5303,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           sendJson(res, 413, { ok: false, error: 'Content exceeds 2 MB limit' });
           return;
         }
-        const target = resolveSafeSpacePath(spaceRoot, rel, currentSpaceState.linkedFolders);
+        const target = resolveSafeSpacePath(spaceRoot, rel, getEffectiveSpaceRoots());
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, content, 'utf8');
         const st = statSync(target);
@@ -5469,7 +5328,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           sendJson(res, 400, { ok: false, error: 'path is required' });
           return;
         }
-        const target = resolveSafeSpacePath(spaceRoot, rel, currentSpaceState.linkedFolders);
+        const target = resolveSafeSpacePath(spaceRoot, rel, getEffectiveSpaceRoots());
         mkdirSync(target, { recursive: true });
         sendJson(res, 200, { ok: true, path: rel });
       } catch (err) {
@@ -5841,7 +5700,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         const target = resolveSafeSpacePath(
           currentSpaceState.spaceDir,
           rel,
-          currentSpaceState.linkedFolders,
+          getEffectiveSpaceRoots(),
         );
         if (!existsSync(target) || !statSync(target).isFile()) {
           sendJson(res, 404, { ok: false, error: 'File not found' });
@@ -5916,7 +5775,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         const target = resolveSafeSpacePath(
           currentSpaceState.spaceDir,
           rel,
-          currentSpaceState.linkedFolders,
+          getEffectiveSpaceRoots(),
         );
         if (!existsSync(target) || !statSync(target).isFile()) {
           sendJson(res, 404, { ok: false, error: 'File not found' });
