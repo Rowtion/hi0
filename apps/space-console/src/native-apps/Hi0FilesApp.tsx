@@ -136,12 +136,15 @@ export function Hi0FilesApp({
   initialPath = '',
   recentOutputs = [],
   onOpenInNotes,
-  onOpenInPreview: _onOpenInPreview,
+  onOpenInPreview,
   onOpenInBrowser,
 }: Hi0FilesAppProps) {
   const { t, tp, locale, formatDate: formatLocaleDate } = useI18n();
   const isZh = locale.startsWith('zh');
   const parsedInit = useMemo(() => {
+    if (initialPath === '__browse_root__') {
+      return { mode: 'browse' as const, focus: null, dir: '' };
+    }
     if (initialPath.startsWith('__focus__:')) {
       return { mode: 'canvas' as const, focus: initialPath.slice('__focus__:'.length), dir: '' };
     }
@@ -298,7 +301,10 @@ export function Hi0FilesApp({
   }, [loadTrash, loadLinkedFolders, loadSessionHostRoots]);
 
   useEffect(() => {
-    if (initialPath.startsWith('__focus__:')) {
+    if (initialPath === '__browse_root__') {
+      setViewMode('browse');
+      setCwd('');
+    } else if (initialPath.startsWith('__focus__:')) {
       setViewMode('canvas');
       setActiveTagFilter(null);
       setCanvasFocusPath(initialPath.slice('__focus__:'.length));
@@ -426,9 +432,7 @@ export function Hi0FilesApp({
     }
     if (cls.kind === 'preview') {
       setExpandedFilePath(null);
-      setActiveTagFilter(null);
-      setCanvasFocusPath(normalizeTagPath(entry.path));
-      setViewMode('canvas');
+      onOpenInPreview(entry.path);
       return;
     }
     if (cls.kind === 'editor') {

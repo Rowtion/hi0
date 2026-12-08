@@ -27,6 +27,8 @@ import {
 } from './ui/arc';
 import { MacScrollArea } from './components/MacScrollArea';
 import { DockOutputsStack } from './components/DockOutputsStack';
+import { SpaceQuickLookOverlay } from './components/SpaceQuickLookOverlay';
+import { normalizeTagPath } from './lib/space-tags';
 import { formatActivitySummary, type LocalizableActivitySummary } from './lib/activity-summary';
 import {
   computeMaxOutputMtimeMs,
@@ -510,24 +512,36 @@ export function App() {
     }
   });
 
+  const [quickLookPath, setQuickLookPath] = useState<string | null>(null);
+
   const openNativeApp = useCallback(
     (id: NativeAppId, targetPath?: string | null) => {
       wlandRef.current?.input.blur();
-      const resolvedId: NativeAppId = id === 'preview' ? 'files' : id;
-      const resolvedTarget =
-        id === 'preview' && targetPath
-          ? `__focus__:${targetPath.replace(/^\/workspace\/?/, '').replace(/^\/+/, '')}`
-          : targetPath;
+      // Global Preview is a lightweight desktop Quick Look overlay — never hijacks Files window
+      if (id === 'preview') {
+        const cleanTarget = targetPath ? normalizeTagPath(targetPath) : '';
+        if (cleanTarget) {
+          setQuickLookPath(cleanTarget);
+          return;
+        }
+        const fallbackOutput = recentOutputsRef.current.find((o) => !o.isDirectory);
+        if (fallbackOutput) {
+          setQuickLookPath(normalizeTagPath(fallbackOutput.path));
+          return;
+        }
+        // Nothing to quick-look yet; fall through to Files app
+        id = 'files';
+      }
       const z = allocateWindowZ();
-      setFocusedNativeApp(resolvedId);
+      setFocusedNativeApp(id);
       setNativeApps((prev) => ({
         ...prev,
-        [resolvedId]: {
-          ...prev[resolvedId],
+        [id]: {
+          ...prev[id],
           open: true,
           minimized: false,
           zIndex: z,
-          ...(resolvedTarget !== undefined ? { targetPath: resolvedTarget } : {}),
+          ...(targetPath !== undefined ? { targetPath } : {}),
         },
       }));
     },
@@ -1396,12 +1410,8 @@ export function App() {
       void openInFinder(cleanRel);
       return;
     }
-    if (cls.kind === 'preview') {
-      openNativeApp('preview', cleanRel);
-      return;
-    }
-    if (cls.kind === 'editor') {
-      openNativeApp('notes', cleanRel);
+    if (cls.kind === 'preview' || cls.kind === 'editor') {
+      setQuickLookPath(normalizeTagPath(cleanRel));
       return;
     }
     // Directories, archives, installers, and other binary files open in Hi0's native Files app
@@ -3364,6 +3374,16 @@ export function App() {
         onOpenFileInApp={(appId, relPath) => openNativeApp(appId, relPath)}
         onOpenOutput={(path) => void handleOpenWorkspaceOutput(path)}
         onGuideAction={handleGuideAction}
+      />
+
+      {/* Lightweight Desktop Quick Look Overlay (decoupled from Files window) */}
+      <SpaceQuickLookOverlay
+        filePath={quickLookPath}
+        recentOutputs={recentOutputs}
+        onClose={() => setQuickLookPath(null)}
+        onSelectPath={(rel) => setQuickLookPath(rel)}
+        onEditInNotes={(rel) => openNativeApp('notes', rel)}
+        onOpenInFiles={(dir) => openNativeApp('files', dir ? dir : '__browse_root__')}
       />
 
       {/* macOS-Style Drill-Down System Settings */}

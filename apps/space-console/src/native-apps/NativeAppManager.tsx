@@ -131,7 +131,7 @@ export function mapRuntimeIdToNativeApp(runtimeAppId: string): NativeAppId | nul
   if (runtimeAppId === 'nautilus' || runtimeAppId === 'files') return 'files';
   if (runtimeAppId === 'gnome-text-editor' || runtimeAppId === 'notes') return 'notes';
   if (runtimeAppId === 'eog' || runtimeAppId === 'loupe' || runtimeAppId === 'papers' || runtimeAppId === 'preview') {
-    return 'files';
+    return 'preview';
   }
   if (runtimeAppId === 'guide' || runtimeAppId === '__hi0_guide__') return 'guide';
   if (runtimeAppId === 'activity' || runtimeAppId === '__hi0_activity__') return 'activity';
@@ -238,7 +238,7 @@ export function NativeAppManager({
                   initialPath={st.targetPath ?? ''}
                   recentOutputs={recentOutputs}
                   onOpenInNotes={(p) => onOpenFileInApp('notes', p)}
-                  onOpenInPreview={(p) => onOpenFileInApp('files', `__focus__:${p}`)}
+                  onOpenInPreview={(p) => onOpenFileInApp('preview', p)}
                   onOpenInBrowser={onOpenOutput}
                 />
               ) : id === 'notes' ? (
