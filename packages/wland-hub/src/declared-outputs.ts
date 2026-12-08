@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { OutputOwnerInfo, WorkspaceOutputItem } from './activity.js';
 import { resolveSafeSpacePath, type LinkedHostFolder } from './space-config.js';
@@ -109,7 +110,15 @@ export class DeclaredOutputsStore {
   private getStoreFilePath(): string | null {
     const dir = this.getSpaceDir();
     if (!dir || !dir.trim()) return null;
-    return join(dir, '.hi0', 'outputs.json');
+    const hi0Dir = join(dir, '.hi0');
+    const storeFile = join(hi0Dir, 'outputs.json');
+    try {
+      if (existsSync(hi0Dir) && lstatSync(hi0Dir).isSymbolicLink()) return null;
+      if (existsSync(storeFile) && lstatSync(storeFile).isSymbolicLink()) return null;
+    } catch {
+      return null;
+    }
+    return storeFile;
   }
 
   private ensureLoaded(): void {
@@ -160,8 +169,11 @@ export class DeclaredOutputsStore {
   private persist(): void {
     const target = this.getStoreFilePath();
     if (!target) return;
+    let tmpPath: string | null = null;
     try {
-      mkdirSync(dirname(target), { recursive: true });
+      const parentDir = dirname(target);
+      mkdirSync(parentDir, { recursive: true });
+      if (lstatSync(parentDir).isSymbolicLink()) return;
       const ordered = Array.from(this.records.values())
         .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
         .slice(0, MAX_DECLARED_OUTPUTS);
@@ -169,8 +181,19 @@ export class DeclaredOutputsStore {
         version: 1,
         items: ordered,
       };
-      writeFileSync(target, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+      // Atomic temp-file + rename never follows a symlink planted at outputs.json
+      tmpPath = `${target}.${randomBytes(6).toString('hex')}.tmp`;
+      writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+      renameSync(tmpPath, target);
+      tmpPath = null;
     } catch {
+      if (tmpPath) {
+        try {
+          rmSync(tmpPath, { force: true });
+        } catch {
+          // Ignore cleanup error
+        }
+      }
       // Non-fatal persistence error
     }
   }

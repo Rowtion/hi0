@@ -221,6 +221,13 @@ export function isSensitiveHostRoot(
       `${home}\\.aws`,
       `${home}\\.kube`,
       `${home}\\.config`,
+      `${home}\\.docker`,
+      `${home}\\.claude`,
+      `${home}\\.codex`,
+      `${home}\\.cursor`,
+      `${home}\\.gemini`,
+      `${appData}\\Hi0`,
+      `${localAppData}\\Hi0`,
       `${appData}\\Microsoft\\Protect`,
       `${appData}\\Microsoft\\Credentials`,
       `${localAppData}\\Microsoft\\Credentials`,
@@ -231,41 +238,56 @@ export function isSensitiveHostRoot(
     return forbiddenPrefixes.some((prefix) => isPathEqualOrInside(resolvedPath, prefix, 'win32'));
   }
 
-  const forbiddenExact = new Set([
-    '/',
-    '/System',
-    '/Library',
-    '/Applications',
-    '/Users',
-    '/usr',
-    '/bin',
-    '/sbin',
-    '/etc',
-    '/var',
-    '/private',
-    '/Volumes',
-    normHome,
-    normalizeComparablePath(join(home, 'Library'), platform),
-  ]);
+  const forbiddenExact = new Set(
+    [
+      '/',
+      '/System',
+      '/Library',
+      '/Applications',
+      '/Users',
+      '/usr',
+      '/bin',
+      '/sbin',
+      '/etc',
+      '/var',
+      '/private',
+      '/Volumes',
+      normHome,
+      join(home, 'Library'),
+    ].map((p) => normalizeComparablePath(p, platform)),
+  );
   if (forbiddenExact.has(normalized)) return true;
 
   const forbiddenPrefixes = [
     '/System',
+    '/etc',
     '/private/etc',
     '/private/var/db',
     '/private/var/root',
     '/private/var/vm',
+    join(home, 'Library'),
     join(home, '.ssh'),
     join(home, '.gnupg'),
     join(home, '.aws'),
     join(home, '.kube'),
     join(home, '.config'),
-    join(home, 'Library', 'Keychains'),
-    join(home, 'Library', 'Cookies'),
-    join(home, 'Library', 'Mail'),
-    join(home, 'Library', 'Messages'),
+    join(home, '.docker'),
+    join(home, '.claude'),
+    join(home, '.codex'),
+    join(home, '.cursor'),
+    join(home, '.gemini'),
+    join(home, '.npmrc'),
+    join(home, '.netrc'),
+    join(home, '.pypirc'),
+    join(home, '.git-credentials'),
   ];
   return forbiddenPrefixes.some((prefix) => isPathEqualOrInside(resolvedPath, prefix, platform));
+}
+
+function realpathCanonical(targetPath: string): string {
+  return typeof realpathSync.native === 'function'
+    ? realpathSync.native(targetPath)
+    : realpathSync(targetPath);
 }
 
 export function validateLinkedHostFolder(
@@ -285,13 +307,13 @@ export function validateLinkedHostFolder(
     throw new Error('只能共享文件夹，不能直接共享单个文件');
   }
   accessSync(resolved, constants.R_OK);
-  const realPath = realpathSync(resolved);
+  const realPath = realpathCanonical(resolved);
 
   if (isSensitiveHostRoot(resolved) || isSensitiveHostRoot(realPath)) {
     throw new Error('为保护宿主机安全，不能共享系统目录、用户主目录根目录或敏感凭据目录');
   }
 
-  const realSpaceRoot = existsSync(spaceDir) ? realpathSync(spaceDir) : resolve(spaceDir);
+  const realSpaceRoot = existsSync(spaceDir) ? realpathCanonical(spaceDir) : resolve(spaceDir);
   if (normalizeComparablePath(realPath) === normalizeComparablePath(realSpaceRoot)) {
     return {
       hostPath: realPath,

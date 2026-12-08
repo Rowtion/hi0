@@ -42,9 +42,9 @@ if [ "$#" -eq 1 ]; then
           ;;
       esac
       # Prevent local privilege escalation via untrusted .deb maintainer scripts:
-      # When invoked via sudo by non-root guiuser, require the .deb SHA-256 to match
-      # a verified artifactSha256 entry in root-owned /usr/local/lib/hi0/app-catalog.json.
-      if [ -n "${SUDO_USER:-}" ] && [ "${HI0_ALLOW_UNVERIFIED_DEB:-0}" != "1" ]; then
+      # UNCONDITIONALLY require the .deb SHA-256 to match a verified artifactSha256 entry
+      # in root-owned /usr/local/lib/hi0/app-catalog.json (including on root boot replay).
+      if [ "${HI0_ALLOW_UNVERIFIED_DEB:-0}" != "1" ]; then
         python3 - "$deb_abs" <<'PY'
 import hashlib, json, sys
 

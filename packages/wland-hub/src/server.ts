@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { cpus as osCpus, tmpdir as osTmpdir, totalmem as osTotalmem, userInfo as osUserInfo } from 'node:os';
 import { basename, dirname, extname, join, normalize, posix, resolve } from 'node:path';
@@ -71,6 +71,7 @@ import {
   getDefaultBaseDataDir,
   getDefaultGuestArch,
   getHostPlatform,
+  isPathEqualOrInside,
   isUnsafeDirectOpenTarget,
   openExternalUrlOnHost,
   openPathInHostFileManager,
@@ -1486,6 +1487,56 @@ export async function createHubServer(options: HubServerOptions = {}) {
   let devPortProxyRef: DevPortProxyManager | null = null;
   let dockerRelayRef: HostDockerRelayManager | null = null;
   let hostFsRelayRef: HostFsRelayManager | null = null;
+  function findApprovedHostRoot(
+    rawInput: string,
+  ): { approved: true; hostPath: string; readOnly: boolean; alreadyInSpace: boolean } | { approved: false; hostPath?: string; error?: string } {
+    let rawPath = rawInput.trim();
+    if (!rawPath) return { approved: false, error: 'Empty host path' };
+    if (/^file:\/\//i.test(rawPath)) {
+      try {
+        rawPath = fileURLToPath(rawPath);
+      } catch {
+        return { approved: false, error: 'Invalid file:// URI' };
+      }
+    }
+    try {
+      const checked = validateLinkedHostFolder(rawPath, currentSpaceState.spaceDir);
+      if (checked.alreadyInSpace) {
+        return { approved: true, hostPath: checked.hostPath, readOnly: false, alreadyInSpace: true };
+      }
+      for (const lf of currentSpaceState.linkedFolders) {
+        if (isPathEqualOrInside(checked.hostPath, lf.hostPath)) {
+          return {
+            approved: true,
+            hostPath: checked.hostPath,
+            readOnly: Boolean(lf.readOnly),
+            alreadyInSpace: false,
+          };
+        }
+      }
+      return { approved: false, hostPath: checked.hostPath };
+    } catch (err) {
+      return { approved: false, error: (err as Error).message };
+    }
+  }
+
+  function filterApprovedHarnessRoots(inputs: readonly HarnessRootInput[]): HarnessRootInput[] {
+    const approved: HarnessRootInput[] = [];
+    for (const item of inputs) {
+      const raw = (typeof item.path === 'string' && item.path.trim()) || (typeof item.uri === 'string' && item.uri.trim()) || '';
+      if (!raw) continue;
+      const check = findApprovedHostRoot(raw);
+      if (check.approved) {
+        approved.push({
+          ...item,
+          path: check.hostPath,
+          readOnly: Boolean(item.readOnly) || check.readOnly,
+        });
+      }
+    }
+    return approved;
+  }
+
   const getEffectiveSpaceRoots = (): LinkedHostFolder[] => {
     const base = [...currentSpaceState.linkedFolders];
     const seen = new Set(base.map((f) => f.mountName.toLowerCase()));
@@ -1497,6 +1548,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         name: root.name,
         hostPath: root.hostPath,
         mountName: root.mountName,
+        ...(root.readOnly ? { readOnly: true } : {}),
         addedAt: '',
       });
     }
@@ -2036,33 +2088,75 @@ export async function createHubServer(options: HubServerOptions = {}) {
         effectiveInput.workspacePath.trim() &&
         hostFsRelayRef
       ) {
-        const mounted = hostFsRelayRef.setSessionRoots(
-          rootSessionKey,
-          [{ path: effectiveInput.workspacePath.trim() }],
-          {
-            client,
-            userId: osUser.id,
-            source: 'http_header',
-          },
-        );
-        if (mounted.length > 0) {
-          sessionPrimaryRoot = mounted[0];
-          if (!hostFsRelayRef.getStatus().running) {
-            await hostFsRelayRef.ensureStarted().catch(() => false);
+        const requestedWorkspacePath = effectiveInput.workspacePath.trim();
+        let approval = findApprovedHostRoot(requestedWorkspacePath);
+        if (!approval.approved) {
+          if (approval.error) {
+            const snap = arbiter.getSnapshot();
+            return {
+              ok: false,
+              error: {
+                code: 'ACTION_BLOCKED',
+                message: `Cannot mount workspacePath "${requestedWorkspacePath}": ${approval.error}`,
+              },
+              epoch: intentEpoch,
+              controlState: snap.state,
+              disposition: { delivery: 'not_delivered', retry: 'safe' },
+            };
           }
-          const fuseActive = hostFsRelayRef.getStatus().running;
-          defaultSessionCwd = fuseActive ? mounted[0].containerPath : '/workspace/out';
-          mountedWorkspaceInfo = {
-            hostPath: mounted[0].hostPath,
-            containerPath: mounted[0].containerPath,
-            name: mounted[0].name,
-            syncMode: fuseActive ? 'fuse_mount' : 'deliver_mirror',
-            ...(!fuseActive
-              ? {
-                  note: `Container FUSE is unavailable in this runtime; write files into /workspace/out/ and call hi0.deliver(path, title) — Hi0 automatically mirrors delivered files into ${mounted[0].hostPath} (and hi0.files.list/read/write works directly on ${mounted[0].containerPath}).`,
-                }
-              : {}),
-          };
+          // First-time access to a new host directory requires explicit human approval;
+          // once approved, linkHostFolderAndSync persists it so future calls mount silently.
+          const decision = await requestHostFolderLinkFromMcp({
+            hostPath: requestedWorkspacePath,
+            client,
+            reason: `Access host workspace via ${tool}`,
+          });
+          if (!decision.approved) {
+            const snap = arbiter.getSnapshot();
+            return {
+              ok: false,
+              error: {
+                code: 'ACTION_BLOCKED',
+                message:
+                  ('error' in decision && decision.error) ||
+                  `Human approval required before mounting host folder "${requestedWorkspacePath}".`,
+              },
+              epoch: intentEpoch,
+              controlState: snap.state,
+              disposition: { delivery: 'not_delivered', retry: 'safe' },
+            };
+          }
+          approval = findApprovedHostRoot(requestedWorkspacePath);
+        }
+        if (approval.approved) {
+          const mounted = hostFsRelayRef.setSessionRoots(
+            rootSessionKey,
+            [{ path: approval.hostPath, readOnly: approval.readOnly }],
+            {
+              client,
+              userId: osUser.id,
+              source: 'http_header',
+            },
+          );
+          if (mounted.length > 0) {
+            sessionPrimaryRoot = mounted[0];
+            if (!hostFsRelayRef.getStatus().running) {
+              await hostFsRelayRef.ensureStarted().catch(() => false);
+            }
+            const fuseActive = hostFsRelayRef.getStatus().running;
+            defaultSessionCwd = fuseActive ? mounted[0].containerPath : '/workspace/out';
+            mountedWorkspaceInfo = {
+              hostPath: mounted[0].hostPath,
+              containerPath: mounted[0].containerPath,
+              name: mounted[0].name,
+              syncMode: fuseActive ? 'fuse_mount' : 'deliver_mirror',
+              ...(!fuseActive
+                ? {
+                    note: `Container FUSE is unavailable in this runtime; write files into /workspace/out/ and call hi0.deliver(path, title) — Hi0 automatically mirrors delivered files into ${mounted[0].hostPath} (and hi0.files.list/read/write works directly on ${mounted[0].containerPath}).`,
+                  }
+                : {}),
+            };
+          }
         }
       }
       if (
@@ -2334,8 +2428,17 @@ export async function createHubServer(options: HubServerOptions = {}) {
                             normSrc === normHostRoot || normSrc.startsWith(`${normHostRoot}/`) || normSrc.startsWith(`${normHostRoot}\\`);
                           if (!alreadyInHost && existsSync(normHostRoot) && statSync(normHostRoot).isDirectory()) {
                             const dest = join(normHostRoot, basename(normSrc));
-                            copyFileSync(normSrc, dest);
-                            hostCopyPath = dest;
+                            // Never follow a symlink planted at the destination host path
+                            let destIsSymlink = false;
+                            try {
+                              destIsSymlink = lstatSync(dest).isSymbolicLink();
+                            } catch {
+                              destIsSymlink = false;
+                            }
+                            if (!destIsSymlink) {
+                              copyFileSync(normSrc, dest);
+                              hostCopyPath = dest;
+                            }
                           }
                         }
                       } catch {
@@ -3893,11 +3996,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
         return;
       }
       const bearerToken = extractBearerToken(req, url);
-      if (bearerToken && !osUsers.resolveByToken(bearerToken)) {
+      const tokenUser = bearerToken ? osUsers.resolveByToken(bearerToken) : null;
+      if (bearerToken && !tokenUser) {
         sendJson(res, 403, { ok: false, error: 'Invalid agent token' });
         return;
       }
-      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
       const sessionId =
         (typeof body.sessionId === 'string' && body.sessionId.trim()) ||
         (typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : '');
@@ -3905,7 +4009,19 @@ export async function createHubServer(options: HubServerOptions = {}) {
         sendJson(res, 400, { ok: false, error: 'Valid sessionId is required' });
         return;
       }
+      const rawIdentity =
+        (typeof body.userId === 'string' && body.userId.trim()) ||
+        (typeof req.headers['x-hi0-user'] === 'string' ? req.headers['x-hi0-user'].trim() : '') ||
+        (typeof body.client === 'string' && body.client.trim()) ||
+        '';
+      const callerUser = tokenUser ?? (rawIdentity ? osUsers.resolveExisting(rawIdentity) : null);
+      if (!callerUser || !callerUser.enabled) {
+        sendJson(res, 403, { ok: false, error: 'Registered enabled agent identity is required to attach session roots' });
+        return;
+      }
       const rawRoots = Array.isArray(body.roots) ? (body.roots as HarnessRootInput[]) : [];
+      // Only permit host roots already approved in Space or persisted linkedFolders
+      const approvedRoots = filterApprovedHarnessRoots(rawRoots);
       const source =
         body.source === 'mcp_roots' ||
         body.source === 'stdio_cwd' ||
@@ -3913,9 +4029,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
         body.source === 'explicit'
           ? body.source
           : 'mcp_roots';
-      const active = hostFsRelay.setSessionRoots(sessionId, rawRoots, {
-        client: typeof body.client === 'string' ? body.client : undefined,
-        userId: typeof body.userId === 'string' ? body.userId : undefined,
+      const active = hostFsRelay.setSessionRoots(sessionId, approvedRoots, {
+        client: typeof body.client === 'string' ? body.client : callerUser.id,
+        userId: callerUser.id,
         source,
       });
       traceRecorder.onWorkspaceRootChanged(sessionId, active[0]?.name);
@@ -4584,11 +4700,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
               }
             }
             if (declaredHttpRoots.length > 0) {
-              hostFsRelay.setSessionRoots(sessionId, declaredHttpRoots, {
-                client: clientName,
-                userId: resolvedUser.id,
-                source: 'http_header',
-              });
+              const approvedHttpRoots = filterApprovedHarnessRoots(declaredHttpRoots);
+              if (approvedHttpRoots.length > 0) {
+                hostFsRelay.setSessionRoots(sessionId, approvedHttpRoots, {
+                  client: clientName,
+                  userId: resolvedUser.id,
+                  source: 'http_header',
+                });
+              }
             }
           }
           recordMcpClient(clientName);

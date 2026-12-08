@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -14,12 +15,14 @@ import {
 } from 'node:fs';
 import { basename, dirname, extname, join, posix, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { isPathEqualOrInside, normalizeComparablePath } from './platform.js';
 import { resolveSafeSpacePath, type LinkedHostFolder } from './space-config.js';
 
 const execFileAsync = promisify(execFile);
 
 export const MAX_EDITOR_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 20_000;
+const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
 const TRASH_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 
 export const PROTECTED_SPACE_ROOTS = new Set([
@@ -83,6 +86,10 @@ export function normalizeSpaceRelPath(raw: string): string {
     .replace(/\\/g, '/')
     .replace(/^\/workspace\/?/, '')
     .replace(/^\/+/, '')
+    .replace(/\/+/g, '/')
+    .replace(/(^|\/)(?:\.\/)+/g, '$1')
+    .replace(/\/\.$/, '')
+    .replace(/^\.$/, '')
     .replace(/\/+$/, '')
     .trim();
 }
@@ -204,12 +211,38 @@ export function readSafeSpaceText(
   }
 }
 
+function assertNotSymlinkIfExists(p: string): void {
+  try {
+    if (lstatSync(p).isSymbolicLink()) {
+      throw Object.assign(new Error('Refusing symlink in protected Space metadata directory'), {
+        status: 403,
+      });
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+    throw err;
+  }
+}
+
+function isSafeSingleTrashFilename(name: string): boolean {
+  if (!name || name === '.' || name === '..') return false;
+  if (name.includes('/') || name.includes('\\') || name.includes('\0')) return false;
+  return basename(name) === name;
+}
+
 function trashDirs(spaceRoot: string) {
-  const base = join(resolve(spaceRoot), '.hi0', 'trash');
+  const hi0Dir = join(resolve(spaceRoot), '.hi0');
+  const base = join(hi0Dir, 'trash');
+  const itemsDir = join(base, 'items');
+  const indexPath = join(base, 'index.json');
+  assertNotSymlinkIfExists(hi0Dir);
+  assertNotSymlinkIfExists(base);
+  assertNotSymlinkIfExists(itemsDir);
+  assertNotSymlinkIfExists(indexPath);
   return {
     base,
-    itemsDir: join(base, 'items'),
-    indexPath: join(base, 'index.json'),
+    itemsDir,
+    indexPath,
   };
 }
 
@@ -219,13 +252,27 @@ function readTrashIndex(spaceRoot: string): SpaceTrashItem[] {
   try {
     const raw = JSON.parse(readFileSync(indexPath, 'utf8'));
     if (!Array.isArray(raw)) return [];
+    const realItemsDir = existsSync(itemsDir) ? realpathSync(itemsDir) : resolve(itemsDir);
     return raw.filter((item): item is SpaceTrashItem => {
       if (!item || typeof item !== 'object') return false;
       const rec = item as Partial<SpaceTrashItem>;
       if (typeof rec.id !== 'string' || !TRASH_ID_RE.test(rec.id)) return false;
-      if (typeof rec.name !== 'string' || !rec.name) return false;
+      if (typeof rec.name !== 'string' || !isSafeSingleTrashFilename(rec.name)) return false;
       if (typeof rec.originalPath !== 'string' || !rec.originalPath) return false;
-      return existsSync(join(itemsDir, rec.id, rec.name));
+      const payloadDir = join(itemsDir, rec.id);
+      const payloadPath = join(payloadDir, rec.name);
+      if (!isPathEqualOrInside(resolve(payloadPath), resolve(payloadDir))) return false;
+      try {
+        if (lstatSync(payloadDir).isSymbolicLink()) return false;
+        const st = lstatSync(payloadPath);
+        if (st.isSymbolicLink()) {
+          const realPayload = realpathSync(payloadPath);
+          if (!isPathEqualOrInside(realPayload, realItemsDir)) return false;
+        }
+        return true;
+      } catch {
+        return false;
+      }
     });
   } catch {
     return [];
@@ -235,7 +282,11 @@ function readTrashIndex(spaceRoot: string): SpaceTrashItem[] {
 function writeTrashIndex(spaceRoot: string, items: SpaceTrashItem[]): void {
   const { base, indexPath } = trashDirs(spaceRoot);
   mkdirSync(base, { recursive: true });
-  writeFileSync(indexPath, `${JSON.stringify(items, null, 2)}\n`, 'utf8');
+  assertNotSymlinkIfExists(base);
+  assertNotSymlinkIfExists(indexPath);
+  const tmpPath = `${indexPath}.${randomUUID().slice(0, 8)}.tmp`;
+  writeFileSync(tmpPath, `${JSON.stringify(items, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+  renameSync(tmpPath, indexPath);
 }
 
 function computeBoundedSize(absPath: string, budget = { remaining: 1500 }): number {
@@ -275,6 +326,24 @@ export function listSpaceTrash(spaceRoot: string): SpaceTrashItem[] {
   return items;
 }
 
+function assertLinkedFolderMutationAllowed(
+  targetAbs: string,
+  linkedFolders: readonly LinkedHostFolder[],
+): void {
+  const normTarget = normalizeComparablePath(resolve(targetAbs));
+  for (const lf of linkedFolders) {
+    const normRoot = normalizeComparablePath(resolve(lf.hostPath));
+    if (normTarget === normRoot) {
+      throw Object.assign(new Error('Cannot delete or rename linked folder mount root'), {
+        status: 403,
+      });
+    }
+    if (lf.readOnly && isPathEqualOrInside(resolve(targetAbs), resolve(lf.hostPath))) {
+      throw Object.assign(new Error('Linked folder is mounted read-only'), { status: 403 });
+    }
+  }
+}
+
 export function moveEntryToTrash(
   spaceRoot: string,
   relPath: string,
@@ -288,9 +357,10 @@ export function moveEntryToTrash(
     throw Object.assign(new Error('Cannot delete protected system directory'), { status: 403 });
   }
   const target = resolveSafeSpacePath(spaceRoot, clean, linkedFolders);
-  if (resolve(target) === resolve(spaceRoot)) {
+  if (normalizeComparablePath(resolve(target)) === normalizeComparablePath(resolve(spaceRoot))) {
     throw Object.assign(new Error('Cannot delete workspace root'), { status: 403 });
   }
+  assertLinkedFolderMutationAllowed(target, linkedFolders);
   if (!existsSync(target)) {
     throw Object.assign(new Error('Entry not found'), { status: 404 });
   }
@@ -416,6 +486,8 @@ export function renameSpaceEntry(
   }
   const srcAbs = resolveSafeSpacePath(spaceRoot, cleanFrom, linkedFolders);
   const dstAbs = resolveSafeSpacePath(spaceRoot, cleanTo, linkedFolders);
+  assertLinkedFolderMutationAllowed(srcAbs, linkedFolders);
+  assertLinkedFolderMutationAllowed(dstAbs, linkedFolders);
   if (!existsSync(srcAbs)) {
     throw Object.assign(new Error('Source entry not found'), { status: 404 });
   }
@@ -492,44 +564,116 @@ export async function extractSpaceArchive(
     throw Object.assign(new Error('归档文件不存在'), { status: 404 });
   }
 
-  // Inspect entries first to prevent zip-slip / tar-slip
-  let rawList = '';
+  // Inspect entries AND metadata BEFORE extraction to prevent zip-slip, symlink-then-write,
+  // hardlink escape, device nodes, and zip-bomb decompression DoS.
+  let entryCount = 0;
+  let totalUncompressedBytes = 0;
   const useBsdtarForZip = process.platform === 'win32';
   const tarCmd = process.platform === 'win32' ? 'tar.exe' : 'tar';
   try {
     if (isZip && !useBsdtarForZip) {
-      const res = await execFileAsync('unzip', ['-Z1', archiveAbs], {
-        maxBuffer: 16 * 1024 * 1024,
-        timeout: 30_000,
-      });
-      rawList = res.stdout;
+      const [namesRes, detailRes] = await Promise.all([
+        execFileAsync('unzip', ['-Z1', archiveAbs], {
+          maxBuffer: 16 * 1024 * 1024,
+          timeout: 30_000,
+        }),
+        execFileAsync('unzip', ['-Zl', archiveAbs], {
+          maxBuffer: 16 * 1024 * 1024,
+          timeout: 30_000,
+        }),
+      ]);
+      const members = namesRes.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      entryCount = members.length;
+      if (entryCount > MAX_ARCHIVE_ENTRIES) {
+        throw Object.assign(new Error(`归档内文件数量过多（超过 ${MAX_ARCHIVE_ENTRIES} 项）`), {
+          status: 400,
+        });
+      }
+      for (const member of members) {
+        if (!isSafeArchiveMemberPath(member)) {
+          throw Object.assign(new Error(`归档包含非法路径：${member}`), { status: 400 });
+        }
+      }
+      for (const line of detailRes.stdout.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        const m = /^([ldrwxstbcph?-]{10})\s+\S+\s+\S+\s+(\d+)\s+/i.exec(trimmed);
+        if (!m) continue;
+        const modeChar = m[1][0].toLowerCase();
+        if (modeChar === 'l' || modeChar === 'b' || modeChar === 'c' || modeChar === 'p') {
+          throw Object.assign(new Error('归档包含不允许的符号链接或特殊设备条目'), { status: 400 });
+        }
+        const sz = Number(m[2]);
+        if (Number.isFinite(sz) && sz > 0) {
+          totalUncompressedBytes += sz;
+          if (totalUncompressedBytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+            throw Object.assign(new Error('归档解压后体积超过安全上限（512 MB）'), { status: 400 });
+          }
+        }
+      }
     } else {
-      const res = await execFileAsync(tarCmd, ['-tf', archiveAbs], {
-        maxBuffer: 16 * 1024 * 1024,
-        timeout: 30_000,
-        windowsHide: true,
-      });
-      rawList = res.stdout;
+      const [namesRes, detailRes] = await Promise.all([
+        execFileAsync(tarCmd, ['-tf', archiveAbs], {
+          maxBuffer: 16 * 1024 * 1024,
+          timeout: 30_000,
+          windowsHide: true,
+        }),
+        execFileAsync(tarCmd, ['-tvf', archiveAbs], {
+          maxBuffer: 16 * 1024 * 1024,
+          timeout: 30_000,
+          windowsHide: true,
+        }),
+      ]);
+      const members = namesRes.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      entryCount = members.length;
+      if (entryCount > MAX_ARCHIVE_ENTRIES) {
+        throw Object.assign(new Error(`归档内文件数量过多（超过 ${MAX_ARCHIVE_ENTRIES} 项）`), {
+          status: 400,
+        });
+      }
+      for (const member of members) {
+        if (!isSafeArchiveMemberPath(member)) {
+          throw Object.assign(new Error(`归档包含非法路径：${member}`), { status: 400 });
+        }
+      }
+      for (const line of detailRes.stdout.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const modeChar = trimmed[0].toLowerCase();
+        if (
+          modeChar === 'l' ||
+          modeChar === 'h' ||
+          modeChar === 'b' ||
+          modeChar === 'c' ||
+          modeChar === 'p' ||
+          modeChar === 's'
+        ) {
+          throw Object.assign(new Error('归档包含不允许的符号链接、硬链接或特殊设备条目'), {
+            status: 400,
+          });
+        }
+        const cols = trimmed.split(/\s+/);
+        const sizeCandidate = cols.find((c, idx) => idx >= 2 && idx <= 5 && /^\d+$/.test(c));
+        const sz = sizeCandidate ? Number(sizeCandidate) : 0;
+        if (Number.isFinite(sz) && sz > 0) {
+          totalUncompressedBytes += sz;
+          if (totalUncompressedBytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+            throw Object.assign(new Error('归档解压后体积超过安全上限（512 MB）'), { status: 400 });
+          }
+        }
+      }
     }
   } catch (err) {
+    if ((err as { status?: number })?.status) throw err;
     throw Object.assign(
       new Error(`无法读取归档内容：${(err as Error).message}`),
       { status: 400 },
     );
-  }
-
-  const members = rawList
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-
-  if (members.length > MAX_ARCHIVE_ENTRIES) {
-    throw Object.assign(new Error(`归档内文件数量过多（超过 ${MAX_ARCHIVE_ENTRIES} 项）`), { status: 400 });
-  }
-  for (const member of members) {
-    if (!isSafeArchiveMemberPath(member)) {
-      throw Object.assign(new Error(`归档包含非法路径：${member}`), { status: 400 });
-    }
   }
 
   const dest = findUniqueExtractDir(spaceRoot, clean);
@@ -558,7 +702,7 @@ export async function extractSpaceArchive(
 
   return {
     extractedPath: dest.rel.split(sep).join('/'),
-    entryCount: members.length,
+    entryCount,
   };
 }
 

@@ -29,6 +29,81 @@ import { isPathEqualOrInside, normalizeComparablePath } from './platform.js';
 import { expandUserPath, isSensitiveHostRoot, sanitizeMountName } from './space-config.js';
 import type { GuestExecSpec } from './vm-driver.js';
 
+const MAX_OPEN_HANDLES = 512;
+
+function realpathCanonical(p: string): string {
+  return typeof realpathSync.native === 'function' ? realpathSync.native(p) : realpathSync(p);
+}
+
+function nearestExistingRealpath(candidate: string): string | null {
+  let cur = resolve(candidate);
+  for (let i = 0; i < 64; i += 1) {
+    if (existsSync(cur)) {
+      try {
+        return realpathCanonical(cur);
+      } catch {
+        return null;
+      }
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+/**
+ * Prevent symlink + rename depth-shift jailbreak: verify that moving `srcHostPath`
+ * to `dstHostPath` does not cause any symlink (either `srcHostPath` itself or any
+ * symlink nested inside a moved directory) to resolve outside `rootHostPath`.
+ */
+function verifyRenameSymlinkSafety(
+  srcHostPath: string,
+  dstHostPath: string,
+  rootHostPath: string,
+): boolean {
+  const realRoot = existsSync(rootHostPath) ? realpathCanonical(rootHostPath) : resolve(rootHostPath);
+  const checkOneSymlink = (currentPath: string, futurePath: string): boolean => {
+    try {
+      const rawTarget = readlinkSync(currentPath);
+      const futureTarget = resolve(dirname(futurePath), rawTarget);
+      if (!isPathEqualOrInside(futureTarget, realRoot)) return false;
+      const ancestor = nearestExistingRealpath(futureTarget);
+      if (ancestor && !isPathEqualOrInside(ancestor, realRoot)) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    const st = lstatSync(srcHostPath);
+    if (st.isSymbolicLink()) {
+      return checkOneSymlink(srcHostPath, dstHostPath);
+    }
+    if (!st.isDirectory()) return true;
+    let budget = 4096;
+    const walk = (curSrc: string, curDst: string): boolean => {
+      if (budget <= 0) return false; // Fail closed on deeply nested huge trees
+      const entries = readdirSync(curSrc, { withFileTypes: true });
+      for (const entry of entries) {
+        budget -= 1;
+        if (budget < 0) return false;
+        const s = join(curSrc, entry.name);
+        const d = join(curDst, entry.name);
+        if (entry.isSymbolicLink()) {
+          if (!checkOneSymlink(s, d)) return false;
+        } else if (entry.isDirectory()) {
+          if (!walk(s, d)) return false;
+        }
+      }
+      return true;
+    };
+    return walk(srcHostPath, dstHostPath);
+  } catch {
+    return false;
+  }
+}
+
 export type HarnessRootSource = 'mcp_roots' | 'stdio_cwd' | 'http_header' | 'explicit';
 
 export interface HarnessRootInput {
@@ -525,13 +600,13 @@ export class HostFsRelayManager {
     }
     try {
       if (options.followFinalSymlink) {
-        const realTarget = realpathSync(candidate);
+        const realTarget = realpathCanonical(candidate);
         if (!isPathEqualOrInside(realTarget, root.hostPath)) {
           return null;
         }
       } else if (node.relPath) {
-        const realParent = realpathSync(dirname(candidate));
-        if (!isPathEqualOrInside(realParent, root.hostPath)) {
+        const ancestor = nearestExistingRealpath(dirname(candidate));
+        if (!ancestor || !isPathEqualOrInside(ancestor, root.hostPath)) {
           return null;
         }
       }
@@ -658,6 +733,9 @@ export class HostFsRelayManager {
       }
 
       if (op === 'open') {
+        if (this.openHandles.size >= MAX_OPEN_HANDLES) {
+          return { ok: false, errno: 'EMFILE' };
+        }
         const ino = Number(params.ino);
         const flags = Number(params.flags ?? 0);
         const resolved = this.resolveActiveNode(ino, { followFinalSymlink: true });
@@ -667,11 +745,14 @@ export class HostFsRelayManager {
         try {
           const lst = lstatSync(resolved.hostPath);
           if (lst.isSymbolicLink()) {
-            const realTarget = realpathSync(resolved.hostPath);
+            const realTarget = realpathCanonical(resolved.hostPath);
             if (!isPathEqualOrInside(realTarget, resolved.root.hostPath)) {
               return { ok: false, errno: 'EACCES' };
             }
             openPath = realTarget;
+          }
+          if (fsConstants.O_NOFOLLOW === undefined && lstatSync(openPath).isSymbolicLink()) {
+            return { ok: false, errno: 'ELOOP' };
           }
         } catch (err) {
           return { ok: false, errno: mapNodeErrorToErrno(err) };
@@ -691,6 +772,9 @@ export class HostFsRelayManager {
       }
 
       if (op === 'create') {
+        if (this.openHandles.size >= MAX_OPEN_HANDLES) {
+          return { ok: false, errno: 'EMFILE' };
+        }
         const parent = Number(params.parent);
         if (parent === ROOT_INO) return { ok: false, errno: 'EROFS' };
         const name = String(params.name ?? '');
@@ -699,21 +783,31 @@ export class HostFsRelayManager {
         const child = this.resolveChildPath(parent, name);
         if ('errno' in child) return { ok: false, errno: child.errno };
         if (child.root.readOnly) return { ok: false, errno: 'EROFS' };
-        // Anti-jailbreak: NEVER follow a symlink on O_CREAT that points outside the root (or is dangling)
-        let targetPath = child.hostPath;
+        // Anti-jailbreak: NEVER follow a symlink on O_CREAT that points outside the root OR is dangling
+        let existingStat: Stats | null = null;
         try {
-          const existingStat = lstatSync(child.hostPath);
-          if (existingStat.isSymbolicLink()) {
-            const realTarget = realpathSync(child.hostPath);
-            if (!isPathEqualOrInside(realTarget, child.root.hostPath)) {
-              return { ok: false, errno: 'EACCES' };
-            }
-            targetPath = realTarget;
-          }
+          existingStat = lstatSync(child.hostPath);
         } catch (err) {
           const code = mapNodeErrorToErrno(err);
           if (code !== 'ENOENT') {
             return { ok: false, errno: 'EACCES' };
+          }
+        }
+        let targetPath = child.hostPath;
+        if (existingStat?.isSymbolicLink()) {
+          // If realpath fails (e.g. dangling symlink), ALWAYS fail closed with EACCES!
+          let realTarget: string;
+          try {
+            realTarget = realpathCanonical(child.hostPath);
+          } catch {
+            return { ok: false, errno: 'EACCES' };
+          }
+          if (!isPathEqualOrInside(realTarget, child.root.hostPath)) {
+            return { ok: false, errno: 'EACCES' };
+          }
+          targetPath = realTarget;
+          if (fsConstants.O_NOFOLLOW === undefined && lstatSync(targetPath).isSymbolicLink()) {
+            return { ok: false, errno: 'ELOOP' };
           }
         }
         const nodeFlags =
@@ -866,6 +960,9 @@ export class HostFsRelayManager {
         if (src.root.readOnly || dst.root.readOnly) return { ok: false, errno: 'EROFS' };
         if (normalizeComparablePath(src.root.hostPath) !== normalizeComparablePath(dst.root.hostPath)) {
           return { ok: false, errno: 'EXDEV' };
+        }
+        if (!verifyRenameSymlinkSafety(src.hostPath, dst.hostPath, dst.root.hostPath)) {
+          return { ok: false, errno: 'EACCES' };
         }
         renameSync(src.hostPath, dst.hostPath);
         // Evict any overwritten destination inode, then cascade-update src and all nested child inodes
@@ -1166,12 +1263,28 @@ export function resolveHarnessHostPath(
   if (!isPathEqualOrInside(candidate, root.hostPath)) {
     throw new Error(`Path escapes harness root boundary: ${containerPath}`);
   }
-  const parentToCheck = existsSync(candidate) ? candidate : dirname(candidate);
-  if (existsSync(parentToCheck)) {
-    const realCheck = realpathSync(parentToCheck);
-    if (!isPathEqualOrInside(realCheck, root.hostPath)) {
-      throw new Error(`Symlink escapes harness root boundary: ${containerPath}`);
+  // Reject dangling symlinks at candidate pointing outside the root
+  try {
+    const lst = lstatSync(candidate);
+    if (lst.isSymbolicLink()) {
+      const rawTarget = readlinkSync(candidate);
+      const resolvedLinkTarget = resolve(dirname(candidate), rawTarget);
+      if (!isPathEqualOrInside(resolvedLinkTarget, root.hostPath)) {
+        throw new Error(`Symlink escapes harness root boundary: ${containerPath}`);
+      }
+      const realLinkTarget = nearestExistingRealpath(resolvedLinkTarget);
+      if (!realLinkTarget || !isPathEqualOrInside(realLinkTarget, root.hostPath)) {
+        throw new Error(`Symlink escapes harness root boundary: ${containerPath}`);
+      }
     }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+  const nearestReal = nearestExistingRealpath(candidate);
+  if (!nearestReal || !isPathEqualOrInside(nearestReal, root.hostPath)) {
+    throw new Error(`Symlink escapes harness root boundary: ${containerPath}`);
   }
   return candidate;
 }
@@ -1187,7 +1300,32 @@ export function mapHostPathToHarnessRoot(
   if (roots.length === 0) return null;
   const expanded = expandUserPath(rawHostPath);
   const resolved = resolve(expanded);
-  const candidate = existsSync(resolved) ? realpathSync(resolved) : resolved;
+  // Check dangling symlink at leaf first
+  let candidate = resolved;
+  try {
+    const lst = lstatSync(resolved);
+    if (lst.isSymbolicLink()) {
+      const rawTarget = readlinkSync(resolved);
+      const resolvedLink = resolve(dirname(resolved), rawTarget);
+      candidate = existsSync(resolvedLink) ? realpathCanonical(resolvedLink) : resolvedLink;
+    } else {
+      candidate = realpathCanonical(resolved);
+    }
+  } catch {
+    // Non-existent path: resolve nearest existing ancestor to prevent symlink-parent bypass
+    const nearest = nearestExistingRealpath(resolved);
+    if (nearest) {
+      let existingCur = resolved;
+      const tailParts: string[] = [];
+      while (!existsSync(existingCur)) {
+        tailParts.unshift(basename(existingCur));
+        const parent = dirname(existingCur);
+        if (parent === existingCur) break;
+        existingCur = parent;
+      }
+      candidate = tailParts.length > 0 ? resolve(nearest, ...tailParts) : nearest;
+    }
+  }
   const sorted = [...roots].sort((a, b) => b.hostPath.length - a.hostPath.length);
   for (const root of sorted) {
     if (normalizeComparablePath(candidate) === normalizeComparablePath(root.hostPath)) {

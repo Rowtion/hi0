@@ -232,6 +232,30 @@ test('Hub MCP isolates harness roots per session, translates paths for workspace
   });
 
   try {
+    // Register agents and approve both host folders via human-confirmed Space API first
+    for (const [id, name] of [
+      ['claude-code', 'Claude Code'],
+      ['cursor', 'Cursor'],
+    ] as const) {
+      const uRes = await fetch(`${hub.url}/api/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, displayName: name }),
+      });
+      assert.equal(uRes.status, 200);
+    }
+    for (const [hostPath, name] of [
+      [repoA, 'alpha'],
+      [repoB, 'beta'],
+    ] as const) {
+      const linkRes = await fetch(`${hub.url}/api/space/linked-folders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostPath, name }),
+      });
+      assert.equal(linkRes.status, 200);
+    }
+
     // Register two separate sessions with distinct harness roots
     const regA = await fetch(`${hub.url}/api/mcp/session/roots`, {
       method: 'POST',

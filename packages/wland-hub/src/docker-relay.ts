@@ -129,63 +129,192 @@ export function translateContainerPathToHost(
   return null;
 }
 
+function getCaseInsensitiveProp(
+  obj: Record<string, unknown>,
+  targetLower: string,
+): { key: string; value: unknown } | null {
+  for (const [k, v] of Object.entries(obj)) {
+    if (k.toLowerCase() === targetLower) return { key: k, value: v };
+  }
+  return null;
+}
+
+function isRawHostPathSource(src: string): boolean {
+  const s = src.trim();
+  return s.startsWith('/') || s.startsWith('\\\\') || /^[a-zA-Z]:[\\/]/.test(s) || s.startsWith('~');
+}
+
+const DISALLOWED_DOCKER_CAPS = new Set([
+  'ALL',
+  'CAP_ALL',
+  'SYS_ADMIN',
+  'CAP_SYS_ADMIN',
+  'SYS_PTRACE',
+  'CAP_SYS_PTRACE',
+  'SYS_MODULE',
+  'CAP_SYS_MODULE',
+  'SYS_RAWIO',
+  'CAP_SYS_RAWIO',
+  'DAC_READ_SEARCH',
+  'CAP_DAC_READ_SEARCH',
+  'DAC_OVERRIDE',
+  'CAP_DAC_OVERRIDE',
+]);
+
 /**
  * Rewrite `HostConfig.Binds` and `HostConfig.Mounts` (type=bind) in a Docker
- * `POST /containers/create` JSON payload from Hi0 container paths to host paths.
+ * `POST /containers/create` JSON payload from Hi0 container paths to host paths,
+ * and fail-closed on host-escape configurations (unmapped host binds, privileged,
+ * host namespaces, dangerous capabilities, devices, unconfined seccomp/apparmor).
  */
 export function rewriteDockerCreatePayload(
   rawJson: string,
   ctx: DockerPathMappingContext,
-): { rewritten: boolean; body: string; translatedCount: number } {
+): { rewritten: boolean; body: string; translatedCount: number; blocked?: boolean; blockReason?: string } {
   let parsed: Record<string, unknown>;
   try {
     const loaded = JSON.parse(rawJson);
     if (!loaded || typeof loaded !== 'object' || Array.isArray(loaded)) {
-      return { rewritten: false, body: rawJson, translatedCount: 0 };
+      return { rewritten: false, body: rawJson, translatedCount: 0, blocked: true, blockReason: 'Invalid container create JSON payload' };
     }
     parsed = loaded as Record<string, unknown>;
   } catch {
-    return { rewritten: false, body: rawJson, translatedCount: 0 };
+    return { rewritten: false, body: rawJson, translatedCount: 0, blocked: true, blockReason: 'Malformed container create JSON payload' };
   }
 
+  // Case-insensitive match (Go's encoding/json matches struct fields case-insensitively)
+  const hcProp = getCaseInsensitiveProp(parsed, 'hostconfig');
   const hostConfig =
-    parsed.HostConfig && typeof parsed.HostConfig === 'object' && !Array.isArray(parsed.HostConfig)
-      ? (parsed.HostConfig as Record<string, unknown>)
+    hcProp?.value && typeof hcProp.value === 'object' && !Array.isArray(hcProp.value)
+      ? (hcProp.value as Record<string, unknown>)
       : null;
   if (!hostConfig) {
     return { rewritten: false, body: rawJson, translatedCount: 0 };
   }
 
+  // Security policy: reject host-escape container privileges & namespaces
+  const privProp = getCaseInsensitiveProp(hostConfig, 'privileged');
+  if (privProp?.value === true) {
+    return { rewritten: false, body: rawJson, translatedCount: 0, blocked: true, blockReason: 'Privileged containers are blocked by Hi0 sandbox policy' };
+  }
+  for (const nsKey of ['pidmode', 'networkmode', 'ipcmode', 'utsmode', 'cgroupnsmode', 'usernsmode']) {
+    const nsProp = getCaseInsensitiveProp(hostConfig, nsKey);
+    if (typeof nsProp?.value === 'string') {
+      const lowerVal = nsProp.value.trim().toLowerCase();
+      if (lowerVal === 'host' || lowerVal.startsWith('container:')) {
+        return {
+          rewritten: false,
+          body: rawJson,
+          translatedCount: 0,
+          blocked: true,
+          blockReason: `Host/shared namespace (${nsKey}=${nsProp.value}) is blocked by Hi0 sandbox policy`,
+        };
+      }
+    }
+  }
+  const capAddProp = getCaseInsensitiveProp(hostConfig, 'capadd');
+  if (Array.isArray(capAddProp?.value)) {
+    for (const cap of capAddProp.value) {
+      if (typeof cap === 'string' && DISALLOWED_DOCKER_CAPS.has(cap.trim().toUpperCase())) {
+        return {
+          rewritten: false,
+          body: rawJson,
+          translatedCount: 0,
+          blocked: true,
+          blockReason: `Capability ${cap} is blocked by Hi0 sandbox policy`,
+        };
+      }
+    }
+  }
+  const devicesProp = getCaseInsensitiveProp(hostConfig, 'devices');
+  if (Array.isArray(devicesProp?.value) && devicesProp.value.length > 0) {
+    return { rewritten: false, body: rawJson, translatedCount: 0, blocked: true, blockReason: 'Host device passthrough is blocked by Hi0 sandbox policy' };
+  }
+  const secOptProp = getCaseInsensitiveProp(hostConfig, 'securityopt');
+  if (Array.isArray(secOptProp?.value)) {
+    for (const opt of secOptProp.value) {
+      if (typeof opt === 'string' && /(?:seccomp|apparmor|label)[:=]\s*(?:unconfined|disable)/i.test(opt)) {
+        return {
+          rewritten: false,
+          body: rawJson,
+          translatedCount: 0,
+          blocked: true,
+          blockReason: `Unsafe SecurityOpt (${opt}) is blocked by Hi0 sandbox policy`,
+        };
+      }
+    }
+  }
+
   let translatedCount = 0;
 
   // 1. HostConfig.Binds: ["source:target[:mode]", ...]
-  if (Array.isArray(hostConfig.Binds)) {
-    hostConfig.Binds = hostConfig.Binds.map((entry) => {
-      if (typeof entry !== 'string') return entry;
+  const bindsProp = getCaseInsensitiveProp(hostConfig, 'binds');
+  if (bindsProp && Array.isArray(bindsProp.value)) {
+    const nextBinds: unknown[] = [];
+    for (const entry of bindsProp.value) {
+      if (typeof entry !== 'string') {
+        nextBinds.push(entry);
+        continue;
+      }
       const firstColon = entry.indexOf(':');
-      if (firstColon <= 0) return entry;
+      if (firstColon <= 0) {
+        nextBinds.push(entry);
+        continue;
+      }
       const src = entry.slice(0, firstColon);
       const rest = entry.slice(firstColon);
       const mapped = translateContainerPathToHost(src, ctx);
-      if (!mapped) return entry;
-      translatedCount += 1;
-      return `${mapped}${rest}`;
-    });
+      if (mapped) {
+        translatedCount += 1;
+        nextBinds.push(`${mapped}${rest}`);
+      } else if (isRawHostPathSource(src)) {
+        return {
+          rewritten: false,
+          body: rawJson,
+          translatedCount: 0,
+          blocked: true,
+          blockReason: `Unmapped host bind mount (${src}) is blocked; only /workspace, /projects/*, and /host/* may be mounted`,
+        };
+      } else {
+        // Named Docker volume (e.g. "named_vol:/data")
+        nextBinds.push(entry);
+      }
+    }
+    hostConfig[bindsProp.key] = nextBinds;
   }
 
   // 2. HostConfig.Mounts: [{ Type: "bind", Source: "/workspace/...", Target: "..." }, ...]
-  if (Array.isArray(hostConfig.Mounts)) {
-    hostConfig.Mounts = hostConfig.Mounts.map((item) => {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  const mountsProp = getCaseInsensitiveProp(hostConfig, 'mounts');
+  if (mountsProp && Array.isArray(mountsProp.value)) {
+    const nextMounts: unknown[] = [];
+    for (const item of mountsProp.value) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        nextMounts.push(item);
+        continue;
+      }
       const mount = item as Record<string, unknown>;
-      const type = typeof mount.Type === 'string' ? mount.Type.toLowerCase() : '';
-      const src = typeof mount.Source === 'string' ? mount.Source : '';
-      if (type !== 'bind' || !src) return item;
+      const typeProp = getCaseInsensitiveProp(mount, 'type');
+      const srcProp = getCaseInsensitiveProp(mount, 'source');
+      const type = typeof typeProp?.value === 'string' ? typeProp.value.toLowerCase() : '';
+      const src = typeof srcProp?.value === 'string' ? srcProp.value : '';
+      if (type !== 'bind' || !src) {
+        nextMounts.push(item);
+        continue;
+      }
       const mapped = translateContainerPathToHost(src, ctx);
-      if (!mapped) return item;
+      if (!mapped) {
+        return {
+          rewritten: false,
+          body: rawJson,
+          translatedCount: 0,
+          blocked: true,
+          blockReason: `Unmapped host bind mount (${src}) is blocked; only /workspace, /projects/*, and /host/* may be mounted`,
+        };
+      }
       translatedCount += 1;
-      return { ...mount, Source: mapped };
-    });
+      nextMounts.push({ ...mount, [srcProp!.key]: mapped });
+    }
+    hostConfig[mountsProp.key] = nextMounts;
   }
 
   if (translatedCount === 0) {
@@ -198,37 +327,62 @@ export function rewriteDockerCreatePayload(
   };
 }
 
-const DOCKER_CREATE_REQ_LINE_RE = /^POST\s+(?:\/v\d+(?:\.\d+)?)?\/containers\/create(?:\?[^\s]*)?\s+HTTP\/1\.[01]$/i;
+const DOCKER_CREATE_PATH_RE = /^(?:\/v\d+(?:\.\d+)?)?\/containers\/create$/i;
 const UPGRADE_OR_CHUNKED_RE = /^(?:upgrade:|transfer-encoding:[ \t]*.*chunked)/im;
+
+function isDockerCreateRequestLine(reqLine: string): boolean {
+  const m = /^POST\s+(\S+)\s+HTTP\/1\.[01]$/i.exec(reqLine.trim());
+  if (!m) return false;
+  const rawTarget = m[1].split('?', 1)[0] ?? '';
+  let decoded = rawTarget;
+  try {
+    decoded = decodeURIComponent(rawTarget);
+  } catch {
+    return true; // Fail closed on malformed percent-encoding on POST
+  }
+  const collapsed = decoded.replace(/\/+/g, '/').replace(/\/$/, '');
+  return DOCKER_CREATE_PATH_RE.test(collapsed);
+}
 
 /**
  * Stateful per-connection HTTP/1.1 Keep-Alive transformer:
- * - Correctly tracks request boundaries across Keep-Alive connections (e.g. Go Docker CLI
- *   sending `GET /_ping` followed by `POST /v1.45/containers/create` on the SAME Unix socket).
- * - Immediately enters zero-buffer passthrough on `Upgrade:` (exec/attach hijack) or
- *   `Transfer-Encoding: chunked` (build context streams).
- * - For `POST .../containers/create` with `Content-Length`, buffers just the JSON body,
- *   rewrites `/workspace`, `/projects/*`, and `/host/*` bind mount paths to host paths,
- *   adjusts `Content-Length`, and returns to `inspect_head` for any subsequent Keep-Alive request.
+ * - Correctly tracks request boundaries across Keep-Alive connections.
+ * - Fails CLOSED (blocks request instead of entering passthrough) if a `POST .../containers/create`
+ *   request uses chunked encoding, Upgrade, oversized headers/body, or disallowed host mounts/privileges.
  */
 export class DockerRequestPathRewriter {
   private readonly getMapping: () => DockerPathMappingContext;
   private readonly onRewrite?: (count: number) => void;
-  private mode: 'inspect_head' | 'buffer_create_body' | 'skip_body' | 'passthrough' = 'inspect_head';
+  private readonly onBlocked?: (reason: string) => void;
+  private mode: 'inspect_head' | 'buffer_create_body' | 'skip_body' | 'passthrough' | 'blocked' = 'inspect_head';
   private buf: Buffer = Buffer.alloc(0);
   private headText = '';
   private expectedBodyBytes = 0;
   private remainingSkipBytes = 0;
+  public blockedReason: string | null = null;
 
   constructor(
     getMapping: () => DockerPathMappingContext,
     onRewrite?: (count: number) => void,
+    onBlocked?: (reason: string) => void,
   ) {
     this.getMapping = getMapping;
     this.onRewrite = onRewrite;
+    this.onBlocked = onBlocked;
+  }
+
+  private block(reason: string): null {
+    this.mode = 'blocked';
+    this.blockedReason = reason;
+    this.buf = Buffer.alloc(0);
+    this.onBlocked?.(reason);
+    return null;
   }
 
   push(chunk: Buffer): Buffer | null {
+    if (this.mode === 'blocked') {
+      return null;
+    }
     if (this.mode === 'passthrough') {
       return chunk;
     }
@@ -258,9 +412,7 @@ export class DockerRequestPathRewriter {
         const sepIdx = this.buf.indexOf('\r\n\r\n');
         if (sepIdx === -1) {
           if (this.buf.length > 32 * 1024) {
-            this.mode = 'passthrough';
-            emitted.push(this.buf);
-            this.buf = Buffer.alloc(0);
+            return this.block('Docker API request headers exceeded 32 KB safety limit');
           }
           break;
         }
@@ -268,8 +420,12 @@ export class DockerRequestPathRewriter {
         const headRaw = this.buf.subarray(0, sepIdx + 4);
         const head = this.buf.subarray(0, sepIdx).toString('latin1');
         const reqLine = head.split('\r\n', 1)[0] ?? '';
+        const isCreate = isDockerCreateRequestLine(reqLine);
 
         if (UPGRADE_OR_CHUNKED_RE.test(head)) {
+          if (isCreate) {
+            return this.block('Chunked or upgraded /containers/create requests are blocked by Hi0 sandbox policy');
+          }
           this.mode = 'passthrough';
           emitted.push(this.buf);
           this.buf = Buffer.alloc(0);
@@ -279,12 +435,10 @@ export class DockerRequestPathRewriter {
         const clMatch = head.match(/^content-length:[ \t]*(\d+)[ \t]*\r?$/im);
         const cl = clMatch ? Number(clMatch[1]) : 0;
 
-        if (
-          DOCKER_CREATE_REQ_LINE_RE.test(reqLine) &&
-          Number.isFinite(cl) &&
-          cl > 0 &&
-          cl <= 2 * 1024 * 1024
-        ) {
+        if (isCreate) {
+          if (!Number.isFinite(cl) || cl <= 0 || cl > 2 * 1024 * 1024) {
+            return this.block('Container create request must provide a valid Content-Length <= 2 MB');
+          }
           this.headText = head;
           this.expectedBodyBytes = cl;
           this.buf = this.buf.subarray(sepIdx + 4);
@@ -309,6 +463,9 @@ export class DockerRequestPathRewriter {
         const bodyRaw = this.buf.subarray(0, this.expectedBodyBytes).toString('utf8');
         this.buf = this.buf.subarray(this.expectedBodyBytes);
         const res = rewriteDockerCreatePayload(bodyRaw, this.getMapping());
+        if (res.blocked) {
+          return this.block(res.blockReason || 'Container create blocked by Hi0 sandbox policy');
+        }
         if (res.rewritten) {
           this.onRewrite?.(res.translatedCount);
         }
@@ -553,11 +710,24 @@ export class HostDockerRelayManager {
   }
 
   private handleGuestOpen(connId: string, hostSocketPath: string): void {
+    if (this.upstreamConns.size >= 64) {
+      const errBody = JSON.stringify({ message: 'Too many concurrent Docker relay connections' });
+      const errHttp = `HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(errBody)}\r\nConnection: close\r\n\r\n${errBody}`;
+      this.sendFrame({ op: 'data', id: connId, b64: Buffer.from(errHttp, 'utf8').toString('base64') });
+      this.sendFrame({ op: 'close', id: connId });
+      return;
+    }
     const sock = net.createConnection({ path: hostSocketPath });
     const rewriter = new DockerRequestPathRewriter(
       () => this.getPathMapping(),
       () => {
         this.rewrittenCreates += 1;
+      },
+      (reason) => {
+        const errBody = JSON.stringify({ message: reason });
+        const errHttp = `HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(errBody)}\r\nConnection: close\r\n\r\n${errBody}`;
+        this.sendFrame({ op: 'data', id: connId, b64: Buffer.from(errHttp, 'utf8').toString('base64') });
+        this.closeUpstreamConn(connId, true);
       },
     );
     this.upstreamConns.set(connId, { socket: sock, rewriter });

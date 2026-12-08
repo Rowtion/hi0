@@ -84,7 +84,8 @@ export function buildHostToolEnv(
 
 /**
  * Normalize a host path for prefix/equality comparisons.
- * On Windows, paths are case-insensitive and slashes may vary.
+ * On Windows and macOS (default case-insensitive APFS/HFS+), fold case so
+ * uppercase path variants cannot bypass sensitive-root or containment checks.
  */
 export function normalizeComparablePath(
   inputPath: string,
@@ -98,8 +99,8 @@ export function normalizeComparablePath(
     }
     return norm.toLowerCase();
   }
-  const norm = inputPath.replace(/\/+$/, '');
-  return norm || '/';
+  const norm = inputPath.replace(/\/+$/, '') || '/';
+  return platform === 'darwin' ? norm.toLowerCase() : norm;
 }
 
 export function isPathEqualOrInside(

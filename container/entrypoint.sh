@@ -161,7 +161,10 @@ for opt_dir in /opt/hi0-apps/opt/*; do
   fi
 done
 chmod 0700 /run/hi0-gui /opt/hi0-apps/user/agents
-chmod 2775 /opt/hi0-apps/user /opt/hi0-apps/user/bin /opt/hi0-apps/user/apps /opt/hi0-apps/user/applications /opt/hi0-apps/user/icons /opt/hi0-apps/user/debs /opt/hi0-apps/user/npm-global /opt/hi0-apps/user/npm-global/bin /opt/hi0-apps/user/pnpm /opt/hi0-apps/user/pipx /opt/hi0-apps/user/python /opt/hi0-apps/user/python/bin /opt/hi0-apps/user/R /opt/hi0-apps/user/R/library /opt/hi0-apps/user/uv /opt/hi0-apps/user/uv/tools /opt/hi0-apps/user/uv/cache /opt/hi0-apps/user/bun /opt/hi0-apps/user/bun/bin /opt/hi0-apps/user/cargo /opt/hi0-apps/user/cargo/bin /opt/hi0-apps/user/rustup /opt/hi0-apps/user/go /opt/hi0-apps/user/go/bin /opt/hi0-apps/user/go/pkg /opt/hi0-apps/user/go/pkg/mod /opt/hi0-apps/user/mise /opt/hi0-apps/user/mise/shims /opt/hi0-apps/user/mise/cache /opt/hi0-apps/user/dotfiles /opt/hi0-apps/user/dotfiles/gh /opt/hi0-apps/user/dotfiles/kube /opt/hi0-apps/user/dotfiles/aws || true
+# Security isolation: keep guiuser PATH binaries and cached .deb directory non-writable by shelluser (hi0ws group)
+chown guiuser:guiuser /opt/hi0-apps/user/bin /opt/hi0-apps/user/debs || true
+chmod 0755 /opt/hi0-apps/user/bin /opt/hi0-apps/user/debs || true
+chmod 2775 /opt/hi0-apps/user /opt/hi0-apps/user/apps /opt/hi0-apps/user/applications /opt/hi0-apps/user/icons /opt/hi0-apps/user/npm-global /opt/hi0-apps/user/npm-global/bin /opt/hi0-apps/user/pnpm /opt/hi0-apps/user/pipx /opt/hi0-apps/user/python /opt/hi0-apps/user/python/bin /opt/hi0-apps/user/R /opt/hi0-apps/user/R/library /opt/hi0-apps/user/uv /opt/hi0-apps/user/uv/tools /opt/hi0-apps/user/uv/cache /opt/hi0-apps/user/bun /opt/hi0-apps/user/bun/bin /opt/hi0-apps/user/cargo /opt/hi0-apps/user/cargo/bin /opt/hi0-apps/user/rustup /opt/hi0-apps/user/go /opt/hi0-apps/user/go/bin /opt/hi0-apps/user/go/pkg /opt/hi0-apps/user/go/pkg/mod /opt/hi0-apps/user/mise /opt/hi0-apps/user/mise/shims /opt/hi0-apps/user/mise/cache /opt/hi0-apps/user/dotfiles /opt/hi0-apps/user/dotfiles/gh /opt/hi0-apps/user/dotfiles/kube /opt/hi0-apps/user/dotfiles/aws || true
 chmod 2770 /opt/hi0-apps/user/dotfiles/ssh || true
 chmod 0664 /opt/hi0-apps/user/dotfiles/gitconfig /opt/hi0-apps/user/dotfiles/npmrc /opt/hi0-apps/user/dotfiles/bash_history || true
 
