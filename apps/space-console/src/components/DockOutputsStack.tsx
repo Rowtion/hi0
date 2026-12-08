@@ -276,7 +276,7 @@ export function DockOutputsStack({
                           {isImg ? (
                             <img
                               src={buildThumbUrl(item)}
-                              alt={item.name}
+                              alt={item.title || item.name}
                               loading="lazy"
                               decoding="async"
                             />
@@ -284,7 +284,9 @@ export function DockOutputsStack({
                             <OutputTypeIcon item={item} />
                           )}
                         </span>
-                        <span className="hi0-dock-stack-card__name">{item.name}</span>
+                        <span className="hi0-dock-stack-card__name">
+                          {item.title || item.name}
+                        </span>
                       </motion.button>
                     );
                   })}

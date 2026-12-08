@@ -101,8 +101,12 @@ export interface OutputOwnerInfo {
 export interface WorkspaceOutputItem {
   path: string;
   name: string;
+  /** Human-readable deliverable title declared by the Agent (e.g. "太阳系交互网页") */
+  title?: string;
   area: 'out' | 'downloads' | 'user';
   size: number;
+  /** First time this deliverable was declared (ms epoch) */
+  createdAtMs?: number;
   mtimeMs: number;
   isDirectory: boolean;
   ownerUserId?: string;

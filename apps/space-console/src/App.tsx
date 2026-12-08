@@ -1409,31 +1409,17 @@ export function App() {
     markOutputsSeen();
     const cleanRel = workspacePath.replace(/^\/workspace\/?/, '').replace(/^\/+/, '');
     const cls = classifyWorkspaceFile(cleanRel);
-    if (cls.kind === 'video') {
+    if (cls.kind === 'video' || cls.kind === 'archive' || cls.kind === 'installer' || cls.kind === 'binary') {
       void openInFinder(cleanRel);
       return;
     }
-    if (cls.kind === 'preview' || cls.kind === 'editor') {
+    if (cls.kind === 'preview' || cls.kind === 'editor' || cls.kind === 'browser') {
       setQuickLookSiblings(null);
       setQuickLookPath(normalizeWorkspaceRel(cleanRel));
       return;
     }
-    // Directories, archives, installers, and other binary files open in Hi0's native Files app
-    // Note: cls.kind === 'browser' (.html/.htm) falls through to /api/workspace/open -> Chromium
-    if (
-      !cleanRel ||
-      workspacePath.trim().endsWith('/') ||
-      cls.kind === 'archive' ||
-      cls.kind === 'installer' ||
-      cls.kind === 'binary'
-    ) {
-      const targetDir =
-        !cleanRel || workspacePath.trim().endsWith('/')
-          ? cleanRel.replace(/\/+$/, '')
-          : cleanRel.includes('/')
-            ? cleanRel.slice(0, cleanRel.lastIndexOf('/'))
-            : '';
-      openNativeApp('files', targetDir);
+    if (!cleanRel || workspacePath.trim().endsWith('/')) {
+      void openInFinder(cleanRel.replace(/\/+$/, ''));
       return;
     }
     try {

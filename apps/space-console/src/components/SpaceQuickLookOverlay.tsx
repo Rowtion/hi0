@@ -13,6 +13,7 @@ import {
 import type { LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import { openInFinder } from '../chat/space-types';
 import { useI18n } from '../i18n';
+import { detectClientHostOs } from '../lib/host-platform';
 import {
   ACTIVITY_IMAGE_EXTS,
   extOfName,
@@ -64,6 +65,19 @@ export function SpaceQuickLookOverlay({
 }: SpaceQuickLookOverlayProps) {
   const { locale } = useI18n();
   const isZh = locale.startsWith('zh');
+  const hostOs = detectClientHostOs();
+  const revealLabel =
+    hostOs === 'windows'
+      ? isZh
+        ? '在资源管理器显示'
+        : 'Explorer'
+      : hostOs === 'linux'
+        ? isZh
+          ? '显示文件位置'
+          : 'Show Folder'
+        : isZh
+          ? '在 Finder 显示'
+          : 'Finder';
   const reducedMotion = useReducedMotion() ?? false;
 
   const [copiedPath, setCopiedPath] = useState(false);
@@ -92,6 +106,7 @@ export function SpaceQuickLookOverlay({
     if (!normRel) return null;
     const matched = currentIdx >= 0 ? browsableList[currentIdx].item : null;
     const name = matched?.name || normRel.split('/').pop() || normRel;
+    const title = matched?.title?.trim() || name;
     const kind = resolveQuickLookKind(name);
     const displayPath =
       normRel.startsWith('projects/') || normRel.startsWith('host/')
@@ -100,6 +115,7 @@ export function SpaceQuickLookOverlay({
     return {
       rel: normRel,
       name,
+      title,
       kind,
       displayPath,
       size: matched?.size ?? 0,
@@ -169,7 +185,7 @@ export function SpaceQuickLookOverlay({
           className="hi0-ql-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label={activeMeta.name}
+          aria-label={activeMeta.title}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -232,7 +248,9 @@ export function SpaceQuickLookOverlay({
                   transition={QL_SPRING}
                 />
                 <div className="hi0-ql-caption">
-                  <span className="hi0-ql-caption__name">{activeMeta.name}</span>
+                  <span className="hi0-ql-caption__name" title={activeMeta.name}>
+                    {activeMeta.title}
+                  </span>
                   <div className="hi0-ql-caption__meta">
                     {activeMeta.ownerDisplayName ? (
                       <span className="hi0-ql-owner">
@@ -261,7 +279,9 @@ export function SpaceQuickLookOverlay({
                 transition={QL_SPRING}
               >
                 <header className="hi0-ql-card__hdr">
-                  <h2 className="hi0-ql-card__title">{activeMeta.name}</h2>
+                  <h2 className="hi0-ql-card__title" title={activeMeta.name}>
+                    {activeMeta.title}
+                  </h2>
                   <span className="hi0-ql-card__badge">
                     {activeMeta.kind === 'pdf' ? 'PDF' : 'HTML'}
                   </span>
@@ -283,7 +303,9 @@ export function SpaceQuickLookOverlay({
                 transition={QL_SPRING}
               >
                 <header className="hi0-ql-card__hdr">
-                  <h2 className="hi0-ql-card__title">{activeMeta.name}</h2>
+                  <h2 className="hi0-ql-card__title" title={activeMeta.name}>
+                    {activeMeta.title}
+                  </h2>
                   <span className="hi0-ql-card__badge">
                     {activeMeta.size > 0
                       ? formatByteSize(activeMeta.size)
@@ -378,7 +400,7 @@ export function SpaceQuickLookOverlay({
               onClick={() => void openInFinder(activeMeta.rel)}
             >
               <FolderOpen size={13} aria-hidden="true" />
-              <span>{isZh ? '在 Finder 显示' : 'Finder'}</span>
+              <span>{revealLabel}</span>
             </button>
             <button
               type="button"

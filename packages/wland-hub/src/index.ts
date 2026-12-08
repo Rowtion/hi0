@@ -276,6 +276,7 @@ export class InputArbiter {
 }
 
 export * from './capability-packs.js';
+export * from './declared-outputs.js';
 export * from './dev-port-proxy.js';
 export * from './docker-relay.js';
 export * from './docker-vm-driver.js';

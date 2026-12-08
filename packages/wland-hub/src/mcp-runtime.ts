@@ -143,13 +143,32 @@ const TRACE_DECLARE_SCHEMA_PRIMARY = {
       type: 'string',
       description: 'Optional short human-readable label for the current milestone phase (e.g. "Updating 5 test files").',
     },
+    outputs: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: 'File path of the final user-facing deliverable (e.g. "/workspace/out/solar/index.html" or "/host/<project>/report.pdf").',
+          },
+          title: {
+            type: 'string',
+            description: 'Short human-readable title in the user language (e.g. "太阳系交互网页" or "Q3 Competitive Report", NEVER raw technical filenames).',
+          },
+        },
+        required: ['path', 'title'],
+      },
+      description:
+        'ONLY final user-facing deliverables to publish to Hi0 Outputs Library (finished HTML pages, final images, reports, exported PDFs/tables). NEVER declare intermediate screenshots, CSS/JS/source modules, build artifacts, or scratch files.',
+    },
   },
 } as const;
 
 const TRACE_DECLARE_SCHEMA_COMPACT = {
   type: 'object',
   description:
-    'Optional JSON work declaration { action: "new_session"|"new_turn"|"continue_turn", sessionId?, sessionTitle?, turnId?, turnTitle?, plan?, stepIndex?, totalSteps?, phaseTitle? } sent once per user turn or phase change (pinned automatically).',
+    'Optional JSON work & deliverable declaration { action?: "new_session"|"new_turn"|"continue_turn", sessionId?, sessionTitle?, turnId?, turnTitle?, plan?, stepIndex?, totalSteps?, phaseTitle?, outputs?: [{ path, title }] }. Use outputs ONLY for final user-facing deliverables with clear titles in the user language.',
   properties: {
     action: { type: 'string', enum: ['new_session', 'new_turn', 'continue_turn'] },
     sessionId: { type: 'string' },
@@ -160,6 +179,17 @@ const TRACE_DECLARE_SCHEMA_COMPACT = {
     stepIndex: { type: 'number' },
     totalSteps: { type: 'number' },
     phaseTitle: { type: 'string' },
+    outputs: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          title: { type: 'string' },
+        },
+        required: ['path', 'title'],
+      },
+    },
   },
 } as const;
 

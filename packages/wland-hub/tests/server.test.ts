@@ -314,7 +314,15 @@ test('hub /mcp Streamable HTTP, /api/mcp/connect-info, and /ws/activity stream c
         jsonrpc: '2.0',
         id: 3,
         method: 'tools/call',
-        params: { name: 'shell_exec', arguments: { command: 'python3 analyze.py' } },
+        params: {
+          name: 'shell_exec',
+          arguments: {
+            command: 'python3 analyze.py',
+            declare: {
+              outputs: [{ path: '/workspace/out/result.csv', title: '销售分析结果表' }],
+            },
+          },
+        },
       }),
     });
     const okBody = (await okRes.json()) as { result: { isError: boolean } };
@@ -335,10 +343,16 @@ test('hub /mcp Streamable HTTP, /api/mcp/connect-info, and /ws/activity stream c
     assert.ok(doneEv.entry?.workspaceDiff?.includes('/workspace/out/result.csv'));
 
     const actRes = await fetch(`${hub.url}/api/activity`);
-    const actBody = (await actRes.json()) as { ok: boolean; entries: unknown[]; recentOutputs: Array<{ path: string }> };
+    const actBody = (await actRes.json()) as {
+      ok: boolean;
+      entries: unknown[];
+      recentOutputs: Array<{ path: string; title?: string }>;
+    };
     assert.equal(actBody.ok, true);
     assert.ok(actBody.entries.length >= 2);
-    assert.ok(actBody.recentOutputs.some((f) => f.path === '/workspace/out/result.csv'));
+    const declared = actBody.recentOutputs.find((f) => f.path === '/workspace/out/result.csv');
+    assert.ok(declared);
+    assert.equal(declared.title, '销售分析结果表');
   } finally {
     ws.close();
     await hub.close();

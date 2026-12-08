@@ -52,35 +52,35 @@ interface WelcomeSpec {
 
 const WELCOME_SPECS: Record<WelcomeAppId, WelcomeSpec> = {
   files: {
-    titleZh: '欢迎使用文件管理器',
-    titleEn: 'Welcome to Files',
+    titleZh: '欢迎使用产出库',
+    titleEn: 'Welcome to Outputs',
     renderIcon: () => (
-      <AppIcon app={{ id: 'files', title: 'Files', kind: 'builtin', installed: true }} size={56} />
+      <AppIcon app={{ id: 'files', title: 'Outputs', kind: 'builtin', installed: true }} size={56} />
     ),
     features: [
       {
         icon: <FolderLock size={17} strokeWidth={1.9} />,
         tone: 'blue',
-        titleZh: '独立空间目录',
-        descZh: '专属工作区默认位于 ~/Hi0，与本机系统完全隔离。',
-        titleEn: 'Isolated Workspace',
-        descEn: 'Your dedicated workspace lives in ~/Hi0, separate from macOS.',
+        titleZh: '只收最终成品',
+        descZh: '集中呈现外部 Agent 显式声明的最终报告、网页、成图与数据表，屏蔽中间过程噪音。',
+        titleEn: 'Final Deliverables Only',
+        descEn: 'Collects only final reports, pages, images, and tables declared by agents.',
       },
       {
         icon: <Link2 size={17} strokeWidth={1.9} />,
         tone: 'indigo',
-        titleZh: '来自本机，按需共享',
-        descZh: '仅把你明确授权的项目目录挂载给 AI 使用，随时可取消。',
-        titleEn: 'Share Host Folders On Demand',
-        descEn: 'Mount only the project folders you explicitly approve.',
+        titleZh: '白板浏览与全屏预览',
+        descZh: '按时间、Agent 或类型整理成品，点击即可全屏快速查看。',
+        titleEn: 'Board View & Quick Look',
+        descEn: 'Browse by time, agent, or file type, and click any card for instant Quick Look.',
       },
       {
         icon: <FolderHeart size={17} strokeWidth={1.9} />,
         tone: 'emerald',
-        titleZh: '安全回收与直达访达',
-        descZh: '删除文件进入回收站可随时还原，也可一键在访达中打开。',
-        titleEn: 'Safe Trash & Finder Sync',
-        descEn: 'Recover deleted files from Trash or reveal them in Finder.',
+        titleZh: '直达本机文件管理',
+        descZh: '需要翻目录、整理属性或分享文件时，一键打开 Finder / 资源管理器。',
+        titleEn: 'Native OS Handoff',
+        descEn: 'Open your workspace in Finder or Explorer anytime for full file management.',
       },
     ],
   },

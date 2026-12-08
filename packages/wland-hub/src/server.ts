@@ -151,11 +151,11 @@ import {
 import { AppleContainerInstaller } from './apple-container-installer.js';
 import { MacAppUpdater } from './app-updater.js';
 import { AppIconStore, isValidAppIconId } from './app-icons.js';
+import { DeclaredOutputsStore } from './declared-outputs.js';
 import {
   describeMcpToolCall,
   diffWorkspaceTree,
   inferActionTier,
-  listRecentWorkspaceOutputs,
   resolveWorkspaceOpenTarget,
   snapshotWorkspaceTree,
   type ActivityEntry,
@@ -788,15 +788,20 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
   }
   const outputOwners = new Map<string, OutputOwnerInfo>();
+  const declaredOutputs = new DeclaredOutputsStore({
+    getSpaceDir: () => currentSpaceState.spaceDir || options.workspaceDir,
+  });
 
   function listOutputsWithOwners(wsRoot: string | undefined) {
-    return listRecentWorkspaceOutputs(wsRoot, 60, {
-      ownerByPath: outputOwners,
-      resolveUserById: (uid) => {
+    return declaredOutputs.list(
+      wsRoot,
+      getEffectiveSpaceRoots(),
+      (uid) => {
         const u = osUsers.get(uid);
         return u ? { userId: u.id, displayName: u.displayName, color: u.color } : null;
       },
-    });
+      120,
+    );
   }
 
   function extractBearerToken(req: IncomingMessage, url: URL): string | undefined {
@@ -2139,43 +2144,63 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
     }
 
-    // Attach confirmed traceSession, app_list recentSessions, and one-time declaration reminder
+    // Strategy A: publish ONLY deliverables explicitly declared via `declare.outputs`
+    const declaredDeliverables =
+      workDeclaration?.outputs && workDeclaration.outputs.length > 0 && result.ok
+        ? declaredOutputs.declareOutputs(workDeclaration.outputs, {
+            owner: { userId: osUser.id, displayName: osUser.displayName, color: osUser.color },
+            sessionId: recordedMeta?.traceId ?? entry.traceId,
+            turnId: recordedMeta?.turnId ?? entry.turnId,
+            wsRoot,
+            extraRoots: getEffectiveSpaceRoots(),
+          })
+        : [];
+
+    // Attach confirmed traceSession, declaredOutputs, app_list recentSessions, and one-time declaration reminder
     if (
       result.ok &&
       result.data &&
       typeof result.data === 'object' &&
       !Array.isArray(result.data) &&
-      traceRecorderRef?.isEnabled()
+      (traceRecorderRef?.isEnabled() || declaredDeliverables.length > 0)
     ) {
       const extras: Record<string, unknown> = {};
-      if (recordedMeta && (workDeclaration || tool === 'app_list')) {
-        extras.traceSession = {
-          sessionId: recordedMeta.traceId,
-          sessionTitle: recordedMeta.traceTitle,
-          turnId: recordedMeta.turnId,
-          turnTitle: recordedMeta.turnTitle,
-          source: recordedMeta.traceSource,
-          ...(recordedMeta.phaseId ? { phaseId: recordedMeta.phaseId } : {}),
-          ...(recordedMeta.phaseTitle ? { phaseTitle: recordedMeta.phaseTitle } : {}),
-          ...(typeof recordedMeta.planStepIndex === 'number'
-            ? { planStepIndex: recordedMeta.planStepIndex, planTotalSteps: recordedMeta.planTotalSteps }
-            : {}),
-        };
+      if (declaredDeliverables.length > 0) {
+        extras.declaredOutputs = declaredDeliverables.map((d) => ({
+          path: d.path,
+          title: d.title,
+        }));
       }
-      if (tool === 'app_list') {
-        extras.recentSessions = traceRecorderRef.listRecentSessions(5);
-      }
-      if (
-        enableShaping &&
-        !workDeclaration &&
-        traceRecorderRef.consumeDeclarationReminder({
-          sessionId: meta?.sessionId,
-          client,
-          userId: osUser.id,
-        })
-      ) {
-        extras._hi0TraceHint =
-          'No active Hi0 Session/Turn declared yet. Include declare={"action":"new_session","sessionTitle":"<topic in user language>","turnTitle":"<user goal>","plan":["<step 1>",...]} (or "new_turn"/"continue_turn" with sessionId from app_list recentSessions) once on your next call so Hi0 shows clear session/turn titles.';
+      if (traceRecorderRef?.isEnabled()) {
+        if (recordedMeta && (workDeclaration || tool === 'app_list')) {
+          extras.traceSession = {
+            sessionId: recordedMeta.traceId,
+            sessionTitle: recordedMeta.traceTitle,
+            turnId: recordedMeta.turnId,
+            turnTitle: recordedMeta.turnTitle,
+            source: recordedMeta.traceSource,
+            ...(recordedMeta.phaseId ? { phaseId: recordedMeta.phaseId } : {}),
+            ...(recordedMeta.phaseTitle ? { phaseTitle: recordedMeta.phaseTitle } : {}),
+            ...(typeof recordedMeta.planStepIndex === 'number'
+              ? { planStepIndex: recordedMeta.planStepIndex, planTotalSteps: recordedMeta.planTotalSteps }
+              : {}),
+          };
+        }
+        if (tool === 'app_list') {
+          extras.recentSessions = traceRecorderRef.listRecentSessions(5);
+        }
+        if (
+          enableShaping &&
+          !workDeclaration &&
+          traceRecorderRef.consumeDeclarationReminder({
+            sessionId: meta?.sessionId,
+            client,
+            userId: osUser.id,
+          })
+        ) {
+          extras._hi0TraceHint =
+            'No active Hi0 Session/Turn declared yet. Include declare={"action":"new_session","sessionTitle":"<topic in user language>","turnTitle":"<user goal>","plan":["<step 1>",...]} (or "new_turn"/"continue_turn" with sessionId from app_list recentSessions) once on your next call so Hi0 shows clear session/turn titles.';
+        }
       }
       if (Object.keys(extras).length > 0) {
         result = {
@@ -2192,7 +2217,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       type: 'activity.done',
       entry: { ...entry },
       ...(recordedMeta?.liveHierarchy ? { liveHierarchy: recordedMeta.liveHierarchy } : {}),
-      ...(workspaceDiff.length > 0
+      ...(declaredDeliverables.length > 0 || workspaceDiff.length > 0
         ? { recentOutputs: listOutputsWithOwners(wsRoot) }
         : {}),
     });
@@ -4185,6 +4210,30 @@ export async function createHubServer(options: HubServerOptions = {}) {
         shellRuns: shellRuns.listRuns(),
       });
       sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // Remove a single declared deliverable from Hi0 Outputs Library (never deletes the disk file)
+    if (req.method === 'DELETE' && url.pathname === '/api/outputs') {
+      const targetPath = (url.searchParams.get('path') ?? '').trim();
+      if (!targetPath) {
+        sendJson(res, 400, { ok: false, error: 'Missing path parameter' });
+        return;
+      }
+      const removed = declaredOutputs.remove(targetPath);
+      const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
+      const updatedOutputs = listOutputsWithOwners(wsRoot);
+      if (removed) {
+        broadcastActivityEvent({
+          type: 'activity.snapshot',
+          entries: activityLog,
+          recentOutputs: updatedOutputs,
+          recentClients: listRecentClients(),
+          liveHierarchies: traceRecorderRef?.getLiveHierarchies() ?? [],
+          shellRuns: shellRuns.listRuns(),
+        });
+      }
+      sendJson(res, 200, { ok: true, removed, recentOutputs: updatedOutputs });
       return;
     }
 

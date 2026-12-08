@@ -11,6 +11,7 @@ import {
 import { basename, join, resolve } from 'node:path';
 import type { ActionTier, ErrorCode, McpToolName } from '@hi0/protocol';
 import type { ActivityEntry, ActivityHighlight, ActivityLiveHierarchy } from './activity.js';
+import type { DeclaredOutputInput } from './declared-outputs.js';
 import type { EfficiencyScorecard } from './mcp-behavior.js';
 import {
   applyPlanUpdate,
@@ -36,6 +37,7 @@ export interface TraceWorkDeclaration {
   stepIndex?: number;
   totalSteps?: number;
   phaseTitle?: string;
+  outputs?: DeclaredOutputInput[];
 }
 
 export interface RecentSessionHint {
@@ -397,18 +399,38 @@ export function parseTraceWorkDeclaration(raw: unknown): TraceWorkDeclaration | 
     typeof obj.totalSteps === 'number' && Number.isFinite(obj.totalSteps) && obj.totalSteps >= 1
       ? Math.min(12, Math.round(obj.totalSteps))
       : undefined;
+  const outputs: DeclaredOutputInput[] | undefined = Array.isArray(obj.outputs)
+    ? obj.outputs
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
+        .map((item) => {
+          const rawPath = typeof item.path === 'string' ? item.path.trim() : '';
+          const rawTitle = typeof item.title === 'string' ? cleanShortTitle(item.title, 96) : '';
+          return rawPath ? { path: rawPath, title: rawTitle } : null;
+        })
+        .filter((item): item is DeclaredOutputInput => Boolean(item))
+        .slice(0, 12)
+    : undefined;
 
   let action: TraceWorkDeclarationAction | null = null;
   if (rawAction === 'new_session' || rawAction === 'new_turn' || rawAction === 'continue_turn') {
     action = rawAction;
+  } else if (rawAction === 'complete_turn') {
+    action = 'continue_turn';
   } else if (sessionId && turnTitle && !turnId) {
     action = 'new_turn';
   } else if (
     sessionId &&
-    (turnId || !turnTitle || stepIndex !== undefined || phaseTitle !== undefined)
+    (turnId || !turnTitle || stepIndex !== undefined || phaseTitle !== undefined || (outputs && outputs.length > 0))
   ) {
     action = 'continue_turn';
-  } else if (!sessionTitle && !turnTitle && (stepIndex !== undefined || phaseTitle !== undefined || (plan && plan.length > 0))) {
+  } else if (
+    !sessionTitle &&
+    !turnTitle &&
+    (stepIndex !== undefined ||
+      phaseTitle !== undefined ||
+      (plan && plan.length > 0) ||
+      (outputs && outputs.length > 0))
+  ) {
     action = 'continue_turn';
   } else if (sessionTitle || turnTitle) {
     action = 'new_session';
@@ -425,6 +447,7 @@ export function parseTraceWorkDeclaration(raw: unknown): TraceWorkDeclaration | 
     ...(stepIndex !== undefined ? { stepIndex } : {}),
     ...(totalSteps !== undefined ? { totalSteps } : {}),
     ...(phaseTitle ? { phaseTitle } : {}),
+    ...(outputs && outputs.length > 0 ? { outputs } : {}),
   };
 }
 

@@ -186,8 +186,12 @@ export interface LiveActivityEntry {
 export interface LiveWorkspaceOutput {
   path: string;
   name: string;
+  /** Human-readable deliverable title declared by the Agent */
+  title?: string;
   area: 'out' | 'downloads' | 'user';
   size: number;
+  /** First time this deliverable was declared (ms epoch) */
+  createdAtMs?: number;
   mtimeMs: number;
   isDirectory: boolean;
   ownerUserId?: string;
@@ -1422,7 +1426,9 @@ export function AgentActivityDrawer({
                               }}
                             >
                               {outputIcon(file.name)}
-                              <span className="hi0-activity-output__name">{file.name}</span>
+                              <span className="hi0-activity-output__name" title={file.name}>
+                                {file.title || file.name}
+                              </span>
                               {file.ownerDisplayName ? (
                                 <span className="hi0-user-pill hi0-user-pill--micro">
                                   <span
