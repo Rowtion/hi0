@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import type { McpToolName } from '@hi0/protocol';
 import type { GuestExecSpec } from './vm-driver.js';
 import {
@@ -77,7 +78,8 @@ function killChildHard(child: ChildProcess): void {
   }
   setTimeout(() => {
     try {
-      if (child.exitCode === null && !child.killed) {
+      // Note: `child.kill('SIGTERM')` immediately sets `child.killed = true`, so check exitCode/signalCode instead!
+      if (child.exitCode === null && child.signalCode === null) {
         child.kill('SIGKILL');
       }
     } catch {
@@ -283,7 +285,13 @@ export async function executeCodeModeScript(
 
         // Special lightweight local result capture (does not consume RPC budget)
         if (req.method === '__hi0_result__') {
-          scriptResult = req.params?.value;
+          const val = req.params?.value;
+          const serialized = JSON.stringify(val ?? null);
+          if (serialized && serialized.length > 512 * 1024) {
+            scriptResult = `${serialized.slice(0, 512 * 1024)}... [truncated]`;
+          } else {
+            scriptResult = val;
+          }
           hasResult = true;
           sendRpcReply({ id: req.id, ok: true, data: { recorded: true } });
           return;
@@ -310,6 +318,19 @@ export async function executeCodeModeScript(
           });
           return;
         }
+
+        if (inFlightRpcs >= MAX_CONCURRENT_RPCS) {
+          sendRpcReply({
+            id: req.id,
+            ok: false,
+            error: {
+              code: 'RATE_LIMITED',
+              message: `Exceeded maximum ${MAX_CONCURRENT_RPCS} concurrent hi0.* RPC calls`,
+            },
+          });
+          return;
+        }
+        inFlightRpcs += 1;
 
         void options
           .onRpcCall(req)
@@ -339,6 +360,9 @@ export async function executeCodeModeScript(
                 message: err instanceof Error ? err.message : String(err),
               },
             });
+          })
+          .finally(() => {
+            inFlightRpcs = Math.max(0, inFlightRpcs - 1);
           });
         return;
       }
@@ -349,8 +373,19 @@ export async function executeCodeModeScript(
       }
     };
 
+    const MAX_LINE_BUF_CHARS = 4 * 1024 * 1024;
+    const MAX_CONCURRENT_RPCS = 8;
+    let inFlightRpcs = 0;
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+
     child.stdout?.on('data', (chunk: Buffer) => {
-      lineBuf += chunk.toString('utf8');
+      lineBuf += stdoutDecoder.write(chunk);
+      if (lineBuf.length > MAX_LINE_BUF_CHARS) {
+        const dropped = lineBuf.slice(0, lineBuf.length - 64 * 1024);
+        stdoutTail = appendTail(stdoutTail, `${dropped.slice(-4096)}\n[stdout line buffer truncated]\n`);
+        lineBuf = lineBuf.slice(-64 * 1024);
+      }
       let nl = lineBuf.indexOf('\n');
       while (nl !== -1) {
         const line = lineBuf.slice(0, nl).replace(/\r$/, '');
@@ -361,7 +396,7 @@ export async function executeCodeModeScript(
     });
 
     child.stderr?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
+      const text = stderrDecoder.write(chunk);
       stderrTail = appendTail(stderrTail, text);
       options.onOutputChunk?.('stderr', text);
     });
@@ -371,6 +406,13 @@ export async function executeCodeModeScript(
     });
 
     child.on('close', (code) => {
+      const stdoutRem = stdoutDecoder.end();
+      if (stdoutRem) lineBuf += stdoutRem;
+      const stderrRem = stderrDecoder.end();
+      if (stderrRem) {
+        stderrTail = appendTail(stderrTail, stderrRem);
+        options.onOutputChunk?.('stderr', stderrRem);
+      }
       if (lineBuf.trim()) {
         handleFramedLine(lineBuf.trim());
         lineBuf = '';

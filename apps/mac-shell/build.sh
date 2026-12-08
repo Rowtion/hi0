@@ -176,7 +176,8 @@ if [[ -n "${HI0_CODESIGN_IDENTITY:-}" ]]; then
       fi
     done < <(find "$RESOURCES_DIR/runtime" -type f \( -name "*.node" -o -name "*.dylib" -o -name "*.so" -o -path "$RESOURCES_DIR/runtime/node" \) -print0)
   fi
-  codesign --force --options runtime --timestamp "${ENTITLEMENTS_ARGS[@]}" --sign "$HI0_CODESIGN_IDENTITY" "$APP_DIR"
+  # Outer Swift shell uses strict Apple Hardened Runtime WITHOUT Node JIT/disable-library-validation entitlements
+  codesign --force --options runtime --timestamp --sign "$HI0_CODESIGN_IDENTITY" "$APP_DIR"
   if [[ -n "${HI0_NOTARY_PROFILE:-}" ]]; then
     NOTARY_ZIP="$ROOT_DIR/dist/Hi0-notary.zip"
     rm -f "$NOTARY_ZIP"

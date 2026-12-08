@@ -121,6 +121,7 @@ interface SessionState {
   lastHintStep: Map<AntiPatternKind, number>;
   consecutiveBareSleeps: number;
   earlyProbeCount: number;
+  nextSeq: number;
   steps: EfficiencyStepRecord[];
   hardBlocksIssued: number;
 }
@@ -365,6 +366,7 @@ export class McpBehaviorGovernor {
         lastHintStep: new Map<AntiPatternKind, number>(),
         consecutiveBareSleeps: 0,
         earlyProbeCount: 0,
+        nextSeq: 0,
         steps: [],
         hardBlocksIssued: 0,
       };
@@ -417,7 +419,8 @@ export class McpBehaviorGovernor {
     timing: { reqAt: number; resAt: number; hardBlocked?: boolean; blockedPattern?: AntiPatternKind },
   ): ToolResponse<unknown> {
     const st = this.getOrCreate(ctx, timing.resAt);
-    const seq = st.steps.length + 1;
+    st.nextSeq += 1;
+    const seq = st.nextSeq;
     const toolExecMs = Math.max(0, timing.resAt - timing.reqAt);
     const rawGap = st.lastResAt !== null ? timing.reqAt - st.lastResAt : null;
     const llmGapMs =

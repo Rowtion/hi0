@@ -137,7 +137,18 @@ export function applyTargetedFileEdits(
     if (firstIdx !== -1) {
       if (edit.replaceAll) {
         const parts = current.split(edit.oldText);
-        appliedCount += parts.length - 1;
+        const occurrences = parts.length - 1;
+        const projectedLen = current.length + occurrences * (edit.newText.length - edit.oldText.length);
+        if (projectedLen > 8 * 1024 * 1024) {
+          return {
+            ok: false,
+            appliedCount,
+            fuzzyMatches,
+            failedIndex: i,
+            error: `Edit #${i + 1}: replacement would exceed maximum safe file size (8 MB).`,
+          };
+        }
+        appliedCount += occurrences;
         current = parts.join(edit.newText);
       } else {
         const secondIdx = current.indexOf(edit.oldText, firstIdx + edit.oldText.length);
@@ -148,6 +159,16 @@ export function applyTargetedFileEdits(
             fuzzyMatches,
             failedIndex: i,
             error: `Edit #${i + 1}: oldText matched multiple locations; include more surrounding context or pass replaceAll=true.`,
+          };
+        }
+        const projectedLen = current.length - edit.oldText.length + edit.newText.length;
+        if (projectedLen > 8 * 1024 * 1024) {
+          return {
+            ok: false,
+            appliedCount,
+            fuzzyMatches,
+            failedIndex: i,
+            error: `Edit #${i + 1}: replacement would exceed maximum safe file size (8 MB).`,
           };
         }
         current =

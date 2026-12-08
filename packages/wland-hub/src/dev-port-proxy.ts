@@ -342,18 +342,45 @@ export class DevPortProxyManager {
     });
   }
 
+  private isAllowedPortlessOrigin(originHeader: string | undefined, expectedHost: string | undefined): boolean {
+    if (!originHeader) return true;
+    if (originHeader === 'null') return false;
+    try {
+      const parsedOrigin = new URL(originHeader);
+      if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') return false;
+      const originHost = parsedOrigin.hostname.toLowerCase();
+      if (expectedHost) {
+        const expectedHostname = expectedHost.split(':')[0].toLowerCase();
+        if (originHost === expectedHostname) return true;
+      }
+      return originHost.endsWith('.hi0.localhost') || originHost === 'localhost' || originHost === '127.0.0.1';
+    } catch {
+      return false;
+    }
+  }
+
   async resolvePortForHost(parsed: ParsedPortlessHost): Promise<number | null> {
     if (parsed.directPort !== null) {
-      return parsed.directPort;
+      if (!isValidDevPort(parsed.directPort)) return null;
+      // Only allow proxying to explicitly aliased or actively discovered guest dev ports
+      for (const aliasedPort of this.aliases.values()) {
+        if (aliasedPort === parsed.directPort) return parsed.directPort;
+      }
+      const ports = await this.discoverPorts(false);
+      if (ports.some((p) => p.port === parsed.directPort)) return parsed.directPort;
+      const fresh = await this.discoverPorts(true);
+      if (fresh.some((p) => p.port === parsed.directPort)) return parsed.directPort;
+      return null;
     }
     const explicit = this.aliases.get(parsed.label);
-    if (explicit !== undefined) return explicit;
+    if (explicit !== undefined) return isValidDevPort(explicit) ? explicit : null;
     const ports = await this.discoverPorts(false);
     const bySuggested = ports.find((p) => p.suggestedName === parsed.label);
-    if (bySuggested) return bySuggested.port;
+    if (bySuggested && isValidDevPort(bySuggested.port)) return bySuggested.port;
     // Retry once fresh in case a server just started
     const fresh = await this.discoverPorts(true);
-    return fresh.find((p) => p.suggestedName === parsed.label)?.port ?? null;
+    const found = fresh.find((p) => p.suggestedName === parsed.label)?.port ?? null;
+    return found && isValidDevPort(found) ? found : null;
   }
 
   private async openTunnel(guestPort: number): Promise<{ socket: net.Socket; initialData: Buffer }> {
@@ -376,6 +403,15 @@ export class DevPortProxyManager {
     res: ServerResponse,
     parsed: ParsedPortlessHost,
   ): Promise<void> {
+    if (!this.isAllowedPortlessOrigin(req.headers.origin, req.headers.host)) {
+      const body = JSON.stringify({ ok: false, error: 'Forbidden origin for Hi0 dev port proxy' });
+      res.writeHead(403, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+      });
+      res.end(body);
+      return;
+    }
     // Pause incoming request stream while async port lookup & CONNECT tunnel setup runs
     // so POST/PUT body chunks or GET end events are never lost before piping into proxyReq.
     req.pause();
@@ -528,6 +564,11 @@ export class DevPortProxyManager {
     head: Buffer,
     parsed: ParsedPortlessHost,
   ): Promise<void> {
+    if (!this.isAllowedPortlessOrigin(req.headers.origin, req.headers.host)) {
+      clientSocket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      clientSocket.destroy();
+      return;
+    }
     const guestPort = await this.resolvePortForHost(parsed);
     if (!guestPort) {
       clientSocket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');

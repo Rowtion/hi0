@@ -207,6 +207,17 @@ export class ShellRunRegistry {
     return { found: true, cancelled: true, run: snap };
   }
 
+  cancelAllRunning(): number {
+    let count = 0;
+    for (const [id, item] of Array.from(this.runs.entries())) {
+      if (item.record.status === 'running') {
+        const res = this.cancelRun(id);
+        if (res.cancelled) count += 1;
+      }
+    }
+    return count;
+  }
+
   getRun(id: string): ShellRunRecord | null {
     const internal = this.findInternal(id);
     return internal ? { ...internal.record } : null;

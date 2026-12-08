@@ -354,7 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         userContent.add(self, name: "hi0QuitForUpdate")
         userContent.add(self, name: "hi0Retry")
         userContent.addUserScript(
-            WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+            WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
         userContent.addUserScript(
             WKUserScript(source: nativeBridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
@@ -432,8 +432,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
+    private func isTrustedHubOrigin(_ origin: WKSecurityOrigin) -> Bool {
+        let host = origin.host.lowercased()
+        let proto = origin.protocol.lowercased()
+        if proto == "http" && (host == "127.0.0.1" || host == "localhost") && origin.port == hubPort {
+            return true
+        }
+        return false
+    }
+
+    private func isTrustedBootOrHubFrame(_ frameInfo: WKFrameInfo) -> Bool {
+        guard frameInfo.isMainFrame else { return false }
+        if isTrustedHubOrigin(frameInfo.securityOrigin) { return true }
+        // Allow built-in boot/retry inline HTML loaded via loadHTMLString(baseURL: nil) before Hub loads
+        if !loadedHub && frameInfo.securityOrigin.host.isEmpty {
+            return true
+        }
+        return false
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "hi0Retry" {
+            guard isTrustedBootOrHubFrame(message.frameInfo) else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.hubRestartAttempts = 0
@@ -445,11 +465,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         if message.name == "hi0Log" {
-            logShell("js \(message.body)")
+            guard isTrustedBootOrHubFrame(message.frameInfo) else { return }
+            let rawText = String(describing: message.body).prefix(1024)
+            logShell("js \(rawText)")
             return
         }
         if message.name == "hi0QuitForUpdate" {
-            guard message.frameInfo.isMainFrame else { return }
+            guard message.frameInfo.isMainFrame, isTrustedHubOrigin(message.frameInfo.securityOrigin) else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.logShell("quitForUpdate requested — terminating cleanly for atomic app swap")
@@ -459,7 +481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         if message.name == "hi0SetLocale" {
-            guard message.frameInfo.isMainFrame, let raw = message.body as? String else { return }
+            guard message.frameInfo.isMainFrame, isTrustedHubOrigin(message.frameInfo.securityOrigin), let raw = message.body as? String else { return }
             let next = ShellStrings.normalizeLocale(raw)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.currentLocale != next else { return }
@@ -470,7 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         if message.name == "hi0WindowDrag" {
-            guard message.frameInfo.isMainFrame else { return }
+            guard isTrustedBootOrHubFrame(message.frameInfo) else { return }
             let action = message.body as? String ?? "drag"
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -483,7 +505,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         if message.name == "hi0PickFolder" {
-            guard message.frameInfo.isMainFrame else { return }
+            guard message.frameInfo.isMainFrame, isTrustedHubOrigin(message.frameInfo.securityOrigin) else { return }
             let requestId: String?
             if let dict = message.body as? [String: Any] {
                 if let strId = dict["id"] as? String {
@@ -542,6 +564,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return nil
         }
         return String(encoded.dropFirst().dropLast())
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        // Allow subframes (e.g. sandboxed QuickLook HTML/PDF previews inside Space)
+        if let targetFrame = navigationAction.targetFrame, !targetFrame.isMainFrame {
+            let scheme = url.scheme?.lowercased() ?? ""
+            if scheme == "http" || scheme == "https" || scheme == "about" || scheme == "blob" {
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+            }
+            return
+        }
+        // Main-frame navigation MUST remain strictly pinned to local Hi0 Hub origin or built-in about:blank boot page
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" {
+            decisionHandler(.allow)
+            return
+        }
+        let host = url.host?.lowercased() ?? ""
+        let port = url.port ?? (scheme == "https" ? 443 : 80)
+        if scheme == "http" && (host == "127.0.0.1" || host == "localhost") && port == hubPort {
+            decisionHandler(.allow)
+            return
+        }
+        // User-clicked external links open in the system browser rather than inside the privileged WKWebView
+        if navigationAction.navigationType == .linkActivated && (scheme == "https" || scheme == "http") {
+            NSWorkspace.shared.open(url)
+        } else {
+            logShell("blocked untrusted main-frame navigation: \(url.absoluteString.prefix(160))")
+        }
+        decisionHandler(.cancel)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

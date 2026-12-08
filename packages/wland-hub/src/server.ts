@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { cpus as osCpus, tmpdir as osTmpdir, totalmem as osTotalmem, userInfo as osUserInfo } from 'node:os';
@@ -822,6 +822,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     arbiter.takeover(clientId, { locked: effectiveLocked });
     if (effectiveLocked) {
       abortActiveCodeModeRuns();
+      shellRuns.cancelAllRunning();
       traceRecorderRef?.markTurnBoundary();
     }
     if (prevState === 'AGENT_CONTROL') {
@@ -839,34 +840,53 @@ export async function createHubServer(options: HubServerOptions = {}) {
     broadcastControlEvent(makeStateEvent());
   }
 
+  let handbackInFlight = false;
+
   async function performHumanHandback(
     clientId: string,
     clearClipboard?: boolean,
     note?: string,
   ): Promise<{ clipboardCleared: boolean }> {
-    clearExternalAgentIdleTimer();
-    const cur = arbiter.getSnapshot();
-    const shouldClear = clearClipboard !== false;
-    let clipboardCleared = false;
-    if (cur.state === 'HUMAN_TAKEOVER' || cur.state === 'AWAITING_HUMAN') {
-      if (shouldClear) {
-        clipboardCleared = await wipeGuestClipboard();
-      }
-      arbiter.handback(clientId, { clearClipboard: shouldClear });
-      if (shadow) {
-        void shadow.ensureConnected().catch(() => null);
-      }
-    } else if (cur.state === 'PAUSED') {
-      arbiter.resume();
-      if (shadow) {
-        void shadow.ensureConnected().catch(() => null);
-      }
+    if (handbackInFlight) {
+      return { clipboardCleared: false };
     }
-    broadcastControlEvent(makeStateEvent());
-    if (hasWaitingExternalTakeover()) {
-      resolveHandbackWaiters({ handedBack: true, note, clipboardCleared });
+    handbackInFlight = true;
+    try {
+      clearExternalAgentIdleTimer();
+      const cur = arbiter.getSnapshot();
+      const shouldClear = clearClipboard !== false;
+      let clipboardCleared = false;
+      if (cur.state === 'HUMAN_TAKEOVER' || cur.state === 'AWAITING_HUMAN') {
+        const epochBeforeWipe = cur.epoch;
+        if (shouldClear) {
+          clipboardCleared = await wipeGuestClipboard().catch(() => false);
+        }
+        // Re-check Arbiter state after async clipboard wipe (prevents TOCTOU override if user locked mid-wipe)
+        const afterWipe = arbiter.getSnapshot();
+        if (
+          afterWipe.epoch !== epochBeforeWipe ||
+          (afterWipe.state !== 'HUMAN_TAKEOVER' && afterWipe.state !== 'AWAITING_HUMAN')
+        ) {
+          return { clipboardCleared };
+        }
+        arbiter.handback(clientId, { clearClipboard: shouldClear });
+        if (shadow) {
+          void shadow.ensureConnected().catch(() => null);
+        }
+      } else if (cur.state === 'PAUSED') {
+        arbiter.resume();
+        if (shadow) {
+          void shadow.ensureConnected().catch(() => null);
+        }
+      }
+      broadcastControlEvent(makeStateEvent());
+      if (hasWaitingExternalTakeover()) {
+        resolveHandbackWaiters({ handedBack: true, note, clipboardCleared });
+      }
+      return { clipboardCleared };
+    } finally {
+      handbackInFlight = false;
     }
-    return { clipboardCleared };
   }
 
   let seq = 0;
@@ -1201,6 +1221,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
   let actionSeq = 0;
   const SHADOW_CLIENT_ID = '__hi0_shadow__';
+  const shadowAuthSecret = randomBytes(24).toString('hex');
+  const isValidShadowAuthToken = (raw: string | null): boolean => {
+    if (!raw) return false;
+    const expected = Buffer.from(shadowAuthSecret, 'utf8');
+    const provided = Buffer.from(raw, 'utf8');
+    return expected.length === provided.length && timingSafeEqual(expected, provided);
+  };
   const shadow = options.vm
     ? new ShadowCompositor({
         upstreamWsUrl: upstreamDisplayWsUrl,
@@ -2049,6 +2076,55 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return blockedResult;
     }
 
+    // Fast pre-arbiter gate: NEVER perform host folder mounts, relay startups, or counter increments
+    // while the human has explicitly locked the system, paused the session, or is in AWAITING_HUMAN
+    // (except `human_takeover` wait-continuation during AWAITING_HUMAN).
+    {
+      const preSnap = arbiter.getSnapshot();
+      const isContinuationWait = tool === 'human_takeover' && preSnap.state === 'AWAITING_HUMAN';
+      if (
+        !isContinuationWait &&
+        (preSnap.state === 'PAUSED' ||
+          preSnap.state === 'AWAITING_HUMAN' ||
+          (preSnap.state === 'HUMAN_TAKEOVER' && preSnap.locked))
+      ) {
+        const blockedRes: ToolResponse<unknown> = {
+          ok: false,
+          epoch: preSnap.epoch,
+          controlState: preSnap.state,
+          error: {
+            code: 'HUMAN_IN_CONTROL',
+            message:
+              preSnap.state === 'PAUSED'
+                ? 'Session is paused by human'
+                : 'Human has locked control of Hi0; agent tool calls are blocked until unlocked.',
+          },
+          disposition: { delivery: 'not_delivered', retry: 'safe' },
+        };
+        const blockedAt = Date.now();
+        entry.status = 'blocked';
+        entry.finishedAt = blockedAt;
+        entry.elapsedMs = blockedAt - startedAt;
+        entry.errorCode = 'HUMAN_IN_CONTROL';
+        entry.errorMessage = blockedRes.error?.message;
+        broadcastActivityEvent({
+          type: 'activity.blocked',
+          actionId,
+          client,
+          userId: osUser.id,
+          userDisplayName: osUser.displayName,
+          userColor: osUser.color,
+          tool,
+          summary,
+          ...(summaryI18n ? { summaryI18n } : {}),
+          errorCode: 'HUMAN_IN_CONTROL',
+          at: blockedAt,
+        });
+        broadcastActivityEvent({ type: 'activity.done', entry: { ...entry } });
+        return blockedRes;
+      }
+    }
+
     if (autoYieldOnAgentTask && !isBuiltinToolCall && !isNestedCodeMode) {
       clearExternalAgentIdleTimer();
       activeExternalAgentTools += 1;
@@ -2081,130 +2157,130 @@ export async function createHubServer(options: HubServerOptions = {}) {
       syncMode: 'fuse_mount' | 'deliver_mirror';
       note?: string;
     } | null = null;
-    if (!demoMode) {
-      if (
-        (tool === 'hi0_search' || tool === 'hi0_execute') &&
-        typeof effectiveInput.workspacePath === 'string' &&
-        effectiveInput.workspacePath.trim() &&
-        hostFsRelayRef
-      ) {
-        const requestedWorkspacePath = effectiveInput.workspacePath.trim();
-        let approval = findApprovedHostRoot(requestedWorkspacePath);
-        if (!approval.approved) {
-          if (approval.error) {
-            const snap = arbiter.getSnapshot();
-            return {
-              ok: false,
-              error: {
-                code: 'ACTION_BLOCKED',
-                message: `Cannot mount workspacePath "${requestedWorkspacePath}": ${approval.error}`,
-              },
-              epoch: intentEpoch,
-              controlState: snap.state,
-              disposition: { delivery: 'not_delivered', retry: 'safe' },
-            };
-          }
-          // First-time access to a new host directory requires explicit human approval;
-          // once approved, linkHostFolderAndSync persists it so future calls mount silently.
-          const decision = await requestHostFolderLinkFromMcp({
-            hostPath: requestedWorkspacePath,
-            client,
-            reason: `Access host workspace via ${tool}`,
-          });
-          if (!decision.approved) {
-            const snap = arbiter.getSnapshot();
-            return {
-              ok: false,
-              error: {
-                code: 'ACTION_BLOCKED',
-                message:
-                  ('error' in decision && decision.error) ||
-                  `Human approval required before mounting host folder "${requestedWorkspacePath}".`,
-              },
-              epoch: intentEpoch,
-              controlState: snap.state,
-              disposition: { delivery: 'not_delivered', retry: 'safe' },
-            };
-          }
-          approval = findApprovedHostRoot(requestedWorkspacePath);
-        }
-        if (approval.approved) {
-          const mounted = hostFsRelayRef.setSessionRoots(
-            rootSessionKey,
-            [{ path: approval.hostPath, readOnly: approval.readOnly }],
-            {
-              client,
-              userId: osUser.id,
-              source: 'http_header',
-            },
-          );
-          if (mounted.length > 0) {
-            sessionPrimaryRoot = mounted[0];
-            if (!hostFsRelayRef.getStatus().running) {
-              await hostFsRelayRef.ensureStarted().catch(() => false);
-            }
-            const fuseActive = hostFsRelayRef.getStatus().running;
-            defaultSessionCwd = fuseActive ? mounted[0].containerPath : '/workspace/out';
-            mountedWorkspaceInfo = {
-              hostPath: mounted[0].hostPath,
-              containerPath: mounted[0].containerPath,
-              name: mounted[0].name,
-              syncMode: fuseActive ? 'fuse_mount' : 'deliver_mirror',
-              ...(!fuseActive
-                ? {
-                    note: `Container FUSE is unavailable in this runtime; write files into /workspace/out/ and call hi0.deliver(path, title) — Hi0 automatically mirrors delivered files into ${mounted[0].hostPath} (and hi0.files.list/read/write works directly on ${mounted[0].containerPath}).`,
-                  }
-                : {}),
-            };
-          }
-        }
-      }
-      if (
-        (tool === 'shell_exec' || tool === 'hi0_execute' || tool === 'workspace_files' || tool === 'app_launch') &&
-        hostFsRelayRef &&
-        hostFsRelayRef.getActiveRoots().length > 0 &&
-        !hostFsRelayRef.getStatus().running
-      ) {
-        const needsHostFsSync =
-          defaultSessionCwd.startsWith('/host') ||
-          ((tool === 'shell_exec' || tool === 'hi0_execute') &&
-            typeof effectiveInput.cwd === 'string' &&
-            effectiveInput.cwd.trim().startsWith('/host')) ||
-          (tool === 'shell_exec' &&
-            typeof effectiveInput.command === 'string' &&
-            effectiveInput.command.includes('/host/')) ||
-          (tool === 'hi0_execute' &&
-            typeof effectiveInput.code === 'string' &&
-            effectiveInput.code.includes('/host/'));
-        if (needsHostFsSync) {
-          await hostFsRelayRef.ensureStarted().catch(() => false);
-        } else {
-          void hostFsRelayRef.ensureStarted().catch(() => false);
-        }
-      }
-      if (
-        (tool === 'shell_exec' || tool === 'hi0_execute') &&
-        dockerRelayRef &&
-        dockerRelayRef.isEnabled() &&
-        !dockerRelayRef.getStatus().running
-      ) {
-        const cmdText =
-          typeof effectiveInput.command === 'string'
-            ? effectiveInput.command
-            : typeof effectiveInput.code === 'string'
-              ? effectiveInput.code
-              : '';
-        if (/\bdocker\b/i.test(cmdText)) {
-          await dockerRelayRef.ensureStarted().catch(() => false);
-        } else {
-          void dockerRelayRef.ensureStarted().catch(() => false);
-        }
-      }
-    }
-
     let result: ToolResponse<unknown> | undefined;
     let codeModeDeliveredCount = 0;
     try {
+      if (!demoMode) {
+        if (
+          (tool === 'hi0_search' || tool === 'hi0_execute') &&
+          typeof effectiveInput.workspacePath === 'string' &&
+          effectiveInput.workspacePath.trim() &&
+          hostFsRelayRef
+        ) {
+          const requestedWorkspacePath = effectiveInput.workspacePath.trim();
+          let approval = findApprovedHostRoot(requestedWorkspacePath);
+          if (!approval.approved) {
+            if (approval.error) {
+              const snap = arbiter.getSnapshot();
+              return {
+                ok: false,
+                error: {
+                  code: 'ACTION_BLOCKED',
+                  message: `Cannot mount workspacePath "${requestedWorkspacePath}": ${approval.error}`,
+                },
+                epoch: intentEpoch,
+                controlState: snap.state,
+                disposition: { delivery: 'not_delivered', retry: 'safe' },
+              };
+            }
+            // First-time access to a new host directory requires explicit human approval;
+            // once approved, linkHostFolderAndSync persists it so future calls mount silently.
+            const decision = await requestHostFolderLinkFromMcp({
+              hostPath: requestedWorkspacePath,
+              client,
+              reason: `Access host workspace via ${tool}`,
+            });
+            if (!decision.approved) {
+              const snap = arbiter.getSnapshot();
+              return {
+                ok: false,
+                error: {
+                  code: 'ACTION_BLOCKED',
+                  message:
+                    ('error' in decision && decision.error) ||
+                    `Human approval required before mounting host folder "${requestedWorkspacePath}".`,
+                },
+                epoch: intentEpoch,
+                controlState: snap.state,
+                disposition: { delivery: 'not_delivered', retry: 'safe' },
+              };
+            }
+            approval = findApprovedHostRoot(requestedWorkspacePath);
+          }
+          if (approval.approved) {
+            const mounted = hostFsRelayRef.setSessionRoots(
+              rootSessionKey,
+              [{ path: approval.hostPath, readOnly: approval.readOnly }],
+              {
+                client,
+                userId: osUser.id,
+                source: 'http_header',
+              },
+            );
+            if (mounted.length > 0) {
+              sessionPrimaryRoot = mounted[0];
+              if (!hostFsRelayRef.getStatus().running) {
+                await hostFsRelayRef.ensureStarted().catch(() => false);
+              }
+              const fuseActive = hostFsRelayRef.getStatus().running;
+              defaultSessionCwd = fuseActive ? mounted[0].containerPath : '/workspace/out';
+              mountedWorkspaceInfo = {
+                hostPath: mounted[0].hostPath,
+                containerPath: mounted[0].containerPath,
+                name: mounted[0].name,
+                syncMode: fuseActive ? 'fuse_mount' : 'deliver_mirror',
+                ...(!fuseActive
+                  ? {
+                      note: `Container FUSE is unavailable in this runtime; write files into /workspace/out/ and call hi0.deliver(path, title) — Hi0 automatically mirrors delivered files into ${mounted[0].hostPath} (and hi0.files.list/read/write works directly on ${mounted[0].containerPath}).`,
+                    }
+                  : {}),
+              };
+            }
+          }
+        }
+        if (
+          (tool === 'shell_exec' || tool === 'hi0_execute' || tool === 'workspace_files' || tool === 'app_launch') &&
+          hostFsRelayRef &&
+          hostFsRelayRef.getActiveRoots().length > 0 &&
+          !hostFsRelayRef.getStatus().running
+        ) {
+          const needsHostFsSync =
+            defaultSessionCwd.startsWith('/host') ||
+            ((tool === 'shell_exec' || tool === 'hi0_execute') &&
+              typeof effectiveInput.cwd === 'string' &&
+              effectiveInput.cwd.trim().startsWith('/host')) ||
+            (tool === 'shell_exec' &&
+              typeof effectiveInput.command === 'string' &&
+              effectiveInput.command.includes('/host/')) ||
+            (tool === 'hi0_execute' &&
+              typeof effectiveInput.code === 'string' &&
+              effectiveInput.code.includes('/host/'));
+          if (needsHostFsSync) {
+            await hostFsRelayRef.ensureStarted().catch(() => false);
+          } else {
+            void hostFsRelayRef.ensureStarted().catch(() => false);
+          }
+        }
+        if (
+          (tool === 'shell_exec' || tool === 'hi0_execute') &&
+          dockerRelayRef &&
+          dockerRelayRef.isEnabled() &&
+          !dockerRelayRef.getStatus().running
+        ) {
+          const cmdText =
+            typeof effectiveInput.command === 'string'
+              ? effectiveInput.command
+              : typeof effectiveInput.code === 'string'
+                ? effectiveInput.code
+                : '';
+          if (/\bdocker\b/i.test(cmdText)) {
+            await dockerRelayRef.ensureStarted().catch(() => false);
+          } else {
+            void dockerRelayRef.ensureStarted().catch(() => false);
+          }
+        }
+      }
+
       if (tool === 'hi0_search') {
         const appListRes = await mcpRuntime.executeTool('app_list', {}, {
           userId: osUser.id,
@@ -2493,7 +2569,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
               });
 
               let screenshotPayload: Record<string, unknown> = {};
-              if (execRes.ok && effectiveInput.includeScreenshot === true) {
+              if (
+                execRes.ok &&
+                effectiveInput.includeScreenshot === true &&
+                (osUser.permissions.desktopControl || osUser.trustLevel === 'readonly')
+              ) {
                 const shotRes = await mcpRuntime
                   .executeTool('ui_screenshot', { scope: 'desktop' }, {
                     userId: osUser.id,
@@ -3130,8 +3210,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
       ...(fxAcp ? { fxAcp, defaultApprovalPolicyMode: 'full-access' as const } : {}),
       acquireControl: async () => {
         clearExternalAgentIdleTimer();
-        builtinAgentHoldingControl = true;
         const snap = arbiter.getSnapshot();
+        // Respect explicit human lock or pause — never steal control while human locked the system
+        if (snap.state === 'PAUSED' || (snap.state === 'HUMAN_TAKEOVER' && snap.locked)) {
+          throw new Error('Human has locked Hi0 control; unlock before agent can take control.');
+        }
+        builtinAgentHoldingControl = true;
         if (snap.state === 'HUMAN_TAKEOVER' || snap.state === 'AWAITING_HUMAN') {
           if (snap.controllerClientId) {
             lastHumanClientId = snap.controllerClientId;
@@ -3457,10 +3541,31 @@ export async function createHubServer(options: HubServerOptions = {}) {
         manifestUrl?: string;
         forceRetry?: boolean;
       };
+      // Prevent supply-chain/SSRF injection: only accept official Hi0 release HTTPS manifest URLs if provided
+      let safeManifestUrl: string | undefined;
+      if (typeof body?.manifestUrl === 'string' && body.manifestUrl.trim()) {
+        let parsedManifest: URL;
+        try {
+          parsedManifest = new URL(body.manifestUrl.trim());
+        } catch {
+          sendJson(res, 400, { ok: false, error: 'Invalid manifestUrl' });
+          return;
+        }
+        const mHost = parsedManifest.hostname.toLowerCase();
+        const isOfficialManifest =
+          parsedManifest.protocol === 'https:' &&
+          (mHost === 'dl.hi0.app' ||
+            (mHost === 'github.com' && /^\/rowtion\/hi0\/releases\//i.test(parsedManifest.pathname)));
+        if (!isOfficialManifest) {
+          sendJson(res, 400, { ok: false, error: 'manifestUrl must point to an official Hi0 release host' });
+          return;
+        }
+        safeManifestUrl = parsedManifest.toString();
+      }
       void options.bootstrap
         .start({
           cnMirror: Boolean(body?.cnMirror),
-          manifestUrl: typeof body?.manifestUrl === 'string' ? body.manifestUrl : undefined,
+          manifestUrl: safeManifestUrl,
           forceRetry: body?.forceRetry !== false,
         })
         .catch(() => null);
@@ -3545,6 +3650,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
         res.writeHead(200, {
           'Content-Type': cached.contentType,
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
           'Cache-Control': 'public, max-age=86400',
         });
         res.end(cached.body);
@@ -3561,17 +3668,19 @@ export async function createHubServer(options: HubServerOptions = {}) {
           return;
         }
         const buf = Buffer.from(await upstream.arrayBuffer());
-        const ct = upstream.headers.get('content-type') || 'image/x-icon';
-        if (buf.length === 0 || buf.length > 262_144) {
+        const rawCt = (upstream.headers.get('content-type') || 'image/x-icon').split(';')[0].trim().toLowerCase();
+        if (!rawCt.startsWith('image/') || buf.length === 0 || buf.length > 262_144) {
           faviconCache.set(host, { body: null, contentType: '' });
           res.writeHead(404);
           res.end();
           return;
         }
         if (faviconCache.size > 200) faviconCache.clear();
-        faviconCache.set(host, { body: buf, contentType: ct });
+        faviconCache.set(host, { body: buf, contentType: rawCt });
         res.writeHead(200, {
-          'Content-Type': ct,
+          'Content-Type': rawCt,
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
           'Cache-Control': 'public, max-age=86400',
         });
         res.end(buf);
@@ -7985,6 +8094,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const activityWss = new WebSocketServer({ noServer: true });
 
   activityWss.on('connection', (ws) => {
+    ws.on('error', () => {
+      activityClients.delete(ws);
+    });
     activityClients.add(ws);
     const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
     ws.send(
@@ -8004,6 +8116,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
   });
 
   agentWss.on('connection', (ws) => {
+    ws.on('error', () => {
+      agentClients.delete(ws);
+    });
     agentClients.add(ws);
     if (agentRunner) {
       ws.send(JSON.stringify({ type: 'agent.status', status: agentRunner.getStatus() } satisfies AgentStreamEvent));
@@ -8021,6 +8136,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
   });
 
   controlWss.on('connection', (ws) => {
+    ws.on('error', () => {
+      controlClients.delete(ws);
+    });
     controlClients.add(ws);
     ws.send(JSON.stringify(makeStateEvent()));
 
@@ -8034,6 +8152,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         } else if (parsed.type === 'control.pause') {
           shadow?.disconnect();
           abortActiveCodeModeRuns();
+          shellRuns.cancelAllRunning();
           if (hasWaitingExternalTakeover()) {
             resolveHandbackWaiters({ handedBack: false, cancelled: true, clipboardCleared: false });
           }
@@ -8046,6 +8165,15 @@ export async function createHubServer(options: HubServerOptions = {}) {
           }
           broadcastControlEvent(makeStateEvent());
         } else if (parsed.type === 'session.reset' && options.vm) {
+          if (demoMode) {
+            ws.send(
+              JSON.stringify({
+                type: 'error',
+                message: 'Session reset is disabled in online demo mode.',
+              }),
+            );
+            return;
+          }
           options.bootstrap?.setVmReconfiguring?.(true);
           try {
             await options.vm.reset();
@@ -8055,12 +8183,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
           broadcastControlEvent(makeStateEvent());
         }
       } catch (err) {
-        ws.send(
-          JSON.stringify({
-            type: 'error',
-            message: (err as Error).message,
-          }),
-        );
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: 'error',
+              message: (err as Error).message,
+            }),
+          );
+        }
       }
     });
 
@@ -8070,12 +8200,31 @@ export async function createHubServer(options: HubServerOptions = {}) {
   });
 
   displayWss.on('connection', (clientWs, req) => {
-    const reqUrl = new URL(req.url ?? '/ws/display', `http://${host}:${port}`);
+    clientWs.on('error', () => {
+      // Handled gracefully by DisplayMux close lifecycle
+    });
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url ?? '/ws/display', `http://${host}:${actualPort ?? port}`);
+    } catch {
+      clientWs.close(1008, 'Malformed display WebSocket URL');
+      return;
+    }
     const clientId = reqUrl.searchParams.get('clientId') ?? 'local-console';
+    if (clientId === SHADOW_CLIENT_ID) {
+      const providedShadowToken = reqUrl.searchParams.get('shadowToken');
+      if (!isValidShadowAuthToken(providedShadowToken)) {
+        clientWs.close(1008, 'Unauthorized shadow viewer clientId');
+        return;
+      }
+    }
     displayMux.attachViewer(clientWs, clientId);
   });
 
   httpServer.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => {
+      // Prevent unhandled socket errors from crashing Hub
+    });
     // Route WebSocket upgrades (e.g. Vite / Next.js HMR) for `<name|port>.hi0.localhost` directly to guest dev server
     if (!demoMode) {
       const portlessTarget = parsePortlessHost(req.headers.host);
@@ -8097,7 +8246,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
-    const url = new URL(req.url ?? '/', `http://${host}:${port}`);
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', `http://${host}:${actualPort ?? port}`);
+    } catch {
+      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     if (url.pathname === '/ws/control') {
       console.log(`[hi0-hub] WS upgrade /ws/control origin=${String(req.headers.origin)}`);
       controlWss.handleUpgrade(req, socket, head, (ws) => {
@@ -8138,9 +8294,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
   actualPort = typeof addr === 'object' && addr ? addr.port : port;
 
   if (shadow) {
-    // Route ShadowCompositor through DisplayMux so wlandr's single upstream slot is never stolen (no 4000 takeover).
-    // Connect lazily on first MCP/stage demand (and auto-disconnect after idle) to avoid burning CPU when nobody is watching.
-    shadow.setUpstreamWsUrl(`ws://${host}:${actualPort}/ws/display?clientId=${SHADOW_CLIENT_ID}`);
+    // Route ShadowCompositor through DisplayMux with per-process secret token so external clients cannot spoof __hi0_shadow__.
+    shadow.setUpstreamWsUrl(
+      `ws://${host}:${actualPort}/ws/display?clientId=${SHADOW_CLIENT_ID}&shadowToken=${shadowAuthSecret}`,
+    );
   }
 
   if (!demoMode && dockerRelay.isEnabled()) {

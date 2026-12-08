@@ -2272,9 +2272,13 @@ export class VisualTraceRecorder {
       }
     }
 
-    const traceDir = activeBucket?.traceDir ?? join(tracesRoot, traceId);
-    mkdirSync(traceDir, { recursive: true });
-    writeFileSync(join(traceDir, 'trace.json'), JSON.stringify(trace, null, 2), 'utf8');
+    if (tracesRoot !== '__memory__') {
+      const traceDir = activeBucket?.traceDir ?? join(tracesRoot, traceId);
+      if (!traceDir.startsWith('__memory__')) {
+        mkdirSync(traceDir, { recursive: true });
+        writeFileSync(join(traceDir, 'trace.json'), JSON.stringify(trace, null, 2), 'utf8');
+      }
+    }
     return trace;
   }
 

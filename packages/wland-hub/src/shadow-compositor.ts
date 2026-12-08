@@ -461,6 +461,7 @@ export class ShadowCompositor {
       return this.connecting;
     }
 
+    const myGeneration = this.connectGeneration;
     const job = (async () => {
       if (this.headless) {
         try {
@@ -478,64 +479,88 @@ export class ShadowCompositor {
         resolveSync = res;
         rejectSync = rej;
       });
+      // Prevent unhandledRejection if createHeadless throws before we await syncPromise
+      syncPromise.catch(() => undefined);
 
       const timer = setTimeout(() => {
         rejectSync(new Error('Timed out waiting for ShadowCompositor sync'));
       }, timeoutMs);
 
       let hl: Awaited<ReturnType<typeof createHeadless>> | null = null;
-      hl = await createHeadless({
-        link: this.upstreamWsUrl,
-        width: this.viewport.width,
-        height: this.viewport.height,
-        scale: 2,
-        decorations: 'server',
-        frameInterval: this.frameIntervalMs,
-        background: [0, 0, 0, 0],
-        onWindowsChange: () => {
-          this.scheduleStripArrange();
-          if (hl) this.onWindowsSync?.(hl.windows());
-          if (this.windowChangeWaiters.size > 0) {
-            const list = Array.from(this.windowChangeWaiters);
-            this.windowChangeWaiters.clear();
-            for (const wake of list) wake();
-          }
-        },
-        onEvent: (ev) => {
-          if (ev.type === 'synced') {
-            this.synced = true;
-            this.arrangeStrip();
-            this.touchActivity();
-            clearTimeout(timer);
-            resolveSync();
-          } else if (ev.type === 'commit') {
-            this.commitSeq += 1;
-            this.lastCommitAt = Date.now();
-            if (this.commitWaiters.size > 0) {
-              const list = Array.from(this.commitWaiters);
-              this.commitWaiters.clear();
+      try {
+        hl = await createHeadless({
+          link: this.upstreamWsUrl,
+          width: this.viewport.width,
+          height: this.viewport.height,
+          scale: 2,
+          decorations: 'server',
+          frameInterval: this.frameIntervalMs,
+          background: [0, 0, 0, 0],
+          onWindowsChange: () => {
+            if (myGeneration !== this.connectGeneration) return;
+            this.scheduleStripArrange();
+            if (hl) this.onWindowsSync?.(hl.windows());
+            if (this.windowChangeWaiters.size > 0) {
+              const list = Array.from(this.windowChangeWaiters);
+              this.windowChangeWaiters.clear();
               for (const wake of list) wake();
             }
-          } else if (ev.type === 'close') {
-            this.synced = false;
-            if (hl && this.headless === hl) {
-              this.headless = null;
-            }
-            if (ev.takenOver) {
+          },
+          onEvent: (ev) => {
+            if (myGeneration !== this.connectGeneration) {
               clearTimeout(timer);
-              rejectSync(new Error('ShadowCompositor taken over by another viewer'));
+              rejectSync(new Error('ShadowCompositor disconnected during connect'));
+              return;
             }
-          } else if (ev.type === 'error') {
-            clearTimeout(timer);
-            rejectSync(new Error(ev.detail || 'ShadowCompositor link error'));
-          }
-        },
-      });
+            if (ev.type === 'synced') {
+              this.synced = true;
+              this.arrangeStrip();
+              this.touchActivity();
+              clearTimeout(timer);
+              resolveSync();
+            } else if (ev.type === 'commit') {
+              this.commitSeq += 1;
+              this.lastCommitAt = Date.now();
+              if (this.commitWaiters.size > 0) {
+                const list = Array.from(this.commitWaiters);
+                this.commitWaiters.clear();
+                for (const wake of list) wake();
+              }
+            } else if (ev.type === 'close') {
+              this.synced = false;
+              if (hl && this.headless === hl) {
+                this.headless = null;
+              }
+              if (ev.takenOver) {
+                clearTimeout(timer);
+                rejectSync(new Error('ShadowCompositor taken over by another viewer'));
+              }
+            } else if (ev.type === 'error') {
+              clearTimeout(timer);
+              rejectSync(new Error(ev.detail || 'ShadowCompositor link error'));
+            }
+          },
+        });
+      } catch (err) {
+        clearTimeout(timer);
+        throw err;
+      }
+
+      if (myGeneration !== this.connectGeneration) {
+        clearTimeout(timer);
+        try {
+          hl.dispose();
+        } catch {
+          // Ignore
+        }
+        throw new Error('ShadowCompositor disconnected during connect');
+      }
 
       this.headless = hl;
       try {
         await syncPromise;
       } catch (err) {
+        clearTimeout(timer);
         try {
           hl.dispose();
         } catch {
@@ -546,6 +571,18 @@ export class ShadowCompositor {
           this.synced = false;
         }
         throw err;
+      }
+      if (myGeneration !== this.connectGeneration) {
+        try {
+          hl.dispose();
+        } catch {
+          // Ignore
+        }
+        if (this.headless === hl) {
+          this.headless = null;
+          this.synced = false;
+        }
+        throw new Error('ShadowCompositor disconnected after sync');
       }
       return hl;
     })();
@@ -560,7 +597,10 @@ export class ShadowCompositor {
     }
   }
 
+  private connectGeneration = 0;
+
   disconnect(): void {
+    this.connectGeneration += 1;
     this.clearIdleTimer();
     if (this.arrangeTimer) {
       clearTimeout(this.arrangeTimer);

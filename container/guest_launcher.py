@@ -7,6 +7,7 @@ try:
 except ImportError:  # Windows host running cross-platform unit tests
     fcntl = None  # type: ignore[assignment]
 import hashlib
+import html
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.metadata
@@ -2059,6 +2060,7 @@ def _friendly_tab_title(url: str) -> str:
 
 
 def _render_browser_newtab_html(tab_id: str) -> str:
+    safe_tab_id = html.escape(re.sub(r"[\r\n\x00-\x1f]", "", str(tab_id or "t0"))[:64], quote=True)
     is_light = CURRENT_THEME == "light"
     bg = "#f9f9f8" if is_light else "#12151a"
     fg = "#15181e" if is_light else "#eceff4"
@@ -2102,7 +2104,7 @@ def _render_browser_newtab_html(tab_id: str) -> str:
   a:hover {{ background: {hover}; color: {fg}; }}
 </style>
 </head>
-<body data-tab-id="{tab_id}">
+<body data-tab-id="{safe_tab_id}">
   <div class="wrap">
     <form id="f">
       <input id="q" type="text" placeholder="输入网址或搜索…" autocomplete="off" autofocus />
@@ -5779,15 +5781,24 @@ class Handler(BaseHTTPRequestHandler):
             tab_id = path[len("/browser/t/") :].strip("/")
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             to_url = (qs.get("to") or [""])[0].strip()
-            if to_url and to_url.startswith(("http://", "https://")):
-                self.send_response(302)
-                self.send_header("Location", to_url)
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                return
+            # Prevent HTTP response splitting (CRLF injection) and unsafe schemes
+            if (
+                to_url
+                and not any(ch in to_url for ch in ("\r", "\n", "\x00"))
+                and not any(ord(ch) < 32 or ord(ch) == 127 for ch in to_url)
+                and to_url.startswith(("http://", "https://"))
+            ):
+                parsed_to = urllib.parse.urlsplit(to_url)
+                if parsed_to.scheme in ("http", "https") and parsed_to.netloc:
+                    self.send_response(302)
+                    self.send_header("Location", to_url)
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return
             raw = _render_browser_newtab_html(tab_id or "t0").encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()

@@ -1585,6 +1585,10 @@ export class AppleContainerVmDriver extends BaseHttpGuestVmDriver {
     ];
     for (const folder of this.linkedFolders) {
       if (!folder.hostPath || !folder.mountName || !existsSync(folder.hostPath)) continue;
+      // Reject characters that could inject options into Apple Container `--mount` CSV syntax
+      if (/[,;\r\n\0]/.test(folder.hostPath) || !/^[a-zA-Z0-9._-]+$/.test(folder.mountName)) {
+        continue;
+      }
       args.push(
         '--mount',
         `type=virtiofs,source=${folder.hostPath},target=/projects/${folder.mountName}${folder.readOnly ? ',readonly' : ''}`,

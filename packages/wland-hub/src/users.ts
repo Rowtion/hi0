@@ -610,9 +610,12 @@ export class OsUserManager {
       tool === 'workspace_files' &&
       user.trustLevel === 'readonly' &&
       typeof input?.action === 'string' &&
-      ['write', 'mkdir', 'copy'].includes(input.action)
+      ['write', 'edit', 'mkdir', 'copy', 'delete', 'rename'].includes(input.action)
     ) {
       return { allowed: false, reason: `只读用户「${user.displayName}」禁止写入工作区文件` };
+    }
+    if (tool === 'human_takeover' && user.trustLevel === 'readonly') {
+      return { allowed: false, reason: `只读用户「${user.displayName}」不能触发人类接管` };
     }
     if (
       (tool === 'app_launch' ||
