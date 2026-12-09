@@ -146,6 +146,8 @@ export interface StripSlotRect {
   width: number;
   height: number;
   focused: boolean;
+  floating?: boolean;
+  parentKey?: string | null;
 }
 
 export interface AgentStageWindowSnapshot {
@@ -159,6 +161,8 @@ export interface AgentStageWindowSnapshot {
   focused: boolean;
   minimized: boolean;
   maximized: boolean;
+  floating?: boolean;
+  parentKey?: string | null;
   order: number;
   commitSeq: number;
 }
@@ -206,6 +210,15 @@ export function classifyFloatingDialogs(
   const primaryByConn = new Map<number, string>();
   const floatingKeys = new Set<string>();
 
+  const FILE_CHOOSER_TITLE_RE =
+    /^(save|save as|save file|open|open file|open files|choose|choose file|choose files|select|select file|select files|upload|all files|export|image export|print)\b/i;
+  const DOMAIN_DIALOG_APP_ID_RE =
+    /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|org|net|io|app|dev|ai|co|cn|gov|edu)$/i;
+  const hasChromeWindow = visible.some((v) => {
+    const a = (v.appId ?? '').toLowerCase();
+    return a.startsWith('chrome-') || a === 'chromium' || a === 'chromium-browser';
+  });
+
   for (const [conn, group] of byConn.entries()) {
     if (group.length <= 1) {
       if (group.length === 1) {
@@ -216,7 +229,8 @@ export function classifyFloatingDialogs(
           visible.length > 1 &&
           (soleAppId.includes('portal') ||
             soleAppId.includes('filechooser') ||
-            /^(save|save as|open|open file|select file|export|image export|print)\b/i.test(soleTitle));
+            FILE_CHOOSER_TITLE_RE.test(soleTitle) ||
+            (hasChromeWindow && DOMAIN_DIALOG_APP_ID_RE.test(soleAppId)));
         if (isStandaloneFileChooser) {
           floatingKeys.add(sole.key);
         } else {
@@ -252,9 +266,7 @@ export function classifyFloatingDialogs(
           w.appId.toLowerCase() !== primary.appId.toLowerCase() &&
           w.appId.toLowerCase() === 'soffice',
       );
-      const isFileChooserTitle = /^(save|save as|open|open file|select file|export|image export|print)\b/i.test(
-        (w.title ?? '').trim(),
-      );
+      const isFileChooserTitle = FILE_CHOOSER_TITLE_RE.test((w.title ?? '').trim());
       if (isSizeBounded || isCompactDialog || isSubordinateDialogAppId || isFileChooserTitle) {
         floatingKeys.add(w.key);
       }
@@ -796,13 +808,24 @@ export class ShadowCompositor {
       stripFocusKey = parentKey && this.stripOrder.includes(parentKey) ? parentKey : (this.stripOrder[0] ?? null);
     }
 
-    const slots = computeCenteredStripLayout(this.stripOrder, stripFocusKey, this.viewport);
+    const slots = computeCenteredStripLayout(this.stripOrder, stripFocusKey, this.viewport).map((s) => ({
+      ...s,
+      floating: false,
+      parentKey: null as string | null,
+    }));
 
     const floatingSlots: StripSlotRect[] = [];
     for (const fKey of floatingKeys) {
       const fWin = byKey.get(fKey);
       if (!fWin) continue;
       const rect = computeCenteredDialogRect(fWin.width, fWin.height, this.viewport);
+      const sameConnParent = primaryByConn.get(fWin.conn) ?? null;
+      const fallbackParent =
+        sameConnParent && this.stripOrder.includes(sameConnParent)
+          ? sameConnParent
+          : stripFocusKey && this.stripOrder.includes(stripFocusKey)
+            ? stripFocusKey
+            : this.stripOrder[0] ?? null;
       floatingSlots.push({
         key: fKey,
         order: slots.length + floatingSlots.length,
@@ -811,6 +834,8 @@ export class ShadowCompositor {
         width: rect.width,
         height: rect.height,
         focused: this.activeFocusKey === fKey,
+        floating: true,
+        parentKey: fallbackParent,
       });
     }
 
@@ -929,6 +954,8 @@ export class ShadowCompositor {
         focused: slot.focused,
         minimized: w.minimized,
         maximized: w.maximized,
+        ...(slot.floating ? { floating: true } : {}),
+        ...(slot.parentKey ? { parentKey: slot.parentKey } : {}),
         order: slot.order,
         commitSeq: this.commitSeq,
       });

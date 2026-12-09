@@ -512,11 +512,42 @@ function resolveKnownWindowLabel(
   return entry.label ?? entry.id;
 }
 
+const HOSTNAME_TLD_SEGMENTS = new Set([
+  'com',
+  'org',
+  'net',
+  'io',
+  'app',
+  'dev',
+  'ai',
+  'co',
+  'cn',
+  'gov',
+  'edu',
+  'me',
+  'gg',
+  'tv',
+  'xyz',
+]);
+
+const FILE_DIALOG_TITLE_RE =
+  /^(open|open file|open files|choose|choose file|choose files|select|select file|select files|save|save as|save file|all files|upload)\b/i;
+
 function humanizeAppId(raw: string): string {
   const clean = raw.trim();
   if (!clean) return 'App';
-  const lastSegment = clean.includes('.') ? clean.split('.').filter(Boolean).pop() ?? clean : clean;
-  const words = lastSegment
+  let targetSegment = clean;
+  if (clean.includes('.')) {
+    const parts = clean.split('.').filter(Boolean);
+    if (parts.length >= 2 && HOSTNAME_TLD_SEGMENTS.has(parts[parts.length - 1].toLowerCase())) {
+      const withoutTld = parts.slice(0, -1);
+      const meaningful = withoutTld.filter((p) => p.toLowerCase() !== 'www');
+      targetSegment = meaningful[meaningful.length - 1] ?? withoutTld[withoutTld.length - 1] ?? clean;
+    } else {
+      targetSegment = parts[parts.length - 1] ?? clean;
+    }
+  }
+  const words = targetSegment
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .split(/[-_\s]+/)
     .filter(Boolean);
@@ -629,6 +660,19 @@ export function resolveWindowAppBadge(
         id: known.id,
         label: resolveKnownWindowLabel(known, localeOverride),
         iconUrl: `/api/apps/${encodeURIComponent(known.id)}/icon`,
+      };
+    }
+
+    const cleanWinTitle = (winTitle || '').trim();
+    if (
+      lower.includes('portal') ||
+      lower.includes('filechooser') ||
+      (cleanWinTitle && FILE_DIALOG_TITLE_RE.test(cleanWinTitle))
+    ) {
+      return {
+        id: 'file-chooser',
+        label: cleanWinTitle ? cleanWinTitle.slice(0, 28) : 'File Dialog',
+        iconUrl: null,
       };
     }
 

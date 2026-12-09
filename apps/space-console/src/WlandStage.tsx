@@ -129,6 +129,8 @@ interface AgentStageWindow {
   focused: boolean;
   minimized: boolean;
   maximized: boolean;
+  floating?: boolean;
+  parentKey?: string | null;
   order: number;
   commitSeq: number;
 }
@@ -2740,8 +2742,17 @@ export function WlandStage({
   const showAgentStrip = isAgentControl || agentStageHandoff !== 'idle';
 
   const agentStripLayout = (() => {
-    const wins = agentStage?.windows ?? [];
-    if (!showAgentStrip || wins.length === 0) return null;
+    const allWins = agentStage?.windows ?? [];
+    if (!showAgentStrip || allWins.length === 0) return null;
+    const primaryWins = allWins.filter((w) => !w.floating);
+    const wins = primaryWins.length > 0 ? primaryWins : allWins;
+    const floatingWins = primaryWins.length > 0 ? allWins.filter((w) => w.floating) : [];
+    const activeFloating =
+      floatingWins.find((w) => w.key === agentStage?.focusedKey || w.focused) ??
+      (actionHighlight?.windowKey
+        ? floatingWins.find((w) => w.key === actionHighlight.windowKey)
+        : undefined) ??
+      null;
     const sw = Math.max(480, stageViewport.width);
     const sh = Math.max(360, stageViewport.height);
     const top = 82;
@@ -2754,26 +2765,32 @@ export function WlandStage({
       wins.length === 1
         ? Math.round(Math.min(sw - 128, sw * 0.84))
         : Math.round(Math.min(sw * 0.66, 900));
-    const maxBodyH = Math.max(160, maxCardHeight - titlebarH);
-    const cardSizes = wins.map((win) => {
+    const computeCardSize = (win: AgentStageWindow, capW: number, capH: number) => {
       const measured = windowPreviewAspects[win.key];
       const fallback = win.width > 0 && win.height > 0 ? win.width / win.height : 1280 / 800;
       const aspect =
         typeof measured === 'number' && Number.isFinite(measured) && measured > 0.2 && measured < 6
           ? measured
           : fallback;
-      let bodyW = maxCardWidth;
+      const maxBH = Math.max(140, capH - titlebarH);
+      let bodyW = capW;
       let bodyH = Math.round(bodyW / aspect);
-      if (bodyH > maxBodyH) {
-        bodyH = maxBodyH;
+      if (bodyH > maxBH) {
+        bodyH = maxBH;
         bodyW = Math.round(bodyH * aspect);
       }
-      const width = Math.max(280, Math.min(maxCardWidth, bodyW));
-      const height = Math.max(180 + titlebarH, Math.min(maxCardHeight, bodyH + titlebarH));
+      const width = Math.max(280, Math.min(capW, bodyW));
+      const height = Math.max(180 + titlebarH, Math.min(capH, bodyH + titlebarH));
       return { width, height };
-    });
-    const byFocusedKey = agentStage?.focusedKey
-      ? wins.findIndex((w) => w.key === agentStage.focusedKey)
+    };
+    const cardSizes = wins.map((win) => computeCardSize(win, maxCardWidth, maxCardHeight));
+    const preferredPrimaryKey =
+      activeFloating?.parentKey ??
+      (agentStage?.focusedKey && wins.some((w) => w.key === agentStage.focusedKey)
+        ? agentStage.focusedKey
+        : null);
+    const byFocusedKey = preferredPrimaryKey
+      ? wins.findIndex((w) => w.key === preferredPrimaryKey)
       : -1;
     const focusedIdx =
       byFocusedKey >= 0 ? byFocusedKey : Math.max(0, wins.findIndex((w) => w.focused));
@@ -2783,7 +2800,24 @@ export function WlandStage({
     }
     const focusedWidth = cardSizes[focusedIdx]?.width ?? maxCardWidth;
     const trackOffsetX = Math.round(sw / 2 - (offsetBeforeFocused + focusedWidth / 2));
-    return { wins, top, maxCardHeight, cardSizes, gap, focusedIdx, trackOffsetX };
+    const activeFloatingSize = activeFloating
+      ? computeCardSize(
+          activeFloating,
+          Math.round(Math.min(maxCardWidth * 0.78, Math.max(360, activeFloating.width || 640))),
+          Math.round(Math.min(maxCardHeight * 0.84, Math.max(260, (activeFloating.height || 480) + titlebarH))),
+        )
+      : null;
+    return {
+      wins,
+      top,
+      maxCardHeight,
+      cardSizes,
+      gap,
+      focusedIdx,
+      trackOffsetX,
+      activeFloating,
+      activeFloatingSize,
+    };
   })();
 
   return (
@@ -2819,7 +2853,7 @@ export function WlandStage({
                 const imgSrc = windowPreviews[win.key];
                 const highlightMatchesWin = actionHighlight?.windowKey
                   ? actionHighlight.windowKey === win.key
-                  : isFocused;
+                  : isFocused && !agentStripLayout.activeFloating;
                 const showPointerOverlay =
                   isAgentControl && highlightMatchesWin && Boolean(actionHighlight) && win.width > 0 && win.height > 0;
 
@@ -2920,6 +2954,85 @@ export function WlandStage({
                 );
               })}
             </div>
+
+            {agentStripLayout.activeFloating && agentStripLayout.activeFloatingSize ? (() => {
+              const fWin = agentStripLayout.activeFloating;
+              const fSize = agentStripLayout.activeFloatingSize;
+              const fImg = windowPreviews[fWin.key];
+              const fBadge = resolveWindowAppBadge(fWin.appId, apps, fWin.title, locale);
+              const fSvg = renderFirstPartyTitlebarIconSvg(fBadge.id, 18, fBadge.url);
+              const showFloatingPointer =
+                isAgentControl &&
+                Boolean(actionHighlight) &&
+                (!actionHighlight?.windowKey || actionHighlight.windowKey === fWin.key) &&
+                fWin.width > 0 &&
+                fWin.height > 0;
+              return (
+                <div
+                  className="hi0-agent-strip__modal-wrap"
+                  style={{
+                    top: `${agentStripLayout.top}px`,
+                    height: `${agentStripLayout.maxCardHeight}px`,
+                  }}
+                >
+                  <div
+                    className="hi0-agent-strip__card hi0-agent-strip__modal"
+                    data-focused="true"
+                    data-working={isAgentControl && isAgentWorking}
+                    style={{
+                      width: `${fSize.width}px`,
+                      height: `${fSize.height}px`,
+                    }}
+                  >
+                    <div className="hi0-agent-strip__bar">
+                      <span className="hi0-win-brand">
+                        {fSvg ? (
+                          <span
+                            className="hi0-win-app-svg"
+                            aria-hidden="true"
+                            dangerouslySetInnerHTML={{ __html: fSvg }}
+                          />
+                        ) : fBadge.iconUrl ? (
+                          <img
+                            className="hi0-win-app-icon hi0-win-app-icon--visible"
+                            src={fBadge.iconUrl}
+                            alt=""
+                            draggable={false}
+                            onError={(ev) => {
+                              ev.currentTarget.style.display = 'none';
+                            }}
+                          />
+                        ) : null}
+                        <span className="hi0-agent-strip__title">{fBadge.label}</span>
+                      </span>
+                      <span
+                        className="hi0-agent-strip__pill"
+                        data-focused="true"
+                        data-working={isAgentControl && isAgentWorking}
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="hi0-agent-strip__body">
+                      {fImg ? (
+                        <img
+                          className="hi0-agent-strip__img"
+                          src={fImg}
+                          alt={fWin.title}
+                          draggable={false}
+                        />
+                      ) : (
+                        <div className="hi0-agent-strip__loading">
+                          <span>{fWin.title}</span>
+                        </div>
+                      )}
+                      {showFloatingPointer && actionHighlight ? (
+                        <AgentPointerOverlay highlight={actionHighlight} win={fWin} />
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              );
+            })() : null}
 
             {/* Grounded Live Agent Status & Reasoning Strip directly beneath the centered window */}
             {isAgentControl ? (

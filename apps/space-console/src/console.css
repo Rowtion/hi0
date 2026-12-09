@@ -2145,6 +2145,21 @@
   box-shadow: var(--hi0-shadow-float);
 }
 
+.hi0-agent-strip__modal-wrap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.hi0-agent-strip__modal {
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.34), var(--hi0-shadow-float);
+}
+
 /* Transparent interaction shield during AGENT_CONTROL: only Dynamic Island (4250) and dialogs (4700+) stay clickable */
 .hi0-agent-control-shield {
   position: fixed;

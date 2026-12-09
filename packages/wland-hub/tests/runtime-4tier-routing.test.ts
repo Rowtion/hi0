@@ -14,6 +14,7 @@ import {
   type McpVmController,
 } from '../src/mcp-runtime.js';
 import { computeExternalAgentIdleYieldMs, createHubServer } from '../src/server.js';
+import { classifyFloatingDialogs } from '../src/shadow-compositor.js';
 import { AppleContainerVmDriver } from '../src/vm-driver.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -1438,4 +1439,138 @@ test('ui_pointer emits rich drag, stroke, and click highlights with start/end tr
   assert.equal(highlights.length, 3);
   assert.equal(highlights[2].kind, 'click');
   assert.deepEqual(highlights[2].to, { x: 420, y: 310 });
+});
+
+test('CDP ui_pointer without app focuses Chromium over a focused GTK file chooser, and classifyFloatingDialogs floats domain-appId dialogs', async () => {
+  // 1. classifyFloatingDialogs recognizes domain-like GTK dialogs alongside Chromium as floating
+  const classified = classifyFloatingDialogs(
+    [
+      {
+        key: 'c1s1',
+        conn: 1,
+        width: 1024,
+        height: 680,
+        minW: 0,
+        minH: 0,
+        maxW: 0,
+        maxH: 0,
+        appId: 'chrome-127.0.0.1__browser_t_t1-Default',
+        title: 'Excalidraw',
+      },
+      {
+        key: 'c2s1',
+        conn: 2,
+        width: 720,
+        height: 520,
+        minW: 0,
+        minH: 0,
+        maxW: 0,
+        maxH: 0,
+        appId: 'excalidraw.com',
+        title: 'Choose Files',
+      },
+    ],
+    ['c1s1'],
+  );
+  assert.equal(classified.floatingKeys.has('c2s1'), true);
+  assert.equal(classified.floatingKeys.has('c1s1'), false);
+
+  // 2. ui_pointer(drag, channel="cdp") without `app` focuses Chromium, never the focused GTK dialog
+  const wins = [
+    {
+      key: 'c1s1',
+      conn: 1,
+      appId: 'chrome-127.0.0.1__browser_t_t1-Default',
+      title: 'Excalidraw',
+      x: 128,
+      y: 36,
+      width: 1024,
+      height: 680,
+      focused: false,
+      minimized: false,
+      maximized: false,
+      hidden: false,
+      z: 1,
+    },
+    {
+      key: 'c2s1',
+      conn: 2,
+      appId: 'excalidraw.com',
+      title: 'Open Files',
+      x: 280,
+      y: 120,
+      width: 720,
+      height: 520,
+      focused: true,
+      minimized: false,
+      maximized: false,
+      hidden: false,
+      z: 2,
+    },
+  ];
+  let activeFocusKey: string | null = 'c2s1';
+  const focusedActions: string[] = [];
+  const fakeShadow = {
+    async ensureConnected() {
+      return {};
+    },
+    windows() {
+      return wins;
+    },
+    getActiveFocusKey() {
+      return activeFocusKey;
+    },
+    findWindow(match: { windowId?: string; app?: string }) {
+      if (match.windowId) return wins.find((w) => w.key === match.windowId);
+      if (match.app) {
+        const needle = match.app.toLowerCase();
+        return wins.find((w) => w.appId.toLowerCase().includes(needle));
+      }
+      return wins.find((w) => w.focused) ?? wins[0];
+    },
+    async windowAction(match: { windowId?: string }, action: string) {
+      if (action === 'focus' && match.windowId) {
+        focusedActions.push(match.windowId);
+        activeFocusKey = match.windowId;
+        for (const w of wins) w.focused = w.key === match.windowId;
+        return wins.find((w) => w.key === match.windowId) ?? null;
+      }
+      return null;
+    },
+  };
+  const vm = makeBaseVm({
+    async cdpTargets() {
+      return [
+        {
+          targetId: 'EXCAL1',
+          type: 'page',
+          title: 'Excalidraw',
+          url: 'https://excalidraw.com/',
+          tabId: 't1',
+          appId: 'chrome-127.0.0.1__browser_t_t1-Default',
+        },
+      ];
+    },
+    async cdpCommand<T>() {
+      return { ok: true, result: {} as T };
+    },
+  });
+  const arbiter = new InputArbiter();
+  const highlights: Array<Record<string, unknown>> = [];
+  const runtime = createMcpRuntime({
+    arbiter,
+    vm,
+    shadow: fakeShadow as never,
+  });
+  const res = await runtime.executeTool(
+    'ui_pointer',
+    { action: 'drag', channel: 'cdp', x: 100, y: 120, endX: 280, endY: 220 },
+    { onHighlight: (h) => highlights.push(h as unknown as Record<string, unknown>) },
+  );
+  assert.equal(res.ok, true);
+  assert.deepEqual(focusedActions, ['c1s1']);
+  assert.equal(highlights.length, 1);
+  assert.equal(highlights[0].windowKey, 'c1s1');
+  assert.deepEqual(highlights[0].from, { x: 228, y: 156 });
+  assert.deepEqual(highlights[0].to, { x: 408, y: 256 });
 });

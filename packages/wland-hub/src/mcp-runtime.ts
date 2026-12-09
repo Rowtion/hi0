@@ -2112,9 +2112,14 @@ export function createMcpRuntime(options: {
     if (hint?.windowId) {
       win = shadow.findWindow({ windowId: hint.windowId });
     }
-    if (!win && resolvedTargetId && vm?.cdpTargets) {
+    if (!win && vm?.cdpTargets) {
       const targets = await vm.cdpTargets(cdpPort).catch(() => []);
-      const target = targets.find((t) => t.targetId === resolvedTargetId);
+      const target = resolvedTargetId
+        ? targets.find((t) => t.targetId === resolvedTargetId)
+        : selectCdpTargetForApp(targets, {
+            app: hint?.app ?? (cdpPort === undefined ? 'chromium' : undefined),
+            win: hint?.win,
+          });
       if (target) {
         if (target.appId) {
           const wantAppId = target.appId.toLowerCase();
@@ -2139,6 +2144,15 @@ export function createMcpRuntime(options: {
     }
     if (!win && hint?.app) {
       win = findMatchingWindow({ app: hint.app });
+    }
+    // When targeting Chromium's default CDP (no explicit non-browser port), never fall back
+    // to an unrelated focused native dialog (such as a GTK file chooser) if a Chromium window exists.
+    if (!win && cdpPort === undefined) {
+      const isChromeWin = (w: { appId?: string }) => {
+        const a = (w.appId || '').toLowerCase();
+        return a.startsWith('chrome-') || a === 'chromium' || a === 'chromium-browser';
+      };
+      win = list.find((w) => w.focused && isChromeWin(w)) ?? list.find(isChromeWin);
     }
     if (!win) {
       win = list.find((w) => w.focused) ?? list[0];
