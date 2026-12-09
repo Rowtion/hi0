@@ -118,7 +118,7 @@ Requires WSL 2 (zero-popup guided install included):
 
 ## Connect an agent
 
-Open **Settings → AI Users & Connections** in Hi0 Computer to detect installed clients and write their MCP config automatically, or point any Streamable HTTP MCP client at:
+Open **Settings → AI Users & Connections** in Hi0 Computer to detect installed clients and write their MCP config automatically, run the local CLI (`pnpm hi0 init` to configure detected MCP clients + install the official Agent Skill, or `pnpm hi0 doctor` to diagnose setup), install the skill directly via `npx skills add Rowtion/hi0-computer`, or point any Streamable HTTP MCP client at:
 
 ```json
 {

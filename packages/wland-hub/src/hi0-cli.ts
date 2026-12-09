@@ -1,0 +1,976 @@
+#!/usr/bin/env node
+import { execFile } from 'node:child_process';
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import {
+  HOST_MCP_CLIENT_IDS,
+  HostMcpRegistry,
+  isHostMcpClientId,
+  type HostMcpClientId,
+  type HostMcpClientStatus,
+} from './host-mcp.js';
+import type { VmRuntimeKind } from './platform.js';
+import { CURRENT_HI0_VERSION } from './update-checker.js';
+import { resolveVmRuntimeKind } from './vm-driver-factory.js';
+
+const execFileAsync = promisify(execFile);
+
+export type DoctorCheckStatus = 'pass' | 'warn' | 'fail';
+
+export interface DoctorCheckItem {
+  id: string;
+  label: string;
+  status: DoctorCheckStatus;
+  detail: string;
+  advice?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  version: string;
+  platform: NodeJS.Platform;
+  arch: string;
+  runtimeKind: VmRuntimeKind;
+  hubUrl: string;
+  checks: DoctorCheckItem[];
+  clients: {
+    detected: number;
+    connected: number;
+    items: HostMcpClientStatus[];
+  };
+}
+
+export interface SkillInstallTargetResult {
+  targetDir: string;
+  status: 'installed' | 'dry_run' | 'skipped' | 'error';
+  filesCopied: string[];
+  reason?: string;
+}
+
+export interface InitClientResult {
+  id: HostMcpClientId;
+  name: string;
+  status: 'configured' | 'already_connected' | 'dry_run' | 'error';
+  configPath: string;
+  endpoint: string;
+  error?: string;
+}
+
+export interface InitReport {
+  ok: boolean;
+  dryRun: boolean;
+  hubUrl: string;
+  clients: InitClientResult[];
+  skills: SkillInstallTargetResult[];
+  warnings: string[];
+}
+
+export interface ExecResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  error?: string;
+}
+
+export interface Hi0CliDeps {
+  platform?: NodeJS.Platform;
+  arch?: string;
+  nodeVersion?: string;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  hubUrl?: string;
+  stdioCommand?: string;
+  stdioScriptPath?: string;
+  skillSourceDir?: string | null;
+  pathExists?: (p: string) => boolean;
+  fetchFn?: typeof fetch;
+  execFn?: (file: string, args: string[], timeoutMs?: number) => Promise<ExecResult>;
+}
+
+const DEFAULT_HUB_URL = 'http://127.0.0.1:17700';
+
+function defaultExecFn(file: string, args: string[], timeoutMs = 5_000): Promise<ExecResult> {
+  return execFileAsync(file, args, { timeout: timeoutMs, windowsHide: true })
+    .then(({ stdout, stderr }) => ({
+      ok: true,
+      stdout: String(stdout ?? '').trim(),
+      stderr: String(stderr ?? '').trim(),
+    }))
+    .catch((err: unknown) => {
+      const e = err as { stdout?: string; stderr?: string; message?: string; code?: string };
+      return {
+        ok: false,
+        stdout: String(e?.stdout ?? '').trim(),
+        stderr: String(e?.stderr ?? '').trim(),
+        error: e?.code === 'ENOENT' ? `${file} not found in PATH` : (e?.message ?? String(err)),
+      };
+    });
+}
+
+export function normalizeHubUrl(raw?: string): string {
+  const value = (raw ?? '').trim() || DEFAULT_HUB_URL;
+  return value.replace(/\/+$/, '');
+}
+
+export function resolveBundledSkillSourceDir(override?: string | null): string | null {
+  if (override !== undefined) {
+    if (!override) return null;
+    const candidate = resolve(override);
+    return existsSync(join(candidate, 'SKILL.md')) ? candidate : null;
+  }
+  const envDir = process.env.HI0_SKILL_SOURCE_DIR?.trim();
+  if (envDir && existsSync(join(envDir, 'SKILL.md'))) {
+    return resolve(envDir);
+  }
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(here, '../../../skills/hi0-computer'),
+    resolve(here, '../../skills/hi0-computer'),
+    resolve(here, '../skills/hi0-computer'),
+    resolve(process.cwd(), 'skills/hi0-computer'),
+  ];
+  for (const dir of candidates) {
+    if (existsSync(join(dir, 'SKILL.md'))) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+export function resolveStdioScriptPath(override?: string): string {
+  if (override?.trim()) return resolve(override.trim());
+  const envPath = process.env.HI0_STDIO_SCRIPT_PATH?.trim();
+  if (envPath) return resolve(envPath);
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(here, '../../mcp-server/dist/stdio.js'),
+    resolve(here, '../../../packages/mcp-server/dist/stdio.js'),
+    resolve(process.cwd(), 'packages/mcp-server/dist/stdio.js'),
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return candidates[0];
+}
+
+function parseNodeMajor(rawVersion: string): number {
+  const m = rawVersion.trim().replace(/^v/i, '').match(/^(\d+)/);
+  return m ? Number(m[1]) : 0;
+}
+
+function assertNotSymlink(targetPath: string): void {
+  try {
+    const st = lstatSync(targetPath);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to write through symlink: ${targetPath}`);
+    }
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'ENOENT') return;
+    throw err;
+  }
+}
+
+function assertAncestorsNotSymlink(rootDir: string, targetPath: string): void {
+  const absRoot = resolve(rootDir);
+  let cursor = resolve(targetPath);
+  while (cursor.length > absRoot.length && cursor.startsWith(absRoot)) {
+    assertNotSymlink(cursor);
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+}
+
+function copySkillDirRecursive(
+  srcDir: string,
+  destDir: string,
+  relPrefix = '',
+): string[] {
+  assertNotSymlink(destDir);
+  mkdirSync(destDir, { recursive: true });
+  const copied: string[] = [];
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+    if (entry.name === '.DS_Store') continue;
+    const srcPath = join(srcDir, entry.name);
+    const destPath = join(destDir, entry.name);
+    const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    if (entry.isSymbolicLink()) {
+      continue;
+    }
+    if (entry.isDirectory()) {
+      copied.push(...copySkillDirRecursive(srcPath, destPath, relPath));
+    } else if (entry.isFile()) {
+      assertNotSymlink(destPath);
+      copyFileSync(srcPath, destPath);
+      copied.push(relPath);
+    }
+  }
+  return copied;
+}
+
+export function resolveSkillInstallTargets(
+  homeDir: string,
+  options?: { includeClaude?: boolean; pathExists?: (p: string) => boolean },
+): string[] {
+  const checkExists = options?.pathExists ?? existsSync;
+  const targets = [join(homeDir, '.agents', 'skills', 'hi0-computer')];
+  const claudeRoot = join(homeDir, '.claude');
+  if (options?.includeClaude || checkExists(claudeRoot)) {
+    targets.push(join(claudeRoot, 'skills', 'hi0-computer'));
+  }
+  return targets;
+}
+
+export function installHi0Skill(options: {
+  sourceDir: string | null;
+  homeDir: string;
+  includeClaude?: boolean;
+  dryRun?: boolean;
+  pathExists?: (p: string) => boolean;
+}): SkillInstallTargetResult[] {
+  const targets = resolveSkillInstallTargets(options.homeDir, {
+    includeClaude: options.includeClaude,
+    pathExists: options.pathExists,
+  });
+  if (!options.sourceDir || !existsSync(join(options.sourceDir, 'SKILL.md'))) {
+    return targets.map((targetDir) => ({
+      targetDir,
+      status: 'error',
+      filesCopied: [],
+      reason: 'Bundled skills/hi0-computer/SKILL.md not found',
+    }));
+  }
+
+  const results: SkillInstallTargetResult[] = [];
+  for (const targetDir of targets) {
+    if (options.dryRun) {
+      results.push({
+        targetDir,
+        status: 'dry_run',
+        filesCopied: ['SKILL.md', 'references/sdk-and-recipes.md'],
+      });
+      continue;
+    }
+    try {
+      assertAncestorsNotSymlink(options.homeDir, targetDir);
+      const filesCopied = copySkillDirRecursive(options.sourceDir, targetDir);
+      results.push({
+        targetDir,
+        status: 'installed',
+        filesCopied,
+      });
+    } catch (err) {
+      results.push({
+        targetDir,
+        status: 'error',
+        filesCopied: [],
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return results;
+}
+
+async function checkVmRuntime(
+  runtimeKind: VmRuntimeKind,
+  execFn: (file: string, args: string[], timeoutMs?: number) => Promise<ExecResult>,
+): Promise<DoctorCheckItem> {
+  if (runtimeKind === 'apple-container') {
+    const ver = await execFn('container', ['--version'], 5_000);
+    if (!ver.ok) {
+      return {
+        id: 'vm-runtime',
+        label: 'VM Runtime (Apple container)',
+        status: 'fail',
+        detail: ver.error || 'Apple container CLI not installed',
+        advice: 'Install Apple container (brew install --cask container) or open Hi0 Computer to run guided setup.',
+      };
+    }
+    const imgs = await execFn('container', ['image', 'ls'], 5_000);
+    const hasImage = imgs.ok && /hi0-runtime/i.test(imgs.stdout);
+    const versionLine = ver.stdout.split(/\r?\n/)[0] || 'installed';
+    if (!imgs.ok) {
+      return {
+        id: 'vm-runtime',
+        label: 'VM Runtime (Apple container)',
+        status: 'warn',
+        detail: `${versionLine} (container daemon not running yet)`,
+        advice: 'Run `container system start` or launch Hi0 Computer.',
+      };
+    }
+    if (!hasImage) {
+      return {
+        id: 'vm-runtime',
+        label: 'VM Runtime (Apple container)',
+        status: 'warn',
+        detail: `${versionLine} — hi0-runtime image not pulled yet`,
+        advice: 'Launch Hi0 Computer once to download the hi0-runtime Linux image automatically.',
+      };
+    }
+    return {
+      id: 'vm-runtime',
+      label: 'VM Runtime (Apple container)',
+      status: 'pass',
+      detail: `${versionLine}, hi0-runtime image ready`,
+    };
+  }
+
+  if (runtimeKind === 'wsl2') {
+    const st = await execFn('wsl.exe', ['--status'], 5_000);
+    if (!st.ok) {
+      return {
+        id: 'vm-runtime',
+        label: 'VM Runtime (WSL 2)',
+        status: 'fail',
+        detail: st.error || 'WSL 2 not available',
+        advice: 'Run `wsl --install` or launch Hi0 Computer on Windows for guided WSL 2 setup.',
+      };
+    }
+    const list = await execFn('wsl.exe', ['-l', '-q'], 5_000);
+    const hasDistro = list.ok && /hi0-space/i.test(list.stdout.replace(/\0/g, ''));
+    return hasDistro
+      ? {
+          id: 'vm-runtime',
+          label: 'VM Runtime (WSL 2)',
+          status: 'pass',
+          detail: 'WSL 2 ready, hi0-space distro imported',
+        }
+      : {
+          id: 'vm-runtime',
+          label: 'VM Runtime (WSL 2)',
+          status: 'warn',
+          detail: 'WSL 2 available, hi0-space distro not imported yet',
+          advice: 'Launch Hi0 Computer once to import the Linux runtime distro.',
+        };
+  }
+
+  const bin = runtimeKind === 'podman' ? 'podman' : 'docker';
+  const ver = await execFn(bin, ['--version'], 5_000);
+  if (!ver.ok) {
+    return {
+      id: 'vm-runtime',
+      label: `VM Runtime (${bin})`,
+      status: 'fail',
+      detail: ver.error || `${bin} CLI not installed`,
+      advice: `Install ${bin} or set HI0_VM_RUNTIME to an available backend.`,
+    };
+  }
+  const info = await execFn(bin, ['info'], 5_000);
+  const versionLine = ver.stdout.split(/\r?\n/)[0] || 'installed';
+  if (!info.ok) {
+    return {
+      id: 'vm-runtime',
+      label: `VM Runtime (${bin})`,
+      status: 'warn',
+      detail: `${versionLine} (daemon not reachable)`,
+      advice: `Start the ${bin} daemon and re-run \`hi0 doctor\`.`,
+    };
+  }
+  return {
+    id: 'vm-runtime',
+    label: `VM Runtime (${bin})`,
+    status: 'pass',
+    detail: `${versionLine}, daemon reachable`,
+  };
+}
+
+async function checkHubStatus(
+  hubUrl: string,
+  fetchFn: typeof fetch,
+): Promise<DoctorCheckItem> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2_500);
+  try {
+    const res = await fetchFn(`${hubUrl}/api/status`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return {
+        id: 'hub-health',
+        label: 'Hi0 Computer Hub',
+        status: 'fail',
+        detail: `HTTP ${res.status} from ${hubUrl}/api/status`,
+        advice: 'Check whether another process is occupying port 17700, or restart Hi0 Computer.',
+      };
+    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      control?: { state?: string; locked?: boolean };
+      vmRunning?: boolean;
+      waylandReady?: boolean;
+      runtimeKind?: string;
+    };
+    const controlState = data.control?.state ?? 'unknown';
+    const vmRunning = Boolean(data.vmRunning);
+    const waylandReady = Boolean(data.waylandReady);
+    if (!vmRunning || !waylandReady) {
+      return {
+        id: 'hub-health',
+        label: 'Hi0 Computer Hub',
+        status: 'warn',
+        detail: `Reachable at ${hubUrl} (control=${controlState}, vmRunning=${vmRunning}, waylandReady=${waylandReady})`,
+        advice: 'Wait for desktop boot to complete or check the Hi0 Computer window.',
+        meta: { controlState, vmRunning, waylandReady },
+      };
+    }
+    return {
+      id: 'hub-health',
+      label: 'Hi0 Computer Hub',
+      status: 'pass',
+      detail: `Running at ${hubUrl} (control=${controlState}, Wayland ready)`,
+      meta: { controlState, vmRunning, waylandReady },
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      id: 'hub-health',
+      label: 'Hi0 Computer Hub',
+      status: 'warn',
+      detail: `Not running at ${hubUrl} (${msg})`,
+      advice: 'Launch Hi0.app or run `pnpm hub:start` before connecting MCP clients.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function runDoctor(deps: Hi0CliDeps = {}): Promise<DoctorReport> {
+  const platform = deps.platform ?? process.platform;
+  const arch = deps.arch ?? process.arch;
+  const nodeVersion = deps.nodeVersion ?? process.version;
+  const homeDir = deps.homeDir ?? homedir();
+  const env = deps.env ?? process.env;
+  const hubUrl = normalizeHubUrl(deps.hubUrl ?? env.HI0_HUB_URL);
+  const fetchFn = deps.fetchFn ?? fetch;
+  const execFn = deps.execFn ?? defaultExecFn;
+  const checkExists = deps.pathExists ?? existsSync;
+  const runtimeKind = resolveVmRuntimeKind({
+    runtime: env.HI0_VM_RUNTIME,
+    platform,
+  });
+
+  const checks: DoctorCheckItem[] = [];
+
+  // 1. Node.js
+  const major = parseNodeMajor(nodeVersion);
+  checks.push(
+    major >= 22
+      ? {
+          id: 'node-version',
+          label: 'Node.js',
+          status: 'pass',
+          detail: `${nodeVersion} (>= 22 required)`,
+        }
+      : {
+          id: 'node-version',
+          label: 'Node.js',
+          status: 'fail',
+          detail: `${nodeVersion} is older than Node.js 22`,
+          advice: 'Install Node.js >= 22 (e.g. via fnm, nvm, or nodejs.org).',
+        },
+  );
+
+  // 2. VM runtime + 3. Hub health (parallel)
+  const [vmCheck, hubCheck] = await Promise.all([
+    checkVmRuntime(runtimeKind, execFn),
+    checkHubStatus(hubUrl, fetchFn),
+  ]);
+  checks.push(vmCheck, hubCheck);
+
+  // 4. Host MCP clients
+  const registry = new HostMcpRegistry({
+    homeDir,
+    hubUrl,
+    stdioCommand: deps.stdioCommand ?? process.execPath,
+    stdioScriptPath: resolveStdioScriptPath(deps.stdioScriptPath),
+    pathExists: checkExists,
+  });
+  const allClients = registry.listClients();
+  const detectedClients = allClients.filter((c) => c.detected);
+  const connectedClients = allClients.filter((c) => c.connected);
+  const disconnectedDetected = detectedClients.filter((c) => !c.connected);
+
+  if (detectedClients.length === 0) {
+    checks.push({
+      id: 'mcp-clients',
+      label: 'MCP Clients',
+      status: 'warn',
+      detail: 'No supported AI MCP clients detected on this machine',
+      advice: `Configure any Streamable HTTP MCP client manually with URL ${hubUrl}/mcp.`,
+    });
+  } else if (connectedClients.length === 0) {
+    checks.push({
+      id: 'mcp-clients',
+      label: 'MCP Clients',
+      status: 'warn',
+      detail: `${detectedClients.length} detected (${detectedClients.map((c) => c.name).join(', ')}), 0 connected`,
+      advice: 'Run `pnpm hi0 init` (or open Settings -> AI Users & Connections in Hi0 Computer) to connect them.',
+    });
+  } else if (disconnectedDetected.length > 0) {
+    checks.push({
+      id: 'mcp-clients',
+      label: 'MCP Clients',
+      status: 'pass',
+      detail: `${connectedClients.length}/${detectedClients.length} detected connected (${connectedClients.map((c) => c.name).join(', ')})`,
+      advice: `Unconnected detected clients: ${disconnectedDetected.map((c) => c.id).join(', ')}. Run \`pnpm hi0 init\` to add them.`,
+    });
+  } else {
+    checks.push({
+      id: 'mcp-clients',
+      label: 'MCP Clients',
+      status: 'pass',
+      detail: `${connectedClients.length}/${detectedClients.length} detected connected (${connectedClients.map((c) => c.name).join(', ')})`,
+    });
+  }
+
+  // 5. Hi0 Computer Agent Skill
+  const skillTargets = resolveSkillInstallTargets(homeDir, { pathExists: checkExists });
+  const installedTargets = skillTargets.filter((dir) => checkExists(join(dir, 'SKILL.md')));
+  if (installedTargets.length === skillTargets.length && installedTargets.length > 0) {
+    checks.push({
+      id: 'agent-skill',
+      label: 'Hi0 Computer Skill',
+      status: 'pass',
+      detail: `Installed at ${installedTargets.join(', ')}`,
+    });
+  } else {
+    const missing = skillTargets.filter((dir) => !checkExists(join(dir, 'SKILL.md')));
+    checks.push({
+      id: 'agent-skill',
+      label: 'Hi0 Computer Skill',
+      status: 'warn',
+      detail:
+        installedTargets.length > 0
+          ? `Partially installed (missing: ${missing.join(', ')})`
+          : 'Not installed in ~/.agents/skills/hi0-computer',
+      advice: 'Run `pnpm hi0 init` (or `npx skills add Rowtion/hi0-computer`) to install the Code Mode skill.',
+    });
+  }
+
+  const ok = !checks.some((c) => c.status === 'fail');
+  return {
+    ok,
+    version: CURRENT_HI0_VERSION,
+    platform,
+    arch,
+    runtimeKind,
+    hubUrl,
+    checks,
+    clients: {
+      detected: detectedClients.length,
+      connected: connectedClients.length,
+      items: allClients,
+    },
+  };
+}
+
+export interface RunInitOptions {
+  clients?: string[];
+  noSkill?: boolean;
+  skillOnly?: boolean;
+  force?: boolean;
+  dryRun?: boolean;
+}
+
+export function runInit(options: RunInitOptions = {}, deps: Hi0CliDeps = {}): InitReport {
+  const homeDir = deps.homeDir ?? homedir();
+  const env = deps.env ?? process.env;
+  const hubUrl = normalizeHubUrl(deps.hubUrl ?? env.HI0_HUB_URL);
+  const checkExists = deps.pathExists ?? existsSync;
+  const dryRun = Boolean(options.dryRun);
+  const warnings: string[] = [];
+
+  const registry = new HostMcpRegistry({
+    homeDir,
+    hubUrl,
+    stdioCommand: deps.stdioCommand ?? process.execPath,
+    stdioScriptPath: resolveStdioScriptPath(deps.stdioScriptPath),
+    pathExists: checkExists,
+  });
+
+  const clientResults: InitClientResult[] = [];
+  let selectedIds: HostMcpClientId[] = [];
+
+  if (!options.skillOnly) {
+    if (options.clients && options.clients.length > 0) {
+      const invalid: string[] = [];
+      for (const raw of options.clients) {
+        const clean = raw.trim().toLowerCase();
+        if (!clean) continue;
+        if (!isHostMcpClientId(clean)) {
+          invalid.push(raw);
+        } else if (!selectedIds.includes(clean)) {
+          selectedIds.push(clean);
+        }
+      }
+      if (invalid.length > 0) {
+        throw new Error(
+          `Unknown client id(s): ${invalid.join(', ')}. Supported: ${HOST_MCP_CLIENT_IDS.join(', ')}`,
+        );
+      }
+    } else {
+      selectedIds = registry
+        .listClients()
+        .filter((c) => c.detected)
+        .map((c) => c.id);
+      if (selectedIds.length === 0) {
+        warnings.push(
+          `No MCP clients auto-detected. Pass --clients <id> (e.g. --clients claude-code,codex,cursor) or point your client to ${hubUrl}/mcp.`,
+        );
+      }
+    }
+
+    for (const id of selectedIds) {
+      const current = registry.getClient(id);
+      if (!current) continue;
+      if (current.connected && !options.force) {
+        clientResults.push({
+          id,
+          name: current.name,
+          status: 'already_connected',
+          configPath: current.configPath,
+          endpoint: current.endpoint,
+        });
+        continue;
+      }
+      if (dryRun) {
+        clientResults.push({
+          id,
+          name: current.name,
+          status: 'dry_run',
+          configPath: current.configPath,
+          endpoint: current.endpoint,
+        });
+        continue;
+      }
+      try {
+        const installed = registry.install(id);
+        clientResults.push({
+          id,
+          name: installed.client.name,
+          status: 'configured',
+          configPath: installed.client.configPath,
+          endpoint: installed.client.endpoint,
+        });
+      } catch (err) {
+        clientResults.push({
+          id,
+          name: current.name,
+          status: 'error',
+          configPath: current.configPath,
+          endpoint: current.endpoint,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }
+
+  const skillResults = options.noSkill
+    ? []
+    : installHi0Skill({
+        sourceDir: resolveBundledSkillSourceDir(deps.skillSourceDir),
+        homeDir,
+        includeClaude: selectedIds.includes('claude-code'),
+        dryRun,
+        pathExists: checkExists,
+      });
+
+  const hasClientError = clientResults.some((c) => c.status === 'error');
+  const hasSkillError = skillResults.some((s) => s.status === 'error');
+
+  return {
+    ok: !hasClientError && !hasSkillError,
+    dryRun,
+    hubUrl,
+    clients: clientResults,
+    skills: skillResults,
+    warnings,
+  };
+}
+
+export function formatDoctorReport(report: DoctorReport, verbose = false): string {
+  const lines: string[] = [];
+  lines.push(
+    `Hi0 Computer Doctor v${report.version} (${report.platform}/${report.arch}, runtime=${report.runtimeKind})`,
+  );
+  lines.push('');
+
+  for (const check of report.checks) {
+    const icon = check.status === 'pass' ? '✔' : check.status === 'warn' ? '⚠' : '✖';
+    lines.push(`  ${icon} ${check.label}: ${check.detail}`);
+    if (check.advice && (check.status !== 'pass' || verbose)) {
+      lines.push(`      → ${check.advice}`);
+    }
+  }
+
+  if (verbose) {
+    const detected = report.clients.items.filter((c) => c.detected || c.connected);
+    if (detected.length > 0) {
+      lines.push('');
+      lines.push('  Detected MCP Clients:');
+      for (const c of detected) {
+        const tag = c.connected ? 'connected' : 'not connected';
+        lines.push(`    - ${c.name} (${c.id}): ${tag} [${c.transport}] ${c.configPath}`);
+      }
+    }
+  }
+
+  const fails = report.checks.filter((c) => c.status === 'fail').length;
+  const warns = report.checks.filter((c) => c.status === 'warn').length;
+  lines.push('');
+  lines.push(
+    fails > 0
+      ? `Result: ${fails} error(s), ${warns} warning(s).`
+      : warns > 0
+        ? `Result: ready with ${warns} warning(s).`
+        : 'Result: all checks passed.',
+  );
+  return lines.join('\n');
+}
+
+export function formatInitReport(report: InitReport): string {
+  const lines: string[] = [];
+  const header = report.dryRun ? 'Hi0 Computer Init (dry run)' : 'Hi0 Computer Init';
+  lines.push(`${header} — Hub: ${report.hubUrl}`);
+  lines.push('');
+
+  if (report.clients.length > 0) {
+    lines.push('  MCP Clients:');
+    for (const c of report.clients) {
+      const icon = c.status === 'error' ? '✖' : c.status === 'already_connected' ? '•' : '✔';
+      const label =
+        c.status === 'configured'
+          ? 'configured'
+          : c.status === 'already_connected'
+            ? 'already connected'
+            : c.status === 'dry_run'
+              ? 'would configure'
+              : `error: ${c.error ?? 'unknown'}`;
+      lines.push(`    ${icon} ${c.name} (${c.id}): ${label} → ${c.configPath}`);
+    }
+  }
+
+  if (report.skills.length > 0) {
+    if (report.clients.length > 0) lines.push('');
+    lines.push('  Agent Skill (hi0-computer):');
+    for (const s of report.skills) {
+      const icon = s.status === 'error' ? '✖' : '✔';
+      const label =
+        s.status === 'installed'
+          ? `installed (${s.filesCopied.length} files)`
+          : s.status === 'dry_run'
+            ? 'would install'
+            : `error: ${s.reason ?? 'unknown'}`;
+      lines.push(`    ${icon} ${label} → ${s.targetDir}`);
+    }
+  }
+
+  for (const w of report.warnings) {
+    lines.push('');
+    lines.push(`  ⚠ ${w}`);
+  }
+
+  lines.push('');
+  lines.push(
+    report.dryRun
+      ? 'Dry run complete — no files were modified.'
+      : 'Done. Restart your MCP client if it was already open, then run `pnpm hi0 doctor` to verify.',
+  );
+  return lines.join('\n');
+}
+
+export function formatHelpText(): string {
+  return [
+    `Hi0 Computer CLI v${CURRENT_HI0_VERSION}`,
+    '',
+    'Usage:',
+    '  hi0 doctor [--url <hubUrl>] [--verbose] [--json] [--strict]',
+    '      Diagnose Node.js, VM runtime, Hub health, connected MCP clients, and Agent Skill.',
+    '',
+    '  hi0 init [--url <hubUrl>] [--clients <id1,id2>] [--force] [--no-skill] [--skill-only] [--dry-run] [--json]',
+    '      Auto-configure detected MCP clients (Claude Code, Codex, Cursor, Antigravity, ...)',
+    '      and install the official hi0-computer Code Mode Agent Skill.',
+    '',
+    '  hi0 status [--url <hubUrl>] [--json]',
+    '      Show live Hub status and connected MCP clients.',
+    '',
+    `Supported client IDs: ${HOST_MCP_CLIENT_IDS.join(', ')}`,
+  ].join('\n');
+}
+
+export interface ParsedCliArgs {
+  command: string;
+  url?: string;
+  clients?: string[];
+  json: boolean;
+  verbose: boolean;
+  strict: boolean;
+  noSkill: boolean;
+  skillOnly: boolean;
+  force: boolean;
+  dryRun: boolean;
+}
+
+export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
+  const result: ParsedCliArgs = {
+    command: 'help',
+    json: false,
+    verbose: false,
+    strict: false,
+    noSkill: false,
+    skillOnly: false,
+    force: false,
+    dryRun: false,
+  };
+
+  let positionalSet = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (!positionalSet && !arg.startsWith('-')) {
+      result.command = arg.toLowerCase();
+      positionalSet = true;
+      continue;
+    }
+    if (arg === '--help' || arg === '-h') {
+      result.command = 'help';
+      continue;
+    }
+    if (arg === '--version' || arg === '-v') {
+      result.command = 'version';
+      continue;
+    }
+    if (arg === '--json') {
+      result.json = true;
+      continue;
+    }
+    if (arg === '--verbose') {
+      result.verbose = true;
+      continue;
+    }
+    if (arg === '--strict') {
+      result.strict = true;
+      continue;
+    }
+    if (arg === '--no-skill') {
+      result.noSkill = true;
+      continue;
+    }
+    if (arg === '--skill-only') {
+      result.skillOnly = true;
+      continue;
+    }
+    if (arg === '--force') {
+      result.force = true;
+      continue;
+    }
+    if (arg === '--dry-run') {
+      result.dryRun = true;
+      continue;
+    }
+    if (arg === '--url' && argv[i + 1]) {
+      result.url = argv[++i];
+      continue;
+    }
+    if (arg.startsWith('--url=')) {
+      result.url = arg.slice('--url='.length);
+      continue;
+    }
+    if ((arg === '--clients' || arg === '--client') && argv[i + 1]) {
+      const next = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
+      result.clients = [...(result.clients ?? []), ...next];
+      continue;
+    }
+    if (arg.startsWith('--clients=')) {
+      const next = arg.slice('--clients='.length).split(',').map((s) => s.trim()).filter(Boolean);
+      result.clients = [...(result.clients ?? []), ...next];
+      continue;
+    }
+  }
+  return result;
+}
+
+export async function runCli(
+  argv: readonly string[],
+  deps: Hi0CliDeps = {},
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const parsed = parseCliArgs(argv);
+  const mergedDeps: Hi0CliDeps = {
+    ...deps,
+    ...(parsed.url ? { hubUrl: parsed.url } : {}),
+  };
+
+  if (parsed.command === 'version') {
+    return { exitCode: 0, stdout: `hi0-computer ${CURRENT_HI0_VERSION}\n`, stderr: '' };
+  }
+  if (parsed.command === 'help') {
+    return { exitCode: 0, stdout: `${formatHelpText()}\n`, stderr: '' };
+  }
+
+  if (parsed.command === 'doctor' || parsed.command === 'status') {
+    const report = await runDoctor(mergedDeps);
+    const hasWarn = report.checks.some((c) => c.status === 'warn');
+    const exitCode = !report.ok || (parsed.strict && hasWarn) ? 1 : 0;
+    const out = parsed.json
+      ? `${JSON.stringify(report, null, 2)}\n`
+      : `${formatDoctorReport(report, parsed.verbose || parsed.command === 'status')}\n`;
+    return { exitCode, stdout: out, stderr: '' };
+  }
+
+  if (parsed.command === 'init' || parsed.command === 'install') {
+    try {
+      const report = runInit(
+        {
+          clients: parsed.clients,
+          noSkill: parsed.noSkill,
+          skillOnly: parsed.skillOnly,
+          force: parsed.force,
+          dryRun: parsed.dryRun,
+        },
+        mergedDeps,
+      );
+      const out = parsed.json
+        ? `${JSON.stringify(report, null, 2)}\n`
+        : `${formatInitReport(report)}\n`;
+      return { exitCode: report.ok ? 0 : 1, stdout: out, stderr: '' };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { exitCode: 1, stdout: '', stderr: `${message}\n` };
+    }
+  }
+
+  return {
+    exitCode: 1,
+    stdout: '',
+    stderr: `Unknown command: ${parsed.command}\n\n${formatHelpText()}\n`,
+  };
+}
+
+// Run when invoked directly as a CLI entrypoint
+const isMainModule =
+  process.argv[1] &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isMainModule) {
+  runCli(process.argv.slice(2))
+    .then(({ exitCode, stdout, stderr }) => {
+      if (stdout) process.stdout.write(stdout);
+      if (stderr) process.stderr.write(stderr);
+      process.exitCode = exitCode;
+    })
+    .catch((err) => {
+      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+      process.exitCode = 1;
+    });
+}

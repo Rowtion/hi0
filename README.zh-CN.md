@@ -122,7 +122,7 @@
 
 ## 接入外部 Agent
 
-在 Hi0 Computer 中打开 **设置 → AI 用户与连接**，可自动扫描已安装的客户端并一键写入配置；或在任意支持 Streamable HTTP 的 MCP 客户端中直接配置：
+在 Hi0 Computer 中打开 **设置 → AI 用户与连接** 可自动扫描并一键写入配置；也可以直接在终端运行 `pnpm hi0 init`（自动配置已检测到的 MCP 客户端并安装官方 Agent Skill）或 `pnpm hi0 doctor`（一键诊断环境与连接），或用 `npx skills add Rowtion/hi0-computer` 单独安装 Skill；亦可手动在任意支持 Streamable HTTP 的 MCP 客户端中配置：
 
 ```json
 {

@@ -1,0 +1,272 @@
+import assert from 'node:assert/strict';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import {
+  installHi0Skill,
+  parseCliArgs,
+  resolveBundledSkillSourceDir,
+  runCli,
+  runDoctor,
+  runInit,
+  type ExecResult,
+} from '../src/hi0-cli.js';
+
+function makeTempHome(prefix = 'hi0-cli-test-'): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+test('bundled skills/hi0-computer/SKILL.md exists with valid frontmatter and SDK reference', () => {
+  const dir = resolveBundledSkillSourceDir();
+  assert.ok(dir, 'Expected skills/hi0-computer directory to resolve');
+  const skillMd = readFileSync(join(dir, 'SKILL.md'), 'utf8');
+  assert.match(skillMd, /^---\r?\nname:\s*hi0-computer\r?\n/);
+  assert.match(skillMd, /description:\s*.+/);
+  assert.ok(skillMd.includes('hi0_search'));
+  assert.ok(skillMd.includes('hi0_execute'));
+  assert.ok(skillMd.includes('human_takeover'));
+  assert.ok(existsSync(join(dir, 'references', 'sdk-and-recipes.md')));
+});
+
+test('runInit configures detected MCP clients, installs skill to .agents and .claude, and stays idempotent', () => {
+  const home = makeTempHome();
+  try {
+    mkdirSync(join(home, '.codex'), { recursive: true });
+    mkdirSync(join(home, '.claude'), { recursive: true });
+
+    // Dry run must not write any files
+    const dry = runInit({ dryRun: true }, { homeDir: home, hubUrl: 'http://127.0.0.1:17700' });
+    assert.equal(dry.ok, true);
+    assert.equal(dry.dryRun, true);
+    assert.ok(dry.clients.some((c) => c.id === 'codex' && c.status === 'dry_run'));
+    assert.ok(dry.clients.some((c) => c.id === 'claude-code' && c.status === 'dry_run'));
+    assert.equal(existsSync(join(home, '.codex', 'config.toml')), false);
+    assert.equal(existsSync(join(home, '.agents', 'skills', 'hi0-computer', 'SKILL.md')), false);
+
+    // Real init writes MCP configs and copies skill to both .agents and .claude
+    const first = runInit({}, { homeDir: home, hubUrl: 'http://127.0.0.1:17700' });
+    assert.equal(first.ok, true);
+    assert.ok(first.clients.some((c) => c.id === 'codex' && c.status === 'configured'));
+    assert.ok(first.clients.some((c) => c.id === 'claude-code' && c.status === 'configured'));
+    assert.equal(first.skills.length, 2);
+    assert.ok(first.skills.every((s) => s.status === 'installed'));
+
+    const codexToml = readFileSync(join(home, '.codex', 'config.toml'), 'utf8');
+    assert.ok(codexToml.includes('[mcp_servers.hi0]'));
+    assert.ok(codexToml.includes('http://127.0.0.1:17700/mcp?user=codex'));
+
+    assert.equal(existsSync(join(home, '.agents', 'skills', 'hi0-computer', 'SKILL.md')), true);
+    assert.equal(
+      existsSync(join(home, '.agents', 'skills', 'hi0-computer', 'references', 'sdk-and-recipes.md')),
+      true,
+    );
+    assert.equal(existsSync(join(home, '.claude', 'skills', 'hi0-computer', 'SKILL.md')), true);
+
+    // Second run reports already_connected instead of duplicating entries
+    const second = runInit({}, { homeDir: home, hubUrl: 'http://127.0.0.1:17700' });
+    assert.equal(second.ok, true);
+    assert.ok(second.clients.some((c) => c.id === 'codex' && c.status === 'already_connected'));
+    assert.ok(second.clients.some((c) => c.id === 'claude-code' && c.status === 'already_connected'));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('runInit supports --clients, --no-skill, --skill-only, and rejects unknown client IDs', async () => {
+  const home = makeTempHome();
+  try {
+    const onlySkill = runInit({ skillOnly: true }, { homeDir: home });
+    assert.equal(onlySkill.ok, true);
+    assert.equal(onlySkill.clients.length, 0);
+    assert.equal(onlySkill.skills.length, 1);
+    assert.equal(existsSync(join(home, '.agents', 'skills', 'hi0-computer', 'SKILL.md')), true);
+
+    const noSkill = runInit(
+      { clients: ['cursor'], noSkill: true },
+      { homeDir: home, hubUrl: 'http://127.0.0.1:17700' },
+    );
+    assert.equal(noSkill.ok, true);
+    assert.equal(noSkill.skills.length, 0);
+    assert.equal(noSkill.clients.length, 1);
+    assert.equal(noSkill.clients[0]?.id, 'cursor');
+    assert.equal(noSkill.clients[0]?.status, 'configured');
+
+    const bad = await runCli(['init', '--clients', 'nonexistent-client'], { homeDir: home });
+    assert.equal(bad.exitCode, 1);
+    assert.match(bad.stderr, /Unknown client id\(s\): nonexistent-client/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('installHi0Skill refuses writing through existing or dangling symlinks', () => {
+  const home = makeTempHome();
+  try {
+    mkdirSync(join(home, '.agents', 'skills'), { recursive: true });
+    symlinkSync(join(home, 'nonexistent-escape-target'), join(home, '.agents', 'skills', 'hi0-computer'));
+
+    const res = installHi0Skill({
+      sourceDir: resolveBundledSkillSourceDir(),
+      homeDir: home,
+    });
+    assert.equal(res.length, 1);
+    assert.equal(res[0]?.status, 'error');
+    assert.match(res[0]?.reason ?? '', /symlink/i);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('runDoctor reports pass when runtime, hub, clients, and skill are healthy', async () => {
+  const home = makeTempHome();
+  try {
+    mkdirSync(join(home, '.codex'), { recursive: true });
+    runInit({ clients: ['codex'] }, { homeDir: home, hubUrl: 'http://127.0.0.1:17700' });
+
+    const mockExec = async (file: string, args: string[]): Promise<ExecResult> => {
+      if (file === 'container' && args[0] === '--version') {
+        return { ok: true, stdout: 'container CLI version 1.7.1', stderr: '' };
+      }
+      if (file === 'container' && args[0] === 'image') {
+        return { ok: true, stdout: 'NAME TAG\nhi0-runtime v1', stderr: '' };
+      }
+      return { ok: false, stdout: '', stderr: '', error: 'unexpected command' };
+    };
+
+    const mockFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          control: { state: 'HUMAN_TAKEOVER', locked: false },
+          vmRunning: true,
+          waylandReady: true,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as unknown as typeof fetch;
+
+    const report = await runDoctor({
+      platform: 'darwin',
+      arch: 'arm64',
+      nodeVersion: 'v22.14.0',
+      homeDir: home,
+      env: {},
+      execFn: mockExec,
+      fetchFn: mockFetch,
+    });
+
+    assert.equal(report.ok, true);
+    assert.equal(report.runtimeKind, 'apple-container');
+    assert.ok(report.checks.every((c) => c.status === 'pass'));
+
+    const cliJson = await runCli(['doctor', '--json', '--strict'], {
+      platform: 'darwin',
+      arch: 'arm64',
+      nodeVersion: 'v22.14.0',
+      homeDir: home,
+      env: {},
+      execFn: mockExec,
+      fetchFn: mockFetch,
+    });
+    assert.equal(cliJson.exitCode, 0);
+    const parsed = JSON.parse(cliJson.stdout) as { ok: boolean; checks: Array<{ status: string }> };
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.checks.length, 5);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('runDoctor returns fail on old Node or missing runtime and respects --strict on warnings', async () => {
+  const home = makeTempHome();
+  try {
+    const failingExec = async (): Promise<ExecResult> => ({
+      ok: false,
+      stdout: '',
+      stderr: '',
+      error: 'docker not found in PATH',
+    });
+    const failingFetch = (async () => {
+      throw new Error('ECONNREFUSED');
+    }) as unknown as typeof fetch;
+
+    const failRes = await runCli(['doctor'], {
+      platform: 'linux',
+      arch: 'x64',
+      nodeVersion: 'v20.11.0',
+      homeDir: home,
+      env: {},
+      execFn: failingExec,
+      fetchFn: failingFetch,
+    });
+    assert.equal(failRes.exitCode, 1);
+    assert.match(failRes.stdout, /✖ Node\.js/);
+    assert.match(failRes.stdout, /✖ VM Runtime \(docker\)/);
+
+    const warnOnlyExec = async (file: string, args: string[]): Promise<ExecResult> => {
+      if (file === 'wsl.exe' && args[0] === '--status') {
+        return { ok: true, stdout: 'Default Version: 2', stderr: '' };
+      }
+      return { ok: true, stdout: 'Ubuntu\n', stderr: '' };
+    };
+    const warnRes = await runCli(['doctor'], {
+      platform: 'win32',
+      arch: 'x64',
+      nodeVersion: 'v22.14.0',
+      homeDir: home,
+      env: {},
+      execFn: warnOnlyExec,
+      fetchFn: failingFetch,
+    });
+    assert.equal(warnRes.exitCode, 0);
+
+    const strictWarnRes = await runCli(['doctor', '--strict'], {
+      platform: 'win32',
+      arch: 'x64',
+      nodeVersion: 'v22.14.0',
+      homeDir: home,
+      env: {},
+      execFn: warnOnlyExec,
+      fetchFn: failingFetch,
+    });
+    assert.equal(strictWarnRes.exitCode, 1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('parseCliArgs and help/version/unknown commands behave cleanly', async () => {
+  const parsed = parseCliArgs([
+    'init',
+    '--url=http://127.0.0.1:18800',
+    '--clients',
+    'claude-code,codex',
+    '--dry-run',
+    '--json',
+  ]);
+  assert.equal(parsed.command, 'init');
+  assert.equal(parsed.url, 'http://127.0.0.1:18800');
+  assert.deepEqual(parsed.clients, ['claude-code', 'codex']);
+  assert.equal(parsed.dryRun, true);
+  assert.equal(parsed.json, true);
+
+  const help = await runCli(['--help']);
+  assert.equal(help.exitCode, 0);
+  assert.match(help.stdout, /hi0 doctor/);
+  assert.match(help.stdout, /hi0 init/);
+
+  const ver = await runCli(['--version']);
+  assert.equal(ver.exitCode, 0);
+  assert.match(ver.stdout, /^hi0-computer /);
+
+  const unknown = await runCli(['wat']);
+  assert.equal(unknown.exitCode, 1);
+  assert.match(unknown.stderr, /Unknown command: wat/);
+});

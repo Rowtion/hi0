@@ -43,5 +43,5 @@ body:
     id: logs
     attributes:
       label: Screenshots, Error Messages, or Logs
-      description: Paste any error messages or drag screenshots here. Never include real passwords or API keys.
+      description: Paste `pnpm hi0 doctor` output, error messages, or drag screenshots here. Never include real passwords or API keys.
       render: text
