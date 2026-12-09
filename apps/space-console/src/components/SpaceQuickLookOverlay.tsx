@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Download,
   ExternalLink,
   FileText,
   FolderOpen,
@@ -31,6 +32,8 @@ export interface SpaceQuickLookOverlayProps {
   filePath: string | null;
   /** Optional sibling list for left/right arrow browsing */
   recentOutputs?: readonly LiveWorkspaceOutput[];
+  /** Cloud / online demo mode: show Download + Open tab instead of host Finder / Copy path */
+  demoMode?: boolean;
   onClose: () => void;
   onSelectPath?: (relPath: string) => void;
   onEditInNotes?: (relPath: string) => void;
@@ -51,14 +54,16 @@ function resolveQuickLookKind(name: string): QuickLookKind {
   return 'doc';
 }
 
-function buildQuickLookFileUrl(relPath: string, mtimeMs?: number): string {
+function buildQuickLookFileUrl(relPath: string, mtimeMs?: number, download = false): string {
   const qs = mtimeMs ? `&t=${Math.round(mtimeMs)}` : '';
-  return `/api/space/file?path=${encodeURIComponent(relPath)}${qs}`;
+  const dl = download ? '&download=1' : '';
+  return `/api/space/file?path=${encodeURIComponent(relPath)}${qs}${dl}`;
 }
 
 export function SpaceQuickLookOverlay({
   filePath,
   recentOutputs = [],
+  demoMode = false,
   onClose,
   onSelectPath,
   onEditInNotes,
@@ -176,6 +181,9 @@ export function SpaceQuickLookOverlay({
   }, [activeMeta, canStepPrev, canStepNext, currentIdx, browsableList, onClose, onSelectPath]);
 
   const fileUrl = activeMeta ? buildQuickLookFileUrl(activeMeta.rel, activeMeta.mtimeMs) : '';
+  const downloadUrl = activeMeta
+    ? buildQuickLookFileUrl(activeMeta.rel, activeMeta.mtimeMs, true)
+    : '';
 
   return (
     <AnimatePresence>
@@ -376,57 +384,85 @@ export function SpaceQuickLookOverlay({
             transition={QL_SPRING}
             onClick={(ev) => ev.stopPropagation()}
           >
-            {onEditInNotes &&
-            (activeMeta.kind === 'markdown' ||
-              activeMeta.kind === 'code' ||
-              activeMeta.kind === 'data') ? (
-              <button
-                type="button"
-                className="hi0-ql-tool-btn"
-                data-tone="primary"
-                onClick={() => {
-                  const target = normalizeWorkspaceRel(activeMeta.rel);
-                  onClose();
-                  onEditInNotes(target);
-                }}
-              >
-                <FileText size={13} aria-hidden="true" />
-                <span>{isZh ? '编辑' : 'Edit'}</span>
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="hi0-ql-tool-btn"
-              onClick={() => void openInFinder(activeMeta.rel)}
-            >
-              <FolderOpen size={13} aria-hidden="true" />
-              <span>{revealLabel}</span>
-            </button>
-            <button
-              type="button"
-              className="hi0-ql-tool-btn"
-              onClick={() => {
-                void navigator.clipboard?.writeText(activeMeta.displayPath).then(() => {
-                  setCopiedPath(true);
-                  window.setTimeout(() => setCopiedPath(false), 1200);
-                });
-              }}
-            >
-              {copiedPath ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-              <span>{copiedPath ? (isZh ? '已复制' : 'Copied') : isZh ? '复制路径' : 'Copy path'}</span>
-            </button>
-            {activeMeta.kind === 'html' ? (
-              <a
-                href={fileUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="hi0-ql-tool-btn"
-                style={{ textDecoration: 'none' }}
-              >
-                <ExternalLink size={13} aria-hidden="true" />
-                <span>{isZh ? '新标签打开' : 'Open tab'}</span>
-              </a>
-            ) : null}
+            {demoMode ? (
+              <>
+                <a
+                  href={downloadUrl}
+                  download={activeMeta.name}
+                  className="hi0-ql-tool-btn"
+                  style={{ textDecoration: 'none' }}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>{isZh ? '下载' : 'Download'}</span>
+                </a>
+                {activeMeta.kind !== 'doc' ? (
+                  <a
+                    href={fileUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="hi0-ql-tool-btn"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <ExternalLink size={13} aria-hidden="true" />
+                    <span>{isZh ? '新标签打开' : 'Open tab'}</span>
+                  </a>
+                ) : null}
+              </>
+            ) : (
+              <>
+                {onEditInNotes &&
+                (activeMeta.kind === 'markdown' ||
+                  activeMeta.kind === 'code' ||
+                  activeMeta.kind === 'data') ? (
+                  <button
+                    type="button"
+                    className="hi0-ql-tool-btn"
+                    data-tone="primary"
+                    onClick={() => {
+                      const target = normalizeWorkspaceRel(activeMeta.rel);
+                      onClose();
+                      onEditInNotes(target);
+                    }}
+                  >
+                    <FileText size={13} aria-hidden="true" />
+                    <span>{isZh ? '编辑' : 'Edit'}</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="hi0-ql-tool-btn"
+                  onClick={() => void openInFinder(activeMeta.rel)}
+                >
+                  <FolderOpen size={13} aria-hidden="true" />
+                  <span>{revealLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="hi0-ql-tool-btn"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(activeMeta.displayPath).then(() => {
+                      setCopiedPath(true);
+                      window.setTimeout(() => setCopiedPath(false), 1200);
+                    });
+                  }}
+                >
+                  {copiedPath ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                  <span>{copiedPath ? (isZh ? '已复制' : 'Copied') : isZh ? '复制路径' : 'Copy path'}</span>
+                </button>
+                {activeMeta.kind === 'html' ? (
+                  <a
+                    href={fileUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="hi0-ql-tool-btn"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <ExternalLink size={13} aria-hidden="true" />
+                    <span>{isZh ? '新标签打开' : 'Open tab'}</span>
+                  </a>
+                ) : null}
+              </>
+            )}
           </motion.div>
         </motion.div>
       ) : null}

@@ -6,9 +6,12 @@ node_modules
 **/node_modules
 !apps/cloud-preview/.stage/hub/node_modules
 !apps/cloud-preview/.stage/hub/node_modules/**
+!.cloud-stage/hub/node_modules
+!.cloud-stage/hub/node_modules/**
 dist
 **/dist
 !apps/cloud-preview/.stage/**
+!.cloud-stage/**
 apps/mac-shell
 apps/website
 docs

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Command,
@@ -1299,6 +1299,9 @@ export function WlandStage({
   const browserClosingAllRef = useRef(false);
   const browserClosingAllTimerRef = useRef<number | null>(null);
   const browserTabVisibleRef = useRef<Map<string, boolean>>(new Map());
+  const fitActiveBrowserTabRef = useRef<(force?: boolean, tabIdOverride?: string | null) => void>(
+    () => {},
+  );
   browserActiveTabIdRef.current = browserActiveTabId;
   browserMinimizedRef.current = browserMinimized;
   browserMaximizedRef.current = browserMaximized;
@@ -1702,6 +1705,10 @@ export function WlandStage({
   const isAgentControl = controlState === 'AGENT_CONTROL';
   const wasAgentControlRef = useRef(false);
   const [agentStage, setAgentStage] = useState<AgentStageState | null>(null);
+  const agentStageRef = useRef<AgentStageState | null>(null);
+  agentStageRef.current = agentStage;
+  const [agentStageHandoff, setAgentStageHandoff] = useState<'idle' | 'holding' | 'fading'>('idle');
+  const [liveSurfaceCount, setLiveSurfaceCount] = useState(0);
   const [windowPreviews, setWindowPreviews] = useState<Record<string, string>>({});
   const [windowPreviewAspects, setWindowPreviewAspects] = useState<Record<string, number>>({});
   const windowPreviewMetaRef = useRef<Map<string, { seq: number; url: string }>>(new Map());
@@ -1709,6 +1716,26 @@ export function WlandStage({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
     height: typeof window !== 'undefined' ? window.innerHeight : 800,
   }));
+
+  const clearAgentStagePreviews = useCallback(() => {
+    for (const item of windowPreviewMetaRef.current.values()) {
+      URL.revokeObjectURL(item.url);
+    }
+    windowPreviewMetaRef.current.clear();
+    setWindowPreviews({});
+    setWindowPreviewAspects({});
+    setAgentStage(null);
+    setAgentStageHandoff('idle');
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (const item of windowPreviewMetaRef.current.values()) {
+        URL.revokeObjectURL(item.url);
+      }
+      windowPreviewMetaRef.current.clear();
+    };
+  }, []);
 
   useEffect(() => {
     const updateSize = () => {
@@ -1735,15 +1762,18 @@ export function WlandStage({
 
   useEffect(() => {
     if (!isAgentControl) {
-      for (const item of windowPreviewMetaRef.current.values()) {
-        URL.revokeObjectURL(item.url);
+      // Hold the last rendered Agent Stage previews as a zero-flicker bridge while
+      // the live Wayland WebSocket reconnects and paints its first interactive frame.
+      if ((agentStageRef.current?.windows.length ?? 0) > 0 && windowPreviewMetaRef.current.size > 0) {
+        setAgentStageHandoff((cur) => (cur === 'idle' ? 'holding' : cur));
+      } else {
+        clearAgentStagePreviews();
       }
-      windowPreviewMetaRef.current.clear();
-      setWindowPreviews({});
-      setWindowPreviewAspects({});
-      setAgentStage(null);
       return;
     }
+
+    setAgentStageHandoff('idle');
+    setLiveSurfaceCount(0);
 
     let cancelled = false;
     let inFlight = false;
@@ -1830,12 +1860,51 @@ export function WlandStage({
     return () => {
       cancelled = true;
       window.clearInterval(id);
-      for (const item of windowPreviewMetaRef.current.values()) {
-        URL.revokeObjectURL(item.url);
-      }
-      windowPreviewMetaRef.current.clear();
     };
-  }, [isAgentControl]);
+  }, [isAgentControl, clearAgentStagePreviews]);
+
+  // Smoothly crossfade out the frozen Agent Stage curtain once live Wayland surfaces are synced & painted.
+  useEffect(() => {
+    if (isAgentControl || agentStageHandoff === 'idle') return;
+    if (agentStageHandoff === 'holding') {
+      const expectedCount = agentStage?.windows.length ?? 0;
+      const ready = linkStatus === 'synced' && (expectedCount === 0 || liveSurfaceCount > 0);
+      if (ready) {
+        let raf1 = 0;
+        let raf2 = 0;
+        const timer = window.setTimeout(() => {
+          raf1 = window.requestAnimationFrame(() => {
+            raf2 = window.requestAnimationFrame(() => {
+              setAgentStageHandoff('fading');
+            });
+          });
+        }, 180);
+        return () => {
+          window.clearTimeout(timer);
+          if (raf1) window.cancelAnimationFrame(raf1);
+          if (raf2) window.cancelAnimationFrame(raf2);
+        };
+      }
+      // Safety ceiling so the handoff curtain can never linger if reconnect stalls
+      const fallback = window.setTimeout(() => {
+        setAgentStageHandoff('fading');
+      }, 3600);
+      return () => window.clearTimeout(fallback);
+    }
+
+    // agentStageHandoff === 'fading'
+    const cleanupTimer = window.setTimeout(() => {
+      clearAgentStagePreviews();
+    }, 230);
+    return () => window.clearTimeout(cleanupTimer);
+  }, [
+    isAgentControl,
+    agentStageHandoff,
+    linkStatus,
+    liveSurfaceCount,
+    agentStage?.windows.length,
+    clearAgentStagePreviews,
+  ]);
 
   useEffect(() => {
     const count = isAgentControl ? (agentStage?.windows.length ?? 0) : 0;
@@ -1949,6 +2018,117 @@ export function WlandStage({
       syncStageBounds(wl, el);
     };
 
+    type HubManualWindowLayout = {
+      key: string;
+      appId: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      layout?: 'left' | 'right' | 'center' | 'maximize';
+      viewportWidth: number;
+      viewportHeight: number;
+      updatedAt: number;
+    };
+    const pendingAgentLayouts = new Map<string, HubManualWindowLayout>();
+
+    const resolveHydratedRect = (
+      item: HubManualWindowLayout,
+      vp: ViewportSize,
+      isDecoratedNonBrowser: boolean,
+    ): WindowRect => {
+      if (item.layout === 'left' || item.layout === 'right' || item.layout === 'center') {
+        const snapped = computeSnapRect(item.layout, vp);
+        return isDecoratedNonBrowser
+          ? { ...snapped, height: Math.max(200, snapped.height - TITLEBAR_HEIGHT) }
+          : snapped;
+      }
+      const srcW = Math.max(320, item.viewportWidth || 1280);
+      const srcH = Math.max(240, item.viewportHeight || 800);
+      const scaleX = vp.width / srcW;
+      const scaleY = vp.height / srcH;
+      const minW = isDecoratedNonBrowser ? 320 : 380;
+      const maxW = Math.max(minW, vp.width - MAXIMIZE_SIDE_INSET * 2);
+      const maxH = Math.max(
+        220,
+        vp.height - MAXIMIZE_TOP_OFFSET - DOCK_CLEARANCE - (isDecoratedNonBrowser ? TITLEBAR_HEIGHT : 0),
+      );
+      const width = Math.max(minW, Math.min(maxW, Math.round(item.width * scaleX)));
+      const height = Math.max(220, Math.min(maxH, Math.round(item.height * scaleY)));
+      const x = Math.max(
+        MAXIMIZE_SIDE_INSET,
+        Math.min(vp.width - width - MAXIMIZE_SIDE_INSET, Math.round(item.x * scaleX)),
+      );
+      const y = Math.max(
+        MAXIMIZE_TOP_OFFSET,
+        Math.min(vp.height - height - DOCK_CLEARANCE, Math.round(item.y * scaleY)),
+      );
+      return { x, y, width, height };
+    };
+
+    const applyPendingAgentLayouts = (wl: Wland) => {
+      if (pendingAgentLayouts.size === 0) return;
+      const vp = getStageViewport(el);
+      const viewWins = wl.view.windows();
+      for (const [layoutKey, item] of Array.from(pendingAgentLayouts.entries())) {
+        const targetNorm = (item.appId || '').trim().toLowerCase();
+        const vw =
+          viewWins.find((v) => !parseBrowserTabId(v.appId) && v.key === item.key) ??
+          (targetNorm
+            ? viewWins.find(
+                (v) =>
+                  !parseBrowserTabId(v.appId) && (v.appId || '').trim().toLowerCase() === targetNorm,
+              )
+            : undefined);
+        if (!vw) continue;
+        pendingAgentLayouts.delete(layoutKey);
+        const raw = wl.windows().find((w) => w.key === vw.key);
+        if (item.layout === 'maximize') {
+          if (raw && !raw.maximized) raw.setMaximized(true);
+        } else {
+          if (raw?.maximized) raw.setMaximized(false);
+          if (raw?.fullscreen) raw.setFullscreen(false);
+          applyWindowRect(wl, vw, resolveHydratedRect(item, vp, true));
+        }
+      }
+    };
+
+    const hydrateManualLayouts = (wl: Wland) => {
+      void fetch('/api/windows/layout', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { ok?: boolean; windows?: HubManualWindowLayout[] } | null) => {
+          if (cancelled || !instance || !data?.ok || !Array.isArray(data.windows) || data.windows.length === 0) {
+            return;
+          }
+          const vp = getStageViewport(el);
+          let latestBrowserItem: HubManualWindowLayout | null = null;
+          pendingAgentLayouts.clear();
+          for (const item of data.windows) {
+            if (parseBrowserTabId(item.appId)) {
+              if (!latestBrowserItem || item.updatedAt >= latestBrowserItem.updatedAt) {
+                latestBrowserItem = item;
+              }
+            } else {
+              pendingAgentLayouts.set(item.key, item);
+            }
+          }
+          if (latestBrowserItem) {
+            if (latestBrowserItem.layout === 'maximize') {
+              setBrowserMaximized(true);
+            } else {
+              setBrowserMaximized(false);
+              setBrowserRect(resolveHydratedRect(latestBrowserItem, vp, false));
+            }
+            requestAnimationFrame(() => fitActiveBrowserTabRef.current(true));
+            window.setTimeout(() => {
+              if (!cancelled) fitActiveBrowserTabRef.current(true);
+            }, 320);
+          }
+          applyPendingAgentLayouts(wl);
+        })
+        .catch(() => undefined);
+    };
+
     const scheduleReconnect = () => {
       if (cancelled || retryTimer !== undefined) return;
       retryCountRef.current += 1;
@@ -1987,6 +2167,7 @@ export function WlandStage({
         redirectedFilesKeysRef.current,
         (nativeId) => onRedirectNativeAppRef.current?.(nativeId),
       );
+      setLiveSurfaceCount(list.length);
       onWindowsChangeRef.current?.(list, wl.view.stats);
       reportWindowsToHub(list);
     };
@@ -2002,6 +2183,7 @@ export function WlandStage({
       dnd: true,
       onWindowsChange() {
         if (!instance || cancelled) return;
+        applyPendingAgentLayouts(instance);
         publish(instance);
       },
       onFocusChange() {
@@ -2054,6 +2236,7 @@ export function WlandStage({
               }
             }
             publish(instance);
+            hydrateManualLayouts(instance);
           }
         } else if (ev.type === 'maximize' || ev.type === 'fullscreen') {
           if (instance) {
@@ -2213,6 +2396,7 @@ export function WlandStage({
       wl.engine.requestResize(vw.conn, vw.surface, size.width, size.height);
     }
   };
+  fitActiveBrowserTabRef.current = fitActiveBrowserTab;
 
   // Re-fit active browser tab cleanly when this viewer regains window focus
   useEffect(() => {
@@ -2420,10 +2604,11 @@ export function WlandStage({
   const hasNarration = isAgentWorking || agentRecentSteps.length > 0;
   const activeAgentLabel = agentIdentity?.label?.trim() || '';
   const activeAgentColor = agentIdentity?.color || '';
+  const showAgentStrip = isAgentControl || agentStageHandoff !== 'idle';
 
   const agentStripLayout = (() => {
     const wins = agentStage?.windows ?? [];
-    if (!isAgentControl || wins.length === 0) return null;
+    if (!showAgentStrip || wins.length === 0) return null;
     const sw = Math.max(480, stageViewport.width);
     const sh = Math.max(360, stageViewport.height);
     const top = 82;
@@ -2469,11 +2654,20 @@ export function WlandStage({
 
   return (
     <div className="hi0-live-stage" ref={stageRef}>
-      {isAgentControl ? (
-        agentStripLayout ? (
+      {!isAgentControl ? (
+        <div
+          className="hi0-wland-canvas-host"
+          data-handoff-holding={agentStageHandoff === 'holding' ? 'true' : 'false'}
+          ref={containerRef}
+          aria-label={t('stage.canvasAria')}
+        />
+      ) : null}
+
+      {showAgentStrip && agentStripLayout ? (
           <div
             className="hi0-agent-strip"
-            data-working={isAgentWorking}
+            data-working={isAgentControl && isAgentWorking}
+            data-handoff={agentStageHandoff}
             aria-label={t('stage.agentStrip.aria')}
           >
             <div
@@ -2490,7 +2684,7 @@ export function WlandStage({
                 const cardSize = agentStripLayout.cardSizes[idx];
                 const imgSrc = windowPreviews[win.key];
                 const showPointerOverlay =
-                  isFocused && Boolean(actionHighlight) && win.width > 0 && win.height > 0;
+                  isAgentControl && isFocused && Boolean(actionHighlight) && win.width > 0 && win.height > 0;
 
                 const stripBadge = resolveWindowAppBadge(win.appId, apps, win.title, locale);
                 const stripFirstPartySvg = renderFirstPartyTitlebarIconSvg(
@@ -2511,7 +2705,7 @@ export function WlandStage({
                     key={win.key}
                     className="hi0-agent-strip__card"
                     data-focused={isFocused}
-                    data-working={isFocused && isAgentWorking}
+                    data-working={isAgentControl && isFocused && isAgentWorking}
                     style={{
                       width: `${cardSize.width}px`,
                       height: `${cardSize.height}px`,
@@ -2541,10 +2735,10 @@ export function WlandStage({
                       <span
                         className="hi0-agent-strip__pill"
                         data-focused={isFocused}
-                        data-working={isFocused && isAgentWorking}
+                        data-working={isAgentControl && isFocused && isAgentWorking}
                         aria-hidden="true"
                       />
-                      {isFocused ? (
+                      {isAgentControl && isFocused ? (
                         <span className="hi0-agent-strip__status" data-working={isAgentWorking}>
                           <span
                             className="hi0-agent-strip__status-dot"
@@ -2591,6 +2785,7 @@ export function WlandStage({
             </div>
 
             {/* Grounded Live Agent Status & Reasoning Strip directly beneath the centered window */}
+            {isAgentControl ? (
             <div className="hi0-agent-bottom">
               {agentStripLayout.wins.length > 1 ? (
                 <div
@@ -2652,11 +2847,9 @@ export function WlandStage({
                 </div>
               ) : null}
             </div>
+            ) : null}
           </div>
-        ) : null
-      ) : (
-        <div className="hi0-wland-canvas-host" ref={containerRef} aria-label={t('stage.canvasAria')} />
-      )}
+      ) : null}
 
       {hasBrowserWindow && !browserMinimized && containerRef.current
         ? createPortal(

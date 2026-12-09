@@ -1,11 +1,11 @@
 import type { ControlState } from '@hi0/protocol';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { ExternalLink, Globe, Hand, LoaderCircle } from 'lucide-react';
+import { Check, Globe, Hand, LoaderCircle } from 'lucide-react';
 import { useState } from 'react';
 import { motionTokens } from '../ui';
 import { useI18n } from '../i18n';
 import type { BuiltinClientId } from '../onboarding/ai-agents';
-import { ArcBadge, ArcButton } from '../ui/arc';
+import { ArcTooltip } from '../ui/arc';
 import {
   isHandoffVisible,
   resolveHandoffTargetApp,
@@ -42,6 +42,7 @@ export function HandoffBanner({
     handoff?.reason?.trim() || takeoverReason?.trim() || t('security.handoff.defaultReason');
   const targetApp = resolveHandoffTargetApp(handoff, 'chromium');
   const targetMeta = handoff?.url?.trim() || handoff?.app?.trim() || null;
+  const showTargetChip = Boolean(targetMeta && !reason.includes(targetMeta));
 
   async function handleResume() {
     if (resuming) return;
@@ -83,12 +84,14 @@ export function HandoffBanner({
         : t('security.handoff.doneExternal')
       : t('security.handoff.doneResume');
 
+  const orbSpring = { type: 'spring' as const, stiffness: 360, damping: 28, mass: 0.85 };
+
   return (
     <AnimatePresence>
       {visible ? (
         <motion.div
-          key="hi0-handoff-pill"
-          className="hi0-handoff-bar arc-ui"
+          key="hi0-handoff-cluster"
+          className="hi0-handoff-cluster arc-ui"
           role="status"
           aria-live="polite"
           initial={reduced ? { opacity: 0 } : { opacity: 0, y: -12, scale: 0.96 }}
@@ -104,43 +107,61 @@ export function HandoffBanner({
               : { default: motionTokens.spring.snappy, opacity: { duration: motionTokens.duration.fast } }
           }
         >
-          <ArcBadge size="sm" tone="warning" icon={<Hand size={12} aria-hidden="true" />}>
-            {t('security.handoff.awaitingBadge')}
-          </ArcBadge>
+          <div className="hi0-handoff-bar">
+            <Hand size={14} strokeWidth={2.1} className="hi0-handoff-bar__icon" aria-hidden="true" />
 
-          <span className="hi0-handoff-bar__reason">{reason}</span>
+            <div className="hi0-handoff-bar__body">
+              <span className="hi0-handoff-bar__reason">{reason}</span>
 
-          {targetMeta ? (
-            <button
+              {showTargetChip && targetMeta ? (
+                <button
+                  type="button"
+                  className="hi0-handoff-bar__target"
+                  title={targetMeta}
+                  onClick={() => onFocusTarget?.(targetApp)}
+                >
+                  <Globe size={11.5} aria-hidden="true" />
+                  <span>{targetMeta}</span>
+                </button>
+              ) : null}
+
+              {error ? (
+                <span className="hi0-handoff-bar__error" role="alert">
+                  {error}
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <ArcTooltip content={ctaLabel} side="bottom">
+            <motion.button
+              key="hi0-handoff-orb"
               type="button"
-              className="hi0-handoff-bar__target"
-              title={targetMeta}
-              onClick={() => onFocusTarget?.(targetApp)}
+              className="hi0-handoff-orb"
+              aria-label={ctaLabel}
+              disabled={resuming}
+              onClick={() => void handleResume()}
+              initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.45, x: -16 }}
+              animate={{
+                opacity: 1,
+                scale: 1,
+                x: 0,
+                transition: reduced ? { duration: 0.1 } : orbSpring,
+              }}
+              exit={{
+                opacity: 0,
+                scale: reduced ? 1 : 0.45,
+                x: reduced ? 0 : -16,
+                transition: { duration: 0.14, ease: [0.7, 0, 0.84, 0] },
+              }}
             >
-              <Globe size={12} aria-hidden="true" />
-              <span>{targetMeta}</span>
-            </button>
-          ) : null}
-
-          {error ? (
-            <span className="hi0-handoff-bar__error" role="alert">
-              {error}
-            </span>
-          ) : null}
-
-          <ArcButton
-            size="sm"
-            variant="primary"
-            className="hi0-handoff-bar__cta"
-            disabled={resuming}
-            onClick={() => void handleResume()}
-          >
-            {resuming ? <LoaderCircle size={12} className="hi0-spin" aria-hidden="true" /> : null}
-            <span>{ctaLabel}</span>
-            {!resuming && isExternalHandoff && !externalWaiting && externalClient ? (
-              <ExternalLink size={11} aria-hidden="true" />
-            ) : null}
-          </ArcButton>
+              {resuming ? (
+                <LoaderCircle size={14} className="hi0-spin" aria-hidden="true" />
+              ) : (
+                <Check size={15} strokeWidth={2.35} aria-hidden="true" />
+              )}
+            </motion.button>
+          </ArcTooltip>
         </motion.div>
       ) : null}
     </AnimatePresence>

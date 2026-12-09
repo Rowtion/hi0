@@ -62,7 +62,7 @@ export const CODE_MODE_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] 
   {
     name: 'hi0_execute',
     description:
-      'PRIMARY EXECUTION ENGINE (Hi0 Code Mode). Run a Python or JavaScript program inside the isolated Hi0 Linux container with the pre-imported `hi0` SDK (`hi0.app.*`, `hi0.ui.*`, `hi0.files.*`, `hi0.phase(title)`, `hi0.deliver(path, title)`, `hi0.result(val)`). Use native libraries (openpyxl, pandas, matplotlib, Pillow, Playwright, CLI) to build spreadsheets/docs/charts/webpages in 1 second, launch them on the live desktop stage, run GUI observe/click/fill loops locally inside code, and publish ONLY final user-facing deliverables via `hi0.deliver(path, title)`. Set includeScreenshot=true to get a final visual verification screenshot in the SAME turn.',
+      'PRIMARY EXECUTION ENGINE (Hi0 Code Mode). Run a Python or JavaScript program inside the isolated Hi0 Linux container with the pre-imported `hi0` SDK (`hi0.app.*`, `hi0.ui.*`, `hi0.files.*`, `hi0.phase(title)`, `hi0.deliver(path, title)`, `hi0.result(val)`). Use installed native libraries (openpyxl, pandas, matplotlib, Pillow, python-docx, CLI) to build spreadsheets/docs/charts/webpages in 1 second, launch them on the live desktop stage, run GUI observe/click/fill loops locally inside code, and publish ONLY final user-facing deliverables via `hi0.deliver(path, title)`. Always write phase titles and deliverable titles in the same language as the user prompt. Set includeScreenshot=true to get a final visual verification screenshot in the SAME turn.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -78,7 +78,7 @@ export const CODE_MODE_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] 
         },
         title: {
           type: 'string',
-          description: 'Short human-readable milestone title in the user language (e.g. "生成 SaaS 渠道收入模型").',
+          description: 'Short human-readable milestone title matching the user conversation language (e.g. "Build Q3 revenue model").',
         },
         cwd: {
           type: 'string',

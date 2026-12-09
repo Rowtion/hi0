@@ -113,10 +113,11 @@ function AgentOrb({
 }) {
   const meta = clientId ? BUILTIN_AGENT_META[clientId] : null;
   const avClass = meta ? meta.avClass : 'hi0-ob-av-custom';
+  const fullBleed = clientId === 'eve';
 
   return (
     <span
-      className={`hi0-ai-orb hi0-ai-orb--${size} ${avClass}`}
+      className={`hi0-ai-orb hi0-ai-orb--${size} ${avClass}${fullBleed ? ' hi0-ai-orb--fullbleed' : ''}`}
       style={!meta && customColor ? { background: customColor } : undefined}
       data-disabled={disabled}
     >
@@ -439,10 +440,10 @@ export function McpSettingsSection({
         (u) =>
           u.role !== 'admin' &&
           !builtinUserIds.has(u.id) &&
-          !isBuiltinClientId(u.id) &&
+          (hostClients.length > 0 || !isBuiltinClientId(u.id)) &&
           (u.source !== 'mcp-host' || Boolean(u.lastSeenAt)),
       ),
-    [osUsers, builtinUserIds],
+    [osUsers, builtinUserIds, hostClients.length],
   );
 
   // Partition built-in clients cleanly: ONLY fully registered + live-handshaked in Connected;
@@ -660,6 +661,7 @@ export function McpSettingsSection({
         <div className="hi0-macset__group">
           <div className="hi0-ai-detail-hero">
             <AgentOrb
+              clientId={isBuiltinClientId(user.id) ? user.id : undefined}
               customName={user.displayName}
               customColor={user.color}
               size="lg"
@@ -1035,6 +1037,7 @@ export function McpSettingsSection({
                     onClick={() => setSelection({ kind: 'custom-user', userId: user.id })}
                   >
                     <AgentOrb
+                      clientId={isBuiltinClientId(user.id) ? user.id : undefined}
                       customName={user.displayName}
                       customColor={user.color}
                       connected={live}

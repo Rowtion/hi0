@@ -271,6 +271,8 @@ export interface HubServerOptions {
   allowedHosts?: string[];
   /** Additional allowed Origin hostname patterns (exact host, `.suffix`, or `*`). */
   allowedOrigins?: string[];
+  /** Optional CSP `frame-ancestors` allowlist (or via `HI0_ALLOWED_FRAME_ANCESTORS`) for trusted embedded host consoles. */
+  allowedFrameAncestors?: string[];
   /** MCP tool surface exposed via `tools/list`: `'code'` (default 4-tool Code Mode) or `'legacy'` (12 primitives). */
   mcpToolMode?: 'code' | 'legacy';
   /** Optional override for Code Mode runner spawn spec (used in isolated tests without a guest VM). */
@@ -591,6 +593,30 @@ export async function createHubServer(options: HubServerOptions = {}) {
     ...parseCsvList(process.env.HI0_ALLOWED_ORIGINS),
     ...(options.allowedOrigins ?? []).map((item) => item.trim().toLowerCase()).filter(Boolean),
   ];
+  const rawFrameAncestors = [
+    ...(process.env.HI0_ALLOWED_FRAME_ANCESTORS ?? '')
+      .split(/[\s,]+/)
+      .map((item) => item.trim())
+      .filter(Boolean),
+    ...(options.allowedFrameAncestors ?? []).map((item) => item.trim()).filter(Boolean),
+  ].filter(
+    (token) =>
+      token === "'self'" ||
+      token === '*' ||
+      /^https?:\/\/[a-z0-9.*-]+(?::\d{1,5})?$/i.test(token),
+  );
+  const frameAncestorsHeader =
+    rawFrameAncestors.length > 0
+      ? `frame-ancestors ${Array.from(new Set(["'self'", ...rawFrameAncestors])).join(' ')}`
+      : null;
+  const envExternalAgentIdleYieldMs = Number(process.env.HI0_EXTERNAL_AGENT_IDLE_YIELD_MS ?? '');
+  const configuredExternalAgentIdleYieldMs =
+    typeof options.externalAgentIdleYieldMs === 'number' &&
+    Number.isFinite(options.externalAgentIdleYieldMs)
+      ? options.externalAgentIdleYieldMs
+      : Number.isFinite(envExternalAgentIdleYieldMs) && envExternalAgentIdleYieldMs > 0
+        ? envExternalAgentIdleYieldMs
+        : undefined;
   const sendDemoModeLocked = (res: ServerResponse) => {
     sendJson(res, 403, {
       ok: false,
@@ -696,21 +722,29 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
   }
 
+  function settleExternalAgentIdle(): boolean {
+    clearExternalAgentIdleTimer();
+    if (
+      activeExternalAgentTools === 0 &&
+      !builtinAgentHoldingControl &&
+      arbiter.getSnapshot().state === 'AGENT_CONTROL'
+    ) {
+      shadow?.disconnect();
+      arbiter.takeover(lastHumanClientId, { locked: false, idleYield: true });
+      traceRecorderRef?.markTurnBoundary();
+      broadcastControlEvent(makeStateEvent());
+      return true;
+    }
+    return false;
+  }
+
   function scheduleExternalAgentIdleYield(delayMs: number): void {
     clearExternalAgentIdleTimer();
     const safeDelay = Math.max(0, delayMs);
     externalAgentIdleDelayMs = safeDelay;
     externalAgentIdleTimer = setTimeout(() => {
       externalAgentIdleTimer = null;
-      if (
-        activeExternalAgentTools === 0 &&
-        !builtinAgentHoldingControl &&
-        arbiter.getSnapshot().state === 'AGENT_CONTROL'
-      ) {
-        shadow?.disconnect();
-        arbiter.takeover(lastHumanClientId, { locked: false, idleYield: true });
-        broadcastControlEvent(makeStateEvent());
-      }
+      settleExternalAgentIdle();
     }, safeDelay);
     externalAgentIdleTimer.unref?.();
   }
@@ -900,7 +934,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     },
   });
   const recentMcpClients = new Map<string, number>();
-  const httpMcpSessions = new Map<string, { clientName: string; userId: string }>();
+  const httpMcpSessions = new Map<string, { clientName: string; userId: string; logicalSessionId?: string }>();
   const MAX_HTTP_MCP_SESSIONS = 500;
   const behaviorGovernor = new McpBehaviorGovernor();
   let traceRecorderRef: VisualTraceRecorder | null = null;
@@ -2728,7 +2762,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
             deliveredOutputsCount,
             callSucceeded: Boolean(result?.ok),
           });
-          const idleDelayMs = options.externalAgentIdleYieldMs ?? defaultDelayMs;
+          const idleDelayMs =
+            configuredExternalAgentIdleYieldMs !== undefined
+              ? Boolean(result?.ok) && deliveredOutputsCount > 0 && !hasUnfinishedPlan
+                ? Math.min(configuredExternalAgentIdleYieldMs, 15_000)
+                : configuredExternalAgentIdleYieldMs
+              : defaultDelayMs;
           scheduleExternalAgentIdleYield(idleDelayMs);
         }
       }
@@ -3296,7 +3335,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       getTracesDir: () => null,
       captureFrame: () => null,
       getViewport: () => shadow?.getViewport() ?? { width: 1280, height: 800 },
-      enabled: !demoMode,
+      enabled: true,
     });
   traceRecorderRef = traceRecorder;
 
@@ -3420,6 +3459,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
         vm,
         ...(options.bootstrap ? { bootstrap: options.bootstrap.getSnapshot() } : {}),
       });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/demo/ping') {
+      sendJson(res, 200, { ok: true, demoMode });
       return;
     }
 
@@ -4443,6 +4487,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/control/idle') {
+      const settled = settleExternalAgentIdle();
+      sendJson(res, 200, { ok: true, settled, control: arbiter.getSnapshot() });
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/control/pause') {
       shadow?.disconnect();
       abortActiveCodeModeRuns();
@@ -4681,9 +4731,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
       const sessionHeader = req.headers['mcp-session-id'];
       const sid = typeof sessionHeader === 'string' ? sessionHeader.trim() : '';
       if (sid) {
+        const meta = httpMcpSessions.get(sid);
         httpMcpSessions.delete(sid);
         hostFsRelay.clearSessionRoots(sid);
-        traceRecorder.endSessionBucket(sid);
+        // When a client passes a durable logical session ID (x-hi0-session-id / ?sessionId=),
+        // closing a single per-step HTTP transport must NOT fragment the logical session trace.
+        if (!meta?.logicalSessionId) {
+          traceRecorder.endSessionBucket(sid);
+        }
       }
       res.writeHead(204);
       res.end();
@@ -4703,6 +4758,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
         const sessionHeader = req.headers['mcp-session-id'];
         let sessionId = typeof sessionHeader === 'string' ? sessionHeader.trim() : '';
+        const logicalSessionId =
+          (url.searchParams.get('sessionId') ?? '').trim() ||
+          (typeof req.headers['x-hi0-session-id'] === 'string'
+            ? req.headers['x-hi0-session-id'].trim()
+            : '');
         const queryUser = (url.searchParams.get('user') ?? '').trim();
         const headerUser =
           typeof req.headers['x-hi0-user'] === 'string' ? req.headers['x-hi0-user'].trim() : '';
@@ -4787,6 +4847,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           httpMcpSessions.set(sessionId, {
             clientName,
             userId: resolvedUser.id,
+            ...(logicalSessionId ? { logicalSessionId } : {}),
           });
           if (!demoMode) {
             const declaredHttpRoots: HarnessRootInput[] = [];
@@ -5058,11 +5119,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
           }
 
           const bearerToken = extractBearerToken(req, url);
+          const effectiveSessionId = logicalSessionId || sessionMeta?.logicalSessionId || sessionId || undefined;
           const toolResult = await runMcpTool(toolName as McpToolName, args, {
             client: clientName,
             userId: resolvedUserId,
             token: bearerToken,
-            sessionId: sessionId || undefined,
+            sessionId: effectiveSessionId,
           });
           const dataObj =
             toolResult.data && typeof toolResult.data === 'object'
@@ -6831,8 +6893,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
           return;
         }
         const st = statSync(target);
+        const wantDownload = url.searchParams.get('download') === '1';
         const etag = `"file-${Math.round(st.mtimeMs)}-${st.size}"`;
-        if (req.headers['if-none-match'] === etag) {
+        if (!wantDownload && req.headers['if-none-match'] === etag) {
           res.writeHead(304, { ETag: etag, 'Cache-Control': 'private, max-age=30' });
           res.end();
           return;
@@ -6857,22 +6920,32 @@ export async function createHubServer(options: HubServerOptions = {}) {
           contentType.startsWith('application/xml') ||
           contentType.startsWith('text/xml');
         const isPdf = fileExt === '.pdf' || contentType.startsWith('application/pdf');
-        const cspHeader = isInteractiveHtml
-          ? 'sandbox allow-scripts'
-          : isStaticMarkup
-            ? "default-src 'none'; sandbox"
-            : isPdf
-              ? "default-src 'none'; object-src 'self'; script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
-              : undefined;
+        const cspHeader = wantDownload
+          ? undefined
+          : isInteractiveHtml
+            ? 'sandbox allow-scripts'
+            : isStaticMarkup
+              ? "default-src 'none'; sandbox"
+              : isPdf
+                ? "default-src 'none'; object-src 'self'; script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+                : undefined;
+        const safeDownloadName = basename(target).replace(/[\r\n"\\]/g, '_') || 'download';
+        const asciiDownloadName = safeDownloadName.replace(/[^\x20-\x7e]/g, '_') || 'download';
         res.writeHead(200, {
           'Content-Type': contentType,
           'Content-Length': st.size,
           'X-Content-Type-Options': 'nosniff',
+          ...(wantDownload
+            ? {
+                'Content-Disposition': `attachment; filename="${asciiDownloadName}"; filename*=UTF-8''${encodeURIComponent(safeDownloadName)}`,
+              }
+            : {}),
           ...(cspHeader ? { 'Content-Security-Policy': cspHeader } : {}),
           ETag: etag,
-          'Cache-Control': url.searchParams.has('t')
-            ? 'private, max-age=300'
-            : 'no-store',
+          'Cache-Control':
+            !wantDownload && url.searchParams.has('t')
+              ? 'private, max-age=300'
+              : 'no-store',
         });
         createReadStream(target).pipe(res);
       } catch (err) {
@@ -7936,6 +8009,15 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/windows/layout') {
+      const data = shadow?.getManualWindowLayouts() ?? {
+        viewport: { width: 1280, height: 800 },
+        windows: [],
+      };
+      sendJson(res, 200, { ok: true, ...data });
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/agent/stage/focus') {
       if (!shadow || arbiter.getSnapshot().state !== 'AGENT_CONTROL') {
         sendJson(res, 409, { ok: false, error: 'Agent control is not active' });
@@ -8062,10 +8144,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
           'Cache-Control': cacheControl,
           'X-Content-Type-Options': 'nosniff',
           ...(ext === '.html'
-            ? {
-                'X-Frame-Options': 'DENY',
-                'Content-Security-Policy': "frame-ancestors 'none'",
-              }
+            ? frameAncestorsHeader
+              ? {
+                  'Content-Security-Policy': frameAncestorsHeader,
+                }
+              : {
+                  'X-Frame-Options': 'DENY',
+                  'Content-Security-Policy': "frame-ancestors 'none'",
+                }
             : {}),
         });
         createReadStream(filePath).pipe(res);

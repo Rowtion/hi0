@@ -16,9 +16,11 @@ import codebuddyColorIconUrl from '../assets/ai-icons/codebuddy-color.svg';
 import qoderColorIconUrl from '../assets/ai-icons/qoder-color.svg';
 import qwenColorIconUrl from '../assets/ai-icons/qwen-color.svg';
 import deepseekColorIconUrl from '../assets/ai-icons/deepseek-color.svg';
+import eveIconUrl from '../assets/ai-icons/eve.svg';
 import { t, type LocaleId, type MessageKey } from '../i18n';
 
 export const BUILTIN_AGENT_IDS = [
+  'eve',
   'claude-code',
   'codex',
   'cursor',
@@ -65,6 +67,13 @@ export interface BuiltinAgentMeta {
 }
 
 export const BUILTIN_AGENT_META: Record<BuiltinClientId, BuiltinAgentMeta> = {
+  eve: {
+    name: 'eve',
+    avClass: 'hi0-ob-av-dark',
+    iconUrl: eveIconUrl,
+    openTipKey: 'onboarding.agents.openTip.app',
+    connectHintKey: 'onboarding.agents.connectHint.autoRefresh',
+  },
   'claude-code': {
     name: 'Claude Code',
     avClass: 'hi0-ob-av-claude',

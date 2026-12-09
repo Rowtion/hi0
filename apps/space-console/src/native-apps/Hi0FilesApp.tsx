@@ -3,19 +3,20 @@ import { LayoutGroup, motion, useReducedMotion } from 'motion/react';
 import { FolderOpen } from 'lucide-react';
 import type { LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import { openInFinder } from '../chat/space-types';
-import { AppWelcomeGate } from '../components/AppWelcomeGate';
 import { SpaceOutputsBoard, type OutputSortMode } from '../components/SpaceOutputsBoard';
 import { useI18n } from '../i18n';
 import { detectClientHostOs } from '../lib/host-platform';
 import { normalizeWorkspaceRel } from './activity-helpers';
 
 export interface Hi0FilesAppProps {
+  demoMode?: boolean;
   initialPath?: string;
   recentOutputs?: LiveWorkspaceOutput[];
   onOpenInPreview: (relPath: string, siblings?: LiveWorkspaceOutput[]) => void;
 }
 
 export function Hi0FilesApp({
+  demoMode = false,
   recentOutputs = [],
   onOpenInPreview,
 }: Hi0FilesAppProps) {
@@ -127,7 +128,6 @@ export function Hi0FilesApp({
     : { type: 'spring' as const, stiffness: 460, damping: 34, mass: 0.72 };
 
   return (
-    <AppWelcomeGate appId="files">
       <div className="hi0-outboard-shell">
         <header className="hi0-outboard-topbar">
           <LayoutGroup id="hi0-outputs-sort-tabs">
@@ -174,15 +174,17 @@ export function Hi0FilesApp({
               value={filter}
               onChange={(ev) => setFilter(ev.target.value)}
             />
-            <button
-              type="button"
-              className="hi0-outboard-os-btn"
-              title={openHostLabel}
-              onClick={() => void openInFinder('')}
-            >
-              <FolderOpen size={13} aria-hidden="true" />
-              <span>{openHostLabel}</span>
-            </button>
+            {!demoMode ? (
+              <button
+                type="button"
+                className="hi0-outboard-os-btn"
+                title={openHostLabel}
+                onClick={() => void openInFinder('')}
+              >
+                <FolderOpen size={13} aria-hidden="true" />
+                <span>{openHostLabel}</span>
+              </button>
+            ) : null}
           </div>
         </header>
 
@@ -200,9 +202,8 @@ export function Hi0FilesApp({
           }
           onOpenOutput={handleOpenOutput}
           onRemoveOutput={(item) => void handleRemoveOutput(item)}
-          onOpenHostFileManager={() => void openInFinder('')}
+          onOpenHostFileManager={demoMode ? undefined : () => void openInFinder('')}
         />
       </div>
-    </AppWelcomeGate>
   );
 }

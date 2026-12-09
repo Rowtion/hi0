@@ -7,11 +7,10 @@ import type {
 import { AppIcon } from '../AppIcon';
 import type { GuestAppInfo } from '../app-catalog';
 import { AgentAvatar } from '../chat/AgentAvatar';
-import type { RuntimeResourcesInfo } from '../chat/SettingsModal';
+import type { RuntimeGpuInfo, RuntimeResourcesInfo } from '../chat/SettingsModal';
 import type { SystemAgentController } from '../chat/useSystemAgent';
 import { useI18n, type MessageKey } from '../i18n';
 import type { AgentAppRoute } from './Hi0AgentApp';
-import type { GuideActionId } from './Hi0GuideApp';
 import { Hi0NativeWindow } from './Hi0NativeWindow';
 
 const Hi0ActivityApp = lazy(() =>
@@ -23,9 +22,6 @@ const Hi0AgentApp = lazy(() =>
 const Hi0FilesApp = lazy(() =>
   import('./Hi0FilesApp').then((m) => ({ default: m.Hi0FilesApp })),
 );
-const Hi0GuideApp = lazy(() =>
-  import('./Hi0GuideApp').then((m) => ({ default: m.Hi0GuideApp })),
-);
 const Hi0NotesApp = lazy(() =>
   import('./Hi0NotesApp').then((m) => ({ default: m.Hi0NotesApp })),
 );
@@ -33,7 +29,7 @@ const Hi0ShellApp = lazy(() =>
   import('./Hi0ShellApp').then((m) => ({ default: m.Hi0ShellApp })),
 );
 
-export type NativeAppId = 'files' | 'notes' | 'preview' | 'guide' | 'activity' | 'agent' | 'shell';
+export type NativeAppId = 'files' | 'notes' | 'preview' | 'activity' | 'agent' | 'shell';
 
 export interface NativeAppWindowState {
   id: NativeAppId;
@@ -81,16 +77,6 @@ const APP_META: Record<
       height: Math.min(540, vh - 150),
     }),
   },
-  guide: {
-    titleKey: 'apps.guide',
-    iconId: 'guide',
-    defaultRect: (vw, vh) => ({
-      x: Math.max(24, Math.round((vw - 860) / 2)),
-      y: Math.max(48, Math.round((vh - 640) / 2) - 4),
-      width: Math.min(860, vw - 48),
-      height: Math.min(640, vh - 120),
-    }),
-  },
   activity: {
     titleKey: 'apps.activity',
     iconId: 'activity',
@@ -134,7 +120,6 @@ export function mapRuntimeIdToNativeApp(runtimeAppId: string): NativeAppId | nul
   if (runtimeAppId === 'eog' || runtimeAppId === 'loupe' || runtimeAppId === 'papers' || runtimeAppId === 'preview') {
     return 'preview';
   }
-  if (runtimeAppId === 'guide' || runtimeAppId === '__hi0_guide__') return 'guide';
   if (runtimeAppId === 'activity' || runtimeAppId === '__hi0_activity__') return 'activity';
   if (runtimeAppId === 'agent' || runtimeAppId === '__hi0_agent__') return 'agent';
   return null;
@@ -154,6 +139,11 @@ export interface NativeAppManagerProps {
   onShellAutoOpenChange?: (next: boolean) => void;
   onCancelShellRun?: (runId: string) => Promise<void> | void;
   vmResources?: RuntimeResourcesInfo | null;
+  vmGpu?: RuntimeGpuInfo | null;
+  builtinAgentEnabled?: boolean;
+  resetting?: boolean;
+  onResetVm?: () => void;
+  onAgentChanged?: () => void;
   agentController?: SystemAgentController | null;
   agentRequestedRoute?: { route: AgentAppRoute; seq: number } | null;
   agentControlActive?: boolean;
@@ -169,15 +159,12 @@ export interface NativeAppManagerProps {
     siblings?: LiveWorkspaceOutput[],
   ) => void;
   onOpenOutput?: (path: string) => void;
-  onGuideAction: (action: GuideActionId) => void;
 }
 
 export function NativeAppManager({
   demoMode = false,
-  onDemoUnsupported,
   windows,
   focusedId,
-  apps = [],
   recentOutputs,
   activityEntries = [],
   liveHierarchies = [],
@@ -186,18 +173,20 @@ export function NativeAppManager({
   onShellAutoOpenChange,
   onCancelShellRun,
   vmResources = null,
+  vmGpu = null,
+  builtinAgentEnabled = false,
+  resetting = false,
+  onResetVm,
+  onAgentChanged,
   agentController = null,
   agentRequestedRoute = null,
   agentControlActive = false,
-  theme = 'light',
-  onThemeChange,
   onOpenSettings,
   onFocus,
   onMinimize,
   onClose,
   onOpenFileInApp,
   onOpenOutput,
-  onGuideAction,
 }: NativeAppManagerProps) {
   const { t } = useI18n();
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -242,24 +231,25 @@ export function NativeAppManager({
             <Suspense fallback={null}>
               {id === 'files' ? (
                 <Hi0FilesApp
+                  demoMode={demoMode}
                   initialPath={st.targetPath ?? ''}
                   recentOutputs={recentOutputs}
                   onOpenInPreview={(p, siblings) => onOpenFileInApp('preview', p, siblings)}
                 />
               ) : id === 'notes' ? (
                 <Hi0NotesApp openFilePath={st.targetPath} />
-              ) : id === 'guide' ? (
-                <Hi0GuideApp
-                  demoMode={demoMode}
-                  onDemoUnsupported={onDemoUnsupported}
-                  onAction={onGuideAction}
-                />
               ) : id === 'activity' ? (
                 <Hi0ActivityApp
                   entries={activityEntries}
                   liveHierarchies={liveHierarchies}
                   recentOutputs={recentOutputs}
                   resources={vmResources}
+                  gpu={vmGpu}
+                  demoMode={demoMode}
+                  builtinAgentEnabled={builtinAgentEnabled}
+                  resetting={resetting}
+                  onResetVm={onResetVm}
+                  onAgentChanged={onAgentChanged}
                   initialTarget={st.targetPath}
                   onOpenOutput={(p) => (onOpenOutput ? onOpenOutput(p) : onOpenFileInApp('preview', p))}
                   onOpenInFiles={(dir) => onOpenFileInApp('files', dir)}

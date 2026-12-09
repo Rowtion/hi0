@@ -1398,67 +1398,81 @@
   width: min(440px, calc(100vw - 32px));
 }
 
-/* Browser Handoff Top Live Activity Pill (Solid Cloud / Abyss) */
-.hi0-handoff-bar {
+/* Human Takeover Dynamic Island Cluster + Detached Handback Orb (Cloud & Abyss) */
+.hi0-handoff-cluster {
   position: fixed;
-  top: 24px;
+  top: 18px;
   left: 0;
   right: 0;
   margin-inline: auto;
   width: fit-content;
+  max-width: calc(100vw - 24px);
   z-index: 4550;
-  max-width: min(740px, calc(100vw - 24px));
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
-  flex-wrap: nowrap;
-  padding: 5px 6px 5px 8px;
-  border-radius: 999px;
-  background: linear-gradient(180deg, #0c1016 0%, #080a0e 100%);
-  border: 1px solid color-mix(in oklab, var(--hi0-warning) 52%, rgb(196 226 248 / 0.14));
-  color: var(--hi0-ink, #eaf0f7);
+  pointer-events: none;
+  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+}
+
+.hi0-handoff-bar {
+  pointer-events: auto;
+  min-height: 36px;
+  max-width: min(640px, calc(100vw - 80px));
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 14px 7px 12px;
+  border-radius: 18px;
+  box-sizing: border-box;
+  background:
+    radial-gradient(85% 92% at 50% -26%, rgb(251 191 36 / 15%), transparent 68%),
+    linear-gradient(180deg, #13110d 0%, #0b0a09 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(253 224 71 / 22%),
+    inset 0 0 0 1px rgb(251 191 36 / 38%),
+    0 0 0 0.5px rgb(0 0 0 / 82%),
+    0 12px 32px rgb(0 0 0 / 52%),
+    0 0 26px rgb(245 158 11 / 14%);
+  color: #fef3c7;
   font-size: 13px;
-  box-shadow: var(--hi0-shadow-float);
+  line-height: 1.42;
 }
 
-.hi0-handoff-bar__cta {
-  height: 28px !important;
-  min-height: 28px !important;
-  padding: 0 12px !important;
-  border-radius: 999px !important;
-  font-size: 12px !important;
-  font-weight: 560 !important;
-  gap: 5px !important;
+.hi0-handoff-bar__icon {
+  margin-top: 2.5px;
   flex-shrink: 0;
-  white-space: nowrap;
+  color: #fbbf24;
 }
 
-:root[data-theme="light"] .hi0-handoff-bar {
-  background: #ffffff;
-  border-color: color-mix(in oklab, var(--hi0-warning) 48%, var(--hi0-border));
-  color: var(--hi0-ink);
-  box-shadow: var(--hi0-shadow-float);
+.hi0-handoff-bar__body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
 }
 
 .hi0-handoff-bar__reason {
   font-weight: 500;
-  max-width: 300px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
 }
 
 .hi0-handoff-bar__target {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  max-width: 200px;
-  padding: 4px 10px;
+  gap: 4px;
+  max-width: 240px;
+  padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid rgb(255 255 255 / 0.16);
-  background: rgb(255 255 255 / 0.08);
-  color: inherit;
-  font-size: 12px;
+  border: 1px solid rgb(253 224 71 / 22%);
+  background: rgb(251 191 36 / 12%);
+  color: #fde68a;
+  font-size: 11.5px;
   font-family: var(--font-mono);
   cursor: pointer;
 }
@@ -1469,14 +1483,105 @@
   white-space: nowrap;
 }
 
-:root[data-theme="light"] .hi0-handoff-bar__target {
-  border-color: var(--line);
-  background: var(--surface-sunken);
-}
-
 .hi0-handoff-bar__error {
   font-size: 12px;
   color: var(--signal-down);
+}
+
+/* Detached Handback Satellite Orb (matches .hi0-di-lock-orb geometry & elevation) */
+.hi0-handoff-orb {
+  pointer-events: auto;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  background:
+    radial-gradient(85% 92% at 50% -26%, rgb(251 191 36 / 16%), transparent 68%),
+    linear-gradient(180deg, #15120d 0%, #0b0a09 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(253 224 71 / 22%),
+    inset 0 0 0 1px rgb(251 191 36 / 38%),
+    0 0 0 0.5px rgb(0 0 0 / 82%),
+    0 10px 24px rgb(0 0 0 / 48%),
+    0 0 20px rgb(245 158 11 / 14%);
+  color: #fde68a;
+  transition: background-color 140ms ease, box-shadow 180ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.hi0-handoff-orb svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.hi0-handoff-orb:hover:not(:disabled) {
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgb(254 240 138 / 32%),
+    inset 0 0 0 1px rgb(251 191 36 / 62%),
+    0 0 0 0.5px rgb(0 0 0 / 82%),
+    0 10px 26px rgb(0 0 0 / 52%),
+    0 0 24px rgb(251 191 36 / 24%);
+}
+
+.hi0-handoff-orb:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.hi0-handoff-orb:disabled {
+  opacity: 0.68;
+  cursor: default;
+}
+
+.hi0-handoff-orb:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1.5px #fbbf24,
+    0 10px 24px rgb(0 0 0 / 48%);
+}
+
+:root[data-theme="light"] .hi0-handoff-bar {
+  background: #fffbf2;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 95%),
+    inset 0 0 0 1px rgb(217 119 6 / 34%),
+    0 6px 20px rgb(180 83 9 / 11%),
+    0 20px 48px rgb(26 48 69 / 10%);
+  color: #451a03;
+}
+
+:root[data-theme="light"] .hi0-handoff-bar__icon {
+  color: #b45309;
+}
+
+:root[data-theme="light"] .hi0-handoff-bar__target {
+  border-color: rgb(217 119 6 / 26%);
+  background: rgb(217 119 6 / 10%);
+  color: #92400e;
+}
+
+:root[data-theme="light"] .hi0-handoff-orb {
+  background: #fffbf2;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 95%),
+    inset 0 0 0 1px rgb(217 119 6 / 34%),
+    0 6px 18px rgb(180 83 9 / 11%),
+    0 12px 28px rgb(26 48 69 / 8%);
+  color: #b45309;
+}
+
+:root[data-theme="light"] .hi0-handoff-orb:hover:not(:disabled) {
+  background: #fef3c7;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 90%),
+    inset 0 0 0 1px rgb(180 83 9 / 48%),
+    0 8px 20px rgb(180 83 9 / 16%);
+  color: #78350f;
 }
 
 /* Android-Style Runtime Permission Approval Card */

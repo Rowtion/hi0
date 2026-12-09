@@ -30,7 +30,7 @@ export interface SpaceOutputsBoardProps {
   emptyTitle: string;
   onOpenOutput: (item: LiveWorkspaceOutput, orderedSiblings: LiveWorkspaceOutput[]) => void;
   onRemoveOutput?: (item: LiveWorkspaceOutput) => void;
-  onOpenHostFileManager: () => void;
+  onOpenHostFileManager?: () => void;
 }
 
 type DeliverableKind = 'web' | 'image' | 'doc' | 'data' | 'other';
@@ -250,7 +250,17 @@ export function SpaceOutputsBoard({
       .filter((item) => {
         const kind = classifyDeliverableKind(item.name);
         const ext = extOfName(item.name);
-        return (kind === 'doc' && ext !== '.pdf' && ext !== '.docx') || kind === 'data';
+        const isBinaryOffice =
+          ext === '.pdf' ||
+          ext === '.docx' ||
+          ext === '.doc' ||
+          ext === '.pptx' ||
+          ext === '.ppt' ||
+          ext === '.odt' ||
+          ext === '.xlsx' ||
+          ext === '.xls' ||
+          ext === '.ods';
+        return !isBinaryOffice && (kind === 'doc' || kind === 'data');
       })
       .slice(0, 24);
 
@@ -313,14 +323,16 @@ export function SpaceOutputsBoard({
             <Layers size={20} strokeWidth={1.6} />
           </div>
           <div className="hi0-outboard-empty__title">{emptyTitle}</div>
-          <button
-            type="button"
-            className="hi0-outboard-os-btn"
-            onClick={onOpenHostFileManager}
-          >
-            <FolderOpen size={13} aria-hidden="true" />
-            <span>{hostOsLabels.open}</span>
-          </button>
+          {onOpenHostFileManager ? (
+            <button
+              type="button"
+              className="hi0-outboard-os-btn"
+              onClick={onOpenHostFileManager}
+            >
+              <FolderOpen size={13} aria-hidden="true" />
+              <span>{hostOsLabels.open}</span>
+            </button>
+          ) : null}
         </div>
       </div>
     );
@@ -406,15 +418,17 @@ export function SpaceOutputsBoard({
                           <Copy size={12.5} aria-hidden="true" />
                         )}
                       </button>
-                      <button
-                        type="button"
-                        className="hi0-outboard-act-btn"
-                        title={hostOsLabels.reveal}
-                        aria-label={hostOsLabels.reveal}
-                        onClick={() => void openInFinder(rel)}
-                      >
-                        <FolderOpen size={12.5} aria-hidden="true" />
-                      </button>
+                      {onOpenHostFileManager ? (
+                        <button
+                          type="button"
+                          className="hi0-outboard-act-btn"
+                          title={hostOsLabels.reveal}
+                          aria-label={hostOsLabels.reveal}
+                          onClick={() => void openInFinder(rel)}
+                        >
+                          <FolderOpen size={12.5} aria-hidden="true" />
+                        </button>
+                      ) : null}
                       {onRemoveOutput ? (
                         <button
                           type="button"

@@ -254,7 +254,6 @@ test('formatAppTitle and validators handle edge cases cleanly', () => {
   assert.equal(formatAppTitle({ id: 'nautilus' }, 'zh-Hans'), '文件管理器');
   assert.equal(formatAppTitle({ id: 'foot' }, 'zh-Hans'), '终端');
   assert.equal(formatAppTitle({ id: 'eog' }, 'zh-Hans'), '预览');
-  assert.equal(formatAppTitle({ id: 'guide' }, 'zh-Hans'), '提示');
   assert.equal(formatAppTitle({ id: 'custom', title: 'My App' }), 'My App');
 
   assert.equal(isValidDebianPackageName('htop'), true);
@@ -411,8 +410,8 @@ test('local-service windows keep dedicated badges while browser tabs resolve to 
       pinnedInDock: false,
     },
     {
-      id: '__hi0_guide__',
-      title: '使用指南',
+      id: '__hi0_activity__',
+      title: '活动中心',
       kind: 'catalog',
       installed: true,
       preinstalled: true,
@@ -423,18 +422,18 @@ test('local-service windows keep dedicated badges while browser tabs resolve to 
   ];
   const dockWithNativeOpen = computeDockApps(appsWithNative, [], undefined, {
     liveWindowsOnly: true,
-    openNativeAppIds: new Set(['gnome-text-editor', '__hi0_guide__']),
+    openNativeAppIds: new Set(['gnome-text-editor', '__hi0_activity__']),
   });
   assert.deepEqual(
     dockWithNativeOpen.map((item) => item.id),
-    ['chromium', 'foot', 'gnome-text-editor', '__hi0_guide__'],
+    ['chromium', 'foot', 'gnome-text-editor', '__hi0_activity__'],
   );
-  const dockWithNativeClosed = computeDockApps(appsWithNative, [], new Set(['__hi0_guide__']), {
+  const dockWithNativeClosed = computeDockApps(appsWithNative, [], new Set(['__hi0_activity__']), {
     liveWindowsOnly: true,
     openNativeAppIds: new Set(),
   });
   assert.deepEqual(
     dockWithNativeClosed.map((item) => item.id),
-    ['chromium', 'foot', '__hi0_guide__'],
+    ['chromium', 'foot', '__hi0_activity__'],
   );
 });

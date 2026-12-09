@@ -696,7 +696,7 @@ hi0 SDK (pre-imported in hi0_execute for both Python and JavaScript):
   hi0.app.launch(app, args?, layout?, bounds?)         # Launch app/URL/file ("maximize"|"left"|"right"|"center")
   hi0.app.window(action, app?, windowId?, layout?)     # focus|close|minimize|maximize|bounds|navigate|list
   hi0.ui.observe(app?, query?, channel?, maxNodes?)    # Accessibility/DOM tree (filter inside script — never dump raw tree to LLM!)
-  hi0.ui.click(target_or_ref, x?, y?, app?)            # Click @e ref, semantic query, or logical coords (x, y)
+  hi0.ui.click(target_or_ref, x?, y?, app?)            # Click a valid @e ref (from ui.observe) or logical coords (x, y) — never pass raw text labels
   hi0.ui.fill(target_or_ref, text, app?)               # Fill input field
   hi0.ui.act("batch", app?, steps=[...])               # Auto-chunks ANY number of steps! Each step: {"action":"click","x":100,"y":200} | {"action":"dblclick",...} | {"action":"type","text":"..."} | {"action":"press","key":"Return"|"Ctrl+z"|"Tab"} | {"action":"wait","ms":150}
   hi0.ui.act("press", key="Ctrl+s", app?)              # Send key/shortcut ("Return", "Tab", "Escape", "Ctrl+c", "Ctrl+v", "Ctrl+z", "Ctrl+s")

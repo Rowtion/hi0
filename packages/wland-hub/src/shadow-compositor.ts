@@ -299,6 +299,44 @@ export function computeCenteredStripLayout(
   }));
 }
 
+export function expandWindowAppNeedles(rawApp: string): string[] {
+  const needle = rawApp.trim().toLowerCase();
+  if (!needle) return [];
+  const out: string[] = [needle];
+  const push = (...vals: string[]) => {
+    for (const v of vals) {
+      if (v && !out.includes(v)) out.push(v);
+    }
+  };
+  if (needle === 'chromium' || needle === 'chrome' || needle === 'browser') {
+    push('chrome-127.0.0.1__browser_t_', 'chromium', 'chrome', 'google-chrome');
+  } else if (needle === 'vscode' || needle === 'code') {
+    push('com.microsoft.vscode', 'vscode', 'code', 'visual studio code');
+  } else if (needle === 'libreoffice-calc' || needle === 'calc') {
+    push('libreoffice-calc', 'scalc', 'calc');
+  } else if (needle === 'libreoffice-writer' || needle === 'writer') {
+    push('libreoffice-writer', 'swriter', 'writer');
+  } else if (needle === 'files' || needle === 'nautilus') {
+    push('nautilus', 'pcmanfm', 'files');
+  } else if (needle === 'terminal' || needle === 'foot') {
+    push('foot', 'terminal');
+  }
+  return out;
+}
+
+export interface ManualWindowLayout {
+  key: string;
+  appId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  layout?: 'left' | 'right' | 'center' | 'maximize';
+  viewportWidth: number;
+  viewportHeight: number;
+  updatedAt: number;
+}
+
 export class ShadowCompositor {
   private upstreamWsUrl: string;
   private readonly onWindowsSync?: (windows: HeadlessWindow[]) => void;
@@ -316,6 +354,7 @@ export class ShadowCompositor {
   private activeFocusKey: string | null = null;
   private lastFocusedStripKey: string | null = null;
   private manualGeometry = new Set<string>();
+  private manualLayouts = new Map<string, ManualWindowLayout>();
   private viewport: { width: number; height: number } = { width: 1280, height: 800 };
   private arranging = false;
   private arrangeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -650,6 +689,9 @@ export class ShadowCompositor {
     for (const k of Array.from(this.manualGeometry)) {
       if (!liveKeys.has(k)) this.manualGeometry.delete(k);
     }
+    for (const k of Array.from(this.manualLayouts.keys())) {
+      if (!liveKeys.has(k)) this.manualLayouts.delete(k);
+    }
 
     const { primaryByConn, floatingKeys } = classifyFloatingDialogs(visible, this.stripOrder);
     // Keep already-classified floating dialogs out of stripOrder even if they resize slightly
@@ -807,6 +849,38 @@ export class ShadowCompositor {
     return [...slots, ...floatingSlots];
   }
 
+  getManualWindowLayouts(): { viewport: { width: number; height: number }; windows: ManualWindowLayout[] } {
+    if (this.headless && this.synced) {
+      const liveKeys = new Set(this.headless.windows().map((w) => w.key));
+      for (const k of Array.from(this.manualLayouts.keys())) {
+        if (!liveKeys.has(k)) this.manualLayouts.delete(k);
+      }
+    }
+    return {
+      viewport: { ...this.viewport },
+      windows: Array.from(this.manualLayouts.values()),
+    };
+  }
+
+  private recordManualLayout(
+    win: HeadlessWindow,
+    rect: { x: number; y: number; width: number; height: number },
+    layout?: 'left' | 'right' | 'center' | 'maximize',
+  ): void {
+    this.manualLayouts.set(win.key, {
+      key: win.key,
+      appId: win.appId,
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.max(1, Math.round(rect.width)),
+      height: Math.max(1, Math.round(rect.height)),
+      layout,
+      viewportWidth: this.viewport.width,
+      viewportHeight: this.viewport.height,
+      updatedAt: Date.now(),
+    });
+  }
+
   getStageSnapshot(): AgentStageSnapshot | null {
     if (!this.headless || !this.synced) return null;
     this.touchActivity();
@@ -875,10 +949,16 @@ export class ShadowCompositor {
       if (exact) return exact;
     }
     if (query.app) {
-      const needle = query.app.toLowerCase();
+      const needles = expandWindowAppNeedles(query.app);
       const byApp =
-        list.find((w) => w.appId.toLowerCase().includes(needle)) ??
-        list.find((w) => w.title.toLowerCase().includes(needle));
+        list.find((w) => {
+          const id = w.appId.toLowerCase();
+          return needles.some((n) => id.includes(n));
+        }) ??
+        list.find((w) => {
+          const title = w.title.toLowerCase();
+          return needles.some((n) => title.includes(n));
+        });
       if (byApp) return byApp;
     }
     return this.headless.focused() ?? list.find((w) => !w.minimized && !w.hidden) ?? list[0];
@@ -887,14 +967,13 @@ export class ShadowCompositor {
   async waitForWindow(appOrTitle: string, timeoutMs = 4000): Promise<HeadlessWindow | undefined> {
     const hl = await this.ensureConnected();
     const deadline = Date.now() + timeoutMs;
-    const needle = appOrTitle.toLowerCase();
+    const needles = expandWindowAppNeedles(appOrTitle);
     while (Date.now() < deadline) {
-      const found = hl
-        .windows()
-        .find(
-          (w) =>
-            w.appId.toLowerCase().includes(needle) || w.title.toLowerCase().includes(needle),
-        );
+      const found = hl.windows().find((w) => {
+        const id = w.appId.toLowerCase();
+        const title = w.title.toLowerCase();
+        return needles.some((n) => id.includes(n) || title.includes(n));
+      });
       if (found) return found;
       await new Promise((r) => setTimeout(r, 120));
     }
@@ -1003,16 +1082,24 @@ export class ShadowCompositor {
       throw new Error(`Window not found (${query.windowId ?? query.app ?? 'active'})`);
     }
     const ref: WindowRef = win.key;
-    const applyRect = async (rect: { x?: number; y?: number; width?: number; height?: number }) => {
+    const applyRect = async (
+      rect: { x?: number; y?: number; width?: number; height?: number },
+      layout?: 'left' | 'right' | 'center' | 'maximize',
+    ) => {
       this.manualGeometry.add(ref);
+      const nextX = Math.round(rect.x ?? win.x);
+      const nextY = Math.round(rect.y ?? win.y);
+      const nextW = Math.round(rect.width ?? win.width);
+      const nextH = Math.round(rect.height ?? win.height);
+      this.recordManualLayout(win, { x: nextX, y: nextY, width: nextW, height: nextH }, layout);
       if (win.minimized) hl.restore(ref);
       if (win.maximized) hl.setMaximized(ref, false);
       hl.raise(ref);
       if (rect.x !== undefined || rect.y !== undefined) {
-        hl.move(ref, Math.round(rect.x ?? win.x), Math.round(rect.y ?? win.y));
+        hl.move(ref, nextX, nextY);
       }
       if (rect.width !== undefined || rect.height !== undefined) {
-        hl.resize(ref, Math.round(rect.width ?? win.width), Math.round(rect.height ?? win.height));
+        hl.resize(ref, nextW, nextH);
         hl.tick();
         await this.waitForFrameSettle(160, 30);
       }
@@ -1024,8 +1111,11 @@ export class ShadowCompositor {
       this.arrangeStrip(ref);
     } else if (action === 'move') {
       this.manualGeometry.add(ref);
+      const nextX = Math.round(params.x ?? win.x);
+      const nextY = Math.round(params.y ?? win.y);
+      this.recordManualLayout(win, { x: nextX, y: nextY, width: win.width, height: win.height });
       hl.raise(ref);
-      hl.move(ref, Math.round(params.x ?? win.x), Math.round(params.y ?? win.y));
+      hl.move(ref, nextX, nextY);
     } else if (action === 'resize') {
       await applyRect({
         x: params.x,
@@ -1040,6 +1130,7 @@ export class ShadowCompositor {
       const usableH = Math.max(240, vp.height - top - bottom);
       if (params.layout === 'maximize') {
         this.manualGeometry.add(ref);
+        this.recordManualLayout(win, { x: 0, y: 0, width: vp.width, height: vp.height }, 'maximize');
         if (win.minimized) hl.restore(ref);
         hl.raise(ref);
         hl.setMaximized(ref, true);
@@ -1047,19 +1138,22 @@ export class ShadowCompositor {
         await this.waitForFrameSettle(150, 30);
       } else if (params.layout === 'left') {
         const halfW = Math.floor((vp.width - 24) / 2);
-        await applyRect({ x: 8, y: top, width: halfW, height: usableH });
+        await applyRect({ x: 8, y: top, width: halfW, height: usableH }, 'left');
       } else if (params.layout === 'right') {
         const halfW = Math.floor((vp.width - 24) / 2);
-        await applyRect({ x: vp.width - halfW - 8, y: top, width: halfW, height: usableH });
+        await applyRect({ x: vp.width - halfW - 8, y: top, width: halfW, height: usableH }, 'right');
       } else if (params.layout === 'center') {
         const cw = Math.round(vp.width * 0.86);
         const ch = Math.round(usableH * 0.96);
-        await applyRect({
-          x: Math.round((vp.width - cw) / 2),
-          y: top + Math.round((usableH - ch) / 2),
-          width: cw,
-          height: ch,
-        });
+        await applyRect(
+          {
+            x: Math.round((vp.width - cw) / 2),
+            y: top + Math.round((usableH - ch) / 2),
+            width: cw,
+            height: ch,
+          },
+          'center',
+        );
       } else {
         await applyRect({
           x: params.x,
@@ -1069,20 +1163,32 @@ export class ShadowCompositor {
         });
       }
     } else if (action === 'maximize') {
-      this.manualGeometry.add(ref);
-      hl.setMaximized(ref, params.maximized ?? !win.maximized);
+      const nextMax = params.maximized ?? !win.maximized;
+      if (nextMax) {
+        this.manualGeometry.add(ref);
+        this.recordManualLayout(
+          win,
+          { x: 0, y: 0, width: this.viewport.width, height: this.viewport.height },
+          'maximize',
+        );
+      } else {
+        this.manualLayouts.delete(ref);
+      }
+      hl.setMaximized(ref, nextMax);
       hl.tick();
       await this.waitForFrameSettle(150, 30);
     } else if (action === 'minimize') {
       hl.minimize(ref);
     } else if (action === 'restore') {
       this.manualGeometry.delete(ref);
+      this.manualLayouts.delete(ref);
       hl.restore(ref);
       if (win.maximized) hl.setMaximized(ref, false);
       hl.raise(ref);
       this.arrangeStrip(ref);
     } else if (action === 'close') {
       this.manualGeometry.delete(ref);
+      this.manualLayouts.delete(ref);
       hl.close(ref);
     }
     hl.tick();

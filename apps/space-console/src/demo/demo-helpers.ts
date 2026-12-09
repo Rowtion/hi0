@@ -1,5 +1,14 @@
 import type { LocaleId } from '../i18n';
-import type { StarterScenarioId } from '../onboarding/first-run-tour';
+
+export type StarterScenarioId =
+  | 'calc-modeling'
+  | 'inkscape-diagram'
+  | 'web-research'
+  | 'vscode-ide-loop'
+  | 'starry-night'
+  | 'photo-retouch'
+  | 'financial-report'
+  | 'starry-gallery';
 
 export const HI0_LANDING_PAGE_URL = 'https://hi0.app';
 export const HI0_GITHUB_URL = 'https://github.com/Rowtion/hi0';

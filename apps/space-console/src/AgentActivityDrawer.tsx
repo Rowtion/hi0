@@ -14,11 +14,7 @@ import type {
   ErrorCode,
 } from '@hi0/protocol';
 import {
-  Check,
-  CheckCircle2,
   ChevronDown,
-  ChevronRight,
-  Copy,
   ExternalLink,
   FileArchive,
   FileCode2,
@@ -28,15 +24,12 @@ import {
   Film,
   FolderOpen,
   Hand,
-  LoaderCircle,
   Lock,
   LockOpen,
   Maximize2,
   ScrollText,
   X,
-  XCircle,
 } from 'lucide-react';
-import { ArcBadge, ArcButton, ArcSegmentedControl } from './ui/arc';
 import { openInFinder } from './chat/space-types';
 import { ActivityHierarchyPanel } from './components/ActivityHierarchyPanel';
 import { MacScrollArea } from './components/MacScrollArea';
@@ -47,15 +40,10 @@ import {
   resolvePixelVariantForPhase,
 } from './components/MotionPrimitives';
 import './components/dynamic-island-morph.css';
-import { t, useI18n, type LocaleId } from './i18n';
+import { useI18n } from './i18n';
 import { formatActivitySummary } from './lib/activity-summary';
 import { formatTracePhaseTitle } from './lib/trace-i18n';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from './onboarding/ai-agents';
-import {
-  StarterPlaybookSheet,
-  type ConnectedExternalClient,
-} from './onboarding/StarterPlaybookSheet';
-import type { DemoDirectorState, DemoLiveScenarioId } from './demo/demo-helpers';
 
 export interface LiveActivityHighlight {
   actionId?: string;
@@ -218,6 +206,7 @@ export interface BlockedAgentNotice {
 }
 
 export interface AgentActivityDrawerProps {
+  demoMode?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   requestedTab?: { tab: 'stream' | 'outputs'; seq: number } | null;
@@ -243,18 +232,6 @@ export interface AgentActivityDrawerProps {
   shellRunsCount?: number;
   runningShellCount?: number;
   onOpenShellWindow?: () => void;
-  /** L1 First-Run Starter Playbook attached seamlessly beneath Dynamic Island */
-  demoMode?: boolean;
-  demoDirectorState?: DemoDirectorState | null;
-  onRunDemoScenario?: (id: DemoLiveScenarioId) => void;
-  onDemoUnsupported?: (reason?: string) => void;
-  starterActive?: boolean;
-  starterOpen?: boolean;
-  connectedClients?: ConnectedExternalClient[];
-  onStarterOpenChange?: (open: boolean) => void;
-  onStarterDismiss?: () => void;
-  onOpenConnectAgents?: () => void;
-  onOpenGuide?: () => void;
   /** Quiet system notifications unified cleanly beneath the Dynamic Island */
   toasts?: ReadonlyArray<{
     id: string;
@@ -265,60 +242,9 @@ export interface AgentActivityDrawerProps {
   onDismissToast?: (id: string) => void;
 }
 
-const DRAWER_STREAM_PREVIEW_LIMIT = 8;
 const DRAWER_FILE_PREVIEW_LIMIT = 12;
 
 type ArtifactCategory = 'all' | 'images' | 'docs' | 'data' | 'code' | 'media' | 'logs' | 'other';
-
-interface TimelineGroup {
-  key: string;
-  lead: LiveActivityEntry;
-  items: LiveActivityEntry[];
-  totalElapsedMs: number;
-  totalStrokes: number;
-  summary: string;
-}
-
-const FOLDABLE_TOOLS = new Set(['ui_observe', 'ui_pointer', 'ui_act', 'app_list']);
-
-function formatDuration(ms: number): string {
-  if (ms < 1000) return `${Math.max(1, Math.round(ms))}ms`;
-  const sec = ms / 1000;
-  if (sec < 60) return `${sec.toFixed(1)}s`;
-  const min = Math.floor(sec / 60);
-  const rem = Math.round(sec % 60);
-  return `${min}m ${rem}s`;
-}
-
-function formatClockTime(ts: number, locale?: LocaleId): string {
-  if (!Number.isFinite(ts) || ts <= 0) return '';
-  const d = new Date(ts);
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  if (sameDay) return hm;
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (
-    d.getFullYear() === yesterday.getFullYear() &&
-    d.getMonth() === yesterday.getMonth() &&
-    d.getDate() === yesterday.getDate()
-  ) {
-    return t('drawer.time.yesterday', { time: hm }, locale);
-  }
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
-}
-
-function formatFullTimestamp(ts: number): string {
-  if (!Number.isFinite(ts) || ts <= 0) return '';
-  const d = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
 
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
@@ -337,16 +263,6 @@ function classifyArtifact(name: string): Exclude<ArtifactCategory, 'all'> {
   if (/\.(mp4|webm|mov|mkv|avi|mp3|wav|flac|m4a|ogg)$/i.test(lower)) return 'media';
   if (/\.(log|out|err)$/i.test(lower)) return 'logs';
   return 'other';
-}
-
-function isImagePath(name: string): boolean {
-  return classifyArtifact(name) === 'images';
-}
-
-function spaceThumbUrl(wsPath: string, mtimeMs?: number): string {
-  const rel = wsPath.replace(/^\/workspace\/?/, '');
-  const t = mtimeMs ? `&t=${mtimeMs}` : '';
-  return `/api/space/thumb?path=${encodeURIComponent(rel)}&w=360${t}`;
 }
 
 function outputIcon(name: string) {
@@ -404,58 +320,8 @@ function AgentPillIcon({
   );
 }
 
-function groupTimelineEntries(entries: LiveActivityEntry[], locale?: LocaleId): TimelineGroup[] {
-  const groups: TimelineGroup[] = [];
-  for (const ent of entries) {
-    const prev = groups[groups.length - 1];
-    const entUser = ent.userId || ent.client;
-    const prevUser = prev ? prev.lead.userId || prev.lead.client : null;
-    const canMerge =
-      prev &&
-      ent.status === 'ok' &&
-      prev.lead.status === 'ok' &&
-      entUser === prevUser &&
-      ent.tool === prev.lead.tool &&
-      FOLDABLE_TOOLS.has(ent.tool) &&
-      !ent.savedPath &&
-      !prev.lead.savedPath &&
-      !(ent.workspaceDiff && ent.workspaceDiff.length > 0) &&
-      !(prev.lead.workspaceDiff && prev.lead.workspaceDiff.length > 0);
-
-    if (canMerge) {
-      prev.items.push(ent);
-      prev.totalElapsedMs += ent.elapsedMs ?? 0;
-      prev.totalStrokes += ent.strokeCount ?? 0;
-      if (ent.tool === 'ui_pointer' && prev.totalStrokes > 0) {
-        prev.summary = t(
-          'drawer.group.canvasDraw',
-          { strokes: prev.totalStrokes, count: prev.items.length },
-          locale,
-        );
-      } else if (ent.tool === 'ui_observe') {
-        prev.summary = t('drawer.group.observe', { count: prev.items.length }, locale);
-      } else if (ent.tool === 'ui_act') {
-        prev.summary = t('drawer.group.interact', { count: prev.items.length }, locale);
-      } else if (ent.tool === 'app_list') {
-        prev.summary = t('drawer.group.inspectWindows', { count: prev.items.length }, locale);
-      } else {
-        prev.summary = `${formatActivitySummary(prev.lead, locale)} ×${prev.items.length}`;
-      }
-    } else {
-      groups.push({
-        key: ent.actionId,
-        lead: ent,
-        items: [ent],
-        totalElapsedMs: ent.elapsedMs ?? 0,
-        totalStrokes: ent.strokeCount ?? 0,
-        summary: formatActivitySummary(ent, locale),
-      });
-    }
-  }
-  return groups;
-}
-
 export function AgentActivityDrawer({
+  demoMode = false,
   open,
   onOpenChange,
   requestedTab,
@@ -474,29 +340,12 @@ export function AgentActivityDrawer({
   onOpenOutput,
   onViewOutputs,
   onExpandWindow,
-  shellRunsCount = 0,
-  runningShellCount = 0,
-  onOpenShellWindow,
-  demoMode = false,
-  demoDirectorState = null,
-  onRunDemoScenario,
-  onDemoUnsupported,
-  starterActive = false,
-  starterOpen = false,
-  connectedClients = [],
-  onStarterOpenChange,
-  onStarterDismiss,
-  onOpenConnectAgents,
-  onOpenGuide,
   liveHierarchies = [],
-  onPauseAgent,
-  onResumeAgent,
   onRenamedSession,
   toasts = [],
   onDismissToast,
 }: AgentActivityDrawerProps) {
   const { t, tp, locale } = useI18n();
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'stream' | 'outputs'>('stream');
   const [outputsMounted, setOutputsMounted] = useState(false);
   const [userFilter, setUserFilter] = useState<string>('all');
@@ -518,21 +367,12 @@ export function AgentActivityDrawer({
       onViewOutputs?.();
     }
   }, [open, activeTab, recentOutputs, onViewOutputs]);
-  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
-  const [nowTick, setNowTick] = useState(() => Date.now());
   const islandRef = useRef<HTMLDivElement>(null);
 
   const runningEntry = useMemo(
     () => entries.find((e) => e.status === 'running') ?? null,
     [entries],
   );
-
-  useEffect(() => {
-    if (!runningEntry) return;
-    setNowTick(Date.now());
-    const id = window.setInterval(() => setNowTick(Date.now()), 250);
-    return () => window.clearInterval(id);
-  }, [runningEntry]);
 
   const isBlocked = Boolean(blockedNotice && controlState === 'HUMAN_TAKEOVER');
   const isAgentMode = controlState === 'AGENT_CONTROL';
@@ -550,34 +390,17 @@ export function AgentActivityDrawer({
           ? 'human'
           : 'ready';
 
-  const starterMode =
-    starterActive &&
-    !agentStageActive &&
-    !runningEntry &&
-    !isAgentMode &&
-    !isBlocked &&
-    !isLockedMode;
-  const effectiveOpen = starterMode ? starterOpen : open;
-
   // Collapse expanded Dynamic Island on outside click or Escape
   useEffect(() => {
-    if (!effectiveOpen) return;
+    if (!open) return;
     const onPointerDown = (ev: PointerEvent) => {
       const target = ev.target instanceof Node ? ev.target : null;
       if (islandRef.current && target && islandRef.current.contains(target)) return;
-      if (starterMode) {
-        onStarterOpenChange?.(false);
-      } else {
-        onOpenChange(false);
-      }
+      onOpenChange(false);
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
-        if (starterMode) {
-          onStarterOpenChange?.(false);
-        } else {
-          onOpenChange(false);
-        }
+        onOpenChange(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown, true);
@@ -586,10 +409,14 @@ export function AgentActivityDrawer({
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [effectiveOpen, starterMode, onOpenChange, onStarterOpenChange]);
+  }, [open, onOpenChange]);
 
   const knownUsers = useMemo(() => {
     const map = new Map<string, { id: string; label: string; color: string }>();
+    for (const h of liveHierarchies) {
+      const u = resolveUserMeta(h);
+      if (!map.has(u.id)) map.set(u.id, u);
+    }
     for (const ent of entries) {
       const u = resolveUserMeta(ent);
       if (!map.has(u.id)) map.set(u.id, u);
@@ -604,7 +431,7 @@ export function AgentActivityDrawer({
       }
     }
     return Array.from(map.values());
-  }, [entries, recentOutputs]);
+  }, [entries, liveHierarchies, recentOutputs]);
 
   useEffect(() => {
     if (userFilter !== 'all' && !knownUsers.some((u) => u.id === userFilter)) {
@@ -617,10 +444,10 @@ export function AgentActivityDrawer({
     return entries.filter((e) => (e.userId || e.client || 'admin') === userFilter);
   }, [entries, userFilter]);
 
-  const timelineGroups = useMemo(
-    () => groupTimelineEntries(visibleEntries, locale).slice(0, 30),
-    [visibleEntries, locale],
-  );
+  const filteredHierarchies = useMemo(() => {
+    if (userFilter === 'all') return liveHierarchies;
+    return liveHierarchies.filter((h) => (h.userId || h.client || 'admin') === userFilter);
+  }, [liveHierarchies, userFilter]);
 
   const latestChangedPaths = useMemo(() => {
     const seen = new Set<string>();
@@ -646,14 +473,6 @@ export function AgentActivityDrawer({
     [visibleEntries],
   );
 
-  function handleCopyCommand(cmd: string) {
-    void navigator.clipboard?.writeText(cmd).catch(() => null);
-    setCopiedCmd(cmd);
-    window.setTimeout(() => {
-      setCopiedCmd((cur) => (cur === cmd ? null : cur));
-    }, 1500);
-  }
-
   const pillUser = runningEntry
     ? resolveUserMeta(runningEntry)
     : entries[0]
@@ -663,7 +482,7 @@ export function AgentActivityDrawer({
   const reducedMotion = useReducedMotion() ?? false;
   const hasVisibleToasts = toasts.length > 0;
   const hideIslandShell =
-    islandState === 'ready' && entries.length === 0 && !agentStageActive && !open && !starterMode;
+    islandState === 'ready' && entries.length === 0 && !agentStageActive && !open;
 
   if (hideIslandShell && !hasVisibleToasts) {
     return null;
@@ -680,27 +499,23 @@ export function AgentActivityDrawer({
     liveHierarchies[0]?.phases[liveHierarchies[0].phases.length - 1]?.kind ??
     null;
 
-  const morphMode: 'idle' | 'locked' | 'compact' | 'expanded' | 'alert' = effectiveOpen
+  const morphMode: 'idle' | 'locked' | 'compact' | 'expanded' | 'alert' = open
     ? 'expanded'
     : isBlocked && blockedNotice
       ? 'alert'
       : isLockedMode
         ? 'locked'
-        : runningEntry || isAgentMode || starterMode
+        : runningEntry || isAgentMode
           ? 'compact'
           : 'idle';
 
   const targetWidth: number | 'auto' =
     morphMode === 'expanded'
-      ? starterMode
-        ? 448
-        : 520
+      ? 520
       : morphMode === 'alert'
         ? 356
         : morphMode === 'compact'
-          ? starterMode
-            ? 248
-            : 316
+          ? 316
           : 'auto';
 
   const targetHeight: number | 'auto' =
@@ -713,15 +528,13 @@ export function AgentActivityDrawer({
     ? (runningEntry.phaseTitle ? formatTracePhaseTitle(runningEntry.phaseTitle, locale) : '') ||
       runningEntry.turnTitle ||
       formatActivitySummary(runningEntry, locale)
-    : starterMode
-      ? t('tour.l1.islandPill')
-      : isLockedMode
-        ? controlState === 'AWAITING_HUMAN'
-          ? t('desktop.control.awaitingHuman')
-          : t('drawer.state.locked')
-        : liveHierarchies[0]?.traceTitle ||
-          (entries[0]?.phaseTitle ? formatTracePhaseTitle(entries[0].phaseTitle, locale) : '') ||
-          (entries[0] ? formatActivitySummary(entries[0], locale) : t('drawer.state.hi0Ready'));
+    : isLockedMode
+      ? controlState === 'AWAITING_HUMAN'
+        ? t('desktop.control.awaitingHuman')
+        : t('drawer.state.locked')
+      : liveHierarchies[0]?.traceTitle ||
+        (entries[0]?.phaseTitle ? formatTracePhaseTitle(entries[0].phaseTitle, locale) : '') ||
+        (entries[0] ? formatActivitySummary(entries[0], locale) : t('drawer.state.hi0Ready'));
 
   const compactBadge =
     runningEntry?.planStepIndex && runningEntry?.planTotalSteps
@@ -753,7 +566,7 @@ export function AgentActivityDrawer({
           data-state={morphMode === 'alert' ? 'alert' : islandState}
           data-locked={isLockedMode ? 'true' : undefined}
           data-mode={morphMode}
-          data-open={effectiveOpen}
+          data-open={open}
           style={{
             width: targetWidth,
             height: targetHeight,
@@ -864,15 +677,10 @@ export function AgentActivityDrawer({
                   transition: { delay: reducedMotion ? 0 : 0.04, duration: 0.16, ease: [0.16, 1, 0.3, 1] },
                 }}
                 exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.08, ease: [0.7, 0, 0.84, 0] } }}
-                onClick={() => {
-                  if (starterMode) onStarterOpenChange?.(!starterOpen);
-                  else onOpenChange(true);
-                }}
+                onClick={() => onOpenChange(true)}
               >
                 <span className="hi0-di-pill-left">
-                  {starterMode ? (
-                    <span className="hi0-di-status-dot" data-tone="ready" aria-hidden="true" />
-                  ) : isLockedMode ? (
+                  {isLockedMode ? (
                     <span className="hi0-di-status-dot" data-tone="amber" aria-hidden="true" />
                   ) : (
                     <span className="hi0-di-pill-avatar" data-working={Boolean(runningEntry || isAgentMode)}>
@@ -923,27 +731,6 @@ export function AgentActivityDrawer({
                   transition: { duration: 0.095, ease: [0.7, 0, 0.84, 0] },
                 }}
               >
-                {starterMode ? (
-                  <StarterPlaybookSheet
-                    demoMode={demoMode}
-                    demoDirectorState={demoDirectorState}
-                    onRunDemoScenario={onRunDemoScenario}
-                    onDemoUnsupported={onDemoUnsupported}
-                    connectedClients={connectedClients}
-                    hasAnyConnectedClient={connectedClients.length > 0 || recentClientCount > 0}
-                    onCollapse={() => onStarterOpenChange?.(false)}
-                    onDismiss={() => onStarterDismiss?.()}
-                    onOpenConnectAgents={() => {
-                      onStarterOpenChange?.(false);
-                      onOpenConnectAgents?.();
-                    }}
-                    onOpenGuide={() => {
-                      onStarterOpenChange?.(false);
-                      onOpenGuide?.();
-                    }}
-                  />
-                ) : (
-                  <>
                     <div className="hi0-di-expanded__bar">
                       <LayoutGroup id="hi0-di-tabs">
                         <div className="hi0-di-tabs" role="tablist" aria-label={t('drawer.viewSwitchAria')}>
@@ -1092,7 +879,7 @@ export function AgentActivityDrawer({
                       ) : null}
                     </AnimatePresence>
 
-                    {knownUsers.length > 1 && liveHierarchies.length === 0 ? (
+                    {knownUsers.length > 1 ? (
                       <div className="hi0-island__user-filters" role="group" aria-label={t('drawer.filterByUserAria')}>
                         <button
                           type="button"
@@ -1118,17 +905,13 @@ export function AgentActivityDrawer({
                     ) : null}
 
             <div className="hi0-island__stream-only" hidden={activeTab !== 'stream'}>
-              {liveHierarchies.length > 0 ? (
+              {filteredHierarchies.length > 0 ? (
                 <MacScrollArea
                   className="hi0-island__timeline-scroll"
                   onWheel={(ev) => ev.stopPropagation()}
                 >
                   <ActivityHierarchyPanel
-                    hierarchies={
-                      userFilter === 'all'
-                        ? liveHierarchies
-                        : liveHierarchies.filter((h) => (h.userId || h.client) === userFilter)
-                    }
+                    hierarchies={filteredHierarchies}
                     entries={entries}
                     onOpenRun={() => {
                       onOpenChange(false);
@@ -1141,175 +924,10 @@ export function AgentActivityDrawer({
                     onRenamedSession={onRenamedSession}
                   />
                 </MacScrollArea>
-              ) : timelineGroups.length > 0 ? (
-                <MacScrollArea
-                  className="hi0-island__timeline-scroll"
-                  onWheel={(ev) => ev.stopPropagation()}
-                >
-                  <ul className="hi0-activity-list hi0-island__timeline-full">
-                    {timelineGroups.slice(0, DRAWER_STREAM_PREVIEW_LIMIT).map((group) => {
-                      const item = group.lead;
-                      const user = resolveUserMeta(item);
-                      const isExpanded =
-                        expandedKey === group.key || item.status === 'error' || item.status === 'blocked';
-                      const timeLabel = formatClockTime(item.startedAt, locale);
-                      const timeTitle = formatFullTimestamp(item.startedAt);
-                      const hasDetail =
-                        group.items.length > 1 ||
-                        Boolean(item.savedPath) ||
-                        Boolean(item.errorMessage) ||
-                        Boolean(item.command) ||
-                        Boolean(item.workspaceDiff && item.workspaceDiff.length > 0);
-
-                      return (
-                        <li key={group.key} className="hi0-flow-row" data-expanded={isExpanded}>
-                          <button
-                            type="button"
-                            className="hi0-activity-item"
-                            data-selected={expandedKey === group.key}
-                            data-status={item.status}
-                            onClick={() =>
-                              setExpandedKey((cur) => (cur === group.key ? null : group.key))
-                            }
-                          >
-                            <span className="hi0-activity-item__icon">
-                              {item.status === 'running' ? (
-                                <LoaderCircle size={12} className="hi0-spin" aria-hidden="true" />
-                              ) : item.status === 'ok' ? (
-                                <CheckCircle2 size={12} aria-hidden="true" />
-                              ) : (
-                                <XCircle size={12} aria-hidden="true" />
-                              )}
-                            </span>
-                            <span className="hi0-user-pill hi0-user-pill--compact">
-                              <AgentPillIcon userId={user.id} color={user.color} size={12} />
-                              <span>{user.label}</span>
-                            </span>
-                            <span className="hi0-activity-item__summary">{group.summary}</span>
-                            {item.workspaceDiff && item.workspaceDiff.length > 0 ? (
-                              <ArcBadge size="sm" tone="success">
-                                {tp('drawer.meta.filesAdded', item.workspaceDiff.length)}
-                              </ArcBadge>
-                            ) : null}
-                            <span className="hi0-activity-item__elapsed" title={timeTitle}>
-                              {timeLabel}
-                            </span>
-                            {hasDetail ? (
-                              <ChevronRight
-                                size={12}
-                                className="hi0-flow-row__chev"
-                                data-open={isExpanded}
-                                aria-hidden="true"
-                              />
-                            ) : null}
-                          </button>
-
-                          {isExpanded && hasDetail ? (
-                            <div className="hi0-flow-detail">
-                              {item.savedPath && isImagePath(item.savedPath) ? (
-                                <button
-                                  type="button"
-                                  className="hi0-flow-detail__thumb-btn"
-                                  onClick={() => {
-                                    onOpenChange(false);
-                                    onOpenOutput(item.savedPath!);
-                                  }}
-                                >
-                                  <img
-                                    src={spaceThumbUrl(item.savedPath)}
-                                    alt={item.savedPath}
-                                    className="hi0-flow-detail__thumb"
-                                    loading="lazy"
-                                  />
-                                  <span className="hi0-flow-detail__path">{item.savedPath}</span>
-                                </button>
-                              ) : null}
-
-                              {item.workspaceDiff && item.workspaceDiff.length > 0 ? (
-                                <div className="hi0-flow-detail__files">
-                                  {item.workspaceDiff.slice(0, 6).map((p) => (
-                                    <button
-                                      key={p}
-                                      type="button"
-                                      className="hi0-flow-detail__file-chip"
-                                      onClick={() => {
-                                        onOpenChange(false);
-                                        onOpenOutput(p);
-                                      }}
-                                    >
-                                      {outputIcon(p)}
-                                      <span>{p.split('/').pop() || p}</span>
-                                    </button>
-                                  ))}
-                                </div>
-                              ) : null}
-
-                              {item.errorMessage ? (
-                                <div className="hi0-flow-detail__err">{item.errorMessage}</div>
-                              ) : null}
-
-                              {item.command ? (
-                                <div className="hi0-runcard__cmd-row">
-                                  <code className="hi0-runcard__cmd-code">{item.command}</code>
-                                  <button
-                                    type="button"
-                                    className="hi0-runcard__copy-btn"
-                                    aria-label={t('drawer.action.copyCommandAria')}
-                                    onClick={() => handleCopyCommand(item.command!)}
-                                  >
-                                    {copiedCmd === item.command ? (
-                                      <Check size={11} aria-hidden="true" />
-                                    ) : (
-                                      <Copy size={11} aria-hidden="true" />
-                                    )}
-                                  </button>
-                                </div>
-                              ) : null}
-
-                              {group.items.length > 1 ? (
-                                <ul className="hi0-flow-detail__sublist">
-                                  {group.items.slice(0, 8).map((sub) => (
-                                    <li key={sub.actionId} className="hi0-flow-detail__subitem">
-                                      <span>{formatActivitySummary(sub, locale)}</span>
-                                      <span
-                                        className="hi0-activity-item__elapsed"
-                                        title={formatFullTimestamp(sub.startedAt)}
-                                      >
-                                        {formatClockTime(sub.startedAt, locale)}
-                                      </span>
-                                    </li>
-                                  ))}
-                                </ul>
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  {onExpandWindow &&
-                  (timelineGroups.length > DRAWER_STREAM_PREVIEW_LIMIT || timelineGroups.length >= 3) ? (
-                    <button
-                      type="button"
-                      className="hi0-island__expand-more"
-                      onClick={() => onExpandWindow('stream')}
-                    >
-                      <span>
-                        {timelineGroups.length > DRAWER_STREAM_PREVIEW_LIMIT
-                          ? tp(
-                              'drawer.expandMoreStream',
-                              timelineGroups.length - DRAWER_STREAM_PREVIEW_LIMIT,
-                            )
-                          : t('drawer.expandStream')}
-                      </span>
-                      <Maximize2 size={12} aria-hidden="true" />
-                    </button>
-                  ) : null}
-                </MacScrollArea>
-                ) : (
-                  <div className="hi0-island__empty">{t('drawer.emptyStream')}</div>
-                )}
-              </div>
+              ) : (
+                <div className="hi0-island__empty">{t('drawer.emptyStream')}</div>
+              )}
+            </div>
 
             {outputsMounted ? (
               <div className="hi0-island__outputs-wrap" hidden={activeTab !== 'outputs'}>
@@ -1363,15 +981,17 @@ export function AgentActivityDrawer({
                               <span className="hi0-activity-output__size">{formatBytes(file.size)}</span>
                               <ExternalLink size={12} className="hi0-activity-output__ext" aria-hidden="true" />
                             </button>
-                            <button
-                              type="button"
-                              className="hi0-activity-output__finder"
-                              title={t('drawer.revealInFinder')}
-                              aria-label={t('drawer.revealInFinderAria', { name: file.name })}
-                              onClick={() => void openInFinder(relForFinder)}
-                            >
-                              <FolderOpen size={13} aria-hidden="true" />
-                            </button>
+                            {!demoMode ? (
+                              <button
+                                type="button"
+                                className="hi0-activity-output__finder"
+                                title={t('drawer.revealInFinder')}
+                                aria-label={t('drawer.revealInFinderAria', { name: file.name })}
+                                onClick={() => void openInFinder(relForFinder)}
+                              >
+                                <FolderOpen size={13} aria-hidden="true" />
+                              </button>
+                            ) : null}
                           </li>
                         );
                       })}
@@ -1405,8 +1025,6 @@ export function AgentActivityDrawer({
                 )}
               </div>
             ) : null}
-                  </>
-                )}
               </motion.div>
             )}
           </AnimatePresence>

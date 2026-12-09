@@ -851,6 +851,30 @@ def _is_under_roots(path: str, roots: tuple[str, ...]) -> bool:
     return False
 
 
+def _reject_self_console_loopback(url: str) -> None:
+    """Block navigating Chromium inside Hi0 to Hi0's own web console (prevents infinite mirror)."""
+    hub_port_raw = (os.environ.get("HI0_HUB_PORT") or "").strip()
+    if not hub_port_raw:
+        return
+    try:
+        hub_port = int(hub_port_raw)
+    except ValueError:
+        return
+    parsed = urllib.parse.urlparse((url or "").strip())
+    if parsed.scheme.lower() not in ("http", "https"):
+        return
+    host = (parsed.hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost", "0.0.0.0", "::1"):
+        return
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    path = parsed.path or "/"
+    if port == hub_port and not path.startswith(("/api/", "/sdk/")):
+        raise ValueError(
+            f"Port {hub_port} is reserved by Hi0's own desktop console (opening it in Chromium causes an infinite mirror). "
+            "Open file:///workspace/... directly or bind your preview server to a free port such as 4173 or 5173."
+        )
+
+
 def validate_browser_url(url: str) -> str:
     """Validate that a URL opened in Chromium uses http://, https://, or a safe file:///workspace/... path."""
     clean = (url or "").strip()
@@ -859,6 +883,7 @@ def validate_browser_url(url: str) -> str:
     parsed = urllib.parse.urlparse(clean)
     scheme = parsed.scheme.lower()
     if scheme in ("http", "https") and parsed.netloc:
+        _reject_self_console_loopback(clean)
         return clean
     if scheme == "file":
         decoded = urllib.parse.unquote(parsed.path)
@@ -2226,6 +2251,11 @@ def list_browser_tabs() -> dict:
 def create_browser_tab(raw_url: str | None = None) -> dict:
     global BROWSER_ACTIVE_TAB_ID
     target_url = _normalize_browser_input_url(raw_url or "")
+    if target_url:
+        try:
+            _reject_self_console_loopback(target_url)
+        except ValueError as err:
+            return {"ok": False, "error": str(err)}
     chromium_running, _ = is_running("chromium")
     singleton_sock = os.path.join(PROFILE_DIR, "SingletonSocket")
 
@@ -2415,6 +2445,10 @@ def navigate_browser_tab(tab_id: str, raw_url: str) -> dict:
     url = _normalize_browser_input_url(raw_url)
     if not url:
         return {"ok": False, "error": "URL is empty"}
+    try:
+        _reject_self_console_loopback(url)
+    except ValueError as err:
+        return {"ok": False, "error": str(err)}
     state = list_browser_tabs()
     tab = next((t for t in state.get("tabs", []) if t["id"] == tab_id), None)
     if not tab or not tab.get("targetId"):
@@ -3171,27 +3205,11 @@ def launch_app(app: str, args: list[str] | None = None) -> dict:
             return {"ok": True, "app": app, "pid": existing_proc.pid, "alreadyRunning": True}
         if app == "chromium":
             target_url = _normalize_chromium_arg_url(clean_args[0])
-            if CDP_CLIENT is not None and not CDP_CLIENT._closed:
-                try:
-                    created = CDP_CLIENT.call("Target.createTarget", {"url": target_url})
-                    new_tid = (created.get("result") or {}).get("targetId")
-                    if new_tid:
-                        try:
-                            CDP_CLIENT.call("Target.activateTarget", {"targetId": new_tid})
-                        except Exception:
-                            pass
-                        _apply_chromium_color_scheme_to_target(new_tid)
-                    return {
-                        "ok": True,
-                        "app": app,
-                        "pid": existing_proc.pid,
-                        "alreadyRunning": True,
-                        "openedUrl": target_url,
-                        "targetId": new_tid,
-                    }
-                except Exception as err:
-                    return {"ok": False, "error": f"Failed to open tab in running Chromium: {err}"}
-            return {"ok": True, "app": app, "pid": existing_proc.pid, "alreadyRunning": True}
+            try:
+                _reject_self_console_loopback(target_url)
+            except ValueError as err:
+                return {"ok": False, "error": str(err)}
+            return open_url_in_chromium(target_url)
 
         ensure_workspace_subdirs()
         cmd = build_app_cmd(app, clean_args, entry=entry)
@@ -3227,6 +3245,13 @@ def launch_app(app: str, args: list[str] | None = None) -> dict:
     ensure_workspace_subdirs()
     if app == "chromium":
         normalized_args = [_normalize_chromium_arg_url(a) for a in clean_args] if clean_args else None
+        if normalized_args:
+            for arg in normalized_args:
+                candidate = arg[len("--app="):] if arg.startswith("--app=") else arg
+                try:
+                    _reject_self_console_loopback(candidate)
+                except ValueError as err:
+                    return {"ok": False, "error": str(err)}
         return launch_chromium(normalized_args)
 
     if app == "obsidian":

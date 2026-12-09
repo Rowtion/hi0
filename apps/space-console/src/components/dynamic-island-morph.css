@@ -53,7 +53,7 @@
 
   /* Scope dark-obsidian tokens so ActivityHierarchyPanel & Outputs inside look crisp in both Light & Dark OS themes */
   --hi0-card: #121720;
-  --hi0-overlay: #0c1016;
+  --hi0-overlay: #090b0f;
   --hi0-sunken: rgba(255, 255, 255, 0.06);
   --hi0-control-hover: rgba(255, 255, 255, 0.1);
   --hi0-ink: #e2e8f0;
@@ -279,11 +279,18 @@
 }
 
 .hi0-di-pill-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5.5px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   color: #94a3b8;
-  padding: 1px 6px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
 }

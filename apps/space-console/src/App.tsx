@@ -28,7 +28,7 @@ import {
 import { MacScrollArea } from './components/MacScrollArea';
 import { DockOutputsStack } from './components/DockOutputsStack';
 import { SpaceQuickLookOverlay } from './components/SpaceQuickLookOverlay';
-import { normalizeWorkspaceRel } from './native-apps/activity-helpers';
+import { ACTIVITY_IMAGE_EXTS, extOfName, normalizeWorkspaceRel } from './native-apps/activity-helpers';
 import { formatActivitySummary, type LocalizableActivitySummary } from './lib/activity-summary';
 import {
   computeMaxOutputMtimeMs,
@@ -75,7 +75,6 @@ import {
   type NativeAppWindowState,
 } from './native-apps/NativeAppManager';
 import { classifyWorkspaceFile } from './native-apps/file-types';
-import type { GuideActionId } from './native-apps/Hi0GuideApp';
 import type { LiveShellRun } from './native-apps/Hi0ShellApp';
 import type { ThemePreference } from './onboarding/Hi0Onboarding';
 
@@ -85,37 +84,15 @@ const SettingsModal = lazy(() =>
 const AppStoreModal = lazy(() =>
   import('./chat/AppStoreModal').then((m) => ({ default: m.AppStoreModal })),
 );
-const SpaceOnboardingModal = lazy(() =>
-  import('./chat/SpaceOnboardingModal').then((m) => ({ default: m.SpaceOnboardingModal })),
-);
 const Hi0Onboarding = lazy(() =>
   import('./onboarding/Hi0Onboarding').then((m) => ({ default: m.Hi0Onboarding })),
 );
 import {
   BUILTIN_AGENT_META,
   isBuiltinClientId,
-  type HostMcpClientStatus,
 } from './onboarding/ai-agents';
-import type { ConnectedExternalClient } from './onboarding/StarterPlaybookSheet';
-import { FirstRunContextualTour } from './onboarding/FirstRunContextualTour';
-import {
-  createInitialFirstRunTourState,
-  loadFirstRunTourState,
-  markTourCueSeen,
-  resolveActiveStarterClients,
-  resolveActiveTourCue,
-  saveFirstRunTourState,
-  type FirstRunTourState,
-  type StarterOsUserLike,
-  type TourCueId,
-} from './onboarding/first-run-tour';
-import { Hi0BootSplash } from './components/Hi0BootLogo';
 import type { Hi0UpdateInfo } from './components/UpdateAvailableModal';
-import { DemoLiveDock } from './demo/DemoLiveDock';
-import { DemoPromoCard } from './demo/DemoPromoCard';
-import { DemoWelcomeWindow, type DemoWelcomeTab } from './demo/DemoWelcomeWindow';
 import { DemoUnsupportedModal } from './demo/DemoUnsupportedModal';
-import type { DemoDirectorState, DemoLiveScenarioId } from './demo/demo-helpers';
 import { getDemoCopy } from './demo/demo-helpers';
 import {
   openInFinder,
@@ -265,6 +242,14 @@ export function App() {
     }
   }, [theme, themePreference]);
 
+  const embedMode = useMemo(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('embed') === '1';
+    } catch {
+      return false;
+    }
+  }, []);
   const [demoMode, setDemoMode] = useState<boolean>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -275,21 +260,10 @@ export function App() {
       return false;
     }
   });
-  const [demoMcpUrl, setDemoMcpUrl] = useState<string | null>(null);
-  const [demoSessionId, setDemoSessionId] = useState<string | null>(() => {
-    try {
-      return new URLSearchParams(window.location.search).get('session')?.trim() || null;
-    } catch {
-      return null;
-    }
-  });
   const [demoUnsupported, setDemoUnsupported] = useState<{ open: boolean; reason?: string | null }>({
     open: false,
     reason: null,
   });
-  const [demoDirectorState, setDemoDirectorState] = useState<DemoDirectorState | null>(null);
-  const [demoWelcomeOpen, setDemoWelcomeOpen] = useState(false);
-  const [demoWelcomeTab, setDemoWelcomeTab] = useState<DemoWelcomeTab>('connect');
   const showDemoUnsupported = useCallback((reason?: string) => {
     setDemoUnsupported({ open: true, reason: reason ?? null });
   }, []);
@@ -363,7 +337,12 @@ export function App() {
     try {
       const params = new URLSearchParams(window.location.search);
       const host = window.location.hostname.toLowerCase();
-      if (params.get('demo') === '1' || host === 'demo.hi0.app' || host.startsWith('demo.')) {
+      if (
+        params.get('demo') === '1' ||
+        params.get('embed') === '1' ||
+        host === 'demo.hi0.app' ||
+        host.startsWith('demo.')
+      ) {
         return false;
       }
       if (params.get('onboarding') === '1') return true;
@@ -378,7 +357,7 @@ export function App() {
   // If opened from an external browser or IDE side-pane (fresh localStorage) while Hi0 Space
   // is already initialized and running, skip onboarding automatically instead of re-prompting.
   useEffect(() => {
-    if (demoMode || !osOnboardingOpen || onboardingAutoSkipCheckedRef.current) return;
+    if (demoMode || embedMode || !osOnboardingOpen || onboardingAutoSkipCheckedRef.current) return;
     onboardingAutoSkipCheckedRef.current = true;
     try {
       const params = new URLSearchParams(window.location.search);
@@ -408,9 +387,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [demoMode, osOnboardingOpen]);
-
-  const [postOnboardingBootOpen, setPostOnboardingBootOpen] = useState<boolean>(false);
+  }, [demoMode, embedMode, osOnboardingOpen]);
 
   const [customWallpaperUrl, setCustomWallpaperUrl] = useState<string | null>(null);
   const [uploadingWallpaper, setUploadingWallpaper] = useState(false);
@@ -432,7 +409,7 @@ export function App() {
 
   // Silently check for app updates on boot and surface a macOS-style red badge on Settings (never auto-popup).
   useEffect(() => {
-    if (demoMode || osOnboardingOpen || postOnboardingBootOpen || updateCheckedOnBootRef.current) {
+    if (demoMode || embedMode || osOnboardingOpen || updateCheckedOnBootRef.current) {
       return;
     }
     updateCheckedOnBootRef.current = true;
@@ -452,7 +429,7 @@ export function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [demoMode, osOnboardingOpen, postOnboardingBootOpen]);
+  }, [demoMode, embedMode, osOnboardingOpen]);
 
   useEffect(() => {
     if (!vmRunning) return;
@@ -472,13 +449,12 @@ export function App() {
   }, []);
   const getTopWindowZ = useCallback(() => windowZRef.current, []);
 
-  // First-Party Native System Apps state (文件管理器, 备忘录, 预览, 提示; 终端 runs native Foot PTY)
+  // First-Party Native System Apps state (文件管理器, 备忘录, 预览, 活动, 终端运行原生 Foot PTY)
   const [focusedNativeApp, setFocusedNativeApp] = useState<NativeAppId | null>(null);
   const [nativeApps, setNativeApps] = useState<Record<NativeAppId, NativeAppWindowState>>({
     files: { id: 'files', open: false, minimized: false, zIndex: 100 },
     notes: { id: 'notes', open: false, minimized: false, zIndex: 100 },
     preview: { id: 'preview', open: false, minimized: false, zIndex: 100 },
-    guide: { id: 'guide', open: false, minimized: false, zIndex: 100 },
     activity: { id: 'activity', open: false, minimized: false, zIndex: 100 },
     agent: { id: 'agent', open: false, minimized: false, zIndex: 100 },
     shell: { id: 'shell', open: false, minimized: false, zIndex: 100 },
@@ -504,16 +480,10 @@ export function App() {
     route: AgentAppRoute;
     seq: number;
   } | null>(null);
-  const [zeroNudgeDismissed, setZeroNudgeDismissed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('hi0.zero.nudge.dismissed') === '1';
-    } catch {
-      return false;
-    }
-  });
 
   const [quickLookPath, setQuickLookPath] = useState<string | null>(null);
   const [quickLookSiblings, setQuickLookSiblings] = useState<LiveWorkspaceOutput[] | null>(null);
+  const quickLookAutoOpenedRef = useRef(false);
 
   const openNativeApp = useCallback(
     (id: NativeAppId, targetPath?: string | null, previewSiblings?: LiveWorkspaceOutput[]) => {
@@ -522,12 +492,14 @@ export function App() {
       if (id === 'preview') {
         const cleanTarget = targetPath ? normalizeWorkspaceRel(targetPath) : '';
         if (cleanTarget) {
+          quickLookAutoOpenedRef.current = false;
           setQuickLookSiblings(previewSiblings ?? null);
           setQuickLookPath(cleanTarget);
           return;
         }
         const fallbackOutput = recentOutputsRef.current.find((o) => !o.isDirectory);
         if (fallbackOutput) {
+          quickLookAutoOpenedRef.current = false;
           setQuickLookSiblings(previewSiblings ?? null);
           setQuickLookPath(normalizeWorkspaceRel(fallbackOutput.path));
           return;
@@ -591,23 +563,6 @@ export function App() {
 
   const [windows, setWindows] = useState<WindowEntry[]>([]);
   const [agentStageWindowCount, setAgentStageWindowCount] = useState(0);
-  const [firstRunTour, setFirstRunTour] = useState<FirstRunTourState>(() => loadFirstRunTourState());
-  const [starterRevealReady, setStarterRevealReady] = useState(false);
-  const [starterRevealSeq, setStarterRevealSeq] = useState(0);
-  const [connectedExternalClients, setConnectedExternalClients] = useState<ConnectedExternalClient[]>([]);
-
-  const updateFirstRunTour = useCallback(
-    (updater: (prev: FirstRunTourState) => FirstRunTourState) => {
-      setFirstRunTour((prev) => {
-        const next = updater(prev);
-        if (next !== prev) {
-          saveFirstRunTourState(next);
-        }
-        return next;
-      });
-    },
-    [],
-  );
   const [agentActivity, setAgentActivity] = useState<LocalizableActivitySummary | null>(null);
   const [activityEntries, setActivityEntries] = useState<LiveActivityEntry[]>([]);
   const [liveHierarchies, setLiveHierarchies] = useState<LiveActivityHierarchy[]>([]);
@@ -760,10 +715,6 @@ export function App() {
   const [resetting, setResetting] = useState(false);
   const [agentRevision, setAgentRevision] = useState(0);
   const [onboardingDefaultDir, setOnboardingDefaultDir] = useState<string | null>(null);
-  const [editingSpaceDir, setEditingSpaceDir] = useState(false);
-  const [spaceDirDraft, setSpaceDirDraft] = useState('');
-  const [changingSpaceDir, setChangingSpaceDir] = useState(false);
-  const [spaceDirError, setSpaceDirError] = useState<string | null>(null);
 
   const wlandRef = useRef<Wland | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -779,13 +730,6 @@ export function App() {
       if (data.demoMode) {
         setDemoMode(true);
         setOsOnboardingOpen(false);
-        if (typeof data.demoMcpUrl === 'string' && data.demoMcpUrl.trim()) {
-          setDemoMcpUrl(data.demoMcpUrl.trim());
-        }
-        if (typeof data.demoSessionId === 'string' && data.demoSessionId.trim()) {
-          const sid = data.demoSessionId.trim();
-          setDemoSessionId(sid);
-        }
       }
       setControlState(data.control.state);
       setControlLocked(Boolean(data.control.locked));
@@ -941,13 +885,6 @@ export function App() {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
     };
   }, []);
-
-  useEffect(() => {
-    if (!settingsOpen) {
-      setEditingSpaceDir(false);
-      setSpaceDirError(null);
-    }
-  }, [settingsOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1279,9 +1216,7 @@ export function App() {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (
         controlState === 'AGENT_CONTROL' ||
-        onboardingDefaultDir !== null ||
-        osOnboardingOpen ||
-        postOnboardingBootOpen
+        (!demoMode && !embedMode && (onboardingDefaultDir !== null || osOnboardingOpen))
       ) {
         return;
       }
@@ -1295,7 +1230,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [controlState, launcherOpen, appStoreOpen, settingsOpen, osOnboardingOpen, postOnboardingBootOpen, onboardingDefaultDir]);
+  }, [controlState, demoMode, embedMode, launcherOpen, appStoreOpen, settingsOpen, osOnboardingOpen, onboardingDefaultDir]);
 
   useEffect(() => {
     if (controlState !== 'AGENT_CONTROL') return;
@@ -1401,6 +1336,117 @@ export function App() {
     }
   }, [dockOutputsOpen, nativeApps.activity.open, nativeApps.activity.minimized, recentOutputs, markOutputsSeen]);
 
+  // Auto-open Quick Look preview for the primary deliverable when an Agent task finishes
+  const prevControlStateForPreviewRef = useRef<ControlState | null>(null);
+  const agentRunBaselineRef = useRef<Map<string, number>>(new Map());
+  const lastAutoPreviewSigRef = useRef<string | null>(null);
+  const controlLockedRef = useRef(controlLocked);
+  controlLockedRef.current = controlLocked;
+  const quickLookPathRef = useRef(quickLookPath);
+  quickLookPathRef.current = quickLookPath;
+  const settingsOpenRef = useRef(settingsOpen);
+  settingsOpenRef.current = settingsOpen;
+  const appStoreOpenRef = useRef(appStoreOpen);
+  appStoreOpenRef.current = appStoreOpen;
+  const statusReady = status !== null;
+
+  useEffect(() => {
+    if (!statusReady) return;
+    const prev = prevControlStateForPreviewRef.current;
+    prevControlStateForPreviewRef.current = controlState;
+
+    const rankPreviewable = (name: string): number => {
+      const ext = extOfName(name);
+      if (ext === '.html' || ext === '.htm') return 0;
+      if (ACTIVITY_IMAGE_EXTS.has(ext)) return 1;
+      if (ext === '.pdf') return 2;
+      if (ext === '.md' || ext === '.markdown' || ext === '.txt') return 3;
+      if (ext === '.csv' || ext === '.tsv') return 4;
+      if (classifyWorkspaceFile(name).isCode) return 5;
+      return -1;
+    };
+
+    const snapshotOutputs = () =>
+      new Map(
+        recentOutputsRef.current
+          .filter((o) => !o.isDirectory)
+          .map((o) => [normalizeWorkspaceRel(o.path), o.mtimeMs]),
+      );
+
+    if (prev === null) {
+      if (controlState === 'AGENT_CONTROL') {
+        agentRunBaselineRef.current = snapshotOutputs();
+      }
+      return;
+    }
+
+    if (prev !== 'AGENT_CONTROL' && controlState === 'AGENT_CONTROL') {
+      if (quickLookAutoOpenedRef.current) {
+        // Agent resumed after a brief mid-task yield: hide auto-preview and allow it to re-open on true completion
+        quickLookAutoOpenedRef.current = false;
+        lastAutoPreviewSigRef.current = null;
+        setQuickLookPath(null);
+        setQuickLookSiblings(null);
+      } else if (prev !== 'AWAITING_HUMAN') {
+        agentRunBaselineRef.current = snapshotOutputs();
+      }
+      return;
+    }
+
+    if (
+      prev === 'AGENT_CONTROL' &&
+      controlState === 'HUMAN_TAKEOVER' &&
+      !controlLockedRef.current &&
+      Date.now() - lastHumanInputAtRef.current >= 1500
+    ) {
+      if (quickLookPathRef.current || settingsOpenRef.current || appStoreOpenRef.current) {
+        return;
+      }
+      const baseline = agentRunBaselineRef.current;
+      const candidates = recentOutputsRef.current
+        .filter((o) => {
+          if (o.isDirectory) return false;
+          const rel = normalizeWorkspaceRel(o.path);
+          const prevMtime = baseline.get(rel);
+          if (prevMtime !== undefined && o.mtimeMs <= prevMtime) return false;
+          return rankPreviewable(o.name) >= 0;
+        })
+        .sort((a, b) => {
+          const aDeclared = a.title ? 0 : 1;
+          const bDeclared = b.title ? 0 : 1;
+          if (aDeclared !== bDeclared) return aDeclared - bDeclared;
+          const rankDiff = rankPreviewable(a.name) - rankPreviewable(b.name);
+          if (rankDiff !== 0) return rankDiff;
+          return b.mtimeMs - a.mtimeMs;
+        });
+
+      const best = candidates[0];
+      if (!best) return;
+      const targetRel = normalizeWorkspaceRel(best.path);
+      const sig = `${targetRel}:${Math.round(best.mtimeMs)}`;
+      if (lastAutoPreviewSigRef.current === sig) return;
+
+      const timer = window.setTimeout(() => {
+        if (
+          prevControlStateForPreviewRef.current !== 'HUMAN_TAKEOVER' ||
+          controlLockedRef.current ||
+          quickLookPathRef.current ||
+          settingsOpenRef.current ||
+          appStoreOpenRef.current
+        ) {
+          return;
+        }
+        lastAutoPreviewSigRef.current = sig;
+        quickLookAutoOpenedRef.current = true;
+        setQuickLookSiblings(null);
+        setQuickLookPath(targetRel);
+        markOutputsSeen();
+      }, 320);
+
+      return () => window.clearTimeout(timer);
+    }
+  }, [controlState, statusReady, markOutputsSeen]);
+
   async function handleOpenWorkspaceOutput(workspacePath: string) {
     markOutputsSeen();
     const cleanRel = workspacePath.replace(/^\/workspace\/?/, '').replace(/^\/+/, '');
@@ -1410,6 +1456,7 @@ export function App() {
       return;
     }
     if (cls.kind === 'preview' || cls.kind === 'editor' || cls.kind === 'browser') {
+      quickLookAutoOpenedRef.current = false;
       setQuickLookSiblings(null);
       setQuickLookPath(normalizeWorkspaceRel(cleanRel));
       return;
@@ -1688,16 +1735,12 @@ export function App() {
   async function applySpaceSelection(nextDir: string) {
     const trimmed = nextDir.trim();
     if (!trimmed) return;
-    setChangingSpaceDir(true);
-    setSpaceDirError(null);
     try {
       const result = await selectSpaceDir(trimmed);
       if (!result.ok || !result.spaceDir) {
-        setSpaceDirError(result.error ?? t('desktop.spaceDir.switchFailed'));
         return;
       }
       setWorkspaceDir(result.spaceDir);
-      setEditingSpaceDir(false);
       setBootstrapIssue(null);
       setAgentRevision((r) => r + 1);
       if (!waylandReady) {
@@ -1709,14 +1752,11 @@ export function App() {
       }
       await refreshStatus();
     } catch {
-      setSpaceDirError(t('desktop.error.serviceUnavailable'));
-    } finally {
-      setChangingSpaceDir(false);
+      // Ignore transient service errors
     }
   }
 
   async function handleChangeSpaceDir() {
-    setSpaceDirError(null);
     if (typeof window.hi0Native?.pickFolder === 'function') {
       try {
         const picked = await window.hi0Native.pickFolder();
@@ -1724,12 +1764,9 @@ export function App() {
           await applySpaceSelection(picked);
         }
       } catch {
-        setSpaceDirError(t('desktop.spaceDir.pickFailed'));
+        // Ignore picker cancellation or failure
       }
-      return;
     }
-    setSpaceDirDraft(workspaceDir);
-    setEditingSpaceDir(true);
   }
 
   async function handleRetryBootstrapFromStage() {
@@ -1765,11 +1802,7 @@ export function App() {
   }
 
   async function handleOpenSpaceFinder() {
-    setSpaceDirError(null);
-    const ok = await openInFinder();
-    if (!ok) {
-      setSpaceDirError(t('desktop.spaceDir.finderFailed'));
-    }
+    await openInFinder();
   }
 
   const pinnedDockSet = useMemo(() => new Set(pinnedDockIds), [pinnedDockIds]);
@@ -1812,19 +1845,8 @@ export function App() {
         pid: null,
         pinnedInDock: false,
       },
-      {
-        id: '__hi0_guide__',
-        title: t('catalog.app.guide'),
-        category: 'utility',
-        kind: 'catalog',
-        installed: true,
-        preinstalled: true,
-        running: nativeApps.guide.open,
-        pid: null,
-        pinnedInDock: false,
-      },
     ],
-    [apps, nativeApps.activity.open, nativeApps.guide.open, t],
+    [apps, nativeApps.activity.open, t],
   );
 
   const openNativeDockIds = useMemo(() => {
@@ -1832,11 +1854,9 @@ export function App() {
     if (nativeApps.notes.open) ids.add('gnome-text-editor');
     if (nativeApps.preview.open) ids.add('eog');
     if (nativeApps.activity.open) ids.add('__hi0_activity__');
-    if (nativeApps.guide.open) ids.add('__hi0_guide__');
     return ids;
   }, [
     nativeApps.activity.open,
-    nativeApps.guide.open,
     nativeApps.notes.open,
     nativeApps.preview.open,
   ]);
@@ -2061,7 +2081,7 @@ export function App() {
       const target = ev.target instanceof HTMLElement ? ev.target : null;
       if (
         target?.closest(
-          '.hi0-window, .hi0-nwin, .hi0-menubar, .hi0-dock, .hi0-dock-stack-popover, .hi0-launcher, .hi0-ctx-menu, .hi0-chat-shell, .hi0-chat-fab, .hi0-wallpaper-credit, .hi0-demo-promo, .hi0-demo-live-dock, [role="dialog"]',
+          '.hi0-window, .hi0-nwin, .hi0-menubar, .hi0-dock, .hi0-dock-stack-popover, .hi0-launcher, .hi0-ctx-menu, .hi0-chat-shell, .hi0-chat-fab, .hi0-wallpaper-credit, [role="dialog"]',
         )
       ) {
         return;
@@ -2146,20 +2166,6 @@ export function App() {
     const systemEntries: GuestAppInfo[] = [];
     const includeSystem = q.length > 0 || launcherCategory === 'all' || launcherCategory === 'utility';
     if (includeSystem) {
-      const guideTitle = t('catalog.app.guide');
-      if (!q || guideTitle.toLowerCase().includes(q) || 'guide 提示 指南 帮助 教程 tips 新手'.includes(q)) {
-        systemEntries.push({
-          id: '__hi0_guide__',
-          title: guideTitle,
-          category: 'utility',
-          kind: 'catalog',
-          installed: true,
-          preinstalled: true,
-          running: nativeApps.guide.open,
-          pid: null,
-          pinnedInDock: false,
-        });
-      }
       const activityTitle = t('catalog.app.activity');
       if (
         !q ||
@@ -2210,7 +2216,7 @@ export function App() {
     if (launcherCategory === 'all' || q) return [...base, ...systemEntries];
     const filtered = base.filter((app) => resolveUnifiedAppCategory(app) === launcherCategory);
     return launcherCategory === 'utility' ? [...filtered, ...systemEntries] : filtered;
-  }, [apps, searchQuery, launcherCategory, appStoreOpen, settingsOpen, nativeApps.activity.open, nativeApps.guide.open, t]);
+  }, [apps, searchQuery, launcherCategory, appStoreOpen, settingsOpen, nativeApps.activity.open, t]);
 
   const handleLauncherItemActivate = useCallback(
     (appId: string) => {
@@ -2221,12 +2227,6 @@ export function App() {
         setLauncherOpen(false);
         setSearchQuery('');
         openNativeApp('activity');
-        return;
-      }
-      if (appId === '__hi0_guide__') {
-        setLauncherOpen(false);
-        setSearchQuery('');
-        openNativeApp('guide');
         return;
       }
       if (appId === '__hi0_store__') {
@@ -2244,68 +2244,7 @@ export function App() {
       }
       void launchOrInstallApp(appId);
     },
-    [controlState, handleTemporaryTakeover, launchOrInstallApp, openNativeApp],
-  );
-
-  const handleGuideAction = useCallback(
-    (action: GuideActionId) => {
-      if (action === 'open-settings') {
-        setSettingsOpen(true);
-      } else if (action === 'open-connect-agents') {
-        openSettingsAt('mcp');
-      } else if (action === 'open-security') {
-        if (demoMode) {
-          showDemoUnsupported();
-          return;
-        }
-        openSettingsAt('security');
-      } else if (action === 'open-launcher') {
-        setLauncherOpen(true);
-      } else if (action === 'open-store') {
-        setAppStoreMode('discover');
-        setAppStoreOpen(true);
-      } else if (action === 'open-files') {
-        openNativeApp('files');
-      } else if (action === 'open-activity') {
-        setActivityDrawerOpen(true);
-      } else if (action === 'open-onboarding') {
-        if (demoMode) {
-          setDemoWelcomeTab('connect');
-          setDemoWelcomeOpen(true);
-        } else {
-          setOsOnboardingOpen(true);
-        }
-      } else if (action === 'restart-desktop-tour') {
-        const latestActionId = activityEntries[0]?.actionId ?? null;
-        closeNativeApp('guide');
-        setActivityDrawerOpen(false);
-        setLauncherOpen(false);
-        setSettingsOpen(false);
-        setAppStoreOpen(false);
-        setStarterRevealReady(false);
-        setStarterRevealSeq((seq) => seq + 1);
-        updateFirstRunTour(() =>
-          createInitialFirstRunTourState(recentOutputs.length, latestActionId),
-        );
-      } else if (action === 'open-finder') {
-        if (demoMode) {
-          showDemoUnsupported();
-          return;
-        }
-        void handleOpenSpaceFinder();
-      }
-    },
-    [
-      activityEntries,
-      closeNativeApp,
-      demoMode,
-      handleOpenSpaceFinder,
-      openNativeApp,
-      openSettingsAt,
-      recentOutputs.length,
-      showDemoUnsupported,
-      updateFirstRunTour,
-    ],
+    [controlState, launchOrInstallApp, openNativeApp],
   );
 
   const agentActive = controlState === 'AGENT_CONTROL';
@@ -2315,233 +2254,9 @@ export function App() {
   );
   const latestActivityEntry = runningActivityEntry ?? activityEntries[0] ?? null;
   const agentWorking = agentActive;
-  const agentStageMode = agentActive && !osOnboardingOpen && !postOnboardingBootOpen;
+  const setupModalOpen = !demoMode && !embedMode && (osOnboardingOpen || onboardingDefaultDir !== null);
+  const agentStageMode = agentActive && !setupModalOpen;
 
-  const desktopTourReady =
-    !osOnboardingOpen && !postOnboardingBootOpen && (demoMode || onboardingDefaultDir === null);
-  const latestEntryActionId = activityEntries[0]?.actionId ?? null;
-  const hasNewAgentEntry =
-    latestEntryActionId !== null && latestEntryActionId !== firstRunTour.baselineEntryId;
-  const starterActive = demoMode
-    ? false
-    : desktopTourReady &&
-      (firstRunTour.starterStatus === 'open' || firstRunTour.starterStatus === 'collapsed') &&
-      !hasNewAgentEntry &&
-      !agentActive;
-
-  // Poll live demo director state when demoMode is active
-  const refreshDemoDirector = useCallback(async () => {
-    if (!demoMode) return;
-    try {
-      const res = await fetch('/api/demo/scenarios');
-      if (!res.ok) return;
-      const data = (await res.json()) as DemoDirectorState & { ok?: boolean };
-      if (data.ok) {
-        setDemoDirectorState(data);
-      }
-    } catch {
-      // Ignore transient poll errors
-    }
-  }, [demoMode]);
-
-  useEffect(() => {
-    if (!demoMode) return;
-    void refreshDemoDirector();
-    const fast =
-      demoDirectorState?.status === 'running' ||
-      demoDirectorState?.status === 'takeover_prompt' ||
-      demoDirectorState?.status === 'human_takeover';
-    const timer = window.setInterval(() => {
-      void refreshDemoDirector();
-    }, fast ? 600 : 3500);
-    return () => window.clearInterval(timer);
-  }, [demoMode, demoDirectorState?.status, refreshDemoDirector]);
-
-  const handleRunDemoScenario = useCallback(
-    async (id: DemoLiveScenarioId) => {
-      if (!demoMode) return;
-      updateFirstRunTour((prev) => ({ ...prev, starterStatus: 'collapsed' }));
-      try {
-        const res = await fetch(`/api/demo/scenarios/${encodeURIComponent(id)}/run`, {
-          method: 'POST',
-        });
-        if (res.ok) {
-          const data = (await res.json()) as DemoDirectorState & { ok?: boolean };
-          if (data.ok) setDemoDirectorState(data);
-        }
-      } catch {
-        // Ignore network errors
-      }
-    },
-    [demoMode, updateFirstRunTour],
-  );
-
-  const handleStopDemoScenario = useCallback(async () => {
-    if (!demoMode) return;
-    // Optimistically clear running UI immediately so Stop feels instantaneous.
-    setDemoDirectorState((prev) =>
-      prev
-        ? {
-            ...prev,
-            status: 'idle',
-            activeScenarioId: null,
-            stepIndex: 0,
-            totalSteps: 0,
-            stepKey: null,
-            stepText: '',
-            takeoverRemainingMs: null,
-          }
-        : prev,
-    );
-    try {
-      const res = await fetch('/api/demo/scenarios/stop', { method: 'POST' });
-      if (res.ok) {
-        const data = (await res.json()) as DemoDirectorState & { ok?: boolean };
-        if (data.ok) setDemoDirectorState(data);
-      }
-      void refreshStatus();
-    } catch {
-      // Ignore network errors
-    }
-  }, [demoMode, refreshStatus]);
-
-  const handleContinueDemoScenario = useCallback(async () => {
-    if (!demoMode) return;
-    try {
-      const res = await fetch('/api/demo/scenarios/continue', { method: 'POST' });
-      if (res.ok) {
-        const data = (await res.json()) as DemoDirectorState & { ok?: boolean };
-        if (data.ok) setDemoDirectorState(data);
-      }
-    } catch {
-      // Ignore network errors
-    }
-  }, [demoMode]);
-
-  // Auto-open the dedicated in-system Online Demo Welcome window once per fresh session
-  // (never a fullscreen onboarding wall, and leaves Dynamic Island 100% pure for real activity).
-  const demoWelcomeAutoOpenedRef = useRef(false);
-  useEffect(() => {
-    if (!demoMode || !desktopTourReady || !waylandReady || agentActive) return;
-    if (demoWelcomeAutoOpenedRef.current) return;
-    const sid = demoSessionId || 'active';
-    const key = `hi0.demo.welcome.auto.${sid}`;
-    try {
-      if (sessionStorage.getItem(key) === '1') {
-        demoWelcomeAutoOpenedRef.current = true;
-        return;
-      }
-      sessionStorage.setItem(key, '1');
-    } catch {
-      // Ignore storage errors
-    }
-    demoWelcomeAutoOpenedRef.current = true;
-    setDemoWelcomeTab('connect');
-    setDemoWelcomeOpen(true);
-  }, [demoMode, desktopTourReady, waylandReady, agentActive, demoSessionId]);
-
-  // Gently unfurl the L1 starter card beneath Dynamic Island shortly after entering or replaying
-  useEffect(() => {
-    if (!desktopTourReady || firstRunTour.starterStatus !== 'open') {
-      setStarterRevealReady(false);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setStarterRevealReady(true);
-    }, 120);
-    return () => window.clearTimeout(timer);
-  }, [desktopTourReady, firstRunTour.starterStatus, firstRunTour.baselineEntryId, starterRevealSeq]);
-
-  // Load active & enabled AI users so L1 starter card only surfaces users activated in this Space
-  useEffect(() => {
-    if (!starterActive || settingsOpen) return;
-    let cancelled = false;
-    void fetch('/api/mcp/clients')
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          data: {
-            ok?: boolean;
-            clients?: HostMcpClientStatus[];
-            users?: StarterOsUserLike[];
-          } | null,
-        ) => {
-          if (cancelled || !data?.ok) return;
-          const next = resolveActiveStarterClients(data.clients, data.users, (id) =>
-            isBuiltinClientId(id) ? { id, name: BUILTIN_AGENT_META[id].name } : null,
-          );
-          setConnectedExternalClients(next);
-        },
-      )
-      .catch(() => {
-        // Ignore transient startup errors
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [starterActive, settingsOpen]);
-
-  // Dismiss Tips window automatically when Agent takes control so the stage stays clear
-  useEffect(() => {
-    if (agentActive && nativeApps.guide.open) {
-      closeNativeApp('guide');
-    }
-  }, [agentActive, nativeApps.guide.open, closeNativeApp]);
-
-  // Transition L1 -> done automatically once external Agent starts a fresh real run (desktop mode only)
-  useEffect(() => {
-    if (!desktopTourReady || demoMode) return;
-    if (!agentActive && !hasNewAgentEntry) return;
-    updateFirstRunTour((prev) => {
-      const nextStarter =
-        prev.starterStatus === 'open' || prev.starterStatus === 'collapsed'
-          ? 'done'
-          : prev.starterStatus;
-      if (nextStarter === prev.starterStatus && prev.hadFirstAgentRun) return prev;
-      return {
-        ...prev,
-        starterStatus: nextStarter,
-        hadFirstAgentRun: true,
-      };
-    });
-  }, [demoMode, desktopTourReady, agentActive, hasNewAgentEntry, updateFirstRunTour]);
-
-  const activeTourCue: TourCueId | null = useMemo(
-    () =>
-      demoMode
-        ? null
-        : resolveActiveTourCue(firstRunTour, {
-        desktopReady: desktopTourReady,
-        hasModalOpen:
-          settingsOpen ||
-          appStoreOpen ||
-          launcherOpen ||
-          Boolean(nativeApps.guide.open && !nativeApps.guide.minimized),
-        agentStageMode,
-        agentStageWindowCount,
-        hasBottomNarration: agentStageMode && (agentWorking || activityEntries.length > 0),
-        hasNewAgentEntry,
-        outputsCount: recentOutputs.length,
-        dockVisible: !agentStageMode && !fullscreenWindow,
-      }),
-    [
-      demoMode,
-      firstRunTour,
-      desktopTourReady,
-      settingsOpen,
-      appStoreOpen,
-      launcherOpen,
-      nativeApps.guide.open,
-      nativeApps.guide.minimized,
-      agentStageMode,
-      agentStageWindowCount,
-      agentWorking,
-      activityEntries.length,
-      hasNewAgentEntry,
-      recentOutputs.length,
-      fullscreenWindow,
-    ],
-  );
   const activeAgentIdentity = useMemo(() => {
     if (!agentActive) return null;
     const label =
@@ -2758,7 +2473,7 @@ export function App() {
       ) : null}
 
       {/* Invisible native macOS top drag strip + Centered Floating Status Capsule */}
-      {!handoffVisible && !fullscreenWindow && !osOnboardingOpen && !postOnboardingBootOpen ? (
+      {!handoffVisible && !fullscreenWindow && !setupModalOpen ? (
         <>
           <div
             className="hi0-shell-drag-strip"
@@ -2808,6 +2523,7 @@ export function App() {
           ) : null}
 
           <AgentActivityDrawer
+            demoMode={demoMode}
             open={activityDrawerOpen}
             onOpenChange={setActivityDrawerOpen}
             requestedTab={activityRequestedTab}
@@ -2847,59 +2563,8 @@ export function App() {
               setActivityDrawerOpen(false);
               openNativeApp('shell', shellRuns.find((r) => r.status === 'running')?.runId ?? shellRuns[0]?.runId ?? null);
             }}
-            demoMode={demoMode}
-            demoDirectorState={demoDirectorState}
-            onRunDemoScenario={(id) => void handleRunDemoScenario(id)}
-            onDemoUnsupported={showDemoUnsupported}
-            starterActive={starterActive}
-            starterOpen={firstRunTour.starterStatus === 'open' && starterRevealReady}
-            connectedClients={connectedExternalClients}
-            onStarterOpenChange={(nextOpen) => {
-              if (nextOpen) setStarterRevealReady(true);
-              updateFirstRunTour((prev) => ({
-                ...prev,
-                starterStatus: nextOpen ? 'open' : 'collapsed',
-              }));
-            }}
-            onStarterDismiss={() => {
-              updateFirstRunTour((prev) => ({
-                ...prev,
-                starterStatus: 'dismissed',
-              }));
-              pushDesktopToast({
-                id: `tour-dismiss-${Date.now()}`,
-                title: t('tour.l1.dismissedToastTitle'),
-                body: t('tour.l1.dismissedToastBody'),
-                tone: 'info',
-                createdAt: new Date().toISOString(),
-              });
-            }}
-            onOpenConnectAgents={() => {
-              if (demoMode) {
-                setActivityDrawerOpen(false);
-                setDemoWelcomeTab('connect');
-                setDemoWelcomeOpen(true);
-              } else {
-                openSettingsAt('mcp');
-              }
-            }}
-            onOpenGuide={() => openNativeApp('guide')}
             toasts={toasts}
             onDismissToast={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
-          />
-
-          <FirstRunContextualTour
-            activeCue={activeTourCue}
-            onAcknowledgeCue={(cue) => {
-              updateFirstRunTour((prev) => markTourCueSeen(prev, cue));
-            }}
-            onDismissAll={() => {
-              updateFirstRunTour((prev) => ({
-                ...prev,
-                tourDismissed: true,
-              }));
-            }}
-            onOpenGuide={() => openNativeApp('guide')}
           />
         </>
       ) : null}
@@ -3130,7 +2795,7 @@ export function App() {
           outputs={recentOutputs}
           unseenCount={unseenOutputsCount}
           onOpenOutput={(path) => void handleOpenWorkspaceOutput(path)}
-          onOpenFinder={() => void handleOpenSpaceFinder()}
+          onOpenFinder={demoMode ? undefined : () => void handleOpenSpaceFinder()}
           onViewAllOutputs={() => {
             setDockOutputsOpen(false);
             setActivityDrawerOpen(false);
@@ -3255,7 +2920,6 @@ export function App() {
                     const renderTile = (item: GuestAppInfo, showInstallBadge: boolean) => {
                       const isBuiltinModal =
                         item.id === '__hi0_activity__' ||
-                        item.id === '__hi0_guide__' ||
                         item.id === '__hi0_store__' ||
                         item.id === '__hi0_settings__';
                       const installed = item.installed;
@@ -3326,10 +2990,9 @@ export function App() {
         </div>
       ) : null}
 
-      {/* First-Party Native System Apps (Files, Notes, Preview, Guide, Passwords, Activity, Agent) */}
+      {/* First-Party Native System Apps (Files, Notes, Preview, Activity, Agent, Shell) */}
       <NativeAppManager
         demoMode={demoMode}
-        onDemoUnsupported={showDemoUnsupported}
         windows={nativeApps}
         focusedId={focusedNativeApp}
         apps={apps}
@@ -3345,6 +3008,11 @@ export function App() {
           }).catch(() => null);
         }}
         vmResources={vmResources}
+        vmGpu={vmGpu}
+        builtinAgentEnabled={builtinAgentEnabled}
+        resetting={resetting}
+        onResetVm={() => void handleResetVm()}
+        onAgentChanged={() => setAgentRevision((r) => r + 1)}
         agentController={builtinAgentEnabled ? systemAgent : null}
         agentRequestedRoute={agentRequestedRoute}
         agentControlActive={agentActive}
@@ -3356,79 +3024,45 @@ export function App() {
         onClose={closeNativeApp}
         onOpenFileInApp={(appId, relPath, siblings) => openNativeApp(appId, relPath, siblings)}
         onOpenOutput={(path) => void handleOpenWorkspaceOutput(path)}
-        onGuideAction={handleGuideAction}
       />
 
       {/* Lightweight Desktop Quick Look Overlay (the single unified preview across Hi0) */}
       <SpaceQuickLookOverlay
         filePath={quickLookPath}
         recentOutputs={quickLookSiblings ?? recentOutputs}
+        demoMode={demoMode}
         onClose={() => {
+          quickLookAutoOpenedRef.current = false;
           setQuickLookPath(null);
           setQuickLookSiblings(null);
         }}
-        onSelectPath={(rel) => setQuickLookPath(rel)}
+        onSelectPath={(rel) => {
+          quickLookAutoOpenedRef.current = false;
+          setQuickLookPath(rel);
+        }}
         onEditInNotes={(rel) => openNativeApp('notes', rel)}
       />
 
-      {/* macOS-Style Drill-Down System Settings */}
+      {/* System Settings Window (General + Appearance & Wallpaper) */}
       {settingsOpen ? (
         <Suspense fallback={null}>
           <SettingsModal
             open={settingsOpen}
             onOpenChange={setSettingsOpen}
             requestedRoute={settingsRequestedRoute}
-            initialUpdateInfo={updateInfo}
-            onUpdateInfoChange={setUpdateInfo}
-            builtinAgentEnabled={builtinAgentEnabled}
             demoMode={demoMode}
             theme={theme}
             themePreference={themePreference}
             onThemeChange={(next) => setThemePreference(next)}
             onThemePreferenceChange={setThemePreference}
-            onOpenOnboarding={
-              demoMode
-                ? undefined
-                : () => {
-                    setSettingsOpen(false);
-                    setOsOnboardingOpen(true);
-                  }
-            }
             customWallpaperUrl={customWallpaperUrl}
             uploadingWallpaper={uploadingWallpaper}
             onUploadWallpaper={(file) => void handleWallpaperFile(file)}
             onRemoveCustomWallpaper={() => void handleRemoveCustomWallpaper()}
-            controlState={controlState}
-            onTakeover={handleLockHuman}
-            onHandback={handleUnlockHuman}
-            onPauseToggle={handlePause}
-            workspaceDir={workspaceDir}
-            editingSpaceDir={editingSpaceDir}
-            spaceDirDraft={spaceDirDraft}
-            onSpaceDirDraftChange={setSpaceDirDraft}
-            onCancelEditSpaceDir={() => setEditingSpaceDir(false)}
-            onSubmitSpaceDir={(dir) => void applySpaceSelection(dir)}
-            onChangeSpaceDir={() => void handleChangeSpaceDir()}
-            onOpenSpaceFinder={() => void handleOpenSpaceFinder()}
-            changingSpaceDir={changingSpaceDir}
-            spaceDirError={spaceDirError}
             resetting={resetting}
             onResetVm={() => void handleResetVm()}
-            onAgentChanged={() => setAgentRevision((r) => r + 1)}
-            firewallActive={firewallActive}
-            blockedCidrs={blockedCidrs}
-            vmRunning={vmRunning}
-            waylandReady={waylandReady}
-            resources={vmResources}
-            gpu={vmGpu}
-            apps={apps}
-            onAppsUpdated={(nextApps) => {
-              if (Array.isArray(nextApps)) {
-                setApps(nextApps);
-              } else {
-                void refreshStatus();
-              }
-            }}
+            initialUpdateInfo={updateInfo}
+            onUpdateInfoChange={setUpdateInfo}
           />
         </Suspense>
       ) : null}
@@ -3459,34 +3093,13 @@ export function App() {
         </Suspense>
       ) : null}
 
-      {!demoMode && !osOnboardingOpen && onboardingDefaultDir !== null ? (
-        <Suspense fallback={null}>
-          <SpaceOnboardingModal
-            open
-            defaultSpaceDir={onboardingDefaultDir ?? ''}
-            onCompleted={(dir) => {
-              setOnboardingDefaultDir(null);
-              setWorkspaceDir(dir);
-              setAgentRevision((r) => r + 1);
-              void refreshStatus();
-            }}
-          />
-        </Suspense>
-      ) : null}
-
-      {!demoMode && osOnboardingOpen ? (
+      {setupModalOpen ? (
         <Suspense fallback={null}>
           <Hi0Onboarding
-            open={osOnboardingOpen}
-            demoMode={demoMode}
-            demoMcpUrl={demoMcpUrl}
-            themePreference={themePreference}
-            resolvedTheme={theme}
-            onThemePreferenceChange={setThemePreference}
-            customWallpaperUrl={customWallpaperUrl}
+            open
             workspaceDir={workspaceDir}
             defaultSpaceDir={onboardingDefaultDir}
-            spaceInitialized={demoMode ? true : onboardingDefaultDir === null}
+            spaceInitialized={onboardingDefaultDir === null}
             onSpaceInitialized={(dir) => {
               setOnboardingDefaultDir(null);
               setWorkspaceDir(dir);
@@ -3494,25 +3107,12 @@ export function App() {
               void refreshStatus();
             }}
             onComplete={() => {
-              if (demoMode) {
-                setOsOnboardingOpen(false);
-                void refreshStatus();
-                return;
-              }
               try {
                 localStorage.setItem('hi0.onboarding.v1.done', 'true');
               } catch {
                 // Ignore
               }
-              setStarterRevealReady(false);
-              updateFirstRunTour(() =>
-                createInitialFirstRunTourState(
-                  recentOutputs.length,
-                  activityEntries[0]?.actionId ?? null,
-                ),
-              );
               setOsOnboardingOpen(false);
-              setPostOnboardingBootOpen(true);
               void refreshStatus();
             }}
             onClose={() => {
@@ -3524,59 +3124,12 @@ export function App() {
       ) : null}
 
       {demoMode ? (
-        <DemoWelcomeWindow
-          open={demoWelcomeOpen}
-          activeTab={demoWelcomeTab}
-          onTabChange={setDemoWelcomeTab}
-          onClose={() => setDemoWelcomeOpen(false)}
-          demoMcpUrl={demoMcpUrl}
-          demoDirectorState={demoDirectorState}
-          activityEntries={activityEntries}
-          recentMcpClients={recentMcpClients}
-          onRunReplay={(id) => void handleRunDemoScenario(id)}
-        />
-      ) : null}
-      {demoMode && !osOnboardingOpen ? (
-        <DemoLiveDock
-          state={demoDirectorState}
-          starterOpen={demoWelcomeOpen}
-          hideTopPills={activityDrawerOpen || demoWelcomeOpen}
-          onOpenScenarios={() => {
-            setActivityDrawerOpen(false);
-            setDemoWelcomeTab('runs');
-            setDemoWelcomeOpen(true);
-          }}
-          onTakeover={() => handleTakeover()}
-          onHandback={() => {
-            handleHandback();
-            void handleContinueDemoScenario();
-          }}
-          onContinue={() => void handleContinueDemoScenario()}
-          onStop={() => void handleStopDemoScenario()}
-          onOpenConnectMcp={() => {
-            setActivityDrawerOpen(false);
-            setDemoWelcomeTab('connect');
-            setDemoWelcomeOpen(true);
-          }}
-        />
-      ) : null}
-      {demoMode && !osOnboardingOpen ? <DemoPromoCard /> : null}
-      {demoMode ? (
         <DemoUnsupportedModal
           open={demoUnsupported.open}
           reason={demoUnsupported.reason}
           onClose={() => setDemoUnsupported({ open: false, reason: null })}
         />
       ) : null}
-
-      <Hi0BootSplash
-        open={postOnboardingBootOpen}
-        theme={theme}
-        sound
-        leadInMs={700}
-        speed={0.75}
-        onDone={() => setPostOnboardingBootOpen(false)}
-      />
 
       <SystemContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
 
@@ -3630,49 +3183,6 @@ export function App() {
           </div>
         </ArcDialogContent>
       </ArcDialog>
-
-      {/* Gentle First-Entry Discovery Nudge for Zero (non-blocking, disappears once Zero onboarding completes) */}
-      {builtinAgentEnabled &&
-      !osOnboardingOpen &&
-      !postOnboardingBootOpen &&
-      systemAgent.onboardingLoaded &&
-      !systemAgent.onboarding.completed &&
-      !nativeApps.agent.open &&
-      !zeroNudgeDismissed ? (
-        <aside
-          className="hi0-zero-nudge"
-          aria-label={t('desktop.nudge.meetAria', { name: systemAgent.status.name || 'Zero' })}
-        >
-          <span className="hi0-zero-nudge__avatar">
-            <AgentAvatar src={systemAgent.status.avatarUrl} />
-          </span>
-          <span className="hi0-zero-nudge__text">
-            {t('desktop.nudge.meetPrefix')} <strong>{systemAgent.status.name || 'Zero'}</strong>
-          </span>
-          <button
-            type="button"
-            className="hi0-zero-nudge__cta"
-            onClick={() => openAgentNativeApp({ type: 'home' })}
-          >
-            {t('common.open')}
-          </button>
-          <button
-            type="button"
-            className="hi0-zero-nudge__close"
-            aria-label={t('desktop.nudge.dismissAria')}
-            onClick={() => {
-              setZeroNudgeDismissed(true);
-              try {
-                localStorage.setItem('hi0.zero.nudge.dismissed', '1');
-              } catch {
-                // Ignore
-              }
-            }}
-          >
-            ×
-          </button>
-        </aside>
-      ) : null}
 
       {/* Layer 5: Floating Bottom-Right Always-Reachable Built-in Agent Overlay (auto-hidden when native Agent window is open) */}
       {builtinAgentEnabled ? (

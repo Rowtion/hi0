@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-mkdir -p /run/hi0-gui /var/lib/hi0-browser-profile /var/lib/hi0-hub /opt/hi0-apps /workspace/input /workspace/downloads /workspace/out /workspace/users/antigravity
+mkdir -p /run/hi0-gui /var/lib/hi0-browser-profile /var/lib/hi0-hub /opt/hi0-apps /workspace/input /workspace/downloads /workspace/out /workspace/users/antigravity /workspace/users/eve
 if [ -d /usr/local/lib/hi0/demo-assets ]; then
   cp -rn /usr/local/lib/hi0/demo-assets/. /workspace/input/ 2>/dev/null || cp -r /usr/local/lib/hi0/demo-assets/. /workspace/input/ 2>/dev/null || true
 fi
@@ -22,7 +22,7 @@ mkdir -p \
 
 chown -R guiuser:hi0ws /run/hi0-gui /var/lib/hi0-browser-profile /opt/hi0-apps /workspace
 chmod 0700 /run/hi0-gui /var/lib/hi0-browser-profile
-chmod 2775 /workspace /workspace/input /workspace/downloads /workspace/out /workspace/users /workspace/users/antigravity
+chmod 2775 /workspace /workspace/input /workspace/downloads /workspace/out /workspace/users /workspace/users/antigravity /workspace/users/eve
 chmod -R g+rwX /workspace/input /workspace/out 2>/dev/null || true
 
 link_persist_dir() {
@@ -72,6 +72,7 @@ su -s /bin/sh guiuser -c '
   export XDG_SESSION_DESKTOP=gnome
   export DESKTOP_SESSION=gnome
   export WAYLAND_DISPLAY=wayland-0
+  export HI0_HUB_PORT=8080
   export LANG=C.UTF-8
   export LC_ALL=C.UTF-8
   export GTK_A11Y=atspi
@@ -146,7 +147,13 @@ export HI0_DATA_DIR=/var/lib/hi0-hub
 export HI0_WORKSPACE_DIR=/workspace
 export HI0_CONSOLE_DIST=/opt/hi0-console
 export HI0_ALLOWED_HOSTS="${HI0_ALLOWED_HOSTS:-*}"
-export HI0_ALLOWED_ORIGINS="${HI0_ALLOWED_ORIGINS:-.hi0.app,.workers.dev,localhost,127.0.0.1}"
+export HI0_ALLOWED_ORIGINS="${HI0_ALLOWED_ORIGINS:-.hi0.app,.workers.dev,.vercel.run,.vercel.app,localhost,127.0.0.1}"
+if [ -n "${HI0_ALLOWED_FRAME_ANCESTORS:-}" ]; then
+  export HI0_ALLOWED_FRAME_ANCESTORS
+fi
+if [ -n "${HI0_EXTERNAL_AGENT_IDLE_YIELD_MS:-}" ]; then
+  export HI0_EXTERNAL_AGENT_IDLE_YIELD_MS
+fi
 
 umask 002
 exec node /opt/hi0-hub/dist/cli.js

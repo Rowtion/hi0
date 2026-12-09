@@ -5,11 +5,10 @@ import {
   Check,
   ChevronRight,
   Copy,
-  FileCode2,
-  FileSpreadsheet,
   FileText,
   PanelLeftClose,
   PanelLeftOpen,
+  PlugZap,
   Terminal,
 } from 'lucide-react';
 import type {
@@ -18,23 +17,19 @@ import type {
   LiveTracePhase,
   LiveWorkspaceOutput,
 } from '../AgentActivityDrawer';
-import type { RuntimeResourcesInfo } from '../chat/SettingsModal';
+import type { RuntimeGpuInfo, RuntimeResourcesInfo } from '../chat/SettingsModal';
+import { McpSettingsSection } from '../chat/McpSettingsSection';
+import { ResourcesSettingsSection } from '../chat/ResourcesSettingsSection';
+import '../chat/settings-macos.css';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from '../onboarding/ai-agents';
 import {
-  ACTIVITY_IMAGE_EXTS,
-  extOfName,
-  formatByteSize,
   formatClockTime,
-  formatFullTimestamp,
   normalizeWorkspaceRel,
-  resolveEntryOutputs,
   selectRegisteredActivityAgents,
   type ActivityHostClientSummary,
   type ActivityOsUserSummary,
 } from './activity-helpers';
-import { classifyWorkspaceFile } from './file-types';
 import { ActivityHierarchyPanel } from '../components/ActivityHierarchyPanel';
-import { AppWelcomeGate } from '../components/AppWelcomeGate';
 import { useI18n } from '../i18n';
 import { formatActivitySummary } from '../lib/activity-summary';
 import { formatMcpToolName, formatTracePhaseTitle } from '../lib/trace-i18n';
@@ -44,12 +39,19 @@ export interface Hi0ActivityAppProps {
   liveHierarchies?: LiveActivityHierarchy[];
   recentOutputs: LiveWorkspaceOutput[];
   resources?: RuntimeResourcesInfo | null;
+  gpu?: RuntimeGpuInfo | null;
+  demoMode?: boolean;
+  builtinAgentEnabled?: boolean;
+  resetting?: boolean;
+  onResetVm?: () => void;
+  onAgentChanged?: () => void;
   initialTarget?: string | null;
   onOpenOutput: (path: string) => void;
   onOpenInFiles?: (dirPath: string) => void;
 }
 
 type StreamFilter = 'all' | 'running';
+type RailView = 'activity' | 'mcp' | 'resources';
 
 type ActivitySelection =
   | { kind: 'session'; traceId: string }
@@ -192,18 +194,6 @@ function AgentBrandMark({
   );
 }
 
-function normalizeCmdSnippet(raw: string): string {
-  return raw.replace(/\s+/g, ' ').trim().replace(/(\.\.\.|…)+$/, '').trim();
-}
-
-function isCommandRedundantWithSummary(summary: string, command?: string): boolean {
-  if (!command) return false;
-  const s = normalizeCmdSnippet(summary);
-  const c = normalizeCmdSnippet(command);
-  if (!s || !c) return false;
-  return s === c || c.startsWith(s) || s.startsWith(c);
-}
-
 function collectStepFiles(entry: LiveActivityEntry): Array<{ path: string; label: string }> {
   const seen = new Set<string>();
   const out: Array<{ path: string; label: string }> = [];
@@ -257,7 +247,14 @@ export function Hi0ActivityApp({
   entries,
   liveHierarchies = [],
   recentOutputs,
-  initialTarget: _initialTarget,
+  resources = null,
+  gpu = null,
+  demoMode = false,
+  builtinAgentEnabled = false,
+  resetting = false,
+  onResetVm,
+  onAgentChanged,
+  initialTarget,
   onOpenOutput,
 }: Hi0ActivityAppProps) {
   const { t, tp, locale } = useI18n();
@@ -265,12 +262,22 @@ export function Hi0ActivityApp({
   const reducedMotion = useReducedMotion() ?? false;
   const [osUsers, setOsUsers] = useState<ActivityOsUserSummary[]>([]);
   const [hostClients, setHostClients] = useState<ActivityHostClientSummary[]>([]);
+  const [usersRev, setUsersRev] = useState(0);
+  const [railView, setRailView] = useState<RailView>(() =>
+    initialTarget === 'mcp' || initialTarget === 'resources' ? initialTarget : 'activity',
+  );
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [streamFilter, setStreamFilter] = useState<StreamFilter>('all');
   const [streamCollapsed, setStreamCollapsed] = useState(false);
   const [selection, setSelection] = useState<ActivitySelection | null>(null);
   const [expandedCodeIds, setExpandedCodeIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialTarget === 'mcp' || initialTarget === 'resources') {
+      setRailView(initialTarget);
+    }
+  }, [initialTarget]);
 
   // Load registered OS user directory via /api/mcp/clients
   useEffect(() => {
@@ -300,7 +307,7 @@ export function Hi0ActivityApp({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [usersRev]);
 
   const agents = useMemo(
     () => selectRegisteredActivityAgents(osUsers, entries, hostClients),
@@ -323,22 +330,24 @@ export function Hi0ActivityApp({
   }, [entries, selectedUserId, streamFilter]);
 
   const scopedHierarchies = useMemo(() => {
-    if (!selectedUserId) return liveHierarchies;
-    return liveHierarchies.filter((h) => (h.userId || h.client || 'agent') === selectedUserId);
-  }, [liveHierarchies, selectedUserId]);
+    return liveHierarchies.filter((h) => {
+      const uid = h.userId || h.client || 'agent';
+      if (selectedUserId && uid !== selectedUserId) return false;
+      if (
+        streamFilter === 'running' &&
+        h.turnStatus !== 'running' &&
+        !h.phases.some((p) => p.status === 'running')
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [liveHierarchies, selectedUserId, streamFilter]);
 
   const fileOutputs = useMemo(
     () => recentOutputs.filter((o) => !o.isDirectory),
     [recentOutputs],
   );
-
-  const outputByRel = useMemo(() => {
-    const m = new Map<string, LiveWorkspaceOutput>();
-    for (const o of fileOutputs) {
-      m.set(normalizeWorkspaceRel(o.path), o);
-    }
-    return m;
-  }, [fileOutputs]);
 
   // Resolve active right-pane target strictly following the left-side selection
   const resolvedTarget = useMemo(() => {
@@ -371,17 +380,11 @@ export function Hi0ActivityApp({
         return { kind: 'session' as const, hierarchy: h };
       }
     }
-    if (streamFilter === 'all' && scopedHierarchies.length > 0) {
+    if (scopedHierarchies.length > 0) {
       return { kind: 'session' as const, hierarchy: scopedHierarchies[0] };
     }
-    if (scopedEntries.length > 0) {
-      return { kind: 'step' as const, step: scopedEntries[0], hierarchy: null, phase: null };
-    }
-    if (entries.length > 0) {
-      return { kind: 'step' as const, step: entries[0], hierarchy: null, phase: null };
-    }
     return null;
-  }, [entries, liveHierarchies, scopedEntries, scopedHierarchies, selection, streamFilter]);
+  }, [entries, liveHierarchies, scopedEntries, scopedHierarchies, selection]);
 
   const selectedTraceId =
     resolvedTarget?.kind === 'session' || resolvedTarget?.kind === 'phase'
@@ -417,25 +420,6 @@ export function Hi0ActivityApp({
     window.setTimeout(() => {
       setCopiedId((cur) => (cur === key ? null : cur));
     }, 1500);
-  }
-
-  function renderMiniThumb(output: LiveWorkspaceOutput): ReactNode {
-    const ext = extOfName(output.name);
-    const rel = normalizeWorkspaceRel(output.path);
-    if (ACTIVITY_IMAGE_EXTS.has(ext)) {
-      return (
-        <img
-          src={`/api/space/file?path=${encodeURIComponent(rel)}`}
-          alt={output.name}
-          loading="lazy"
-          className="hi0-act-thumb__img"
-        />
-      );
-    }
-    const cls = classifyWorkspaceFile(output.name);
-    if (cls.isCode) return <FileCode2 size={15} strokeWidth={1.6} />;
-    if (ext === '.csv' || ext === '.tsv') return <FileSpreadsheet size={15} strokeWidth={1.6} />;
-    return <FileText size={15} strokeWidth={1.6} />;
   }
 
   function renderCodeBlock(code: string, langLabel: string, keyId: string, compact: boolean): ReactNode {
@@ -919,18 +903,33 @@ export function Hi0ActivityApp({
     );
   }
 
+  const memTotalGb = resources && resources.memoryTotalMb > 0 ? resources.memoryTotalMb / 1024 : 0;
+  const memUsedMb =
+    resources && resources.memoryTotalMb > 0
+      ? Math.max(0, resources.memoryTotalMb - resources.memoryAvailableMb)
+      : 0;
+  const memUsedGb = memUsedMb / 1024;
+  const memPct =
+    resources && resources.memoryTotalMb > 0
+      ? Math.max(0, Math.min(100, Math.round((memUsedMb / resources.memoryTotalMb) * 100)))
+      : 0;
+
   return (
-    <AppWelcomeGate appId="activity">
-      <div className="hi0-act" data-collapsed={streamCollapsed}>
-        {/* 1. Left Rail — Borderless Official Agent Icons */}
+      <div
+        className="hi0-act"
+        data-collapsed={streamCollapsed}
+        data-panel-mode={railView !== 'activity'}
+      >
+        {/* 1. Left Rail — Borderless Official Agent Icons + Bottom MCP & Runtime Quota */}
         <aside className="hi0-act-rail" aria-label={t('activity.rail.aria')}>
           <button
             type="button"
             className="hi0-act-rail__btn"
-            data-selected={selectedUserId === null}
+            data-selected={railView === 'activity' && selectedUserId === null}
             title={t('activity.rail.allAgents')}
             aria-label={t('activity.rail.allAgents')}
             onClick={() => {
+              setRailView('activity');
               setSelectedUserId(null);
               setSelection(null);
             }}
@@ -941,7 +940,7 @@ export function Hi0ActivityApp({
           {agents.length > 0 ? <div className="hi0-act-rail__sep" /> : null}
 
           {agents.map((a) => {
-            const sel = selectedUserId === a.id;
+            const sel = railView === 'activity' && selectedUserId === a.id;
             return (
               <button
                 key={a.id}
@@ -950,6 +949,7 @@ export function Hi0ActivityApp({
                 data-selected={sel}
                 title={a.name}
                 onClick={() => {
+                  setRailView('activity');
                   setSelectedUserId(sel ? null : a.id);
                   setSelection(null);
                 }}
@@ -959,8 +959,85 @@ export function Hi0ActivityApp({
               </button>
             );
           })}
+
+          <div className="hi0-act-rail__spacer" />
+
+          <button
+            type="button"
+            className="hi0-act-rail__btn"
+            data-selected={railView === 'mcp'}
+            title={t('settings.cat.mcp')}
+            aria-label={t('settings.cat.mcp')}
+            onClick={() => setRailView((cur) => (cur === 'mcp' ? 'activity' : 'mcp'))}
+          >
+            <PlugZap size={16} strokeWidth={1.85} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className="hi0-act-rail__quota"
+            data-selected={railView === 'resources'}
+            title={
+              resources && memTotalGb > 0
+                ? t('activity.rail.envWithMem', {
+                    used: memUsedGb.toFixed(1),
+                    total: memTotalGb.toFixed(1),
+                  })
+                : t('settings.cat.resources')
+            }
+            aria-label={t('settings.cat.resources')}
+            onClick={() => setRailView((cur) => (cur === 'resources' ? 'activity' : 'resources'))}
+          >
+            <span>{resources && memTotalGb > 0 ? `${Math.round(memTotalGb)}G` : 'OS'}</span>
+            <span className="hi0-act-rail__track" aria-hidden="true">
+              <span className="hi0-act-rail__fill" style={{ width: `${memPct}%` }} />
+            </span>
+          </button>
         </aside>
 
+        {railView === 'mcp' ? (
+          <section className="hi0-act-panel arc-ui" aria-label={t('settings.cat.mcp')}>
+            <div className="hi0-act-head hi0-act-panel__head">
+              <div className="hi0-act-scope">
+                <PlugZap size={15} strokeWidth={1.9} aria-hidden="true" />
+                <span>{t('settings.cat.mcp')}</span>
+              </div>
+            </div>
+            <div className="hi0-act-panel__scroll">
+              <div className="hi0-act-panel__inner">
+                <McpSettingsSection
+                  settingsOpen={true}
+                  builtinAgentEnabled={builtinAgentEnabled}
+                  onChanged={() => {
+                    setUsersRev((r) => r + 1);
+                    onAgentChanged?.();
+                  }}
+                />
+              </div>
+            </div>
+          </section>
+        ) : railView === 'resources' ? (
+          <section className="hi0-act-panel arc-ui" aria-label={t('settings.cat.resources')}>
+            <div className="hi0-act-head hi0-act-panel__head">
+              <div className="hi0-act-scope">
+                <span>{t('settings.cat.resources')}</span>
+              </div>
+            </div>
+            <div className="hi0-act-panel__scroll">
+              <div className="hi0-act-panel__inner">
+                <ResourcesSettingsSection
+                  active={true}
+                  demoMode={demoMode}
+                  resources={resources}
+                  gpu={gpu}
+                  resetting={resetting}
+                  onResetVm={onResetVm}
+                />
+              </div>
+            </div>
+          </section>
+        ) : (
+          <>
         {/* 2. Center Stream Column — Hierarchy / Live Feed */}
         <section className="hi0-act-stream" aria-label={t('activity.stream.aria')}>
           <div className="hi0-act-head">
@@ -1012,7 +1089,7 @@ export function Hi0ActivityApp({
           </div>
 
           <div className="hi0-act-feed">
-            {streamFilter === 'all' && scopedHierarchies.length > 0 ? (
+            {scopedHierarchies.length > 0 ? (
               <div style={{ padding: '12px 14px' }}>
                 <ActivityHierarchyPanel
                   hierarchies={scopedHierarchies}
@@ -1029,99 +1106,10 @@ export function Hi0ActivityApp({
                   onOpenOutput={onOpenOutput}
                 />
               </div>
-            ) : scopedEntries.length === 0 ? (
+            ) : (
               <div className="hi0-act-empty">
                 {streamFilter === 'running' ? t('activity.stream.emptyRunning') : t('activity.stream.emptyAll')}
               </div>
-            ) : (
-              scopedEntries.map((entry) => {
-                const uid = entry.userId || entry.client || 'agent';
-                const agent = agentById.get(uid);
-                const name = entry.userDisplayName || agent?.name || entry.client || 'Agent';
-                const color = entry.userColor || agent?.color || '#4c95f5';
-                const outs = resolveEntryOutputs(entry, outputByRel);
-                const timeLabel = formatClockTime(entry.startedAt);
-                const timeTitle = formatFullTimestamp(entry.startedAt);
-                const isSelected = selectedActionId === entry.actionId;
-
-                return (
-                  <div
-                    key={entry.actionId}
-                    className="hi0-act-entry"
-                    role="button"
-                    tabIndex={0}
-                    aria-pressed={isSelected}
-                    data-selected={isSelected}
-                    onClick={() => setSelection({ kind: 'step', actionId: entry.actionId })}
-                    onKeyDown={(ev) => {
-                      if (ev.target !== ev.currentTarget) return;
-                      if (ev.key === 'Enter' || ev.key === ' ') {
-                        ev.preventDefault();
-                        setSelection({ kind: 'step', actionId: entry.actionId });
-                      }
-                    }}
-                  >
-                    <div className="hi0-act-entry__head">
-                      <span className="hi0-act-entry__agent">
-                        <AgentBrandMark id={uid} color={color} size={14} colored />
-                        <span>{name}</span>
-                      </span>
-                      <span className="hi0-act-entry__tool" title={entry.tool}>
-                        {formatMcpToolName(entry.tool, locale)}
-                      </span>
-                      <span className="hi0-act-entry__time" title={timeTitle}>
-                        {entry.status === 'running' ? (
-                          <span className="hi0-act-spinner" aria-hidden="true" />
-                        ) : entry.status === 'error' ? (
-                          <span className="hi0-act-dot hi0-act-dot--danger" aria-hidden="true" />
-                        ) : null}
-                        <span>{timeLabel}</span>
-                      </span>
-                    </div>
-
-                    {(() => {
-                      const localizedSummary = formatActivitySummary(entry, locale);
-                      const redundantCmd = isCommandRedundantWithSummary(localizedSummary, entry.command);
-                      return (
-                        <>
-                          {!redundantCmd ? (
-                            <div className="hi0-act-entry__text">{localizedSummary}</div>
-                          ) : null}
-                          {entry.command ? (
-                            <div className="hi0-act-entry__cmd" title={entry.command}>
-                              {entry.command}
-                            </div>
-                          ) : null}
-                        </>
-                      );
-                    })()}
-
-                    {outs.length > 0 ? (
-                      <div className="hi0-act-entry__thumbs">
-                        {outs.map((o) => (
-                          <button
-                            key={o.path}
-                            type="button"
-                            className="hi0-act-thumb"
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              onOpenOutput(o.path);
-                            }}
-                          >
-                            <span className="hi0-act-thumb__mini">{renderMiniThumb(o)}</span>
-                            <span className="hi0-act-thumb__meta">
-                              <span className="hi0-act-thumb__name">{o.name}</span>
-                              {o.size > 0 ? (
-                                <span className="hi0-act-thumb__size">{formatByteSize(o.size)}</span>
-                              ) : null}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })
             )}
           </div>
 
@@ -1172,7 +1160,8 @@ export function Hi0ActivityApp({
             {renderTuiStage()}
           </div>
         </main>
+          </>
+        )}
       </div>
-    </AppWelcomeGate>
   );
 }

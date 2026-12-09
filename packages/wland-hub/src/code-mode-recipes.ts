@@ -28,7 +28,7 @@ import openpyxl
 from openpyxl.chart import BarChart, Reference
 from openpyxl.styles import Font, PatternFill, Alignment
 
-hi0.phase("生成财务模型与图表")
+hi0.phase("Build financial model & chart")
 wb = openpyxl.Workbook()
 ws = wb.active
 ws.title = "Revenue"
@@ -57,9 +57,9 @@ os.makedirs(out_dir, exist_ok=True)
 out = os.path.join(out_dir, "channel_model.xlsx")
 wb.save(out)
 
-hi0.phase("在 LibreOffice Calc 中打开展示")
+hi0.phase("Open workbook in LibreOffice Calc")
 hi0.app.launch("libreoffice-calc", args=[out], layout="maximize")
-hi0.deliver(out, "SaaS 渠道收入模型")
+hi0.deliver(out, "SaaS Channel Revenue Model")
 hi0.result({"file": out, "rows": len(rows)})`,
   },
   {
@@ -70,16 +70,16 @@ hi0.result({"file": out, "rows": len(rows)})`,
       'Write a clean self-contained HTML file (inline CSS/JS or CDN), launch it in Chromium on stage to verify, and publish ONLY the final index.html via hi0.deliver(path, title) — never declare separate .css/.js or debug screenshots.',
     language: 'python',
     example: `import os
-hi0.phase("构建交互网页")
+hi0.phase("Build interactive webpage")
 out_dir = os.getcwd() if os.getcwd().startswith("/host/") else "/workspace/out/demo"
 os.makedirs(out_dir, exist_ok=True)
 out = os.path.join(out_dir, "index.html")
 with open(out, "w", encoding="utf-8") as f:
     f.write("<!doctype html><html><body><h1>Interactive Demo</h1></body></html>")
 
-hi0.phase("在浏览器预览验收")
+hi0.phase("Preview page in Chromium")
 hi0.app.launch("chromium", args=[f"file://{out}"], layout="maximize")
-hi0.deliver(out, "交互演示网页")
+hi0.deliver(out, "Interactive Demo Page")
 hi0.result({"url": f"file://{out}"})`,
   },
   {
@@ -90,13 +90,13 @@ hi0.result({"url": f"file://{out}"})`,
       'Generate structured Markdown, HTML->PDF, or python-docx directly in Python, convert via `soffice --headless --convert-to pdf` if needed, then publish ONLY the final report file via hi0.deliver(path, title).',
     language: 'python',
     example: `import os
-hi0.phase("撰写分析报告")
+hi0.phase("Write analysis report")
 out_dir = os.getcwd() if os.getcwd().startswith("/host/") else "/workspace/out"
 os.makedirs(out_dir, exist_ok=True)
 out = os.path.join(out_dir, "q3_report.md")
 with open(out, "w", encoding="utf-8") as f:
     f.write("# Q3 Market Report\\n\\n## Key Findings\\n- Finding 1\\n")
-hi0.deliver(out, "Q3 市场调研报告")
+hi0.deliver(out, "Q3 Market Report")
 hi0.result({"file": out})`,
   },
   {
@@ -111,7 +111,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-hi0.phase("生成数据图表")
+hi0.phase("Generate data chart")
 fig, ax = plt.subplots(figsize=(8, 4.5), dpi=180)
 ax.bar(["Q1", "Q2", "Q3", "Q4"], [120, 155, 198, 260], color="#1868C4")
 ax.set_title("Quarterly Growth")
@@ -119,7 +119,7 @@ out_dir = os.getcwd() if os.getcwd().startswith("/host/") else "/workspace/out"
 os.makedirs(out_dir, exist_ok=True)
 out = os.path.join(out_dir, "growth_chart.png")
 fig.savefig(out, bbox_inches="tight")
-hi0.deliver(out, "季度增长趋势图")
+hi0.deliver(out, "Quarterly Growth Chart")
 hi0.result({"file": out})`,
   },
   {
@@ -129,7 +129,7 @@ hi0.result({"file": out})`,
     summary:
       'Run observe -> filter -> conditional click/fill loops inside ONE hi0_execute script so large DOM/AT-SPI trees stay in the container and zero extra LLM round-trips are wasted.',
     language: 'javascript',
-    example: `await hi0.phase("批量抓取并筛选页面条目");
+    example: `await hi0.phase("Scrape and filter page items");
 await hi0.app.launch("https://example.com", { layout: "maximize" });
 await hi0.ui.wait(800);
 const obs = await hi0.ui.observe({ app: "chromium", maxNodes: 120 });

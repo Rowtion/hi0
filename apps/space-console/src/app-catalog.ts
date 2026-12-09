@@ -94,7 +94,6 @@ const CATEGORY_ALIAS_MAP: Record<string, UnifiedAppCategory> = {
 
 const KNOWN_APP_CATEGORY_BY_ID: Record<string, UnifiedAppCategory> = {
   __hi0_activity__: 'utility',
-  __hi0_guide__: 'utility',
   __hi0_store__: 'utility',
   __hi0_settings__: 'utility',
   chromium: 'utility',
@@ -255,7 +254,6 @@ export function formatAppTitle(
     return t('catalog.app.textEditor', undefined, localeOverride);
   }
   if (app.id === 'celluloid' || app.id === 'videos') return t('catalog.app.videos', undefined, localeOverride);
-  if (app.id === 'guide' || app.id === '__hi0_guide__') return t('catalog.app.guide', undefined, localeOverride);
   if (app.id === 'activity' || app.id === '__hi0_activity__') {
     return t('catalog.app.activity', undefined, localeOverride);
   }

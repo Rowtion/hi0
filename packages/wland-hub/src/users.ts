@@ -82,6 +82,7 @@ const KNOWN_AGENT_PROFILES: ReadonlyArray<{
   { match: /^(qoder|lingma)/i, id: 'qoder', displayName: 'Qoder', color: '#6d28d9' },
   { match: /^qwen([-_\s]?code)?/i, id: 'qwen-code', displayName: 'Qwen Code', color: '#7c3aed' },
   { match: /^(dsh|deepseek[-_\s]?harness)/i, id: 'dsh', displayName: 'DeepSeek Harness', color: '#4d6bfe' },
+  { match: /^(vercel[-_\s]?)?eve([-_\s]?(agent|chat|desktop|hi0))?$/i, id: 'eve', displayName: 'eve', color: '#0070f3' },
 ];
 
 const FALLBACK_USER_COLORS = [

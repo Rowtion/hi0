@@ -10,17 +10,18 @@
 
 .hi0-roll-num {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   font-variant-numeric: tabular-nums;
-  line-height: 1.15;
+  line-height: 1;
 }
 
 .hi0-roll-num__slot {
   position: relative;
-  display: inline-block;
-  height: 1.15em;
+  display: inline-flex;
+  align-items: flex-start;
+  height: 1.35em;
   overflow: hidden;
-  vertical-align: bottom;
+  contain: layout paint;
 }
 
 .hi0-roll-num__wheel {
@@ -30,15 +31,20 @@
 }
 
 .hi0-roll-num__digit {
-  display: block;
-  height: 1.15em;
-  line-height: 1.15em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 1.35em;
+  height: 1.35em;
+  line-height: 1;
   text-align: center;
 }
 
 .hi0-roll-num__sep {
-  display: inline-block;
-  line-height: 1.15em;
+  display: inline-flex;
+  align-items: center;
+  height: 1.35em;
+  line-height: 1;
   white-space: pre;
 }
 

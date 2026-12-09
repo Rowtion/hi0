@@ -21,7 +21,7 @@ export interface DockOutputsStackProps {
   outputs: readonly LiveWorkspaceOutput[];
   unseenCount?: number;
   onOpenOutput: (path: string) => void;
-  onOpenFinder: () => void;
+  onOpenFinder?: () => void;
   onViewAllOutputs: () => void;
 }
 
@@ -302,17 +302,19 @@ export function DockOutputsStack({
             )}
 
             <div className="hi0-dock-stack-popover__foot">
-              <button
-                type="button"
-                className="hi0-dock-stack-popover__action"
-                onClick={() => {
-                  onOpenChange(false);
-                  onOpenFinder();
-                }}
-              >
-                <FolderOpen size={12.5} aria-hidden="true" />
-                <span>{t('dock.outputs.openFolder')}</span>
-              </button>
+              {onOpenFinder ? (
+                <button
+                  type="button"
+                  className="hi0-dock-stack-popover__action"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onOpenFinder();
+                  }}
+                >
+                  <FolderOpen size={12.5} aria-hidden="true" />
+                  <span>{t('dock.outputs.openFolder')}</span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="hi0-dock-stack-popover__action hi0-dock-stack-popover__action--primary"

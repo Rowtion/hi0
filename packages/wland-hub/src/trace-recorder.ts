@@ -651,6 +651,20 @@ export class VisualTraceRecorder {
     this.transportPins.delete(clean);
     const stillPinned = Array.from(this.transportPins.values()).some((p) => p.traceId === pin.traceId);
     if (!stillPinned) {
+      const bucket = this.activeTraces.get(pin.traceId);
+      if (bucket && bucket.trace.turns.length > 0) {
+        const snapshot = JSON.parse(JSON.stringify(bucket.trace)) as VisualTraceRecord;
+        for (const turn of snapshot.turns) {
+          for (const phase of turn.phases) {
+            if (phase.status === 'running') phase.status = 'ok';
+          }
+        }
+        this.memoryArchive.set(snapshot.id, snapshot);
+        if (this.memoryArchive.size > this.maxTraces) {
+          const oldestKey = this.memoryArchive.keys().next().value;
+          if (oldestKey) this.memoryArchive.delete(oldestKey);
+        }
+      }
       this.activeTraces.delete(pin.traceId);
     }
     if (this.lastActiveTraceId === pin.traceId && !stillPinned) {
@@ -911,10 +925,13 @@ export class VisualTraceRecorder {
   }
 
   /**
-   * Return live 4-tier hierarchy snapshots across all active transports for Dynamic Island hydration.
+   * Return live 4-tier hierarchy snapshots across all active transports AND recently archived
+   * in-memory sessions (e.g. Streamable HTTP MCP clients that cleanly send DELETE /mcp after a turn)
+   * for Dynamic Island and Activity window hydration.
    */
   getLiveHierarchies(): ActivityLiveHierarchy[] {
-    const out: Array<{ pinnedAt: number; hierarchy: ActivityLiveHierarchy }> = [];
+    const out: Array<{ sortAt: number; hierarchy: ActivityLiveHierarchy }> = [];
+    const seenTraceIds = new Set<string>();
     for (const pin of this.transportPins.values()) {
       const bucket = this.activeTraces.get(pin.traceId);
       if (!bucket) continue;
@@ -922,9 +939,10 @@ export class VisualTraceRecorder {
         (pin.turnId ? bucket.trace.turns.find((t) => t.id === pin.turnId) : undefined) ??
         bucket.trace.turns[bucket.trace.turns.length - 1];
       if (!turn) continue;
+      seenTraceIds.add(bucket.trace.id);
       const lastStep = bucket.trace.steps[bucket.trace.steps.length - 1];
       out.push({
-        pinnedAt: pin.pinnedAt,
+        sortAt: Math.max(pin.pinnedAt, bucket.trace.updatedAt || 0, turn.finishedAt || turn.startedAt || 0),
         hierarchy: this.buildLiveHierarchy(bucket, turn, {
           sessionId: bucket.trace.sessionId,
           client: pin.client || lastStep?.client || bucket.trace.clients[0] || 'agent',
@@ -934,7 +952,44 @@ export class VisualTraceRecorder {
         }),
       });
     }
-    return out.sort((a, b) => b.pinnedAt - a.pinnedAt).map((item) => item.hierarchy);
+    for (const archived of this.memoryArchive.values()) {
+      if (seenTraceIds.has(archived.id)) continue;
+      const turn = archived.turns[archived.turns.length - 1];
+      if (!turn) continue;
+      seenTraceIds.add(archived.id);
+      const lastStep = archived.steps[archived.steps.length - 1];
+      const settledPhases = turn.phases.map((p) => ({
+        ...p,
+        status: p.status === 'running' ? ('ok' as const) : p.status,
+        stepSeqs: [...p.stepSeqs],
+        targets: [...p.targets],
+        outputs: [...p.outputs],
+      }));
+      const syntheticBucket: ActiveTraceBucket = {
+        trace: archived,
+        traceDir: `__memory__/${archived.id}`,
+        lastStepFinishedAt: archived.updatedAt || turn.finishedAt || turn.startedAt,
+        sessionTitlePromoted: true,
+        turnTitlePromoted: new Map(),
+        forceNextTurnBoundary: false,
+      };
+      out.push({
+        sortAt: Math.max(archived.updatedAt || 0, turn.finishedAt || turn.startedAt || 0),
+        hierarchy: this.buildLiveHierarchy(syntheticBucket, turn, {
+          sessionId: archived.sessionId,
+          client: lastStep?.client || archived.clients[archived.clients.length - 1] || 'agent',
+          userId: lastStep?.userId,
+          userDisplayName: lastStep?.userDisplayName,
+          userColor: lastStep?.userColor,
+          phasesOverride: settledPhases,
+          turnStatusOverride: turn.status,
+        }),
+      });
+    }
+    return out
+      .sort((a, b) => b.sortAt - a.sortAt)
+      .slice(0, 12)
+      .map((item) => item.hierarchy);
   }
 
   /**
@@ -1068,7 +1123,7 @@ export class VisualTraceRecorder {
       }
 
       const init = deriveInitialSessionTitle(
-        client,
+        context.userDisplayName || client,
         context.workspaceName,
         declaration.sessionTitle || declaration.turnTitle || declaration.phaseTitle,
       );
@@ -1587,7 +1642,11 @@ export class VisualTraceRecorder {
     };
 
     if (!bucket || !pin) {
-      const initial = deriveInitialSessionTitle(entry.client, context?.workspaceName, entry.summary);
+      const initial = deriveInitialSessionTitle(
+        entry.userDisplayName || entry.client,
+        context?.workspaceName,
+        entry.summary,
+      );
       const { activePhase } = previewRunningPhase([]);
       return {
         ...(sessionId ? { sessionId } : {}),
@@ -1778,7 +1837,7 @@ export class VisualTraceRecorder {
     if (!bucket || !pin) {
       const source: TraceHierarchySource = explicitTurnId ? 'explicit' : 'inferred';
       const initTitle = deriveInitialSessionTitle(
-        entry.client || 'agent',
+        entry.userDisplayName || entry.client || 'agent',
         context?.workspaceName,
         explicitTurnTitle || (meaningful ? cleanSummary : undefined),
       );

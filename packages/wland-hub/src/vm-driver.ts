@@ -622,6 +622,34 @@ export abstract class BaseHttpGuestVmDriver {
    * and WSL with zero container image rebuild required.
    */
   buildCodeModeSpawnSpec(runnerPyCode: string, _cwd: string): GuestExecSpec {
+    if (this.localMode) {
+      const localEnv = {
+        ...this.env(),
+        HOME: '/home/shelluser',
+        USER: 'shelluser',
+        PATH: '/opt/hi0-apps/user/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      };
+      const runuserBin = existsSync('/usr/sbin/runuser')
+        ? '/usr/sbin/runuser'
+        : existsSync('/sbin/runuser')
+          ? '/sbin/runuser'
+          : existsSync('/usr/bin/runuser')
+            ? '/usr/bin/runuser'
+            : null;
+      if (runuserBin) {
+        return {
+          command: runuserBin,
+          args: ['-u', 'shelluser', '--', 'python3', '-u', '-c', runnerPyCode],
+          env: localEnv,
+        };
+      }
+      return {
+        command: 'python3',
+        args: ['-u', '-c', runnerPyCode],
+        env: localEnv,
+      };
+    }
+
     const base = this.buildAgentBridgeSpawnSpec('/workspace');
     const args: string[] = [];
     for (let i = 0; i < base.args.length; i += 1) {
