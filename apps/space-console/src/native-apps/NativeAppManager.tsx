@@ -6,18 +6,12 @@ import type {
 } from '../AgentActivityDrawer';
 import { AppIcon } from '../AppIcon';
 import type { GuestAppInfo } from '../app-catalog';
-import { AgentAvatar } from '../chat/AgentAvatar';
 import type { RuntimeGpuInfo, RuntimeResourcesInfo } from '../chat/SettingsModal';
-import type { SystemAgentController } from '../chat/useSystemAgent';
 import { useI18n, type MessageKey } from '../i18n';
-import type { AgentAppRoute } from './Hi0AgentApp';
 import { Hi0NativeWindow } from './Hi0NativeWindow';
 
 const Hi0ActivityApp = lazy(() =>
   import('./Hi0ActivityApp').then((m) => ({ default: m.Hi0ActivityApp })),
-);
-const Hi0AgentApp = lazy(() =>
-  import('./Hi0AgentApp').then((m) => ({ default: m.Hi0AgentApp })),
 );
 const Hi0FilesApp = lazy(() =>
   import('./Hi0FilesApp').then((m) => ({ default: m.Hi0FilesApp })),
@@ -29,7 +23,7 @@ const Hi0ShellApp = lazy(() =>
   import('./Hi0ShellApp').then((m) => ({ default: m.Hi0ShellApp })),
 );
 
-export type NativeAppId = 'files' | 'notes' | 'preview' | 'activity' | 'agent' | 'shell';
+export type NativeAppId = 'files' | 'notes' | 'preview' | 'activity' | 'shell';
 
 export interface NativeAppWindowState {
   id: NativeAppId;
@@ -87,16 +81,6 @@ const APP_META: Record<
       height: Math.min(660, vh - 136),
     }),
   },
-  agent: {
-    titleKey: 'apps.agent',
-    iconId: 'agent',
-    defaultRect: (vw, vh) => ({
-      x: Math.max(20, Math.round((vw - 1040) / 2)),
-      y: Math.max(50, Math.round((vh - 680) / 2) - 8),
-      width: Math.min(1040, vw - 48),
-      height: Math.min(680, vh - 132),
-    }),
-  },
   shell: {
     titleKey: 'apps.shell',
     iconId: 'terminal',
@@ -121,7 +105,6 @@ export function mapRuntimeIdToNativeApp(runtimeAppId: string): NativeAppId | nul
     return 'preview';
   }
   if (runtimeAppId === 'activity' || runtimeAppId === '__hi0_activity__') return 'activity';
-  if (runtimeAppId === 'agent' || runtimeAppId === '__hi0_agent__') return 'agent';
   return null;
 }
 
@@ -140,12 +123,9 @@ export interface NativeAppManagerProps {
   onCancelShellRun?: (runId: string) => Promise<void> | void;
   vmResources?: RuntimeResourcesInfo | null;
   vmGpu?: RuntimeGpuInfo | null;
-  builtinAgentEnabled?: boolean;
   resetting?: boolean;
   onResetVm?: () => void;
   onAgentChanged?: () => void;
-  agentController?: SystemAgentController | null;
-  agentRequestedRoute?: { route: AgentAppRoute; seq: number } | null;
   agentControlActive?: boolean;
   theme?: 'light' | 'dark';
   onThemeChange?: (next: 'light' | 'dark') => void;
@@ -174,14 +154,10 @@ export function NativeAppManager({
   onCancelShellRun,
   vmResources = null,
   vmGpu = null,
-  builtinAgentEnabled = false,
   resetting = false,
   onResetVm,
   onAgentChanged,
-  agentController = null,
-  agentRequestedRoute = null,
   agentControlActive = false,
-  onOpenSettings,
   onFocus,
   onMinimize,
   onClose,
@@ -197,21 +173,15 @@ export function NativeAppManager({
       {(Object.keys(APP_META) as NativeAppId[]).map((id) => {
         const st = windows[id];
         if (!st?.open || st.minimized) return null;
-        if (id === 'agent' && !agentController) return null;
         // During AGENT_CONTROL, keep the horizontal Agent Stage unobstructed by stepping back
         // non-observability host windows (activity and transparent Agent Shell stay accessible).
         if (agentControlActive && id !== 'activity' && id !== 'shell') return null;
         const meta = APP_META[id];
         const localizedMetaTitle = t(meta.titleKey);
-        const title = id === 'agent' && agentController ? agentController.status.name : localizedMetaTitle;
-        const icon =
-          id === 'agent' && agentController ? (
-            <span style={{ width: 18, height: 18, display: 'inline-block', borderRadius: '50%', overflow: 'hidden' }}>
-              <AgentAvatar src={agentController.status.avatarUrl} />
-            </span>
-          ) : (
-            <AppIcon app={{ id: meta.iconId, title: localizedMetaTitle, kind: 'builtin', installed: true }} size={18} />
-          );
+        const title = localizedMetaTitle;
+        const icon = (
+          <AppIcon app={{ id: meta.iconId, title: localizedMetaTitle, kind: 'builtin', installed: true }} size={18} />
+        );
         const resolvedZIndex =
           agentControlActive && (id === 'activity' || id === 'shell')
             ? Math.max(st.zIndex, id === 'shell' ? 4246 : 4245)
@@ -246,21 +216,12 @@ export function NativeAppManager({
                   resources={vmResources}
                   gpu={vmGpu}
                   demoMode={demoMode}
-                  builtinAgentEnabled={builtinAgentEnabled}
                   resetting={resetting}
                   onResetVm={onResetVm}
                   onAgentChanged={onAgentChanged}
                   initialTarget={st.targetPath}
                   onOpenOutput={(p) => (onOpenOutput ? onOpenOutput(p) : onOpenFileInApp('preview', p))}
                   onOpenInFiles={(dir) => onOpenFileInApp('files', dir)}
-                />
-              ) : id === 'agent' && agentController ? (
-                <Hi0AgentApp
-                  controller={agentController}
-                  requestedRoute={agentRequestedRoute}
-                  recentOutputs={recentOutputs}
-                  onOpenSettings={() => onOpenSettings?.()}
-                  onOpenOutput={(p) => (onOpenOutput ? onOpenOutput(p) : onOpenFileInApp('preview', p))}
                 />
               ) : id === 'shell' ? (
                 <Hi0ShellApp

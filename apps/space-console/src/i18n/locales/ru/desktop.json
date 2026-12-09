@@ -361,5 +361,22 @@
   "tour.scenario.starryGallery.tag": "Интерактивный веб",
   "tour.scenario.starryGallery.title": "Звёздная галерея",
   "tour.scenario.starryGallery.desc": "Мгновенная локальная галерея",
-  "tour.scenario.starryGallery.prompt": "Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done."
+  "tour.scenario.starryGallery.prompt": "Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done.",
+  "drawer.state.unconnected": "Агент не подключён",
+  "drawer.connect.tagConnected": "Подключено агентов: {{count}}",
+  "drawer.connect.title": "Подключите ИИ-клиент",
+  "drawer.connect.subDetected": "Найдено установленных ИИ-клиентов: {{count}}. Нажмите, чтобы записать конфигурацию MCP.",
+  "drawer.connect.subEmpty": "Встроенные клиенты не найдены. Добавьте собственный MCP-клиент.",
+  "drawer.connect.customOrb": "Свой MCP",
+  "drawer.connect.customBack": "Назад к списку",
+  "drawer.connect.customTitle": "Свой MCP-клиент",
+  "drawer.connect.customSub": "Создайте отдельную учётную запись и токен для любого клиента Streamable HTTP MCP.",
+  "drawer.connect.customPlaceholder": "напр. My Agent / OpenHands",
+  "drawer.connect.customCreate": "Создать",
+  "drawer.connect.customCopyJson": "Копировать JSON",
+  "drawer.connect.done": "Готово",
+  "drawer.connect.historyBanner": "Нет подключённых агентов (история и файлы сохранены)",
+  "drawer.connect.historyAction": "Подключить",
+  "drawer.connect.connecting": "Запись конфигурации MCP для {{name}}…",
+  "drawer.connect.error": "Не удалось подключить, повторите попытку"
 }

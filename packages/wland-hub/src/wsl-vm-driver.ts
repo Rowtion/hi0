@@ -1055,19 +1055,22 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
     };
   }
 
-  buildAgentBridgeSpawnSpec(cwd: string): GuestExecSpec {
+  buildGuestPythonSpawnSpec(
+    pythonArgs: readonly string[],
+    options?: { cwd?: string; user?: 'root' | 'shelluser' | 'guiuser'; interactive?: boolean },
+  ): GuestExecSpec {
     return {
       command: this.wslBin,
       args: [
         '-d',
         this.distroName,
         '-u',
-        'root',
+        options?.user ?? 'root',
         '--cd',
-        cwd || '/workspace',
+        options?.cwd || '/workspace',
         '--',
         'python3',
-        '/usr/local/lib/hi0/hi0_agent_bridge.py',
+        ...pythonArgs,
       ],
       env: this.wslEnv(),
     };

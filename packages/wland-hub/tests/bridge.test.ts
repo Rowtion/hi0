@@ -364,92 +364,10 @@ test(
       assert.equal(installPkgRes.status, 200);
       assert.deepEqual(installCalls, [{ app: 'mousepad', pkg: 'mousepad' }]);
 
-      // 2. MCP config routes + test
-      const mcpAddRes = await fetch(`${hub.url}/api/agent/mcp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: 'mock',
-          transport: 'http',
-          url: `http://127.0.0.1:${mcpPort}/mcp`,
-          enabled: true,
-        }),
-      });
-      assert.equal(mcpAddRes.status, 200);
-      const mcpAddBody = (await mcpAddRes.json()) as {
-        ok: boolean;
-        server: { id: string; enabled: boolean };
-        servers: Array<{ id: string }>;
-      };
-      assert.equal(mcpAddBody.ok, true);
-      assert.equal(mcpAddBody.servers.length, 1);
-      const serverId = mcpAddBody.server.id;
+      // 2. Removed built-in agent routes return 404 cleanly
+      const removedStateRes = await fetch(`${hub.url}/api/agent/state`);
+      assert.equal(removedStateRes.status, 404);
 
-      const mcpTestRes = await fetch(`${hub.url}/api/agent/mcp/test`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: serverId }),
-      });
-      assert.equal(mcpTestRes.status, 200);
-      const mcpTestBody = (await mcpTestRes.json()) as {
-        ok: boolean;
-        toolCount?: number;
-        tools?: string[];
-      };
-      assert.equal(mcpTestBody.ok, true);
-      assert.equal(mcpTestBody.toolCount, 1);
-      assert.deepEqual(mcpTestBody.tools, ['echo']);
-
-      const mcpToggleRes = await fetch(`${hub.url}/api/agent/mcp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: serverId, enabled: false }),
-      });
-      assert.equal(mcpToggleRes.status, 200);
-      const mcpToggleBody = (await mcpToggleRes.json()) as {
-        ok: boolean;
-        server: { enabled: boolean; toolCount?: number };
-      };
-      assert.equal(mcpToggleBody.server.enabled, false);
-      assert.equal(mcpToggleBody.server.toolCount, 1);
-
-      const mcpDelRes = await fetch(
-        `${hub.url}/api/agent/mcp?id=${encodeURIComponent(serverId)}`,
-        { method: 'DELETE' },
-      );
-      assert.equal(mcpDelRes.status, 200);
-      const mcpListAfterDel = (await (await fetch(`${hub.url}/api/agent/mcp`)).json()) as {
-        servers: unknown[];
-      };
-      assert.equal(mcpListAfterDel.servers.length, 0);
-
-      // 3. Approval policy & resolve routes
-      const initAppRes = await fetch(`${hub.url}/api/agent/approvals`);
-      const initAppBody = (await initAppRes.json()) as {
-        ok: boolean;
-        policyMode: string;
-        pending: unknown[];
-      };
-      assert.equal(initAppBody.ok, true);
-      assert.equal(initAppBody.policyMode, 'full-access');
-      assert.deepEqual(initAppBody.pending, []);
-
-      const policyRes = await fetch(`${hub.url}/api/agent/approvals/policy`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'permissive' }),
-      });
-      assert.equal(policyRes.status, 200);
-      assert.equal(((await policyRes.json()) as { policyMode: string }).policyMode, 'permissive');
-
-      const missingResolve = await fetch(`${hub.url}/api/agent/approvals/resolve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: 'apr_missing', decision: 'approve' }),
-      });
-      assert.equal(missingResolve.status, 404);
-
-      // Verify /ws/agent receives agent.approval.requested & agent.approval.resolved
       const wsEvents: Array<{ type: string; [key: string]: unknown }> = [];
       const agentWs = new WebSocket(`${hub.url.replace('http', 'ws')}/ws/agent`);
       await new Promise<void>((resolveWs) => {
@@ -459,48 +377,7 @@ test(
         wsEvents.push(JSON.parse(data.toString('utf8')) as { type: string });
       });
 
-      const approvalPromise = hub.agentRunner!.getApprovalGate().requestApproval({
-        tool: 'shell_exec',
-        risk: 'delete',
-        title: '确认删除测试文件',
-        summary: 'rm -rf /workspace/out/tmp',
-      });
-
-      await new Promise<void>((resolveWait) => {
-        const timer = setInterval(() => {
-          if (wsEvents.some((ev) => ev.type === 'agent.approval.requested')) {
-            clearInterval(timer);
-            resolveWait();
-          }
-        }, 10);
-      });
-
-      const pendingRes = await fetch(`${hub.url}/api/agent/approvals`);
-      const pendingBody = (await pendingRes.json()) as {
-        pending: Array<{ id: string }>;
-      };
-      assert.equal(pendingBody.pending.length, 1);
-      const approvalId = pendingBody.pending[0]!.id;
-
-      const resolveRes = await fetch(`${hub.url}/api/agent/approvals/resolve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: approvalId, decision: 'approve' }),
-      });
-      assert.equal(resolveRes.status, 200);
-      const outcome = await approvalPromise;
-      assert.equal(outcome.approved, true);
-
-      await new Promise<void>((resolveWait) => {
-        const timer = setInterval(() => {
-          if (wsEvents.some((ev) => ev.type === 'agent.approval.resolved')) {
-            clearInterval(timer);
-            resolveWait();
-          }
-        }, 10);
-      });
-
-      // 4. Vault endpoints are permanently removed (410 Gone) — Hi0 never stores or custodies passwords
+      // 3. Vault endpoints are permanently removed (410 Gone) — Hi0 never stores or custodies passwords
       const vaultAddRes = await fetch(`${hub.url}/api/agent/vault`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

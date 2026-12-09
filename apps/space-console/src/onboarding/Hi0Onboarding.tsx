@@ -1,17 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Download,
-  ExternalLink,
-  FolderOpen,
-  LoaderCircle,
-  RefreshCw,
-  X,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useReducedMotion } from 'motion/react';
+import { Check, ChevronDown, Globe } from 'lucide-react';
 import { selectSpaceDir } from '../chat/space-types';
 import { Hi0Wordmark } from '../components/Hi0BootLogo';
-import { useI18n } from '../i18n';
+import { SUPPORTED_LOCALES, useI18n } from '../i18n';
 import './onboarding.css';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
@@ -33,11 +25,13 @@ interface RuntimeBootstrapSnapshot {
   ready: boolean;
   runtimeEngine?: 'apple-container' | 'wsl2' | 'docker' | 'podman';
   needsReboot?: boolean;
+  containerCliInstalled?: boolean | null;
+  imagePresent?: boolean | null;
   downloadedBytes: number;
   totalBytes: number;
   percent: number;
   speedBps: number;
-  containerDownloadUrl: string;
+  containerDownloadUrl?: string;
   error: string | null;
 }
 
@@ -54,20 +48,351 @@ export interface Hi0OnboardingProps {
   defaultSpaceDir?: string | null;
   spaceInitialized: boolean;
   onSpaceInitialized: (spaceDir: string) => void;
+  onAgentChanged?: () => void;
   onComplete: () => void;
   onClose?: () => void;
 }
 
-function formatBytesMb(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
-  const mb = bytes / (1024 * 1024);
-  return mb >= 100 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
+const WAVE_VS_SRC = `
+  attribute vec2 a_pos;
+  void main() {
+    gl_Position = vec4(a_pos, 0.0, 1.0);
+  }
+`;
+
+const WAVE_FS_SRC = `
+  precision highp float;
+  uniform vec2 u_res;
+  uniform float u_time;
+  uniform float u_prog;
+  uniform float u_lag;
+  uniform float u_vel;
+  uniform float u_energy;
+  uniform float u_dark;
+
+  float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+
+  float waveFront(float y, float t, float prog, float amp, float vel) {
+    float yc = y - 0.5;
+    float bow = cos(yc * 3.14159) * 0.028 * amp;
+    float slosh = yc * (sin(t * 0.85) * 0.068 + vel * 0.45) * amp;
+    float sWave = sin(y * 3.35 - t * 1.15) * 0.032 * amp;
+    float harmonic = cos(y * 5.2 + t * 0.72) * 0.008 * amp;
+    return prog + bow + slosh + sWave + harmonic;
+  }
+
+  void main() {
+    vec2 uv = gl_FragCoord.xy / u_res;
+    float x = uv.x;
+    float y = uv.y;
+    float px = 1.4 / max(u_res.x, 1.0);
+
+    float edgeDamp = smoothstep(0.0, 0.08, u_prog) * (1.0 - smoothstep(0.98, 1.08, u_prog));
+    float amp = u_energy * (0.28 + 0.72 * edgeDamp);
+
+    float front = waveFront(y, u_time, u_prog, amp, u_vel);
+    float d = front - x;
+    float inside = smoothstep(-px, px, d);
+
+    vec3 bgCol = u_dark > 0.5
+      ? vec3(0.063, 0.071, 0.094)
+      : vec3(0.972, 0.980, 0.992);
+
+    if (inside <= 0.001) {
+      float n0 = (hash12(gl_FragCoord.xy) - 0.5) * 0.008;
+      gl_FragColor = vec4(bgCol + n0, 1.0);
+      return;
+    }
+
+    float dist = max(d, 0.0);
+    float yc = y - 0.5;
+
+    float echo1 = u_lag - 0.055
+      - yc * (0.095 + sin(u_time * 0.72 + 0.8) * 0.045) * amp
+      + sin(y * 3.8 + u_time * 0.95 + 1.1) * 0.036 * amp;
+    float f1Dist = abs(x - echo1);
+    float silk1 = exp(-f1Dist * 19.0) * (1.0 - smoothstep(0.02, 0.38, dist)) * (0.58 + 0.42 * sin(y * 3.14159));
+
+    float echo2 = u_lag - 0.125
+      + yc * (0.115 + cos(u_time * 0.63 + 2.1) * 0.04) * amp
+      + cos(y * 3.1 - u_time * 0.82 + 2.4) * 0.042 * amp;
+    float f2Dist = abs(x - echo2);
+    float silk2 = exp(-f2Dist * 14.0) * (1.0 - smoothstep(0.03, 0.50, dist)) * (0.45 + 0.55 * cos(yc * 2.6));
+
+    float causticPhase = (dist * 11.0 - y * 2.4) - u_time * 0.85 + sin(y * 4.2 + u_time * 0.6) * 0.65;
+    float caustic = pow(0.5 + 0.5 * sin(causticPhase), 3.0) * exp(-dist * 4.8) * 0.16;
+    float rimSpot = 0.74 + 0.34 * sin(y * 3.14159 + sin(u_time * 0.65) * 0.45);
+
+    vec3 fillCol;
+    if (u_dark > 0.5) {
+      vec3 abyss    = vec3(0.012, 0.024, 0.068);
+      vec3 deepBlue = vec3(0.035, 0.115, 0.390);
+      vec3 cobalt   = vec3(0.115, 0.325, 0.940);
+      vec3 electric = vec3(0.320, 0.620, 1.000);
+      vec3 iceRim   = vec3(0.840, 0.960, 1.000);
+
+      float bodyGlow = exp(-dist * 3.2);
+      float coreGlow = exp(-dist * 9.5);
+      float rimGlow  = exp(-dist * 26.0) * rimSpot;
+      float hotCrest = exp(-dist * 88.0) * (0.82 + 0.28 * rimSpot);
+      float leftFade = smoothstep(-0.05, 0.25, x);
+
+      fillCol = mix(vec3(0.010, 0.018, 0.048), abyss, leftFade);
+      fillCol += deepBlue * bodyGlow * 0.85;
+      fillCol += cobalt   * (coreGlow * 0.82 + silk1 * 0.48 + silk2 * 0.30 + caustic);
+      fillCol += electric * (rimGlow * 0.76 + silk1 * 0.22);
+      fillCol += iceRim   * hotCrest * 0.82;
+    } else {
+      vec3 waterFar  = vec3(0.895, 0.942, 0.998);
+      vec3 waterMid  = vec3(0.680, 0.835, 1.000);
+      vec3 azure     = vec3(0.280, 0.585, 0.990);
+      vec3 royalBlue = vec3(0.090, 0.365, 0.945);
+      vec3 specular  = vec3(0.880, 0.960, 1.000);
+
+      float bodyGlow = exp(-dist * 3.0);
+      float coreGlow = exp(-dist * 8.5);
+      float rimBand  = exp(-dist * 24.0) * rimSpot;
+      float hotCrest = exp(-dist * 75.0);
+      float edgeLine = exp(-dist * 140.0);
+
+      fillCol = mix(vec3(0.935, 0.962, 0.998), waterFar, smoothstep(-0.05, 0.25, x));
+      fillCol = mix(fillCol, waterMid,  clamp(bodyGlow * 0.78 + silk2 * 0.58, 0.0, 1.0));
+      fillCol = mix(fillCol, azure,     clamp(coreGlow * 0.72 + silk1 * 0.68 + caustic * 0.85, 0.0, 1.0));
+      fillCol = mix(fillCol, royalBlue, clamp(rimBand  * 0.76 + silk1 * 0.26, 0.0, 1.0));
+      fillCol = mix(fillCol, specular,  clamp(hotCrest * 0.62, 0.0, 1.0));
+      fillCol = mix(fillCol, vec3(0.08, 0.34, 0.92), clamp(edgeLine * 0.85, 0.0, 1.0));
+    }
+
+    vec3 col = mix(bgCol, fillCol, inside);
+    float grain = (hash12(gl_FragCoord.xy + fract(u_time * 17.0) * 64.0) - 0.5) * (u_dark > 0.5 ? 0.018 : 0.010);
+    col = clamp(col + grain, 0.0, 1.0);
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+function formatDisplayPath(raw: string): string {
+  if (!raw) return '~/Hi0Space';
+  return raw.replace(/^\/Users\/[^/]+/, '~').replace(/^\/home\/[^/]+/, '~');
 }
 
 function formatSpeed(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return '';
   const mbps = bps / (1024 * 1024);
   return mbps >= 1 ? `${mbps.toFixed(1)} MB/s` : `${Math.round(bps / 1024)} KB/s`;
+}
+
+function resolveOverallPercent(snap: RuntimeBootstrapSnapshot | null, confirmed: boolean): number {
+  if (!confirmed) return 0;
+  if (!snap) return 4;
+  if (snap.ready || snap.phase === 'ready') return 100;
+  switch (snap.phase) {
+    case 'idle':
+    case 'checking':
+      return 6;
+    case 'need_container_cli':
+      return 12;
+    case 'starting_engine':
+      return 14;
+    case 'downloading': {
+      const p = Math.max(0, Math.min(100, snap.percent || 0));
+      return Math.round(14 + p * 0.7);
+    }
+    case 'verifying':
+      return 88;
+    case 'importing':
+      return 93;
+    case 'starting_vm':
+      return 97;
+    case 'error':
+      return Math.max(12, Math.min(95, snap.percent || 12));
+    default:
+      return 8;
+  }
+}
+
+function WaveBackgroundCanvas({
+  targetProgress,
+  energyMode,
+  isDark,
+  reducedMotion,
+}: {
+  targetProgress: number;
+  energyMode: 'running' | 'paused' | 'done';
+  isDark: boolean;
+  reducedMotion: boolean;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [glFailed, setGlFailed] = useState(false);
+
+  const propsRef = useRef({ targetProgress, energyMode, isDark, reducedMotion });
+  propsRef.current = { targetProgress, energyMode, isDark, reducedMotion };
+
+  useEffect(() => {
+    if (reducedMotion) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const gl = canvas.getContext('webgl', {
+      alpha: false,
+      antialias: false,
+      powerPreference: 'high-performance',
+    });
+    if (!gl) {
+      setGlFailed(true);
+      return;
+    }
+
+    const compileShader = (type: number, src: string) => {
+      const shader = gl.createShader(type);
+      if (!shader) return null;
+      gl.shaderSource(shader, src);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        gl.deleteShader(shader);
+        return null;
+      }
+      return shader;
+    };
+
+    const vs = compileShader(gl.VERTEX_SHADER, WAVE_VS_SRC);
+    const fs = compileShader(gl.FRAGMENT_SHADER, WAVE_FS_SRC);
+    if (!vs || !fs) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      setGlFailed(true);
+      return;
+    }
+
+    const program = gl.createProgram();
+    if (!program) {
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      setGlFailed(true);
+      return;
+    }
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      gl.deleteProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      setGlFailed(true);
+      return;
+    }
+
+    gl.useProgram(program);
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const posLoc = gl.getAttribLocation(program, 'a_pos');
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+    const loc = {
+      res: gl.getUniformLocation(program, 'u_res'),
+      time: gl.getUniformLocation(program, 'u_time'),
+      prog: gl.getUniformLocation(program, 'u_prog'),
+      lag: gl.getUniformLocation(program, 'u_lag'),
+      vel: gl.getUniformLocation(program, 'u_vel'),
+      energy: gl.getUniformLocation(program, 'u_energy'),
+      dark: gl.getUniformLocation(program, 'u_dark'),
+    };
+
+    const state = {
+      display: 0,
+      lag: 0,
+      vel: 0,
+      energy: 1,
+      t: 0,
+      lastTs: 0,
+    };
+
+    let rafId = 0;
+    const render = (ts: number) => {
+      const parent = canvas.parentElement;
+      const rect = parent?.getBoundingClientRect();
+      if (rect && rect.width > 1 && rect.height > 1) {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const tw = Math.round(rect.width * dpr);
+        const th = Math.round(rect.height * dpr);
+        if (canvas.width !== tw || canvas.height !== th) {
+          canvas.width = tw;
+          canvas.height = th;
+          gl.viewport(0, 0, tw, th);
+        }
+
+        const dt = state.lastTs ? Math.min(0.05, (ts - state.lastTs) / 1000) : 0.016;
+        state.lastTs = ts;
+        state.t += dt;
+
+        const { targetProgress: tgt, energyMode: mode, isDark: dark } = propsRef.current;
+        const prevDisplay = state.display;
+        const rate = 1 - Math.exp(-dt * 4.2);
+        const lagRate = 1 - Math.exp(-dt * 2.2);
+        state.display += (tgt - state.display) * rate;
+        state.lag += (state.display - state.lag) * lagRate;
+
+        const instVel = dt > 0 ? (state.display - prevDisplay) / dt : 0;
+        state.vel += (instVel - state.vel) * (1 - Math.exp(-dt * 6.0));
+
+        const targetEnergy = mode === 'done' ? 0.25 : mode === 'paused' ? 0.55 : 1.0;
+        state.energy += (targetEnergy - state.energy) * (1 - Math.exp(-dt * 2.5));
+
+        gl.uniform2f(loc.res, tw, th);
+        gl.uniform1f(loc.time, state.t);
+        gl.uniform1f(loc.prog, state.display);
+        gl.uniform1f(loc.lag, state.lag);
+        gl.uniform1f(loc.vel, Math.max(-0.35, Math.min(0.35, state.vel)));
+        gl.uniform1f(loc.energy, state.energy);
+        gl.uniform1f(loc.dark, dark ? 1.0 : 0.0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+      rafId = window.requestAnimationFrame(render);
+    };
+
+    rafId = window.requestAnimationFrame(render);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      gl.deleteBuffer(buffer);
+      gl.deleteProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+    };
+  }, [reducedMotion]);
+
+  if (reducedMotion || glFailed) {
+    const clamped = Math.max(0, Math.min(1, targetProgress));
+    return (
+      <div
+        className="hi0-os-ob__reduced-bar"
+        style={{ transform: `scaleX(${clamped})` }}
+        aria-hidden="true"
+      />
+    );
+  }
+
+  return <canvas ref={canvasRef} className="hi0-os-ob__wave-canvas" aria-hidden="true" />;
+}
+
+function SpinnerIcon() {
+  return (
+    <svg className="hi0-os-ob__spinner" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+      <circle cx="9" cy="9" r="6.5" stroke="currentColor" strokeOpacity="0.22" strokeWidth="2" />
+      <path d="M9 2.5A6.5 6.5 0 0 1 15.5 9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function CheckBadge() {
+  return (
+    <span className="hi0-os-ob__check" aria-hidden="true">
+      <Check size={11} strokeWidth={2.8} />
+    </span>
+  );
 }
 
 export function Hi0Onboarding({
@@ -77,640 +402,671 @@ export function Hi0Onboarding({
   spaceInitialized,
   onSpaceInitialized,
   onComplete,
-  onClose,
 }: Hi0OnboardingProps) {
-  const { locale, setLocale } = useI18n();
-  const isZh = locale.startsWith('zh');
+  const { t, locale, setLocale } = useI18n();
+  const reducedMotion = useReducedMotion() ?? false;
 
-  const [spaceDirDraft, setSpaceDirDraft] = useState('');
-  const [pickingFolder, setPickingFolder] = useState(false);
-  const [savingSpace, setSavingSpace] = useState(false);
-  const [spaceError, setSpaceError] = useState<string | null>(null);
-  const [bootstrap, setBootstrap] = useState<RuntimeBootstrapSnapshot | null>(null);
-  const [retryingBootstrap, setRetryingBootstrap] = useState(false);
-  const [installingWsl, setInstallingWsl] = useState(false);
-  const [wslNotice, setWslNotice] = useState<string | null>(null);
-  const [appleInstaller, setAppleInstaller] = useState<AppleContainerInstallSnapshot | null>(null);
-
-  const userEditedDirRef = useRef(false);
-  const bootstrapAutoKickRef = useRef(false);
-
-  const canPickFolder =
-    typeof window !== 'undefined' && typeof window.hi0Native?.pickFolder === 'function';
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return true;
+    return document.documentElement.dataset.theme === 'dark';
+  });
 
   useEffect(() => {
-    if (!open) {
-      userEditedDirRef.current = false;
-      return;
-    }
-    if (userEditedDirRef.current) return;
-    const candidate = (
-      !spaceInitialized ? defaultSpaceDir || workspaceDir : workspaceDir || defaultSpaceDir || ''
-    ).trim();
-    if (candidate) setSpaceDirDraft(candidate);
-  }, [open, spaceInitialized, defaultSpaceDir, workspaceDir]);
-
-  const triggerBootstrapStart = useCallback(async () => {
-    setRetryingBootstrap(true);
-    try {
-      const res = await fetch('/api/system/bootstrap/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ forceRetry: true }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { ok?: boolean; bootstrap?: RuntimeBootstrapSnapshot };
-        if (data.ok && data.bootstrap) setBootstrap(data.bootstrap);
-      }
-    } catch {
-      // Ignore transient poll errors
-    } finally {
-      setRetryingBootstrap(false);
-    }
+    if (typeof document === 'undefined') return;
+    const sync = () => setIsDark(document.documentElement.dataset.theme === 'dark');
+    sync();
+    const obs = new MutationObserver(sync);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => obs.disconnect();
   }, []);
 
-  // Poll /api/system/bootstrap while setup card is open
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const langWrapRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
-    if (!open) {
-      bootstrapAutoKickRef.current = false;
-      return;
+    if (!langMenuOpen) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      if (langWrapRef.current && ev.target instanceof Node && langWrapRef.current.contains(ev.target)) {
+        return;
+      }
+      setLangMenuOpen(false);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setLangMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [langMenuOpen]);
+
+  const initialDir = workspaceDir || defaultSpaceDir || '';
+  const [chosenDir, setChosenDir] = useState<string>(initialDir);
+  const [editingDir, setEditingDir] = useState(false);
+  const [draftDir, setDraftDir] = useState<string>(initialDir);
+  const [wsError, setWsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const next = workspaceDir || defaultSpaceDir || '';
+    if (next && !chosenDir) {
+      setChosenDir(next);
+      setDraftDir(next);
     }
+  }, [workspaceDir, defaultSpaceDir, chosenDir]);
+
+  const [confirmed, setConfirmed] = useState(false);
+  const [startingAction, setStartingAction] = useState(false);
+  const [bootstrap, setBootstrap] = useState<RuntimeBootstrapSnapshot | null>(null);
+  const [appleInstaller, setAppleInstaller] = useState<AppleContainerInstallSnapshot | null>(null);
+  const [engineBusy, setEngineBusy] = useState(false);
+  const [wslNeedsReboot, setWslNeedsReboot] = useState(false);
+  const [engineError, setEngineError] = useState<string | null>(null);
+
+  // On mount, inspect current bootstrap snapshot once WITHOUT triggering download.
+  // If a download/boot was already underway (e.g. reload mid-setup), attach seamlessly.
+  useEffect(() => {
+    if (!open) return;
     let cancelled = false;
-    let timer: number | null = null;
+    void fetch('/api/system/bootstrap')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ok?: boolean; bootstrap?: RuntimeBootstrapSnapshot } | null) => {
+        if (cancelled || !data?.ok || !data.bootstrap) return;
+        setBootstrap(data.bootstrap);
+        if (data.bootstrap.phase !== 'idle') {
+          setConfirmed(true);
+        }
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  // Poll bootstrap status continuously once the user confirms setup
+  useEffect(() => {
+    if (!open || !confirmed) return;
+    let cancelled = false;
     const poll = async () => {
       try {
         const res = await fetch('/api/system/bootstrap');
-        if (res.ok && !cancelled) {
-          const data = (await res.json()) as { ok?: boolean; bootstrap?: RuntimeBootstrapSnapshot };
-          if (data.ok && data.bootstrap) {
-            setBootstrap(data.bootstrap);
-            if (data.bootstrap.phase === 'idle' && !bootstrapAutoKickRef.current) {
-              bootstrapAutoKickRef.current = true;
-              void fetch('/api/system/bootstrap/start', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ forceRetry: false }),
-              }).catch(() => null);
-            }
-            const active =
-              data.bootstrap.phase === 'checking' ||
-              data.bootstrap.phase === 'starting_engine' ||
-              data.bootstrap.phase === 'downloading' ||
-              data.bootstrap.phase === 'verifying' ||
-              data.bootstrap.phase === 'importing' ||
-              data.bootstrap.phase === 'starting_vm';
-            timer = window.setTimeout(() => void poll(), active ? 750 : 2800);
-            return;
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { ok?: boolean; bootstrap?: RuntimeBootstrapSnapshot };
+        if (!cancelled && data.ok && data.bootstrap) {
+          setBootstrap(data.bootstrap);
+        }
+      } catch {
+        // Retry next tick
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 450);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [open, confirmed]);
+
+  const isNeedEngine = confirmed && bootstrap?.phase === 'need_container_cli';
+  const isWslEngine = bootstrap?.runtimeEngine === 'wsl2';
+  const isReady = confirmed && Boolean(bootstrap?.ready || bootstrap?.phase === 'ready');
+  const isError = confirmed && bootstrap?.phase === 'error';
+
+  // Poll Apple Container .pkg installer status & auto-recheck when user returns from macOS Installer
+  useEffect(() => {
+    if (!open || !isNeedEngine || isWslEngine) return;
+    let cancelled = false;
+    const pollInstaller = async () => {
+      try {
+        const res = await fetch('/api/system/bootstrap/apple-container');
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { ok?: boolean; installer?: AppleContainerInstallSnapshot };
+        if (!cancelled && data.ok && data.installer) {
+          setAppleInstaller(data.installer);
+          if (data.installer.phase === 'error' && data.installer.error) {
+            setEngineError(data.installer.error);
+          }
+          if (data.installer.phase === 'opened' || data.installer.phase === 'error') {
+            setEngineBusy(false);
           }
         }
       } catch {
         // Ignore transient errors
       }
-      if (!cancelled) {
-        timer = window.setTimeout(() => void poll(), 2000);
-      }
     };
-    void poll();
-    return () => {
-      cancelled = true;
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [open]);
 
-  // Auto-detect Apple container CLI installation on window focus / interval
-  useEffect(() => {
-    if (!open || bootstrap?.phase !== 'need_container_cli') return;
-    const isAppleEngine =
-      bootstrap.runtimeEngine !== 'wsl2' &&
-      bootstrap.runtimeEngine !== 'docker' &&
-      bootstrap.runtimeEngine !== 'podman';
-    const checkSilently = () => {
+    const recheckBootstrap = () => {
       void fetch('/api/system/bootstrap/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ forceRetry: true }),
-      })
-        .then((r) => (r.ok ? (r.json() as Promise<{ ok?: boolean; bootstrap?: RuntimeBootstrapSnapshot }>) : null))
-        .then((data) => {
-          if (data?.ok && data.bootstrap) setBootstrap(data.bootstrap);
-        })
-        .catch(() => null);
+      }).catch(() => null);
     };
-    window.addEventListener('focus', checkSilently);
-    const intervalId = isAppleEngine ? window.setInterval(checkSilently, 2500) : null;
-    return () => {
-      window.removeEventListener('focus', checkSilently);
-      if (intervalId !== null) window.clearInterval(intervalId);
-    };
-  }, [open, bootstrap?.phase, bootstrap?.runtimeEngine]);
 
-  // Poll Apple container installer download progress
-  useEffect(() => {
-    if (
-      !open ||
-      bootstrap?.phase !== 'need_container_cli' ||
-      (appleInstaller?.phase !== 'downloading' && appleInstaller?.phase !== 'verifying')
-    ) {
-      return;
-    }
-    let cancelled = false;
-    let timer: number | null = null;
-    const pollInstaller = async () => {
-      try {
-        const res = await fetch('/api/system/bootstrap/apple-container');
-        if (res.ok && !cancelled) {
-          const data = (await res.json()) as {
-            ok?: boolean;
-            installer?: AppleContainerInstallSnapshot;
-          };
-          if (data.ok && data.installer) {
-            setAppleInstaller(data.installer);
-            if (data.installer.phase === 'downloading' || data.installer.phase === 'verifying') {
-              timer = window.setTimeout(() => void pollInstaller(), 350);
-            }
-            return;
-          }
-        }
-      } catch {
-        // Ignore transient poll errors
+    void pollInstaller();
+    const installerTimer = window.setInterval(() => void pollInstaller(), 500);
+    const recheckTimer = window.setInterval(() => {
+      if (appleInstaller?.phase === 'opened') {
+        recheckBootstrap();
       }
-      if (!cancelled) {
-        timer = window.setTimeout(() => void pollInstaller(), 600);
+    }, 2800);
+    const onFocus = () => {
+      if (appleInstaller?.phase === 'opened') {
+        recheckBootstrap();
       }
     };
-    timer = window.setTimeout(() => void pollInstaller(), 250);
+    window.addEventListener('focus', onFocus);
+
     return () => {
       cancelled = true;
-      if (timer !== null) window.clearTimeout(timer);
+      window.clearInterval(installerTimer);
+      window.clearInterval(recheckTimer);
+      window.removeEventListener('focus', onFocus);
     };
-  }, [open, bootstrap?.phase, appleInstaller?.phase]);
+  }, [open, isNeedEngine, isWslEngine, appleInstaller?.phase]);
 
-  const openExternalLink = useCallback(async (url: string) => {
-    try {
-      const res = await fetch('/api/system/open-external', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url }),
-      });
-      if (res.ok) return;
-    } catch {
-      // Fallback below
-    }
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }, []);
-
-  const handleInstallAppleContainer = useCallback(async () => {
-    try {
-      const res = await fetch('/api/system/bootstrap/install-apple-container', { method: 'POST' });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          ok?: boolean;
-          installer?: AppleContainerInstallSnapshot;
-        };
-        if (data.ok && data.installer) {
-          setAppleInstaller(data.installer);
-          return;
+  const handleChangeWorkspace = useCallback(async () => {
+    setWsError(null);
+    if (window.hi0Native?.pickFolder) {
+      try {
+        const picked = await window.hi0Native.pickFolder();
+        if (picked) {
+          setChosenDir(picked);
+          setDraftDir(picked);
         }
+      } catch {
+        // User cancelled picker
       }
-      setAppleInstaller({
-        phase: 'error',
-        percent: 0,
-        speedBps: 0,
-        error: isZh ? '无法启动下载，请使用下方手动下载链接。' : 'Could not start download. Use the manual download link below.',
-      });
-    } catch {
-      setAppleInstaller({
-        phase: 'error',
-        percent: 0,
-        speedBps: 0,
-        error: isZh ? '下载中断，请重试或手动下载。' : 'Download interrupted. Retry or download manually.',
-      });
-    }
-  }, [isZh]);
-
-  const handleInstallWsl = useCallback(() => {
-    setInstallingWsl(true);
-    setWslNotice(null);
-    void fetch('/api/system/bootstrap/install-wsl', { method: 'POST' })
-      .then((r) => r.json() as Promise<{ ok?: boolean; needsReboot?: boolean; output?: string }>)
-      .then((res) => {
-        if (res.needsReboot) {
-          setWslNotice(
-            isZh
-              ? '已启用 WSL 2，请重启电脑后重新打开 Hi0。'
-              : 'WSL 2 enabled. Restart your PC and reopen Hi0.',
-          );
-          void triggerBootstrapStart();
-        } else if (res.ok) {
-          void triggerBootstrapStart();
-        } else {
-          setWslNotice(
-            res.output ||
-              (isZh ? 'WSL 2 启用失败，请以管理员身份重试。' : 'Failed to enable WSL 2. Retry as Administrator.'),
-          );
-        }
-      })
-      .catch(() => {
-        setWslNotice(isZh ? '无法连接本地服务，请重试。' : 'Could not reach local service. Please retry.');
-      })
-      .finally(() => setInstallingWsl(false));
-  }, [isZh, triggerBootstrapStart]);
-
-  const handlePickSpaceFolder = async () => {
-    if (!window.hi0Native?.pickFolder || pickingFolder || savingSpace) return;
-    setPickingFolder(true);
-    setSpaceError(null);
-    try {
-      const picked = await window.hi0Native.pickFolder();
-      if (picked) {
-        userEditedDirRef.current = true;
-        setSpaceDirDraft(picked);
-      }
-    } catch {
-      setSpaceError(isZh ? '无法打开目录选择器，请手动输入路径。' : 'Could not open folder picker. Enter the path manually.');
-    } finally {
-      setPickingFolder(false);
-    }
-  };
-
-  const phase = bootstrap?.phase ?? 'checking';
-  const runtimeBusy =
-    phase === 'downloading' ||
-    phase === 'verifying' ||
-    phase === 'importing' ||
-    phase === 'starting_engine' ||
-    phase === 'starting_vm' ||
-    phase === 'checking';
-  const runtimeBlocking =
-    Boolean(bootstrap) &&
-    !bootstrap?.ready &&
-    (phase === 'need_container_cli' ||
-      phase === 'downloading' ||
-      phase === 'verifying' ||
-      phase === 'importing');
-
-  const handleEnterDesktop = useCallback(async () => {
-    if (savingSpace || runtimeBlocking) return;
-    const target = spaceDirDraft.trim();
-    if (!target && !spaceInitialized) {
-      setSpaceError(isZh ? '请选择工作区目录。' : 'Please select a workspace folder.');
       return;
     }
-    const needsSave = Boolean(target) && (!spaceInitialized || target !== workspaceDir.trim());
-    if (needsSave) {
-      setSavingSpace(true);
-      setSpaceError(null);
-      try {
-        const result = await selectSpaceDir(target);
-        if (!result.ok || !result.spaceDir) {
-          const rawErr = result.error ?? '';
-          if (rawErr.includes('SPACE_DIR_NOT_EMPTY')) {
-            setSpaceError(
-              isZh
-                ? '该目录非空，请选择空目录或新建子目录（如 ~/Hi0Space）。'
-                : 'Directory is not empty. Pick an empty folder or a new subfolder (e.g. ~/Hi0Space).',
-            );
-          } else if (rawErr.includes('SPACE_DIR_FORBIDDEN')) {
-            setSpaceError(
-              isZh
-                ? '不能直接使用系统或主目录，请选择专属子目录。'
-                : 'Cannot use a system or home root folder. Pick a dedicated subfolder.',
-            );
-          } else {
-            setSpaceError(rawErr || (isZh ? '初始化工作区失败。' : 'Failed to initialize workspace.'));
-          }
+    setDraftDir(chosenDir);
+    setEditingDir(true);
+  }, [chosenDir]);
+
+  const triggerBootstrapStart = useCallback(async () => {
+    setEngineError(null);
+    const res = await fetch('/api/system/bootstrap/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ forceRetry: true }),
+    });
+    const data = (await res.json().catch(() => ({ ok: false }))) as {
+      ok?: boolean;
+      bootstrap?: RuntimeBootstrapSnapshot;
+    };
+    if (data.ok && data.bootstrap) {
+      setBootstrap(data.bootstrap);
+    }
+  }, []);
+
+  const handleStartConfirm = useCallback(async () => {
+    if (startingAction) return;
+    setStartingAction(true);
+    setWsError(null);
+    try {
+      const targetDir = (editingDir ? draftDir : chosenDir).trim();
+      if (!spaceInitialized || (targetDir && targetDir !== workspaceDir)) {
+        const res = await selectSpaceDir(targetDir);
+        if (!res.ok) {
+          setWsError(res.error || t('onboarding.os.sError'));
+          setStartingAction(false);
           return;
         }
-        setSpaceDirDraft(result.spaceDir);
-        onSpaceInitialized(result.spaceDir);
-      } catch {
-        setSpaceError(isZh ? '无法连接本地 Hi0 服务，请稍后重试。' : 'Cannot reach local Hi0 service.');
-        return;
-      } finally {
-        setSavingSpace(false);
+        const resolvedDir = res.spaceDir || targetDir;
+        setChosenDir(resolvedDir);
+        setDraftDir(resolvedDir);
+        setEditingDir(false);
+        onSpaceInitialized(resolvedDir);
       }
+      setConfirmed(true);
+      await triggerBootstrapStart();
+    } catch {
+      setWsError(t('onboarding.os.sError'));
+    } finally {
+      setStartingAction(false);
     }
-    onComplete();
   }, [
-    isZh,
-    onComplete,
+    chosenDir,
+    draftDir,
+    editingDir,
     onSpaceInitialized,
-    runtimeBlocking,
-    savingSpace,
-    spaceDirDraft,
     spaceInitialized,
+    startingAction,
+    t,
+    triggerBootstrapStart,
     workspaceDir,
   ]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && spaceInitialized && onClose) {
-        e.preventDefault();
-        onClose();
+  const handleInstallEngine = useCallback(async () => {
+    setEngineBusy(true);
+    setEngineError(null);
+    try {
+      if (isWslEngine) {
+        const res = await fetch('/api/system/bootstrap/install-wsl', { method: 'POST' });
+        const data = (await res.json().catch(() => ({ ok: false }))) as {
+          ok?: boolean;
+          needsReboot?: boolean;
+          error?: string;
+          output?: string;
+        };
+        if (data.needsReboot) {
+          setWslNeedsReboot(true);
+        } else if (data.ok) {
+          await triggerBootstrapStart();
+        } else {
+          setEngineError(data.error || data.output || t('onboarding.os.sError'));
+        }
+        setEngineBusy(false);
+      } else {
+        const res = await fetch('/api/system/bootstrap/install-apple-container', { method: 'POST' });
+        const data = (await res.json().catch(() => ({ ok: false }))) as {
+          ok?: boolean;
+          installer?: AppleContainerInstallSnapshot;
+          error?: string;
+        };
+        if (data.ok && data.installer) {
+          setAppleInstaller(data.installer);
+          if (data.installer.phase === 'opened' || data.installer.phase === 'error') {
+            setEngineBusy(false);
+          }
+        } else {
+          setEngineError(data.error || t('onboarding.os.sError'));
+          setEngineBusy(false);
+        }
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, spaceInitialized, onClose]);
+    } catch {
+      setEngineError(t('onboarding.os.sError'));
+      setEngineBusy(false);
+    }
+  }, [isWslEngine, t, triggerBootstrapStart]);
+
+  const overallPct = useMemo(() => resolveOverallPercent(bootstrap, confirmed), [bootstrap, confirmed]);
+  const waveTarget = isReady ? 1.07 : confirmed ? Math.max(0.04, overallPct / 100) : 0;
+
+  // Map real backend bootstrap phase into the 4 strictly progressive rows
+  const phase = bootstrap?.phase ?? 'idle';
+  const row0State: 'active' | 'warn' | 'error' | 'done' =
+    isReady ||
+    phase === 'downloading' ||
+    phase === 'verifying' ||
+    phase === 'importing' ||
+    phase === 'starting_vm'
+      ? 'done'
+      : phase === 'need_container_cli'
+        ? 'warn'
+        : phase === 'error'
+          ? 'error'
+          : 'active';
+
+  const row1Visible = confirmed && row0State === 'done';
+  const row1State: 'active' | 'error' | 'done' =
+    isReady || phase === 'verifying' || phase === 'importing' || phase === 'starting_vm'
+      ? 'done'
+      : phase === 'error' && bootstrap?.imagePresent === false
+        ? 'error'
+        : 'active';
+
+  const row2Visible = confirmed && row1Visible && row1State === 'done';
+  const row2State: 'active' | 'error' | 'done' =
+    isReady || phase === 'starting_vm'
+      ? 'done'
+      : phase === 'error' && row1State === 'done'
+        ? 'error'
+        : 'active';
+
+  const row3Visible = confirmed && row2Visible && row2State === 'done';
+  const row3State: 'active' | 'error' | 'done' = isReady
+    ? 'done'
+    : phase === 'error' && row2State === 'done'
+      ? 'error'
+      : 'active';
+
+  const row0Sub =
+    row0State === 'warn'
+      ? t('onboarding.os.subNeedInstall')
+      : row0State === 'active'
+        ? t('onboarding.os.subChecking')
+        : '';
+
+  const downloadSpeed = formatSpeed(bootstrap?.speedBps ?? 0);
+  const row1Sub =
+    row1State === 'active'
+      ? downloadSpeed
+        ? `${Math.round(bootstrap?.percent ?? 0)}% · ${downloadSpeed}`
+        : `${Math.round(bootstrap?.percent ?? 0)}%`
+      : '';
+
+  const row2Sub =
+    row2State === 'active'
+      ? phase === 'importing'
+        ? t('onboarding.os.subImporting')
+        : t('onboarding.os.subVerifying')
+      : '';
+
+  const row3Sub = row3State === 'active' ? t('onboarding.os.subBooting') : '';
+
+  const currentLocaleObj = SUPPORTED_LOCALES.find((l) => l.id === locale) ?? SUPPORTED_LOCALES[0];
+
+  const headingText = !confirmed
+    ? t('onboarding.os.hIdle')
+    : isReady
+      ? t('onboarding.os.hDone')
+      : isNeedEngine
+        ? t('onboarding.os.hNeedEngine')
+        : isError
+          ? t('onboarding.os.hError')
+          : t('onboarding.os.hRun');
+
+  const subtitleText = !confirmed
+    ? t('onboarding.os.sIdle')
+    : isReady
+      ? t('onboarding.os.sDone')
+      : isNeedEngine
+        ? t('onboarding.os.sNeedEngine')
+        : isError
+          ? t('onboarding.os.sError')
+          : t('onboarding.os.sRun');
+
+  const appleBtnText =
+    appleInstaller?.phase === 'downloading'
+      ? `${t('onboarding.os.appleInstalling')} ${Math.round(appleInstaller.percent)}%`
+      : appleInstaller?.phase === 'verifying'
+        ? t('onboarding.os.subVerifying')
+        : engineBusy
+          ? t('onboarding.os.appleInstalling')
+          : t('onboarding.os.appleBtn');
+
+  const engineDescText = isWslEngine
+    ? wslNeedsReboot
+      ? t('onboarding.os.wslReboot')
+      : t('onboarding.os.wslDesc')
+    : appleInstaller?.phase === 'opened'
+      ? t('onboarding.os.appleOpened')
+      : t('onboarding.os.appleDesc');
 
   if (!open) return null;
 
-  const isWslEngine = bootstrap?.runtimeEngine === 'wsl2';
-  const isAppleEngine =
-    bootstrap?.runtimeEngine !== 'wsl2' &&
-    bootstrap?.runtimeEngine !== 'docker' &&
-    bootstrap?.runtimeEngine !== 'podman';
-
-  const runtimeLabel = (() => {
-    if (!bootstrap || phase === 'checking' || phase === 'idle') {
-      return isZh ? '正在检测本地运行环境…' : 'Checking local runtime…';
-    }
-    if (bootstrap.ready || phase === 'ready') {
-      return isZh ? 'Linux 桌面运行环境已就绪' : 'Linux desktop runtime ready';
-    }
-    if (phase === 'need_container_cli') {
-      if (isWslEngine) {
-        return bootstrap.needsReboot
-          ? isZh
-            ? '需要重启电脑以完成 WSL 2 安装'
-            : 'Restart required to finish WSL 2 setup'
-          : isZh
-            ? '需要启用 Windows WSL 2 沙盒'
-            : 'Windows WSL 2 sandbox required';
-      }
-      return isZh ? '需要安装 Apple Container 运行时' : 'Apple Container runtime required';
-    }
-    if (phase === 'downloading') {
-      const pct = Math.max(0, Math.min(100, Math.round(bootstrap.percent || 0)));
-      return isZh ? `正在下载运行环境镜像 ${pct}%` : `Downloading runtime image ${pct}%`;
-    }
-    if (phase === 'verifying') {
-      return isZh ? '正在校验镜像完整性…' : 'Verifying runtime image…';
-    }
-    if (phase === 'importing') {
-      return isZh ? '正在导入运行环境…' : 'Importing runtime image…';
-    }
-    if (phase === 'starting_engine' || phase === 'starting_vm') {
-      return isZh ? '正在唤醒 Linux 桌面…' : 'Waking Linux desktop…';
-    }
-    return isZh ? '运行环境准备失败' : 'Runtime setup failed';
-  })();
-
-  const downloadMeta =
-    bootstrap && phase === 'downloading' && bootstrap.totalBytes > 0
-      ? [
-          `${formatBytesMb(bootstrap.downloadedBytes)} / ${formatBytesMb(bootstrap.totalBytes)}`,
-          formatSpeed(bootstrap.speedBps),
-        ]
-          .filter(Boolean)
-          .join(' · ')
-      : '';
-
   return (
-    <div
-      className="hi0-setup-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={isZh ? 'Hi0 初始化设置' : 'Hi0 Setup'}
-    >
-      <div className="hi0-setup-card">
-        <header className="hi0-setup-head">
-          <div className="hi0-setup-brand">
-            <Hi0Wordmark style={{ height: 20, width: 'auto' }} />
-            <span className="hi0-setup-subtitle">
-              {isZh ? '快速就绪' : 'Quick Setup'}
-            </span>
-          </div>
-          <div className="hi0-setup-head-actions">
-            <button
-              type="button"
-              className="hi0-setup-lang-btn"
-              onClick={() => void setLocale(isZh ? 'en' : 'zh-Hans', { persist: true })}
-            >
-              {isZh ? 'EN' : '中文'}
-            </button>
-            {spaceInitialized && onClose ? (
-              <button
-                type="button"
-                className="hi0-setup-close-btn"
-                aria-label={isZh ? '关闭' : 'Close'}
-                onClick={onClose}
-              >
-                <X size={15} aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
-        </header>
-
-        <div className="hi0-setup-body">
-          {/* 1. Workspace directory */}
-          <section className="hi0-setup-section">
-            <label className="hi0-setup-label" htmlFor="hi0-setup-dir">
-              {isZh ? '工作区目录（Hi0 Space）' : 'Workspace Folder (Hi0 Space)'}
-            </label>
-            <div className="hi0-setup-dir-row">
-              <input
-                id="hi0-setup-dir"
-                type="text"
-                className="hi0-setup-input"
-                value={spaceDirDraft}
-                placeholder="~/Hi0Space"
-                spellCheck={false}
-                onChange={(e) => {
-                  userEditedDirRef.current = true;
-                  setSpaceDirDraft(e.target.value);
-                  if (spaceError) setSpaceError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleEnterDesktop();
-                  }
-                }}
-              />
-              {canPickFolder ? (
-                <button
-                  type="button"
-                  className="hi0-setup-btn hi0-setup-btn--secondary"
-                  disabled={pickingFolder || savingSpace}
-                  onClick={() => void handlePickSpaceFolder()}
-                >
-                  <FolderOpen size={14} aria-hidden="true" />
-                  <span>{isZh ? '选择…' : 'Browse…'}</span>
-                </button>
-              ) : null}
-            </div>
-            {spaceError ? <p className="hi0-setup-error">{spaceError}</p> : null}
-          </section>
-
-          {/* 2. Local Linux runtime */}
-          <section className="hi0-setup-section">
-            <span className="hi0-setup-label">
-              {isZh ? '本地运行环境' : 'Local Runtime'}
-            </span>
-            <div className="hi0-setup-runtime">
-              <div className="hi0-setup-runtime__row">
-                <span className="hi0-setup-runtime__icon" data-state={bootstrap?.ready ? 'ready' : phase}>
-                  {bootstrap?.ready || phase === 'ready' ? (
-                    <CheckCircle2 size={15} aria-hidden="true" />
-                  ) : phase === 'error' || phase === 'need_container_cli' ? (
-                    <AlertTriangle size={15} aria-hidden="true" />
-                  ) : (
-                    <LoaderCircle size={15} className="hi0-spin" aria-hidden="true" />
-                  )}
-                </span>
-                <span className="hi0-setup-runtime__text">{runtimeLabel}</span>
-                {downloadMeta ? (
-                  <span className="hi0-setup-runtime__meta">{downloadMeta}</span>
-                ) : null}
-              </div>
-
-              {bootstrap && (phase === 'downloading' || phase === 'verifying' || phase === 'importing') ? (
-                <div className="hi0-setup-progress" role="progressbar" aria-valuenow={Math.round(bootstrap.percent || 0)} aria-valuemin={0} aria-valuemax={100}>
-                  <div
-                    className="hi0-setup-progress__fill"
-                    style={{
-                      width: `${phase === 'downloading' ? Math.max(4, Math.min(100, bootstrap.percent || 0)) : 100}%`,
-                    }}
-                  />
-                </div>
-              ) : null}
-
-              {bootstrap && phase === 'need_container_cli' ? (
-                <div className="hi0-setup-runtime__actions">
-                  {isWslEngine && !bootstrap.needsReboot ? (
-                    <button
-                      type="button"
-                      className="hi0-setup-btn hi0-setup-btn--secondary"
-                      disabled={installingWsl}
-                      onClick={handleInstallWsl}
-                    >
-                      <Download size={13.5} aria-hidden="true" />
-                      <span>
-                        {installingWsl
-                          ? isZh
-                            ? '正在启用 WSL 2…'
-                            : 'Enabling WSL 2…'
-                          : isZh
-                            ? '一键启用 WSL 2'
-                            : 'Enable WSL 2'}
-                      </span>
-                    </button>
-                  ) : isAppleEngine ? (
-                    <>
-                      <button
-                        type="button"
-                        className="hi0-setup-btn hi0-setup-btn--secondary"
-                        disabled={
-                          appleInstaller?.phase === 'downloading' ||
-                          appleInstaller?.phase === 'verifying'
-                        }
-                        onClick={() => void handleInstallAppleContainer()}
-                      >
-                        <Download size={13.5} aria-hidden="true" />
-                        <span>
-                          {appleInstaller?.phase === 'downloading'
-                            ? isZh
-                              ? `下载安装器 ${appleInstaller.percent}%`
-                              : `Downloading ${appleInstaller.percent}%`
-                            : appleInstaller?.phase === 'verifying'
-                              ? isZh
-                                ? '校验签名…'
-                                : 'Verifying…'
-                              : appleInstaller?.phase === 'opened'
-                                ? isZh
-                                  ? '已打开安装器'
-                                  : 'Installer Opened'
-                                : isZh
-                                  ? '下载并安装 Apple Container'
-                                  : 'Install Apple Container'}
-                        </span>
-                      </button>
-                      {bootstrap.containerDownloadUrl ? (
-                        <button
-                          type="button"
-                          className="hi0-setup-btn hi0-setup-btn--ghost"
-                          onClick={() => void openExternalLink(bootstrap.containerDownloadUrl)}
-                        >
-                          <ExternalLink size={13} aria-hidden="true" />
-                          <span>{isZh ? '手动下载' : 'Direct Link'}</span>
-                        </button>
-                      ) : null}
-                    </>
-                  ) : bootstrap.containerDownloadUrl ? (
-                    <button
-                      type="button"
-                      className="hi0-setup-btn hi0-setup-btn--secondary"
-                      onClick={() => void openExternalLink(bootstrap.containerDownloadUrl)}
-                    >
-                      <ExternalLink size={13} aria-hidden="true" />
-                      <span>{isZh ? '下载运行时' : 'Download Runtime'}</span>
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="hi0-setup-btn hi0-setup-btn--ghost"
-                    disabled={retryingBootstrap}
-                    onClick={() => void triggerBootstrapStart()}
-                  >
-                    <RefreshCw size={13} aria-hidden="true" />
-                    <span>{isZh ? '重新检测' : 'Recheck'}</span>
-                  </button>
-                </div>
-              ) : null}
-
-              {bootstrap && phase === 'error' ? (
-                <div className="hi0-setup-runtime__actions">
-                  {bootstrap.error ? (
-                    <p className="hi0-setup-error">{bootstrap.error}</p>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="hi0-setup-btn hi0-setup-btn--secondary"
-                    disabled={retryingBootstrap}
-                    onClick={() => void triggerBootstrapStart()}
-                  >
-                    <RefreshCw size={13} aria-hidden="true" />
-                    <span>{isZh ? '重试' : 'Retry'}</span>
-                  </button>
-                </div>
-              ) : null}
-
-              {wslNotice ? <p className="hi0-setup-error">{wslNotice}</p> : null}
-              {appleInstaller?.phase === 'error' && appleInstaller.error ? (
-                <p className="hi0-setup-error">{appleInstaller.error}</p>
-              ) : null}
-            </div>
-          </section>
+    <div className="hi0-os-ob" role="dialog" aria-modal="true" aria-label={headingText}>
+      {/* Top Bar: Pure Brand Mark + 11-Locale W3C Autonym Picker */}
+      <header className="hi0-os-ob__top">
+        <div className="hi0-os-ob__mark" aria-label="Hi0 Computer">
+          <Hi0Wordmark aria-label="Hi0 Computer" />
         </div>
 
-        <footer className="hi0-setup-foot">
-          <span className="hi0-setup-hint">
-            {runtimeBusy && !runtimeBlocking
-              ? isZh
-                ? '后台唤醒中，可直接进入桌面'
-                : 'Waking in background — ready to enter'
-              : isZh
-                ? 'Agent 连接与安全策略可在系统设置中随时配置'
-                : 'Connect agents & policies anytime in Settings'}
-          </span>
+        <div className="hi0-os-ob__lang-wrap" ref={langWrapRef}>
           <button
             type="button"
-            className="hi0-setup-btn hi0-setup-btn--primary"
-            disabled={savingSpace || runtimeBlocking}
-            onClick={() => void handleEnterDesktop()}
+            className="hi0-os-ob__lang-btn"
+            aria-label={t('onboarding.os.langAria')}
+            aria-haspopup="listbox"
+            aria-expanded={langMenuOpen}
+            onClick={() => setLangMenuOpen((v) => !v)}
           >
-            {savingSpace
-              ? isZh
-                ? '正在初始化…'
-                : 'Initializing…'
-              : isZh
-                ? '进入 Hi0 桌面'
-                : 'Enter Hi0 Desktop'}
+            <Globe size={15} strokeWidth={1.8} aria-hidden="true" />
+            <span>{currentLocaleObj.autonym}</span>
+            <ChevronDown size={13} strokeWidth={1.8} style={{ opacity: 0.6 }} aria-hidden="true" />
           </button>
-        </footer>
-      </div>
+
+          {langMenuOpen ? (
+            <div className="hi0-os-ob__lang-menu" role="listbox" aria-label={t('onboarding.os.langAria')}>
+              {SUPPORTED_LOCALES.map((opt) => {
+                const selected = opt.id === locale;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className="hi0-os-ob__lang-opt"
+                    data-selected={selected}
+                    onClick={() => {
+                      void setLocale(opt.id, { persist: true });
+                      setLangMenuOpen(false);
+                    }}
+                  >
+                    <span>{opt.autonym}</span>
+                    {selected ? <Check size={13} strokeWidth={2.2} style={{ opacity: 0.78 }} /> : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      </header>
+
+      {/* Center Stage */}
+      <main className="hi0-os-ob__center">
+        <h1 className="hi0-os-ob__title">{headingText}</h1>
+        <p className="hi0-os-ob__subtitle">{subtitleText}</p>
+
+        {/* Unified WebGL Wave Progress Vessel — hidden completely until user confirms */}
+        <div className="hi0-os-ob__mount" data-shown={confirmed}>
+          <div className="hi0-os-ob__mount-inner">
+            <div className="hi0-os-ob__card">
+              {confirmed ? (
+                <WaveBackgroundCanvas
+                  targetProgress={waveTarget}
+                  energyMode={isReady ? 'done' : isNeedEngine || isError ? 'paused' : 'running'}
+                  isDark={isDark}
+                  reducedMotion={reducedMotion}
+                />
+              ) : null}
+
+              <div className="hi0-os-ob__content">
+                <div className="hi0-os-ob__header">
+                  <span className="hi0-os-ob__card-title">{t('onboarding.os.cardTitle')}</span>
+                  <div className="hi0-os-ob__header-right">
+                    {isReady ? (
+                      <span className="hi0-os-ob__done-badge">{t('onboarding.os.doneBadge')}</span>
+                    ) : (
+                      <span className="hi0-os-ob__pct">{overallPct}%</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="hi0-os-ob__list">
+                  {/* Row 0: Runtime component check (+ inline single-button Apple Container / WSL 2) */}
+                  <div className="hi0-os-ob__row" data-visible={confirmed} data-state={row0State}>
+                    <div className="hi0-os-ob__row-inner">
+                      <div className="hi0-os-ob__row-main">
+                        <span className="hi0-os-ob__glyph">
+                          {row0State === 'done' ? (
+                            <CheckBadge />
+                          ) : row0State === 'warn' ? (
+                            <span className="hi0-os-ob__warn-dot" aria-hidden="true">!</span>
+                          ) : row0State === 'error' ? (
+                            <span className="hi0-os-ob__err-dot" aria-hidden="true">!</span>
+                          ) : (
+                            <SpinnerIcon />
+                          )}
+                        </span>
+                        <span className="hi0-os-ob__row-label">{t('onboarding.os.taskCheck')}</span>
+                        <span className="hi0-os-ob__row-sub">{row0Sub}</span>
+                      </div>
+
+                      <div className="hi0-os-ob__inline-wrap" data-open={isNeedEngine}>
+                        <div className="hi0-os-ob__inline-inner">
+                          <div className="hi0-os-ob__inline-box">
+                            <p className="hi0-os-ob__inline-desc">
+                              {engineError ? engineError : engineDescText}
+                            </p>
+                            <div className="hi0-os-ob__inline-actions">
+                              {appleInstaller?.phase === 'opened' || wslNeedsReboot ? (
+                                <button
+                                  type="button"
+                                  className="hi0-os-ob__sm-btn"
+                                  onClick={() => void triggerBootstrapStart()}
+                                >
+                                  {t('onboarding.os.engineRecheck')}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="hi0-os-ob__sm-btn"
+                                  disabled={
+                                    engineBusy ||
+                                    appleInstaller?.phase === 'downloading' ||
+                                    appleInstaller?.phase === 'verifying'
+                                  }
+                                  onClick={() => void handleInstallEngine()}
+                                >
+                                  {isWslEngine
+                                    ? engineBusy
+                                      ? t('onboarding.os.wslInstalling')
+                                      : t('onboarding.os.wslBtn')
+                                    : appleBtnText}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Row 1: Download desktop environment */}
+                  <div className="hi0-os-ob__row" data-visible={row1Visible} data-state={row1State}>
+                    <div className="hi0-os-ob__row-inner">
+                      <div className="hi0-os-ob__row-main">
+                        <span className="hi0-os-ob__glyph">
+                          {row1State === 'done' ? (
+                            <CheckBadge />
+                          ) : row1State === 'error' ? (
+                            <span className="hi0-os-ob__err-dot" aria-hidden="true">!</span>
+                          ) : (
+                            <SpinnerIcon />
+                          )}
+                        </span>
+                        <span className="hi0-os-ob__row-label">{t('onboarding.os.taskDownload')}</span>
+                        <span className="hi0-os-ob__row-sub">{row1Sub}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Row 2: Verify integrity & import */}
+                  <div className="hi0-os-ob__row" data-visible={row2Visible} data-state={row2State}>
+                    <div className="hi0-os-ob__row-inner">
+                      <div className="hi0-os-ob__row-main">
+                        <span className="hi0-os-ob__glyph">
+                          {row2State === 'done' ? (
+                            <CheckBadge />
+                          ) : row2State === 'error' ? (
+                            <span className="hi0-os-ob__err-dot" aria-hidden="true">!</span>
+                          ) : (
+                            <SpinnerIcon />
+                          )}
+                        </span>
+                        <span className="hi0-os-ob__row-label">{t('onboarding.os.taskVerify')}</span>
+                        <span className="hi0-os-ob__row-sub">{row2Sub}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Row 3: Start desktop */}
+                  <div className="hi0-os-ob__row" data-visible={row3Visible} data-state={row3State}>
+                    <div className="hi0-os-ob__row-inner">
+                      <div className="hi0-os-ob__row-main">
+                        <span className="hi0-os-ob__glyph">
+                          {row3State === 'done' ? (
+                            <CheckBadge />
+                          ) : row3State === 'error' ? (
+                            <span className="hi0-os-ob__err-dot" aria-hidden="true">!</span>
+                          ) : (
+                            <SpinnerIcon />
+                          )}
+                        </span>
+                        <span className="hi0-os-ob__row-label">{t('onboarding.os.taskBoot')}</span>
+                        <span className="hi0-os-ob__row-sub">{row3Sub}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {isError && bootstrap?.error ? (
+                  <div className="hi0-os-ob__error-bar" role="alert">
+                    {bootstrap.error}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      {/* Bottom Anchored Primary Action + Quiet Workspace Path */}
+      <footer className="hi0-os-ob__bottom">
+        <button
+          type="button"
+          className="hi0-os-ob__cta"
+          data-hidden={confirmed && !isReady && !isError}
+          disabled={startingAction}
+          onClick={() => {
+            if (isReady) {
+              onComplete();
+            } else if (isError) {
+              void triggerBootstrapStart();
+            } else {
+              void handleStartConfirm();
+            }
+          }}
+        >
+          {isReady
+            ? t('onboarding.os.ctaEnter')
+            : isError
+              ? t('onboarding.os.ctaRetry')
+              : t('onboarding.os.ctaStart')}
+        </button>
+
+        <div className="hi0-os-ob__ws" data-hidden={confirmed}>
+          {editingDir ? (
+            <div className="hi0-os-ob__ws-edit">
+              <input
+                type="text"
+                className="hi0-os-ob__ws-input"
+                value={draftDir}
+                onChange={(ev) => setDraftDir(ev.target.value)}
+                onKeyDown={(ev) => {
+                  if (ev.key === 'Enter') {
+                    setChosenDir(draftDir.trim() || chosenDir);
+                    setEditingDir(false);
+                  } else if (ev.key === 'Escape') {
+                    setEditingDir(false);
+                  }
+                }}
+                autoFocus
+              />
+              <button
+                type="button"
+                className="hi0-os-ob__ws-link"
+                onClick={() => {
+                  setChosenDir(draftDir.trim() || chosenDir);
+                  setEditingDir(false);
+                }}
+              >
+                {t('common.save')}
+              </button>
+            </div>
+          ) : (
+            <>
+              <span>{t('onboarding.os.wsPrefix')}</span>
+              <code>{formatDisplayPath(chosenDir)}</code>
+              <span>·</span>
+              <button
+                type="button"
+                className="hi0-os-ob__ws-link"
+                onClick={() => void handleChangeWorkspace()}
+              >
+                {t('onboarding.os.wsChange')}
+              </button>
+            </>
+          )}
+          {wsError ? <div className="hi0-os-ob__ws-err">{wsError}</div> : null}
+        </div>
+      </footer>
     </div>
   );
 }

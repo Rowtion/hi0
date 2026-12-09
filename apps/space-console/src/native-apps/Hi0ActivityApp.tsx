@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { LayoutGroup, motion, useReducedMotion } from 'motion/react';
 import {
   ArrowLeft,
@@ -41,7 +41,6 @@ export interface Hi0ActivityAppProps {
   resources?: RuntimeResourcesInfo | null;
   gpu?: RuntimeGpuInfo | null;
   demoMode?: boolean;
-  builtinAgentEnabled?: boolean;
   resetting?: boolean;
   onResetVm?: () => void;
   onAgentChanged?: () => void;
@@ -250,7 +249,6 @@ export function Hi0ActivityApp({
   resources = null,
   gpu = null,
   demoMode = false,
-  builtinAgentEnabled = false,
   resetting = false,
   onResetVm,
   onAgentChanged,
@@ -262,6 +260,8 @@ export function Hi0ActivityApp({
   const reducedMotion = useReducedMotion() ?? false;
   const [osUsers, setOsUsers] = useState<ActivityOsUserSummary[]>([]);
   const [hostClients, setHostClients] = useState<ActivityHostClientSummary[]>([]);
+  const [clientsLoaded, setClientsLoaded] = useState(false);
+  const autoSwitchedEmptyMcpRef = useRef(false);
   const [usersRev, setUsersRev] = useState(0);
   const [railView, setRailView] = useState<RailView>(() =>
     initialTarget === 'mcp' || initialTarget === 'resources' ? initialTarget : 'activity',
@@ -294,6 +294,7 @@ export function Hi0ActivityApp({
         if (!cancelled) {
           if (Array.isArray(data.clients)) setHostClients(data.clients);
           if (Array.isArray(data.users)) setOsUsers(data.users);
+          setClientsLoaded(true);
         }
       } catch {
         // Ignore transient network errors
@@ -348,6 +349,23 @@ export function Hi0ActivityApp({
     () => recentOutputs.filter((o) => !o.isDirectory),
     [recentOutputs],
   );
+
+  // If Activity is opened in a completely empty system (no connected agent, no runs, no outputs),
+  // guide the user straight to the Connect AI Clients view instead of showing two blank panes.
+  useEffect(() => {
+    if (demoMode || !clientsLoaded || autoSwitchedEmptyMcpRef.current) return;
+    if (initialTarget === 'resources') return;
+    const anyConnectedBuiltin = hostClients.some((c) => c.connected);
+    const isEmptyUnconnected =
+      !anyConnectedBuiltin &&
+      agents.length === 0 &&
+      entries.length === 0 &&
+      fileOutputs.length === 0;
+    if (isEmptyUnconnected) {
+      autoSwitchedEmptyMcpRef.current = true;
+      setRailView('mcp');
+    }
+  }, [demoMode, clientsLoaded, hostClients, agents.length, entries.length, fileOutputs.length, initialTarget]);
 
   // Resolve active right-pane target strictly following the left-side selection
   const resolvedTarget = useMemo(() => {
@@ -1007,7 +1025,6 @@ export function Hi0ActivityApp({
               <div className="hi0-act-panel__inner">
                 <McpSettingsSection
                   settingsOpen={true}
-                  builtinAgentEnabled={builtinAgentEnabled}
                   onChanged={() => {
                     setUsersRev((r) => r + 1);
                     onAgentChanged?.();

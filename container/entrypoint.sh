@@ -69,8 +69,7 @@ PY
   fi
 fi
 
-mkdir -p /run/hi0-gui /run/hi0-agent /run/hi0-docker /host /var/lib/hi0-browser-profile /opt/hi0-apps /opt/hi0-apps/system-agent/fx-home /workspace/input /workspace/downloads /workspace/out
-chmod 0700 /run/hi0-agent /opt/hi0-apps/system-agent /opt/hi0-apps/system-agent/fx-home || true
+mkdir -p /run/hi0-gui /run/hi0-docker /host /var/lib/hi0-browser-profile /opt/hi0-apps /workspace/input /workspace/downloads /workspace/out
 chown root:hi0ws /run/hi0-docker && chmod 0750 /run/hi0-docker || true
 chown guiuser:hi0ws /host && chmod 0755 /host || true
 mkdir -p \

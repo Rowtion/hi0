@@ -343,5 +343,22 @@
   "tour.scenario.starryGallery.tag": "インタラクティブ Web",
   "tour.scenario.starryGallery.title": "星空スクロールギャラリー",
   "tour.scenario.starryGallery.desc": "外部依存ゼロでローカル即起動",
-  "tour.scenario.starryGallery.prompt": "Hi0 を使って、満天の星空アニメーション背景と洗練されたスクロールギャラリーを備えた、ローカルで一瞬で開く高級感あふれるインタラクティブ Web ページを作り、完成したら見せてください。"
+  "tour.scenario.starryGallery.prompt": "Hi0 を使って、満天の星空アニメーション背景と洗練されたスクロールギャラリーを備えた、ローカルで一瞬で開く高級感あふれるインタラクティブ Web ページを作り、完成したら見せてください。",
+  "drawer.state.unconnected": "Agent 未接続",
+  "drawer.connect.tagConnected": "{{count}} 件の Agent が接続済み",
+  "drawer.connect.title": "AI クライアントを接続",
+  "drawer.connect.subDetected": "インストール済みの AI クライアントを {{count}} 件検出しました。クリックで MCP 設定を書き込みます。",
+  "drawer.connect.subEmpty": "対応クライアントが検出されませんでした。カスタム MCP を追加できます。",
+  "drawer.connect.customOrb": "カスタム MCP",
+  "drawer.connect.customBack": "クライアント一覧に戻る",
+  "drawer.connect.customTitle": "カスタム MCP クライアントを接続",
+  "drawer.connect.customSub": "Streamable HTTP MCP 対応ツール専用の ID とトークンを発行します。",
+  "drawer.connect.customPlaceholder": "例: My Agent / OpenHands",
+  "drawer.connect.customCreate": "設定を生成",
+  "drawer.connect.customCopyJson": "JSON をコピー",
+  "drawer.connect.done": "完了",
+  "drawer.connect.historyBanner": "接続中の Agent はありません（履歴と出力は保持されます）",
+  "drawer.connect.historyAction": "接続する",
+  "drawer.connect.connecting": "{{name}} の MCP 設定を書き込み中…",
+  "drawer.connect.error": "接続に失敗しました。もう一度お試しください"
 }

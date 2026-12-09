@@ -23,7 +23,6 @@
     "start": "node dist/cli.js"
   },
   "dependencies": {
-    "@hi0/hi0-agent": "workspace:*",
     "@hi0/protocol": "workspace:*",
     "wland": "0.1.0-261125-0023837",
     "ws": "^8.18.3"

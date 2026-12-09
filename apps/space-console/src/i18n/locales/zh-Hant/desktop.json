@@ -343,5 +343,22 @@
   "tour.scenario.starryGallery.tag": "互動網頁",
   "tour.scenario.starryGallery.title": "互動星空畫廊",
   "tour.scenario.starryGallery.desc": "本機秒開零外連特效",
-  "tour.scenario.starryGallery.prompt": "用 Hi0 幫我寫一個讓人一眼驚豔的互動式網頁，包含滿天星空動效背景與精緻的捲動畫廊，要求本機秒開、設計具高級感，寫完後給我看。"
+  "tour.scenario.starryGallery.prompt": "用 Hi0 幫我寫一個讓人一眼驚豔的互動式網頁，包含滿天星空動效背景與精緻的捲動畫廊，要求本機秒開、設計具高級感，寫完後給我看。",
+  "drawer.state.unconnected": "尚未連接 Agent",
+  "drawer.connect.tagConnected": "已連接 {{count}} 個 Agent",
+  "drawer.connect.title": "連接你的 AI 用戶端",
+  "drawer.connect.subDetected": "已自動偵測到本機安裝的 {{count}} 個 AI 用戶端，點擊一鍵寫入 MCP 設定。",
+  "drawer.connect.subEmpty": "未偵測到已安裝的內建用戶端，可新增自訂 MCP 用戶端連接。",
+  "drawer.connect.customOrb": "自訂 MCP",
+  "drawer.connect.customBack": "返回用戶端列表",
+  "drawer.connect.customTitle": "連接自訂 MCP 用戶端",
+  "drawer.connect.customSub": "為任意支援 Streamable HTTP MCP 的外部工具建立專屬身分與權杖。",
+  "drawer.connect.customPlaceholder": "例如：My Agent / OpenHands",
+  "drawer.connect.customCreate": "產生設定",
+  "drawer.connect.customCopyJson": "複製 JSON",
+  "drawer.connect.done": "完成",
+  "drawer.connect.historyBanner": "目前無已連接的 Agent（歷史記錄與產出物仍保留）",
+  "drawer.connect.historyAction": "去連接",
+  "drawer.connect.connecting": "正在寫入 {{name}} 的 MCP 設定…",
+  "drawer.connect.error": "連接失敗，請重試"
 }

@@ -343,5 +343,22 @@
   "tour.scenario.starryGallery.tag": "Interactive Web",
   "tour.scenario.starryGallery.title": "Starry Sky Gallery",
   "tour.scenario.starryGallery.desc": "Zero-CDN scrolling gallery",
-  "tour.scenario.starryGallery.prompt": "Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done."
+  "tour.scenario.starryGallery.prompt": "Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done.",
+  "drawer.state.unconnected": "No agent connected",
+  "drawer.connect.tagConnected": "{{count}} agent(s) connected",
+  "drawer.connect.title": "Connect your AI client",
+  "drawer.connect.subDetected": "Detected {{count}} installed AI client(s) on this machine. Click to write the MCP config.",
+  "drawer.connect.subEmpty": "No built-in clients detected yet. Add a custom MCP client to connect.",
+  "drawer.connect.customOrb": "Custom MCP",
+  "drawer.connect.customBack": "Back to clients",
+  "drawer.connect.customTitle": "Connect custom MCP client",
+  "drawer.connect.customSub": "Create a dedicated identity and bearer token for any Streamable HTTP MCP client.",
+  "drawer.connect.customPlaceholder": "e.g. My Agent / OpenHands",
+  "drawer.connect.customCreate": "Generate",
+  "drawer.connect.customCopyJson": "Copy JSON",
+  "drawer.connect.done": "Done",
+  "drawer.connect.historyBanner": "No agent connected (past runs & outputs remain available)",
+  "drawer.connect.historyAction": "Connect",
+  "drawer.connect.connecting": "Writing MCP config for {{name}}…",
+  "drawer.connect.error": "Connection failed, please try again"
 }

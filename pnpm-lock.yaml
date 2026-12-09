@@ -18,6 +18,18 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  apps/cloud-demo:
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^4.20260301.0
+        version: 4.20260702.1
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      wrangler:
+        specifier: ^4.70.0
+        version: 4.171.0(@cloudflare/workers-types@4.20260702.1)(@types/node@24.13.3)
+
   apps/cloud-preview:
     devDependencies:
       '@cloudflare/workers-types':
@@ -164,19 +176,6 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
-  packages/hi0-agent:
-    dependencies:
-      '@hi0/protocol':
-        specifier: workspace:*
-        version: link:../protocol
-      libfx:
-        specifier: 0.0.18
-        version: 0.0.18
-    devDependencies:
-      typescript:
-        specifier: ^5.9.3
-        version: 5.9.3
-
   packages/mcp-server:
     dependencies:
       '@hi0/protocol':
@@ -230,9 +229,6 @@ importers:
 
   packages/wland-hub:
     dependencies:
-      '@hi0/hi0-agent':
-        specifier: workspace:*
-        version: link:../hi0-agent
       '@hi0/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -919,32 +915,6 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.9':
     resolution: {integrity: sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==}
-
-  '@libfx/libfx-darwin-arm64@0.0.18':
-    resolution: {integrity: sha512-/kceXY20WGPyjWHbQoh8+N6/MwilgwTVtlbegwXc2cSWh7IjxfVsRrIWLhapo9kV/9WuVqJEuofLZ6AC+azSgw==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@libfx/libfx-darwin-x64@0.0.18':
-    resolution: {integrity: sha512-njuj4WPry2XGr4QjQ0IFDhIvlpr+AE7FiHDz4GmKIskZcQr2XuY0Akn15Gg8gkSUs23dksP02uAIMPUTgVSeOg==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-    cpu: [x64]
-    os: [darwin]
-
-  '@libfx/libfx-linux-arm64-gnu@0.0.18':
-    resolution: {integrity: sha512-pmnrxPecH1ZQ+SlIBPWqiwvRBvvaIifGjWJUMivjK5zO5NykVm9Dpxvcq+wiIOBxq8ELlOHeus2AP8Erp2GV1Q==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-    cpu: [arm64]
-    os: [linux]
-    libc: [glibc]
-
-  '@libfx/libfx-linux-x64-gnu@0.0.18':
-    resolution: {integrity: sha512-juIjPE2K1mhh8Zliehqah4dSyAJfVuvv/zj0y3yYDwVTyiW3kP7aJsVkv4Ink9yCpaqI84XEDfUFHWQyZfFzJg==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-    cpu: [x64]
-    os: [linux]
-    libc: [glibc]
 
   '@poppinss/colors@4.1.6':
     resolution: {integrity: sha512-H9xkIdFswbS8n1d6vmRd8+c10t2Qe+rZITbbDHHkQixH5+2x1FDGmi/0K+WgWiqQFKPSlIYB7jlH6Kpfn6Fleg==}
@@ -2083,10 +2053,6 @@ packages:
     resolution: {integrity: sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==}
     engines: {node: '>=6'}
 
-  libfx@0.0.18:
-    resolution: {integrity: sha512-MH00vjVF1pqxcPzop/ZezSkIMENaLtHy8LCGJN7btsoTWW+OlzNXw1zm0aNJ6vRJBXfJ9x5D42GYhGUGbXdp2g==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-
   lightningcss-android-arm64@1.33.0:
     resolution: {integrity: sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==}
     engines: {node: '>= 12.0.0'}
@@ -2985,18 +2951,6 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
-
-  '@libfx/libfx-darwin-arm64@0.0.18':
-    optional: true
-
-  '@libfx/libfx-darwin-x64@0.0.18':
-    optional: true
-
-  '@libfx/libfx-linux-arm64-gnu@0.0.18':
-    optional: true
-
-  '@libfx/libfx-linux-x64-gnu@0.0.18':
-    optional: true
 
   '@poppinss/colors@4.1.6':
     dependencies:
@@ -4161,13 +4115,6 @@ snapshots:
   json5@2.2.3: {}
 
   kleur@4.1.5: {}
-
-  libfx@0.0.18:
-    optionalDependencies:
-      '@libfx/libfx-darwin-arm64': 0.0.18
-      '@libfx/libfx-darwin-x64': 0.0.18
-      '@libfx/libfx-linux-arm64-gnu': 0.0.18
-      '@libfx/libfx-linux-x64-gnu': 0.0.18
 
   lightningcss-android-arm64@1.33.0:
     optional: true

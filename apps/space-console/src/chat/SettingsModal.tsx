@@ -3,14 +3,18 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Cpu,
+  FolderOpen,
   Globe,
   Info,
   Moon,
   Palette,
+  PlugZap,
   RefreshCw,
   RotateCcw,
   Search,
   Settings,
+  ShieldCheck,
   Sun,
   SunMoon,
   X,
@@ -144,6 +148,13 @@ export interface SettingsModalProps {
   onRemoveCustomWallpaper: () => void;
   resetting: boolean;
   onResetVm: () => void;
+  workspaceDir?: string;
+  firewallActive?: boolean;
+  blockedCidrs?: readonly string[];
+  onOpenSpaceFinder?: () => void;
+  onChangeSpaceDir?: () => void;
+  onOpenMcp?: () => void;
+  onOpenResources?: () => void;
   initialUpdateInfo?: Hi0UpdateInfo | null;
   onUpdateInfoChange?: (info: Hi0UpdateInfo | null) => void;
 }
@@ -163,6 +174,13 @@ export function SettingsModal({
   onRemoveCustomWallpaper,
   resetting,
   onResetVm,
+  workspaceDir = '',
+  firewallActive = false,
+  blockedCidrs = [],
+  onOpenSpaceFinder,
+  onChangeSpaceDir,
+  onOpenMcp,
+  onOpenResources,
   initialUpdateInfo = null,
   onUpdateInfoChange,
 }: SettingsModalProps) {
@@ -610,6 +628,119 @@ export function SettingsModal({
                         </span>
                       </button>
                     </div>
+
+                    {!demoMode && (onOpenMcp || onOpenResources) ? (
+                      <div className="hi0-macset__group">
+                        {onOpenMcp ? (
+                          <button
+                            type="button"
+                            className="hi0-macset__row hi0-macset__row--drill"
+                            onClick={onOpenMcp}
+                          >
+                            <span className="hi0-macset__row-left">
+                              <span className="hi0-macset__cat-icon hi0-macset__cat-icon--purple">
+                                <PlugZap size={13} aria-hidden="true" />
+                              </span>
+                              <span className="hi0-macset__row-title">
+                                {t('settings.cat.mcp')}
+                              </span>
+                            </span>
+                            <span className="hi0-macset__row-right">
+                              <span>{t('catalog.app.activity')}</span>
+                              <ChevronRight size={14} aria-hidden="true" />
+                            </span>
+                          </button>
+                        ) : null}
+
+                        {onOpenResources ? (
+                          <button
+                            type="button"
+                            className="hi0-macset__row hi0-macset__row--drill"
+                            onClick={onOpenResources}
+                          >
+                            <span className="hi0-macset__row-left">
+                              <span className="hi0-macset__cat-icon hi0-macset__cat-icon--teal">
+                                <Cpu size={13} aria-hidden="true" />
+                              </span>
+                              <span className="hi0-macset__row-title">
+                                {t('settings.cat.resources')}
+                              </span>
+                            </span>
+                            <span className="hi0-macset__row-right">
+                              <span>{t('catalog.app.activity')}</span>
+                              <ChevronRight size={14} aria-hidden="true" />
+                            </span>
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {!demoMode ? (
+                      <div className="hi0-macset__group">
+                        {workspaceDir ? (
+                          <div className="hi0-macset__row">
+                            <span className="hi0-macset__row-left" style={{ minWidth: 0 }}>
+                              <span className="hi0-macset__cat-icon hi0-macset__cat-icon--blue">
+                                <FolderOpen size={13} aria-hidden="true" />
+                              </span>
+                              <span className="hi0-macset__row-text" style={{ minWidth: 0 }}>
+                                <span className="hi0-macset__row-title">
+                                  {locale.startsWith('zh') ? '工作区目录' : 'Workspace Folder'}
+                                </span>
+                                <span
+                                  className="hi0-macset__row-sub hi0-macset__mono"
+                                  title={workspaceDir}
+                                  style={{
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                    maxWidth: 220,
+                                  }}
+                                >
+                                  {workspaceDir}
+                                </span>
+                              </span>
+                            </span>
+                            <span className="hi0-macset__row-right" style={{ gap: 6 }}>
+                              {onOpenSpaceFinder ? (
+                                <ArcButton size="sm" variant="secondary" onClick={onOpenSpaceFinder}>
+                                  {locale.startsWith('zh') ? '打开' : 'Open'}
+                                </ArcButton>
+                              ) : null}
+                              {onChangeSpaceDir &&
+                              typeof window !== 'undefined' &&
+                              typeof window.hi0Native?.pickFolder === 'function' ? (
+                                <ArcButton size="sm" variant="secondary" onClick={onChangeSpaceDir}>
+                                  {locale.startsWith('zh') ? '更改…' : 'Change…'}
+                                </ArcButton>
+                              ) : null}
+                            </span>
+                          </div>
+                        ) : null}
+
+                        <div className="hi0-macset__row">
+                          <span className="hi0-macset__row-left">
+                            <span className="hi0-macset__cat-icon hi0-macset__cat-icon--green">
+                              <ShieldCheck size={13} aria-hidden="true" />
+                            </span>
+                            <span className="hi0-macset__row-title">
+                              {t('settings.security.outboundFirewall')}
+                            </span>
+                          </span>
+                          <span className="hi0-macset__row-right">
+                            <ArcBadge size="sm" tone={firewallActive ? 'success' : 'neutral'}>
+                              {firewallActive
+                                ? blockedCidrs.length > 0
+                                  ? t('settings.security.firewallEnabledCidrs', {
+                                      count: blockedCidrs.length,
+                                    })
+                                  : t('settings.security.firewallEnabled')
+                                : t('settings.security.firewallDisabled')}
+                            </ArcBadge>
+                          </span>
+                        </div>
+                      </div>
+                    ) : null}
 
                     {!demoMode ? (
                       <div className="hi0-macset__group">

@@ -131,14 +131,12 @@ jobs:
             set -eu
             uname -m
             test -x /usr/local/bin/wlandr
-            test -x /usr/local/bin/fx
             grep -q "enabled = false" /etc/wsl.conf
             id guiuser && id shelluser
             ls /usr/lib/x86_64-linux-gnu/libgallium-*.so
             ls /usr/lib/x86_64-linux-gnu/dri/libdril_dri.so
             grep -a -q "d3d12" /usr/lib/x86_64-linux-gnu/libgallium-*.so
             /usr/local/bin/wlandr --version || true
-            /usr/local/bin/fx --version || true
           '
 
       - name: Export WSL2 rootfs + OCI tarballs & manifest

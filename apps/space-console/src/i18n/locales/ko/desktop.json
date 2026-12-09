@@ -343,5 +343,22 @@
   "tour.scenario.starryGallery.tag": "인터랙티브 웹",
   "tour.scenario.starryGallery.title": "별빛 스크롤 갤러리",
   "tour.scenario.starryGallery.desc": "외부 리소스 없이 로컬 즉시 실행",
-  "tour.scenario.starryGallery.prompt": "Hi0을 사용해 밤하늘 별빛 애니메이션 배경과 세련된 스크롤 갤러리가 담긴, 로컬에서 즉시 열리는 고급스러운 인터랙티브 웹페이지를 만들어 완성되면 보여줘."
+  "tour.scenario.starryGallery.prompt": "Hi0을 사용해 밤하늘 별빛 애니메이션 배경과 세련된 스크롤 갤러리가 담긴, 로컬에서 즉시 열리는 고급스러운 인터랙티브 웹페이지를 만들어 완성되면 보여줘.",
+  "drawer.state.unconnected": "연결된 에이전트 없음",
+  "drawer.connect.tagConnected": "에이전트 {{count}}개 연결됨",
+  "drawer.connect.title": "AI 클라이언트 연결",
+  "drawer.connect.subDetected": "설치된 AI 클라이언트 {{count}}개를 감지했습니다. 클릭해 MCP 설정을 바로 적용하세요.",
+  "drawer.connect.subEmpty": "감지된 기본 클라이언트가 없습니다. 사용자 지정 MCP를 추가해 연결할 수 있습니다.",
+  "drawer.connect.customOrb": "사용자 지정 MCP",
+  "drawer.connect.customBack": "클라이언트 목록으로",
+  "drawer.connect.customTitle": "사용자 지정 MCP 연결",
+  "drawer.connect.customSub": "Streamable HTTP MCP를 지원하는 모든 도구용 전용 토큰을 생성합니다.",
+  "drawer.connect.customPlaceholder": "예: My Agent / OpenHands",
+  "drawer.connect.customCreate": "설정 생성",
+  "drawer.connect.customCopyJson": "JSON 복사",
+  "drawer.connect.done": "완료",
+  "drawer.connect.historyBanner": "연결된 에이전트가 없습니다(이전 기록과 결과물은 유지됨)",
+  "drawer.connect.historyAction": "연결하기",
+  "drawer.connect.connecting": "{{name}} MCP 설정을 적용하는 중…",
+  "drawer.connect.error": "연결에 실패했습니다. 다시 시도해 주세요"
 }

@@ -98,7 +98,6 @@ async function main() {
     baseDataDir,
     spaceConfig,
     wallpaperDir: join(vm.baseDataDir, 'wallpapers'),
-    agentDir: join(vm.baseDataDir, 'agent'),
     workspaceDir: initialSpace.spaceDir,
     upstreamDisplayWsUrl: `ws://127.0.0.1:${vm.displayPort}/ws`,
     initialControlState: 'HUMAN_TAKEOVER',
@@ -114,19 +113,24 @@ async function main() {
     `[hi0-hub] listening on ${hub.url}${cloudLocal ? ' (cloud-local)' : ''}${demoMode ? ' (demo-mode)' : ''}`,
   );
 
-  // Bootstrap runtime (check container CLI, download/verify/import image if absent, then boot micro-VM)
-  // in the background so the onboarding UI responds immediately and overlaps with image download.
+  // Only auto-start runtime bootstrap when this workspace has already completed first-run setup.
+  // On a brand-new install, keep bootstrap in 'idle' so no ~520MB download begins until the user
+  // explicitly confirms inside the full-screen Hi0 Computer onboarding screen.
   if (bootstrap) {
-    bootstrap
-      .start()
-      .then((snap) => {
-        console.log(
-          `[hi0-hub] bootstrap phase=${snap.phase} image=${snap.image} ready=${snap.ready}${snap.error ? ` error=${snap.error}` : ''}`,
-        );
-      })
-      .catch((err) => {
-        console.error(`[hi0-hub] bootstrap error: ${(err as Error).message}`);
-      });
+    if (initialSpace.initialized || process.env.HI0_AUTO_BOOTSTRAP === '1') {
+      bootstrap
+        .start()
+        .then((snap) => {
+          console.log(
+            `[hi0-hub] bootstrap phase=${snap.phase} image=${snap.image} ready=${snap.ready}${snap.error ? ` error=${snap.error}` : ''}`,
+          );
+        })
+        .catch((err) => {
+          console.error(`[hi0-hub] bootstrap error: ${(err as Error).message}`);
+        });
+    } else {
+      console.log('[hi0-hub] awaiting first-run onboarding confirmation before runtime bootstrap');
+    }
   }
 
   let shuttingDown = false;

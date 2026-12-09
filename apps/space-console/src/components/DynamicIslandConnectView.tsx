@@ -1,0 +1,525 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useReducedMotion } from 'motion/react';
+import { Check, ChevronLeft, Copy, LoaderCircle, Plus, X } from 'lucide-react';
+import { Hi0Wordmark } from './Hi0BootLogo';
+import { useI18n } from '../i18n';
+import {
+  BUILTIN_AGENT_META,
+  getAgentConnectHint,
+  isBuiltinClientId,
+  type BuiltinClientId,
+  type HostMcpClientStatus,
+} from '../onboarding/ai-agents';
+
+export interface IslandCustomAgentUser {
+  id: string;
+  displayName: string;
+  color: string;
+  enabled: boolean;
+}
+
+export interface DynamicIslandConnectViewProps {
+  clients: HostMcpClientStatus[];
+  customUsers: IslandCustomAgentUser[];
+  onClose: () => void;
+  onAgentChanged?: () => void;
+}
+
+function SparklingBridgeCanvas({
+  connected,
+  reducedMotion,
+}: {
+  connected: boolean;
+  reducedMotion: boolean;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const connectedRef = useRef(connected);
+  connectedRef.current = connected;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = 78;
+    const h = 32;
+    const particles = Array.from({ length: 16 }, (_, i) => ({
+      x: (i / 16 + 0.04) % 1,
+      y: 0.25 + ((i * 37) % 100) / 200,
+      vx: 0.24 + ((i * 17) % 100) / 380,
+      r: 1.0 + ((i * 23) % 100) / 90,
+      phase: i * 0.72,
+    }));
+
+    const drawFrame = (ts: number) => {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+        canvas.width = w * dpr;
+        canvas.height = h * dpr;
+      }
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const isConn = connectedRef.current;
+      const t = ts * 0.001;
+      for (const p of particles) {
+        if (!reducedMotion) {
+          p.x = (p.x + p.vx * 0.012) % 1;
+        }
+        const px = 8 + p.x * (w - 16);
+        const py = reducedMotion
+          ? h * 0.5
+          : h * 0.5 + Math.sin(p.x * Math.PI * 2 + t * 2.2 + p.phase) * 6.5 + (p.y - 0.5) * 7;
+        const edgeFade = Math.sin(p.x * Math.PI);
+        const twinkle = reducedMotion ? 0.75 : 0.42 + 0.58 * Math.sin(t * 4.6 + p.phase * 2.2);
+        const alpha = edgeFade * twinkle * (isConn ? 0.96 : 0.72);
+        ctx.fillStyle = isConn
+          ? `rgba(52, 211, 153, ${alpha.toFixed(3)})`
+          : `rgba(147, 197, 253, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(px, py, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+
+    if (reducedMotion) {
+      drawFrame(0);
+      return;
+    }
+
+    let rafId = 0;
+    const loop = (ts: number) => {
+      drawFrame(ts);
+      rafId = window.requestAnimationFrame(loop);
+    };
+    rafId = window.requestAnimationFrame(loop);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [reducedMotion]);
+
+  return <canvas ref={canvasRef} className="hi0-di-bridge-canvas" aria-hidden="true" />;
+}
+
+function resolveOrbToneClass(avClass?: string): string {
+  if (avClass === 'hi0-ob-av-claude') return 'hi0-di-orb--claude';
+  if (avClass === 'hi0-ob-av-light') return 'hi0-di-orb--light';
+  return 'hi0-di-orb--dark';
+}
+
+export function DynamicIslandConnectView({
+  clients,
+  customUsers,
+  onClose,
+  onAgentChanged,
+}: DynamicIslandConnectViewProps) {
+  const { t, locale } = useI18n();
+  const reducedMotion = useReducedMotion() ?? false;
+
+  const [localClients, setLocalClients] = useState<HostMcpClientStatus[]>(clients);
+  const [localCustomUsers, setLocalCustomUsers] = useState<IslandCustomAgentUser[]>(customUsers);
+  const [subView, setSubView] = useState<'grid' | 'custom'>('grid');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [hintText, setHintText] = useState<string>('');
+  const [hintTone, setHintTone] = useState<'idle' | 'ok' | 'error'>('idle');
+  const [focusedClientId, setFocusedClientId] = useState<BuiltinClientId | null>(null);
+
+  // Inline custom MCP state
+  const [customName, setCustomName] = useState('');
+  const [creatingCustom, setCreatingCustom] = useState(false);
+  const [customSnippet, setCustomSnippet] = useState<string | null>(null);
+  const [copiedJson, setCopiedJson] = useState(false);
+  const [customError, setCustomError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLocalClients(clients);
+  }, [clients]);
+
+  useEffect(() => {
+    setLocalCustomUsers(customUsers);
+  }, [customUsers]);
+
+  // Show ONLY auto-detected installed built-in clients (plus any already-connected ones).
+  const detectedClients = useMemo(
+    () =>
+      localClients
+        .filter((c) => c.detected || c.connected)
+        .sort((a, b) => {
+          if (a.connected !== b.connected) return a.connected ? -1 : 1;
+          return 0;
+        }),
+    [localClients],
+  );
+
+  const connectedCount = useMemo(() => {
+    const builtinConn = localClients.filter((c) => c.connected).length;
+    const customConn = localCustomUsers.filter((u) => u.enabled).length;
+    return builtinConn + customConn;
+  }, [localClients, localCustomUsers]);
+
+  const activePreviewId: BuiltinClientId = useMemo(() => {
+    if (focusedClientId && focusedClientId in BUILTIN_AGENT_META) return focusedClientId;
+    const firstConnected = detectedClients.find((c) => c.connected);
+    if (firstConnected) return firstConnected.id;
+    if (detectedClients[0]) return detectedClients[0].id;
+    return 'claude-code';
+  }, [detectedClients, focusedClientId]);
+
+  const activePreviewMeta = BUILTIN_AGENT_META[activePreviewId];
+  const totalOrbs = detectedClients.length + localCustomUsers.length + 1; // +1 for "+ Custom MCP"
+  const gridLayout = totalOrbs <= 4 ? 'row' : totalOrbs <= 6 ? 'three' : 'four';
+  const scrollable = totalOrbs > 8;
+
+  async function handleToggleClient(client: HostMcpClientStatus) {
+    if (busyId) return;
+    setBusyId(client.id);
+    setFocusedClientId(client.id);
+    setHintTone('idle');
+    setHintText(client.connected ? '' : t('drawer.connect.connecting', { name: client.name }));
+    try {
+      const res = client.connected
+        ? await fetch(`/api/mcp/clients/${encodeURIComponent(client.id)}`, { method: 'DELETE' })
+        : await fetch(`/api/mcp/clients/${encodeURIComponent(client.id)}/install`, { method: 'POST' });
+      const data = (await res.json().catch(() => ({ ok: false }))) as {
+        ok?: boolean;
+        clients?: HostMcpClientStatus[];
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setHintTone('error');
+        setHintText(data.error || t('drawer.connect.error'));
+        return;
+      }
+      if (Array.isArray(data.clients)) {
+        setLocalClients(data.clients);
+      } else {
+        setLocalClients((prev) =>
+          prev.map((c) => (c.id === client.id ? { ...c, connected: !client.connected } : c)),
+        );
+      }
+      if (!client.connected) {
+        setHintTone('ok');
+        setHintText(`${client.name} · ${getAgentConnectHint(client.id, locale)}`);
+      } else {
+        setHintTone('idle');
+        setHintText('');
+      }
+      onAgentChanged?.();
+    } catch {
+      setHintTone('error');
+      setHintText(t('drawer.connect.error'));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleCreateCustom(ev: FormEvent) {
+    ev.preventDefault();
+    const trimmed = customName.trim();
+    if (!trimmed || creatingCustom) return;
+    setCreatingCustom(true);
+    setCustomError(null);
+    try {
+      const res = await fetch('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ displayName: trimmed }),
+      });
+      const data = (await res.json().catch(() => ({ ok: false }))) as {
+        ok?: boolean;
+        user?: { id: string; displayName: string; color: string; enabled: boolean };
+        token?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.user) {
+        setCustomError(data.error || t('drawer.connect.error'));
+        return;
+      }
+      const created = data.user;
+      setLocalCustomUsers((prev) => {
+        if (prev.some((u) => u.id === created.id)) return prev;
+        return [...prev, created];
+      });
+      const origin =
+        typeof window !== 'undefined' && window.location?.origin
+          ? window.location.origin
+          : 'http://127.0.0.1:17700';
+      const snippet = JSON.stringify(
+        {
+          mcpServers: {
+            hi0: {
+              url: `${origin}/mcp`,
+              headers: {
+                Authorization: `Bearer ${data.token || '<HI0_TOKEN>'}`,
+              },
+            },
+          },
+        },
+        null,
+        2,
+      );
+      setCustomSnippet(snippet);
+      setCustomName('');
+      setHintTone('ok');
+      setHintText(`${created.displayName} · ${t('settings.mcp.status.connected')}`);
+      onAgentChanged?.();
+    } catch {
+      setCustomError(t('drawer.connect.error'));
+    } finally {
+      setCreatingCustom(false);
+    }
+  }
+
+  function handleCopySnippet() {
+    if (!customSnippet) return;
+    void navigator.clipboard?.writeText(customSnippet).catch(() => null);
+    setCopiedJson(true);
+    window.setTimeout(() => setCopiedJson(false), 1600);
+  }
+
+  if (subView === 'custom') {
+    return (
+      <div className="hi0-di-custom">
+        <div className="hi0-di-connect__bar">
+          <button
+            type="button"
+            className="hi0-di-connect__back"
+            onClick={() => {
+              setSubView('grid');
+              setCustomError(null);
+            }}
+          >
+            <ChevronLeft size={14} strokeWidth={2} aria-hidden="true" />
+            <span>{t('drawer.connect.customBack')}</span>
+          </button>
+          <button
+            type="button"
+            className="hi0-di-micro-btn"
+            aria-label={t('common.close')}
+            onClick={onClose}
+          >
+            <X size={12.5} aria-hidden="true" />
+          </button>
+        </div>
+
+        <h3 className="hi0-di-custom__title">{t('drawer.connect.customTitle')}</h3>
+        <p className="hi0-di-custom__sub">{t('drawer.connect.customSub')}</p>
+
+        <form className="hi0-di-custom__form" onSubmit={(ev) => void handleCreateCustom(ev)}>
+          <input
+            type="text"
+            className="hi0-di-custom__input"
+            placeholder={t('drawer.connect.customPlaceholder')}
+            value={customName}
+            disabled={creatingCustom}
+            autoFocus
+            onChange={(ev) => setCustomName(ev.target.value)}
+          />
+          <button
+            type="submit"
+            className="hi0-di-connect__done"
+            disabled={!customName.trim() || creatingCustom}
+          >
+            {creatingCustom ? <LoaderCircle size={13} className="hi0-di-spin-icon" /> : null}
+            <span>{t('drawer.connect.customCreate')}</span>
+          </button>
+        </form>
+
+        {customError ? <p className="hi0-di-connect__hint" data-tone="error">{customError}</p> : null}
+
+        {customSnippet ? (
+          <div className="hi0-di-custom__code">
+            <button
+              type="button"
+              className="hi0-di-custom__copy"
+              onClick={handleCopySnippet}
+            >
+              {copiedJson ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+              <span>{copiedJson ? t('common.copied') : t('drawer.connect.customCopyJson')}</span>
+            </button>
+            <pre>{customSnippet}</pre>
+          </div>
+        ) : null}
+
+        {connectedCount > 0 ? (
+          <div className="hi0-di-connect__foot">
+            <span />
+            <button type="button" className="hi0-di-connect__done" onClick={onClose}>
+              {t('drawer.connect.done')}
+            </button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="hi0-di-connect">
+      <div className="hi0-di-connect__bar">
+        <span className="hi0-di-connect__status">
+          <span
+            className="hi0-di-status-dot"
+            data-tone={connectedCount > 0 ? 'ready' : 'red'}
+            aria-hidden="true"
+          />
+          <span>
+            {connectedCount > 0
+              ? t('drawer.connect.tagConnected', { count: connectedCount })
+              : t('drawer.state.unconnected')}
+          </span>
+        </span>
+        <button
+          type="button"
+          className="hi0-di-micro-btn"
+          aria-label={t('common.close')}
+          onClick={onClose}
+        >
+          <X size={12.5} aria-hidden="true" />
+        </button>
+      </div>
+
+      {/* Sparkling visual connection bridge: [Hi0] ···✨··· [Active Client] */}
+      <div className="hi0-di-bridge" aria-hidden="true">
+        <div className="hi0-di-bridge-tile hi0-di-bridge-tile--brand">
+          <Hi0Wordmark style={{ height: 14, width: 'auto' }} />
+        </div>
+        <SparklingBridgeCanvas connected={connectedCount > 0} reducedMotion={reducedMotion} />
+        <div className={`hi0-di-bridge-tile ${resolveOrbToneClass(activePreviewMeta.avClass)}`}>
+          <img
+            src={activePreviewMeta.iconUrl}
+            alt=""
+            className={
+              activePreviewMeta.invertIcon
+                ? 'hi0-di-orb-img hi0-di-orb-img--invert'
+                : 'hi0-di-orb-img'
+            }
+            draggable={false}
+          />
+        </div>
+      </div>
+
+      <h2 className="hi0-di-connect__title">{t('drawer.connect.title')}</h2>
+      <p className="hi0-di-connect__sub">
+        {detectedClients.length > 0
+          ? t('drawer.connect.subDetected', { count: detectedClients.length })
+          : t('drawer.connect.subEmpty')}
+      </p>
+
+      {/* Auto-detected clients + Custom MCP orb with adaptive columns & bounded scroll for power users */}
+      <div className="hi0-di-orb-viewport" data-scrollable={scrollable}>
+        <div className="hi0-di-orb-grid" data-layout={gridLayout}>
+          {detectedClients.map((client) => {
+            const meta = BUILTIN_AGENT_META[client.id];
+            const isBusy = busyId === client.id;
+            const fullBleed = client.id === 'eve';
+            return (
+              <button
+                key={client.id}
+                type="button"
+                className="hi0-di-orb-item"
+                data-connected={client.connected}
+                disabled={Boolean(busyId) && !isBusy}
+                onMouseEnter={() => setFocusedClientId(client.id)}
+                onFocus={() => setFocusedClientId(client.id)}
+                onClick={() => void handleToggleClient(client)}
+              >
+                <span
+                  className={`hi0-di-orb-circle ${resolveOrbToneClass(meta?.avClass)}${fullBleed ? ' hi0-di-orb-circle--full' : ''}`}
+                >
+                  {isBusy ? (
+                    <LoaderCircle size={18} className="hi0-di-spin-icon" aria-hidden="true" />
+                  ) : meta ? (
+                    <img
+                      src={meta.iconUrl}
+                      alt=""
+                      className={
+                        meta.invertIcon ? 'hi0-di-orb-img hi0-di-orb-img--invert' : 'hi0-di-orb-img'
+                      }
+                      draggable={false}
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  <span className="hi0-di-orb-badge" aria-hidden="true">
+                    <Check size={10} strokeWidth={3} />
+                  </span>
+                </span>
+                <span className="hi0-di-orb-name">{meta?.name || client.name}</span>
+              </button>
+            );
+          })}
+
+          {localCustomUsers.map((u) => {
+            const builtin = isBuiltinClientId(u.id) ? BUILTIN_AGENT_META[u.id] : null;
+            return (
+              <div
+                key={u.id}
+                className="hi0-di-orb-item hi0-di-orb-item--static"
+                data-connected={u.enabled}
+              >
+                <span
+                  className={`hi0-di-orb-circle ${builtin ? resolveOrbToneClass(builtin.avClass) : 'hi0-di-orb--custom'}`}
+                  style={!builtin && u.color ? { background: u.color } : undefined}
+                >
+                  {builtin ? (
+                    <img
+                      src={builtin.iconUrl}
+                      alt=""
+                      className={
+                        builtin.invertIcon
+                          ? 'hi0-di-orb-img hi0-di-orb-img--invert'
+                          : 'hi0-di-orb-img'
+                      }
+                      draggable={false}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <span className="hi0-di-orb-initials" aria-hidden="true">
+                      {(u.displayName.trim().slice(0, 2) || 'AI').toUpperCase()}
+                    </span>
+                  )}
+                  <span className="hi0-di-orb-badge" aria-hidden="true">
+                    <Check size={10} strokeWidth={3} />
+                  </span>
+                </span>
+                <span className="hi0-di-orb-name">{u.displayName}</span>
+              </div>
+            );
+          })}
+
+          {/* Always append "+ Custom MCP" orb */}
+          <button
+            type="button"
+            className="hi0-di-orb-item"
+            onClick={() => {
+              setCustomSnippet(null);
+              setCustomError(null);
+              setSubView('custom');
+            }}
+          >
+            <span className="hi0-di-orb-circle hi0-di-orb--add" aria-hidden="true">
+              <Plus size={19} strokeWidth={2} />
+            </span>
+            <span className="hi0-di-orb-name">{t('drawer.connect.customOrb')}</span>
+          </button>
+        </div>
+      </div>
+
+      <p className="hi0-di-connect__hint" data-tone={hintTone}>
+        {hintText}
+      </p>
+
+      <div className="hi0-di-connect__foot">
+        <span />
+        <button
+          type="button"
+          className="hi0-di-connect__done"
+          disabled={connectedCount === 0}
+          onClick={onClose}
+        >
+          {t('drawer.connect.done')}
+        </button>
+      </div>
+    </div>
+  );
+}

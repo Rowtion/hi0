@@ -343,5 +343,22 @@
   "tour.scenario.starryGallery.tag": "Interaktives Web",
   "tour.scenario.starryGallery.title": "Sternenhimmel-Galerie",
   "tour.scenario.starryGallery.desc": "Lokale Scroll-Galerie ohne CDN",
-  "tour.scenario.starryGallery.prompt": "Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done."
+  "tour.scenario.starryGallery.prompt": "Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done.",
+  "drawer.state.unconnected": "Kein Agent verbunden",
+  "drawer.connect.tagConnected": "{{count}} Agent(en) verbunden",
+  "drawer.connect.title": "KI-Client verbinden",
+  "drawer.connect.subDetected": "{{count}} installierte KI-Clients erkannt. Klicke zum Schreiben der MCP-Konfiguration.",
+  "drawer.connect.subEmpty": "Keine integrierten Clients erkannt. Füge einen eigenen MCP-Client hinzu.",
+  "drawer.connect.customOrb": "Eigener MCP",
+  "drawer.connect.customBack": "Zurück zur Liste",
+  "drawer.connect.customTitle": "Eigenen MCP-Client verbinden",
+  "drawer.connect.customSub": "Erstelle Identität und Token für beliebige Streamable-HTTP-MCP-Clients.",
+  "drawer.connect.customPlaceholder": "z. B. My Agent / OpenHands",
+  "drawer.connect.customCreate": "Erstellen",
+  "drawer.connect.customCopyJson": "JSON kopieren",
+  "drawer.connect.done": "Fertig",
+  "drawer.connect.historyBanner": "Kein Agent verbunden (Verlauf und Ausgaben bleiben erhalten)",
+  "drawer.connect.historyAction": "Verbinden",
+  "drawer.connect.connecting": "Schreibe MCP-Konfiguration für {{name}}…",
+  "drawer.connect.error": "Verbindung fehlgeschlagen, bitte erneut versuchen"
 }

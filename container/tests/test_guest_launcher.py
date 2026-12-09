@@ -67,7 +67,7 @@ class GuestLauncherTests(unittest.TestCase):
         builtin_ids = {a["id"] for a in catalog["builtins"]}
         self.assertEqual(
             builtin_ids,
-            {"chromium", "nautilus", "foot", "canvas", "eog", "gnome-text-editor", "papers", "file-roller"},
+            {"chromium", "nautilus", "foot", "canvas", "eog", "gnome-text-editor", "papers"},
         )
 
         catalog_ids = {a["id"] for a in catalog["catalog"]}
@@ -429,16 +429,33 @@ Exec={py_bin}
         running_chromium.poll.return_value = None
         guest_launcher.PROCESSES["chromium"] = running_chromium
 
+        singleton_sock = os.path.join(guest_launcher.PROFILE_DIR, "SingletonSocket")
+        os.makedirs(guest_launcher.PROFILE_DIR, exist_ok=True)
+        with open(singleton_sock, "w", encoding="utf-8") as f:
+            f.write("")
+
         fake_cdp = mock.MagicMock()
         fake_cdp._closed = False
-        fake_cdp.call.return_value = {"result": {"targetId": "tab-99"}}
+        target_calls = {"n": 0}
+
+        def fake_get_targets():
+            target_calls["n"] += 1
+            if target_calls["n"] == 1:
+                return []
+            return [{"type": "page", "targetId": "tab-99", "url": "file:///workspace/out/report.html"}]
+
+        fake_cdp.get_targets.side_effect = fake_get_targets
+        fake_cdp.call.return_value = {"result": {"frameId": "main"}}
         with mock.patch.object(guest_launcher, "CDP_CLIENT", fake_cdp), \
-             mock.patch.object(guest_launcher, "is_entry_installed", return_value=True):
+             mock.patch.object(guest_launcher, "is_entry_installed", return_value=True), \
+             mock.patch.object(guest_launcher, "_is_binary_available", return_value=True), \
+             mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0)):
             res = guest_launcher.launch_app("chromium", ["/workspace/out/report.html"])
         self.assertTrue(res["ok"])
         self.assertTrue(res["alreadyRunning"])
         self.assertEqual(res["openedUrl"], "file:///workspace/out/report.html")
-        fake_cdp.call.assert_any_call("Target.createTarget", {"url": "file:///workspace/out/report.html"})
+        self.assertEqual(res["targetId"], "tab-99")
+        fake_cdp.call.assert_any_call("Page.navigate", {"url": "file:///workspace/out/report.html"}, "tab-99")
 
         running_nautilus = mock.MagicMock()
         running_nautilus.pid = 7002

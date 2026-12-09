@@ -343,5 +343,22 @@
   "tour.scenario.starryGallery.tag": "Web interactiva",
   "tour.scenario.starryGallery.title": "Galería estrellada",
   "tour.scenario.starryGallery.desc": "Galería local instantánea sin CDN",
-  "tour.scenario.starryGallery.prompt": "Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done."
+  "tour.scenario.starryGallery.prompt": "Use Hi0 to build a jaw-dropping interactive webpage with an animated starry-sky background and a refined scrolling gallery that opens instantly locally with a premium feel, and show it to me when it's done.",
+  "drawer.state.unconnected": "Ningún agente conectado",
+  "drawer.connect.tagConnected": "{{count}} agente(s) conectado(s)",
+  "drawer.connect.title": "Conecta tu cliente de IA",
+  "drawer.connect.subDetected": "Detectamos {{count}} cliente(s) de IA instalado(s). Haz clic para escribir la configuración MCP.",
+  "drawer.connect.subEmpty": "No se detectaron clientes integrados. Añade un cliente MCP personalizado.",
+  "drawer.connect.customOrb": "MCP personalizado",
+  "drawer.connect.customBack": "Volver a los clientes",
+  "drawer.connect.customTitle": "Conectar cliente MCP personalizado",
+  "drawer.connect.customSub": "Crea una identidad y un token dedicados para cualquier cliente MCP Streamable HTTP.",
+  "drawer.connect.customPlaceholder": "ej. My Agent / OpenHands",
+  "drawer.connect.customCreate": "Generar",
+  "drawer.connect.customCopyJson": "Copiar JSON",
+  "drawer.connect.done": "Listo",
+  "drawer.connect.historyBanner": "Sin agentes conectados (el historial y los archivos se conservan)",
+  "drawer.connect.historyAction": "Conectar",
+  "drawer.connect.connecting": "Configurando MCP para {{name}}…",
+  "drawer.connect.error": "Error al conectar, inténtalo de nuevo"
 }

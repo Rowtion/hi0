@@ -22,11 +22,10 @@ import {
   type BuiltinClientId,
   type HostMcpClientStatus,
 } from '../onboarding/ai-agents';
-import '../onboarding/onboarding.css';
+import './mcp-flow.css';
 
 export interface McpSettingsSectionProps {
   settingsOpen: boolean;
-  builtinAgentEnabled?: boolean;
   onChanged?: () => void;
 }
 

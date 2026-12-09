@@ -12,7 +12,6 @@ import {
   Pin,
   PinOff,
   RefreshCw,
-  Command,
   Search,
   Shuffle,
   Trash2,
@@ -55,16 +54,7 @@ import {
   type ContextMenuEntry,
   type ContextMenuState,
 } from './SystemContextMenu';
-import { AgentAvatar } from './chat/AgentAvatar';
-import {
-  AgentChatOverlay,
-  type AgentWindowActionPayload,
-  type DesktopNotificationPayload,
-} from './chat/AgentChatOverlay';
-import { useSystemAgent } from './chat/useSystemAgent';
-import type { AgentAppRoute } from './native-apps/Hi0AgentApp';
 import type { AppStoreMode } from './chat/AppStoreModal';
-import { ApprovalBanner } from './chat/ApprovalBanner';
 import { HostFolderApprovalBanner } from './chat/HostFolderApprovalBanner';
 import { HandoffBanner } from './chat/HandoffBanner';
 import type { RuntimeGpuInfo, RuntimeResourcesInfo, SettingsRouteId } from './chat/SettingsModal';
@@ -77,6 +67,8 @@ import {
 import { classifyWorkspaceFile } from './native-apps/file-types';
 import type { LiveShellRun } from './native-apps/Hi0ShellApp';
 import type { ThemePreference } from './onboarding/Hi0Onboarding';
+import type { HostMcpClientStatus } from './onboarding/ai-agents';
+import type { IslandCustomAgentUser } from './components/DynamicIslandConnectView';
 
 const SettingsModal = lazy(() =>
   import('./chat/SettingsModal').then((m) => ({ default: m.SettingsModal })),
@@ -102,10 +94,7 @@ import {
 } from './chat/space-types';
 import {
   isHandoffVisible,
-  removePendingApproval,
   resolveHandoffTargetApp,
-  upsertPendingApproval,
-  type ApprovalRequest,
   type HandoffState,
 } from './chat/security-helpers';
 import {
@@ -198,15 +187,16 @@ function detectImageMime(file: File): string {
   return 'image/jpeg';
 }
 
+interface DesktopNotificationPayload {
+  id: string;
+  title: string;
+  body?: string;
+  tone: 'info' | 'success' | 'warning';
+  createdAt?: string;
+}
+
 export function App() {
   const { t, locale } = useI18n();
-  const builtinAgentEnabled = useMemo(() => {
-    try {
-      return localStorage.getItem('hi0.experimental.builtinAgent') === 'true';
-    } catch {
-      return false;
-    }
-  }, []);
 
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
     try {
@@ -456,7 +446,6 @@ export function App() {
     notes: { id: 'notes', open: false, minimized: false, zIndex: 100 },
     preview: { id: 'preview', open: false, minimized: false, zIndex: 100 },
     activity: { id: 'activity', open: false, minimized: false, zIndex: 100 },
-    agent: { id: 'agent', open: false, minimized: false, zIndex: 100 },
     shell: { id: 'shell', open: false, minimized: false, zIndex: 100 },
   });
   const [shellRuns, setShellRuns] = useState<LiveShellRun[]>([]);
@@ -476,10 +465,6 @@ export function App() {
       // ignore storage errors
     }
   }, [shellAutoOpen]);
-  const [agentRequestedRoute, setAgentRequestedRoute] = useState<{
-    route: AgentAppRoute;
-    seq: number;
-  } | null>(null);
 
   const [quickLookPath, setQuickLookPath] = useState<string | null>(null);
   const [quickLookSiblings, setQuickLookSiblings] = useState<LiveWorkspaceOutput[] | null>(null);
@@ -595,7 +580,6 @@ export function App() {
   const highlightTimerRef = useRef<number | null>(null);
   const [takeoverReason, setTakeoverReason] = useState<string | null>(null);
   const [handoffState, setHandoffState] = useState<HandoffState | null>(null);
-  const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [pendingFolderLinks, setPendingFolderLinks] = useState<PendingHostFolderLinkRequest[]>([]);
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launcherCategory, setLauncherCategory] = useState<'all' | UnifiedAppCategory>('all');
@@ -625,21 +609,8 @@ export function App() {
     setSettingsRequestedRoute((prev) => ({ route, seq: (prev?.seq ?? 0) + 1 }));
     setSettingsOpen(true);
   }, []);
-  const [agentBusy, setAgentBusy] = useState(false);
-  const [externalPrompt, setExternalPrompt] = useState<{
-    id: number;
-    text: string;
-    autoSend?: boolean;
-  } | null>(null);
   const [toasts, setToasts] = useState<DesktopNotificationPayload[]>([]);
-  const promptSeqRef = useRef(0);
-  const windowActionRef = useRef<((action: AgentWindowActionPayload) => void) | null>(null);
   const seenLaunchIssuesRef = useRef<Set<string>>(new Set());
-
-  const dispatchAgentPrompt = useCallback((text: string, autoSend = false) => {
-    promptSeqRef.current += 1;
-    setExternalPrompt({ id: promptSeqRef.current, text, autoSend });
-  }, []);
 
   const pushDesktopToast = useCallback(
     (toast: DesktopNotificationPayload, durationMs = 5500) => {
@@ -715,6 +686,68 @@ export function App() {
   const [resetting, setResetting] = useState(false);
   const [agentRevision, setAgentRevision] = useState(0);
   const [onboardingDefaultDir, setOnboardingDefaultDir] = useState<string | null>(null);
+  const [hostMcpClients, setHostMcpClients] = useState<HostMcpClientStatus[]>([]);
+  const [customAgentUsers, setCustomAgentUsers] = useState<IslandCustomAgentUser[]>([]);
+  const [mcpClientsLoaded, setMcpClientsLoaded] = useState(false);
+
+  // Keep live host MCP client & custom agent connection state synced for the Dynamic Island
+  useEffect(() => {
+    if (demoMode || embedMode) return;
+    let cancelled = false;
+    const loadMcpClients = async () => {
+      try {
+        const res = await fetch('/api/mcp/clients');
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          clients?: HostMcpClientStatus[];
+          users?: Array<{
+            id: string;
+            displayName: string;
+            role: 'admin' | 'agent';
+            source?: 'builtin' | 'mcp-host' | 'manual';
+            enabled: boolean;
+            color: string;
+            lastSeenAt: number | null;
+          }>;
+        };
+        if (cancelled || !data.ok) return;
+        const clients = Array.isArray(data.clients) ? data.clients : [];
+        const users = Array.isArray(data.users) ? data.users : [];
+        const builtinUserIds = new Set(clients.map((c) => c.userId));
+        const customUsers: IslandCustomAgentUser[] = users
+          .filter(
+            (u) =>
+              u.role === 'agent' &&
+              u.enabled &&
+              !builtinUserIds.has(u.id) &&
+              (u.source !== 'mcp-host' || Boolean(u.lastSeenAt)),
+          )
+          .map((u) => ({
+            id: u.id,
+            displayName: u.displayName || u.id,
+            color: u.color || '#4c95f5',
+            enabled: u.enabled,
+          }));
+        setHostMcpClients(clients);
+        setCustomAgentUsers(customUsers);
+        setMcpClientsLoaded(true);
+      } catch {
+        // Ignore transient network errors while booting
+      }
+    };
+    void loadMcpClients();
+    const timer = window.setInterval(() => void loadMcpClients(), 12_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [demoMode, embedMode, agentRevision, osOnboardingOpen]);
+
+  const connectedAgentCount = useMemo(
+    () => hostMcpClients.filter((c) => c.connected).length + customAgentUsers.length,
+    [hostMcpClients, customAgentUsers],
+  );
 
   const wlandRef = useRef<Wland | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -783,57 +816,6 @@ export function App() {
     }
   }, [pushDesktopToast, t]);
 
-  const refreshApprovals = useCallback(async () => {
-    try {
-      const res = await fetch('/api/agent/approvals');
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        ok?: boolean;
-        pending?: ApprovalRequest[];
-      };
-      if (data.ok && Array.isArray(data.pending)) {
-        setPendingApprovals(data.pending);
-      }
-    } catch {
-      // Ignore while booting
-    }
-  }, []);
-
-  const systemAgent = useSystemAgent({
-    enabled: builtinAgentEnabled,
-    agentRevision,
-    onWsConnected: () => {
-      void refreshApprovals();
-    },
-    onApprovalRequested: (request) => {
-      setPendingApprovals((prev) => upsertPendingApproval(prev, request));
-    },
-    onApprovalResolved: (id) => {
-      setPendingApprovals((prev) => removePendingApproval(prev, id));
-    },
-    onHandoffEvent: (handoff) => {
-      setHandoffState(handoff.active ? handoff : null);
-    },
-    onWindowAction: (action) => {
-      windowActionRef.current?.(action);
-    },
-    onNotify: pushDesktopToast,
-    onAgentBusyChange: setAgentBusy,
-  });
-
-  const openAgentNativeApp = useCallback(
-    (targetRoute?: AgentAppRoute) => {
-      if (targetRoute) {
-        setAgentRequestedRoute((prev) => ({
-          route: targetRoute,
-          seq: (prev?.seq ?? 0) + 1,
-        }));
-      }
-      openNativeApp('agent');
-    },
-    [openNativeApp],
-  );
-
   const refreshWallpaper = useCallback(async () => {
     try {
       const res = await fetch('/api/wallpaper');
@@ -849,11 +831,10 @@ export function App() {
 
   useEffect(() => {
     void refreshStatus();
-    void refreshApprovals();
     void refreshWallpaper();
     const timer = window.setInterval(() => void refreshStatus(), 2500);
     return () => window.clearInterval(timer);
-  }, [refreshStatus, refreshApprovals, refreshWallpaper]);
+  }, [refreshStatus, refreshWallpaper]);
 
   useEffect(() => {
     let cancelled = false;
@@ -869,6 +850,14 @@ export function App() {
         if (data.spaceDir) setWorkspaceDir(data.spaceDir);
         if (!data.initialized) {
           setOnboardingDefaultDir(data.defaultSpaceDir || data.spaceDir);
+          if (!demoMode && !embedMode) {
+            setOsOnboardingOpen(true);
+            try {
+              localStorage.removeItem('hi0.onboarding.v1.done');
+            } catch {
+              // Ignore storage errors
+            }
+          }
         } else {
           setOnboardingDefaultDir(null);
         }
@@ -2013,18 +2002,6 @@ export function App() {
       }
 
       if (source === 'dock' && (matched.length > 0 || isNativeOpen)) {
-        if (builtinAgentEnabled) {
-          const winTitle = matched[0]?.title || formatAppTitle(item, locale);
-          items.push({
-            type: 'item',
-            id: 'ask-hi0',
-            label: t('menu.app.askHi0'),
-            icon: <Command size={14} aria-hidden="true" />,
-            onSelect: () => {
-              dispatchAgentPrompt(t('desktop.prompt.windowContext', { title: winTitle }), false);
-            },
-          });
-        }
         items.push(
           { type: 'separator', id: 'sep-close' },
           {
@@ -2062,10 +2039,8 @@ export function App() {
       setContextMenu({ x: ev.clientX, y: ev.clientY, items });
     },
     [
-      builtinAgentEnabled,
       closeNativeApp,
       uninstallingAppId,
-      dispatchAgentPrompt,
       focusNativeApp,
       locale,
       minimizeNativeApp,
@@ -2120,9 +2095,7 @@ export function App() {
             onSelect: () => {
               void Promise.all([
                 refreshStatus(),
-                refreshApprovals(),
                 refreshWallpaper(),
-                ...(builtinAgentEnabled ? [systemAgent.refreshState()] : []),
               ]);
             },
           },
@@ -2130,13 +2103,10 @@ export function App() {
       });
     },
     [
-      builtinAgentEnabled,
       controlState,
       openSettingsAt,
-      refreshApprovals,
       refreshStatus,
       refreshWallpaper,
-      systemAgent,
       t,
     ],
   );
@@ -2343,25 +2313,17 @@ export function App() {
         }}
         onOpenExternalUrl={(url) => void handleOpenExternalUrl(url)}
         apps={apps}
-        agentBusy={agentBusy}
+        agentBusy={false}
         agentIdentity={activeAgentIdentity}
         agentRecentSteps={agentRecentSteps}
-        builtinAgentEnabled={builtinAgentEnabled}
         actionHighlight={actionHighlight}
         nativeFocused={focusedNativeApp !== null}
         allocateWindowZ={allocateWindowZ}
         getTopWindowZ={getTopWindowZ}
         onWaylandWindowFocus={() => setFocusedNativeApp(null)}
-        windowActionRef={windowActionRef}
         onCapsuleAction={(payload: CapsuleActionPayload) => {
-          if (payload.mode === 'takeover') {
-            if (controlState === 'AWAITING_HUMAN') {
-              handleLockHuman();
-            }
-          } else if (payload.mode === 'summarize') {
-            dispatchAgentPrompt(t('desktop.prompt.summarizeWindow', { title: payload.title }), true);
-          } else {
-            dispatchAgentPrompt(t('desktop.prompt.windowContext', { title: payload.title }), false);
+          if (payload.mode === 'takeover' && controlState === 'AWAITING_HUMAN') {
+            handleLockHuman();
           }
         }}
         onOpenActivity={() => setActivityDrawerOpen(true)}
@@ -2429,19 +2391,10 @@ export function App() {
         );
       })()}
 
-      {/* Runtime Permission Approval Card */}
-      <ApprovalBanner
-        pending={pendingApprovals}
-        handoffVisible={handoffVisible}
-        onResolved={(id) => {
-          setPendingApprovals((prev) => removePendingApproval(prev, id));
-        }}
-      />
-
       {/* External Agent Host Folder Link One-Click Approval Card */}
       <HostFolderApprovalBanner
         pending={pendingFolderLinks}
-        offsetBelowApproval={handoffVisible || pendingApprovals.length > 0}
+        offsetBelowApproval={handoffVisible}
         onResolved={(id, decision) => {
           setPendingFolderLinks((prev) => prev.filter((r) => r.id !== id));
           if (decision === 'allow') {
@@ -2541,6 +2494,11 @@ export function App() {
             recentOutputs={recentOutputs}
             unseenOutputsCount={unseenOutputsCount}
             recentClientCount={recentMcpClients.length}
+            mcpClientsLoaded={mcpClientsLoaded}
+            connectedAgentCount={connectedAgentCount}
+            hostMcpClients={hostMcpClients}
+            customAgentUsers={customAgentUsers}
+            onAgentChanged={() => setAgentRevision((r) => r + 1)}
             blockedNotice={blockedNotice}
             onDismissBlocked={() => setBlockedNotice(null)}
             onHandback={handleHandback}
@@ -2831,11 +2789,6 @@ export function App() {
                   ev.preventDefault();
                   if (filteredCatalog.length > 0) {
                     handleLauncherItemActivate(filteredCatalog[0].id);
-                  } else if (builtinAgentEnabled && searchQuery.trim()) {
-                    const cmd = searchQuery.trim();
-                    setLauncherOpen(false);
-                    setSearchQuery('');
-                    dispatchAgentPrompt(cmd, true);
                   }
                 }}
               >
@@ -2900,22 +2853,6 @@ export function App() {
                     title={t('desktop.launcher.noMatchTitle')}
                     description={t('desktop.launcher.noMatchDesc')}
                     icon={<Search size={20} />}
-                    action={
-                      builtinAgentEnabled ? (
-                        <ArcButton
-                          size="sm"
-                          variant="primary"
-                          onClick={() => {
-                            const cmd = searchQuery.trim();
-                            setLauncherOpen(false);
-                            setSearchQuery('');
-                            dispatchAgentPrompt(cmd, true);
-                          }}
-                        >
-                          {t('desktop.launcher.runWithHi0')}
-                        </ArcButton>
-                      ) : undefined
-                    }
                   />
                 </div>
               ) : filteredCatalog.length === 0 ? (
@@ -3015,12 +2952,9 @@ export function App() {
         }}
         vmResources={vmResources}
         vmGpu={vmGpu}
-        builtinAgentEnabled={builtinAgentEnabled}
         resetting={resetting}
         onResetVm={() => void handleResetVm()}
         onAgentChanged={() => setAgentRevision((r) => r + 1)}
-        agentController={builtinAgentEnabled ? systemAgent : null}
-        agentRequestedRoute={agentRequestedRoute}
         agentControlActive={agentActive}
         theme={theme}
         onThemeChange={(next) => setThemePreference(next)}
@@ -3067,6 +3001,19 @@ export function App() {
             onRemoveCustomWallpaper={() => void handleRemoveCustomWallpaper()}
             resetting={resetting}
             onResetVm={() => void handleResetVm()}
+            workspaceDir={workspaceDir}
+            firewallActive={firewallActive}
+            blockedCidrs={blockedCidrs}
+            onOpenSpaceFinder={() => void handleOpenSpaceFinder()}
+            onChangeSpaceDir={() => void handleChangeSpaceDir()}
+            onOpenMcp={() => {
+              setSettingsOpen(false);
+              openNativeApp('activity', 'mcp');
+            }}
+            onOpenResources={() => {
+              setSettingsOpen(false);
+              openNativeApp('activity', 'resources');
+            }}
             initialUpdateInfo={updateInfo}
             onUpdateInfoChange={setUpdateInfo}
           />
@@ -3111,6 +3058,9 @@ export function App() {
               setWorkspaceDir(dir);
               setAgentRevision((r) => r + 1);
               void refreshStatus();
+            }}
+            onAgentChanged={() => {
+              setAgentRevision((r) => r + 1);
             }}
             onComplete={() => {
               try {
@@ -3189,17 +3139,6 @@ export function App() {
           </div>
         </ArcDialogContent>
       </ArcDialog>
-
-      {/* Layer 5: Floating Bottom-Right Always-Reachable Built-in Agent Overlay (auto-hidden when native Agent window is open) */}
-      {builtinAgentEnabled ? (
-        <AgentChatOverlay
-          controller={systemAgent}
-          suppressed={nativeApps.agent.open && !nativeApps.agent.minimized}
-          externalPrompt={externalPrompt}
-          onOpenSettings={() => openAgentNativeApp({ type: 'settings' })}
-          onOpenNativeApp={(targetRoute) => openAgentNativeApp(targetRoute)}
-        />
-      ) : null}
     </div>
   );
 }

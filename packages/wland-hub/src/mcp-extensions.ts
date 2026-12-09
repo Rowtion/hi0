@@ -137,36 +137,6 @@ export function listMcpResources(apps: readonly GuestAppInfo[] = []): McpResourc
     },
   ];
 
-const BUILTIN_APP_GUIDES: ReadonlyArray<{
-  appId: string;
-  title: string;
-  subtitle: string;
-  channels: string[];
-  agentGuide: string;
-}> = [
-  {
-    appId: 'file-roller',
-    title: 'Archive Manager',
-    subtitle: 'Built-in archive browser and multi-format extractor',
-    channels: ['atspi', 'wayland', 'shell'],
-    agentGuide: [
-      '# Archive Manager in Hi0',
-      '',
-      '- **Launch**: `app_launch({ app: "file-roller", args: ["/workspace/archive.zip"] })`',
-      '- **Batch Extraction**: Prefer `unzip` / `tar` in `shell_exec` for headless extraction.',
-    ].join('\n'),
-  },
-];
-
-  for (const builtin of BUILTIN_APP_GUIDES) {
-    resources.push({
-      uri: `hi0://apps/${builtin.appId}/guide`,
-      name: `${builtin.title} Agent Guide`,
-      description: `${builtin.subtitle} (${builtin.channels.join('/')} · installed)`,
-      mimeType: 'text/markdown',
-    });
-  }
-
   for (const item of STORE_CATALOG) {
     if (!item.agentGuide.trim()) continue;
     const key = item.appId ?? item.id;
@@ -314,29 +284,7 @@ export function readMcpResource(
         ],
       };
     }
-    const builtinKey = appKey.trim().toLowerCase();
-    const builtinGuide =
-      builtinKey === 'file-roller' || builtinKey === 'app-file-roller'
-        ? {
-            channels: ['atspi', 'wayland', 'shell'],
-            agentGuide: [
-              '# Archive Manager in Hi0',
-              '',
-              '- **Launch**: `app_launch({ app: "file-roller", args: ["/workspace/archive.zip"] })`',
-              '- **Batch Extraction**: Prefer `unzip` / `tar` in `shell_exec` for headless extraction.',
-            ].join('\n'),
-          }
-        : null;
-    if (!builtinGuide) return null;
-    return {
-      contents: [
-        {
-          uri: cleanUri,
-          mimeType: 'text/markdown',
-          text: `${builtinGuide.agentGuide}\n\n---\nVerified: verified (builtin · hi0-runtime:v1)\nChannels: ${builtinGuide.channels.join(', ')}\n`,
-        },
-      ],
-    };
+    return null;
   }
 
   return null;

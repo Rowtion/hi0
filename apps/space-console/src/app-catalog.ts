@@ -164,7 +164,10 @@ export function getLocalizedLauncherTabLabel(
 const HIDDEN_DESKTOP_IDS = new Set([
   'footclient',
   'foot-server',
+  'eog',
+  'loupe',
   'papers',
+  'file-roller',
   'org-gnome-fileroller',
   'hi0-app-installer',
 ]);
@@ -203,16 +206,6 @@ export const DEFAULT_GUEST_APPS: GuestAppInfo[] = [
   {
     id: 'canvas',
     title: '画板',
-    kind: 'builtin',
-    installed: true,
-    preinstalled: true,
-    running: false,
-    pid: null,
-    pinnedInDock: false,
-  },
-  {
-    id: 'eog',
-    title: '预览',
     kind: 'builtin',
     installed: true,
     preinstalled: true,

@@ -4,7 +4,7 @@
 
 Copyright (c) 2026 Hi0 Contributors.
 
-Hi0 Computer (`Hi0.app`, `@hi0/space-console`, `@hi0/wland-hub`, `@hi0/mcp-server`, `@hi0/protocol`, `@hi0/float-surface`, `@hi0/hi0-agent`, `@hi0/website`, and container scripts) is licensed under the **Apache License, Version 2.0** (https://www.apache.org/licenses/LICENSE-2.0). See the repository `LICENSE` file for full terms.
+Hi0 Computer (`Hi0.app`, `@hi0/space-console`, `@hi0/wland-hub`, `@hi0/mcp-server`, `@hi0/protocol`, `@hi0/float-surface`, `@hi0/website`, and container scripts) is licensed under the **Apache License, Version 2.0** (https://www.apache.org/licenses/LICENSE-2.0). See the repository `LICENSE` file for full terms.
 
 Hi0 incorporates or interacts with open-source software, fonts, icons, and container runtime components. This document provides the required copyright notices, license information, source-code availability notices, and trademark disclaimers for third-party materials used in Hi0.
 
@@ -83,7 +83,7 @@ The container image contains unmodified upstream packages from Debian Trixie (`m
 
 ## 4. Permissive JavaScript / TypeScript Runtime Dependencies
 
-The shipped Hi0 runtime (`@hi0/space-console`, `@hi0/wland-hub`, `@hi0/mcp-server`, `@hi0/protocol`, `@hi0/float-surface`, `@hi0/hi0-agent`) depends on the following permissive open-source packages:
+The shipped Hi0 runtime (`@hi0/space-console`, `@hi0/wland-hub`, `@hi0/mcp-server`, `@hi0/protocol`, `@hi0/float-surface`) depends on the following permissive open-source packages:
 
 ### MIT License
 | Package | Version(s) | Author / Project |

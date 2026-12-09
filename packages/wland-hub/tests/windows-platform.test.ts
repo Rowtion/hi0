@@ -217,9 +217,12 @@ test('WslVmDriver inspects distros, handles reboot diagnostics, imports rootfs, 
     assert.equal(decodedProjects[0].mountName, 'project-a');
     assert.equal(decodedProjects[0].readOnly, true);
 
-    const bridgeSpec = driver.buildAgentBridgeSpawnSpec('/workspace');
-    assert.equal(bridgeSpec.command, 'wsl.exe');
-    assert.deepEqual(bridgeSpec.args, [
+    const pySpec = driver.buildGuestPythonSpawnSpec(['/usr/local/lib/hi0/hi0_docker_proxy.py'], {
+      cwd: '/workspace',
+      user: 'root',
+    });
+    assert.equal(pySpec.command, 'wsl.exe');
+    assert.deepEqual(pySpec.args, [
       '-d',
       'Hi0Space',
       '-u',
@@ -228,7 +231,7 @@ test('WslVmDriver inspects distros, handles reboot diagnostics, imports rootfs, 
       '/workspace',
       '--',
       'python3',
-      '/usr/local/lib/hi0/hi0_agent_bridge.py',
+      '/usr/local/lib/hi0/hi0_docker_proxy.py',
     ]);
 
     await driver.loadImageArchive(join(dir, 'rootfs.tar'));

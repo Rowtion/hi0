@@ -101,22 +101,6 @@
       "description": "PDF 与常见文档阅读查看",
       "pinnedInDock": false,
       "preinstalled": true
-    },
-    {
-      "id": "file-roller",
-      "title": "归档管理器",
-      "kind": "builtin",
-      "pkg": "file-roller",
-      "bin": "file-roller",
-      "wmAppIds": ["org.gnome.FileRoller", "file-roller"],
-      "waylandHints": {
-        "GDK_BACKEND": "wayland",
-        "GSK_RENDERER": "cairo"
-      },
-      "category": "utility",
-      "description": "压缩包浏览与多格式解压",
-      "pinnedInDock": false,
-      "preinstalled": true
     }
   ],
   "catalog": [

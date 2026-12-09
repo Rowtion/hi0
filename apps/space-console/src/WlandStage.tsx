@@ -1,8 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Command,
-  FileText,
   Hand,
   PanelLeft,
   PanelRight,
@@ -24,7 +22,6 @@ import {
   resolveWindowAppBadge,
   type GuestAppInfo,
 } from './app-catalog';
-import type { AgentWindowActionPayload } from './chat/AgentChatOverlay';
 import {
   computeSnapRect,
   LAYOUT_INSETS,
@@ -89,13 +86,11 @@ export interface WlandStageProps {
   agentBusy?: boolean;
   agentIdentity?: AgentStageIdentity | null;
   agentRecentSteps?: readonly AgentStageStepSummary[];
-  builtinAgentEnabled?: boolean;
   actionHighlight?: LiveActivityHighlight | null;
   nativeFocused?: boolean;
   allocateWindowZ?: () => number;
   getTopWindowZ?: () => number;
   onWaylandWindowFocus?: () => void;
-  windowActionRef?: MutableRefObject<((action: AgentWindowActionPayload) => void) | null>;
   onCapsuleAction?: (payload: CapsuleActionPayload) => void;
   onRequestTakeover?: () => void;
   onOpenActivity?: () => void;
@@ -1089,13 +1084,11 @@ export function WlandStage({
   agentBusy = false,
   agentIdentity = null,
   agentRecentSteps = [],
-  builtinAgentEnabled = false,
   actionHighlight = null,
   nativeFocused = false,
   allocateWindowZ,
   getTopWindowZ,
   onWaylandWindowFocus,
-  windowActionRef,
   onCapsuleAction,
   onRequestTakeover,
   onOpenActivity,
@@ -1648,80 +1641,6 @@ export function WlandStage({
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [openCapsule]);
-
-  useEffect(() => {
-    if (!windowActionRef) return;
-    windowActionRef.current = (payload: AgentWindowActionPayload) => {
-      const wl = wlandRef.current;
-      const host = containerRef.current;
-      if (!wl || !host) return;
-      const entries = wl.windows();
-      const needle = payload.target?.trim().toLowerCase() ?? '';
-      const target = needle
-        ? entries.find(
-            (w) =>
-              w.key.toLowerCase() === needle ||
-              w.appId.toLowerCase().includes(needle) ||
-              w.title.toLowerCase().includes(needle),
-          )
-        : entries.find((w) => w.focused && !w.minimized && !hiddenKeysRef.current.has(w.key)) ??
-          entries.find((w) => !w.minimized && !hiddenKeysRef.current.has(w.key)) ??
-          entries[0];
-      if (!target) return;
-
-      const targetVw = wl.view.windows().find((v) => v.key === target.key);
-      if (payload.action === 'focus') {
-        hiddenKeysRef.current.delete(target.key);
-        target.setVisible(true);
-        if (target.minimized) target.restore();
-        target.raise();
-        raiseWindowKey(target.key, targetVw?.element ?? null, pinnedKeysRef.current.has(target.key), true);
-      } else if (payload.action === 'snap') {
-        hiddenKeysRef.current.delete(target.key);
-        target.setVisible(true);
-        snapWindowByKey(
-          wl,
-          target.key,
-          payload.side ?? 'center',
-          getStageViewport(host),
-          pendingSnapsRef.current,
-        );
-        raiseWindowKey(target.key, targetVw?.element ?? null, pinnedKeysRef.current.has(target.key), true);
-      } else if (payload.action === 'maximize') {
-        hiddenKeysRef.current.delete(target.key);
-        target.setVisible(true);
-        target.raise();
-        raiseWindowKey(target.key, targetVw?.element ?? null, pinnedKeysRef.current.has(target.key), true);
-        syncStageBounds(wl, host);
-        target.setMaximized(true);
-      } else if (payload.action === 'unmaximize') {
-        target.setMaximized(false);
-        target.setFullscreen(false);
-      } else if (payload.action === 'fullscreen') {
-        hiddenKeysRef.current.delete(target.key);
-        target.setVisible(true);
-        target.raise();
-        raiseWindowKey(target.key, targetVw?.element ?? null, pinnedKeysRef.current.has(target.key), true);
-        target.setFullscreen(!target.fullscreen);
-      } else if (payload.action === 'minimize') {
-        hiddenKeysRef.current.add(target.key);
-        target.setVisible(false);
-        target.minimize();
-      } else if (payload.action === 'pin') {
-        if (pinnedKeysRef.current.has(target.key)) {
-          pinnedKeysRef.current.delete(target.key);
-        } else {
-          pinnedKeysRef.current.add(target.key);
-        }
-      } else if (payload.action === 'close') {
-        target.close();
-      }
-      publishCurrent();
-    };
-    return () => {
-      windowActionRef.current = null;
-    };
-  }, [windowActionRef]);
 
   useEffect(() => {
     if (waylandReady) {
@@ -3190,69 +3109,27 @@ export function WlandStage({
                 >
                   <Pin size={12} strokeWidth={1.6} aria-hidden="true" />
                 </button>
-                {builtinAgentEnabled || controlState === 'AWAITING_HUMAN' ? (
+                {controlState === 'AWAITING_HUMAN' ? (
                   <>
                     <span className="hi0-capsule-sep" aria-hidden="true" />
-                    {builtinAgentEnabled ? (
-                      <>
-                        <button
-                          type="button"
-                          className="hi0-capsule-btn"
-                          aria-label={t('stage.capsule.askHi0')}
-                          title={t('stage.capsule.askHi0')}
-                          onClick={() => {
-                            const cap = openCapsule;
-                            setOpenCapsule(null);
-                            onCapsuleActionRef.current?.({
-                              key: cap.key,
-                              appId: cap.appId,
-                              title: cap.title,
-                              mode: 'ask',
-                            });
-                          }}
-                        >
-                          <Command size={12} strokeWidth={1.6} aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          className="hi0-capsule-btn"
-                          aria-label={t('stage.capsule.summarize')}
-                          title={t('stage.capsule.summarize')}
-                          onClick={() => {
-                            const cap = openCapsule;
-                            setOpenCapsule(null);
-                            onCapsuleActionRef.current?.({
-                              key: cap.key,
-                              appId: cap.appId,
-                              title: cap.title,
-                              mode: 'summarize',
-                            });
-                          }}
-                        >
-                          <FileText size={12} strokeWidth={1.6} aria-hidden="true" />
-                        </button>
-                      </>
-                    ) : null}
-                    {controlState === 'AWAITING_HUMAN' ? (
-                      <button
-                        type="button"
-                        className="hi0-capsule-btn"
-                        aria-label={t('stage.capsule.takeover')}
-                        title={t('stage.capsule.takeover')}
-                        onClick={() => {
-                          const cap = openCapsule;
-                          setOpenCapsule(null);
-                          onCapsuleActionRef.current?.({
-                            key: cap.key,
-                            appId: cap.appId,
-                            title: cap.title,
-                            mode: 'takeover',
-                          });
-                        }}
-                      >
-                        <Hand size={12} strokeWidth={1.6} aria-hidden="true" />
-                      </button>
-                    ) : null}
+                    <button
+                      type="button"
+                      className="hi0-capsule-btn"
+                      aria-label={t('stage.capsule.takeover')}
+                      title={t('stage.capsule.takeover')}
+                      onClick={() => {
+                        const cap = openCapsule;
+                        setOpenCapsule(null);
+                        onCapsuleActionRef.current?.({
+                          key: cap.key,
+                          appId: cap.appId,
+                          title: cap.title,
+                          mode: 'takeover',
+                        });
+                      }}
+                    >
+                      <Hand size={12} strokeWidth={1.6} aria-hidden="true" />
+                    </button>
                   </>
                 ) : null}
               </div>

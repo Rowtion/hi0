@@ -8,25 +8,62 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
-import {
-  AgentSpaceStore,
-  Hi0AgentRunner,
-  isValidProviderId,
-  lookupMimeType,
-  MAX_AVATAR_BYTES,
-  MAX_UPLOAD_BYTES,
-  probeProvider,
-  ProviderOAuthManager,
-  seedSpaceDirectory,
-  type AgentAttachment,
-  type AgentStreamEvent,
-  type DesktopWindowSummary,
-  type HumanHandoffParams,
-  type MemoryCardKind,
-  type MemoryReceipt,
-  type ProviderId,
-  type ReminderSchedule,
-} from '@hi0/hi0-agent';
+
+const SPACE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.avif': 'image/avif',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.pdf': 'application/pdf',
+  '.csv': 'text/csv; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.ts': 'text/typescript; charset=utf-8',
+  '.log': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.yaml': 'text/yaml; charset=utf-8',
+  '.yml': 'text/yaml; charset=utf-8',
+  '.zip': 'application/zip',
+};
+
+function lookupMimeType(filePath: string): string {
+  const ext = extname(filePath).toLowerCase();
+  return SPACE_MIME_BY_EXT[ext] ?? 'application/octet-stream';
+}
+
+function seedSpaceDirectory(spaceDir: string): void {
+  const root = resolve(spaceDir);
+  for (const dir of [root, join(root, 'input'), join(root, 'downloads'), join(root, 'out'), join(root, '.hi0')]) {
+    mkdirSync(dir, { recursive: true });
+  }
+}
+
+interface DesktopWindowSummary {
+  key: string;
+  appId: string;
+  title: string;
+  focused?: boolean;
+  minimized?: boolean;
+  maximized?: boolean;
+  fullscreen?: boolean;
+}
+
+interface HumanHandoffParams {
+  reason: string;
+  app?: string;
+}
+
+type AgentStreamEvent =
+  | { type: 'agent.handoff'; active: boolean; reason?: string; app?: string }
+  | { type: 'agent.window_action'; action: Record<string, unknown> };
 import {
   ALL_MCP_TOOL_NAMES,
   HubClientCommandSchema,
@@ -220,7 +257,6 @@ export type VmController = McpVmController & {
   runtime?: VmRuntimeKind;
   guestArch?: GuestArch;
   isVmRunning?: () => Promise<boolean>;
-  buildAgentBridgeSpawnSpec?: (cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   buildCodeModeSpawnSpec?: (runnerPyCode: string, cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   buildDockerRelaySpawnSpec?: () => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   buildHostFsRelaySpawnSpec?: () => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
@@ -648,7 +684,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
     return apps;
   }
-  const agentDir = options.agentDir ? resolve(options.agentDir) : null;
   const spaceConfig =
     options.spaceConfig ??
     (options.baseDataDir ? new SpaceConfigManager(options.baseDataDir, options.workspaceDir) : null);
@@ -707,7 +742,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     arbiter.pause();
   }
   let activeExternalAgentTools = 0;
-  let builtinAgentHoldingControl = false;
   let externalAgentIdleTimer: ReturnType<typeof setTimeout> | null = null;
   let externalAgentIdleDelayMs = 180_000;
 
@@ -722,7 +756,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     clearExternalAgentIdleTimer();
     if (
       activeExternalAgentTools === 0 &&
-      !builtinAgentHoldingControl &&
       arbiter.getSnapshot().state === 'AGENT_CONTROL'
     ) {
       shadow?.disconnect();
@@ -749,7 +782,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     if (
       externalAgentIdleTimer &&
       activeExternalAgentTools === 0 &&
-      !builtinAgentHoldingControl &&
       arbiter.getSnapshot().state === 'AGENT_CONTROL'
     ) {
       scheduleExternalAgentIdleYield(externalAgentIdleDelayMs);
@@ -843,7 +875,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
     shadow?.disconnect();
     lastHumanClientId = clientId;
-    agentRunner?.notifyHumanTakeover();
     if (!effectiveLocked && prevSnap.locked) {
       void wipeGuestClipboard();
     } else if (effectiveLocked && hasWaitingExternalTakeover()) {
@@ -934,7 +965,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const MAX_HTTP_MCP_SESSIONS = 500;
   const behaviorGovernor = new McpBehaviorGovernor();
   let traceRecorderRef: VisualTraceRecorder | null = null;
-  let activeBuiltinTurn: { sessionId: string; turnId: string; turnTitle: string } | null = null;
   let cachedBootApps: { at: number; apps: GuestAppInfo[] } | null = null;
   const MAX_ACTIVITY_ENTRIES = 500;
 
@@ -1261,7 +1291,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const shadow = options.vm
     ? new ShadowCompositor({
         upstreamWsUrl: upstreamDisplayWsUrl,
-        isBusy: () => activeExternalAgentTools > 0 || builtinAgentHoldingControl,
+        isBusy: () => activeExternalAgentTools > 0,
       })
     : undefined;
 
@@ -2337,7 +2367,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
             eog: 'Image Viewer',
             'gnome-text-editor': 'Text Editor',
             papers: 'Document Viewer',
-            'file-roller': 'Archive Manager',
             siyuan: 'SiYuan Notes',
           };
           const rawApps = Array.isArray(appListData.apps) ? appListData.apps : [];
@@ -2750,7 +2779,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
         const demoDirectorActive = demoDirector?.getSnapshot().status === 'running';
         if (
           activeExternalAgentTools === 0 &&
-          !builtinAgentHoldingControl &&
           !demoDirectorActive &&
           arbiter.getSnapshot().state === 'AGENT_CONTROL'
         ) {
@@ -3084,15 +3112,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     return result;
   }
 
-  const agentStore = agentDir
-    ? new AgentSpaceStore(agentDir, {
-        ...(currentSpaceState.initialized && currentSpaceState.spaceDir
-          ? { spaceDir: currentSpaceState.spaceDir }
-          : {}),
-      })
-    : null;
-  const oauthManager = agentStore ? new ProviderOAuthManager(agentStore) : null;
-
   async function requestHumanHandoff(params: HumanHandoffParams): Promise<void> {
     const targetApp = params.app?.trim() || 'chromium';
     const kind = inferTakeoverKind(params.reason);
@@ -3134,172 +3153,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
   }
 
   let liveWindows: DesktopWindowSummary[] = [];
-
-  async function inspectSystem(): Promise<Record<string, unknown>> {
-    const vmStatus = options.vm ? await options.vm.status().catch(() => null) : null;
-    const guestTelemetry = options.vm?.getGuestSystemStatus
-      ? await options.vm.getGuestSystemStatus().catch(() => null)
-      : null;
-    return {
-      ok: true,
-      controlState: arbiter.getSnapshot().state,
-      vmRunning: vmStatus?.vmRunning ?? false,
-      waylandReady: vmStatus?.waylandReady ?? false,
-      firewallActive: vmStatus?.firewallActive ?? false,
-      workspaceDir: vmStatus?.workspaceDir ?? options.workspaceDir ?? '',
-      windowCount: liveWindows.length,
-      windows: liveWindows.map((w) => ({
-        key: w.key,
-        appId: w.appId,
-        title: w.title,
-        focused: w.focused,
-        minimized: w.minimized,
-        maximized: w.maximized,
-        fullscreen: w.fullscreen,
-      })),
-      ...(guestTelemetry ?? {}),
-    };
-  }
-
-  async function accessClipboard(params: {
-    action: 'read' | 'write';
-    text?: string;
-  }): Promise<{ ok: boolean; text?: string; error?: string }> {
-    if (!options.vm) {
-      return { ok: false, error: 'VM driver not configured' };
-    }
-    if (params.action === 'write') {
-      if (!options.vm.setGuestClipboard) {
-        return { ok: false, error: 'Clipboard write not supported' };
-      }
-      const text = params.text ?? '';
-      await options.vm.setGuestClipboard(text);
-      return { ok: true, text };
-    }
-    if (!options.vm.getGuestClipboard) {
-      return { ok: false, error: 'Clipboard read not supported' };
-    }
-    const text = await options.vm.getGuestClipboard();
-    return { ok: true, text };
-  }
-
-  async function manageWindow(params: {
-    action: 'list' | 'focus' | 'snap' | 'maximize' | 'unmaximize' | 'fullscreen' | 'minimize' | 'pin' | 'close';
-    target?: string;
-    side?: 'left' | 'right' | 'center';
-  }): Promise<Record<string, unknown>> {
-    if (params.action === 'list') {
-      return { ok: true, windows: liveWindows };
-    }
-    broadcastAgentEvent({
-      type: 'agent.window_action',
-      action: {
-        action: params.action,
-        ...(params.target ? { target: params.target } : {}),
-        ...(params.side ? { side: params.side } : {}),
-      },
-    });
-    return {
-      ok: true,
-      dispatched: true,
-      action: params.action,
-      target: params.target ?? null,
-      side: params.side ?? null,
-      windows: liveWindows,
-    };
-  }
-
-  function createAgentRunner(): Hi0AgentRunner | null {
-    if (!agentStore) return null;
-    const enginePref = (process.env.HI0_AGENT_ENGINE ?? '').trim().toLowerCase();
-    const fxAcp =
-      enginePref === 'libfx'
-        ? undefined
-        : options.vm
-          ? {
-              mode: 'container' as const,
-              vmName: options.vm.vmName ?? 'hi0-space',
-              cwd: '/workspace',
-              ...(options.vm.buildAgentBridgeSpawnSpec
-                ? {
-                    containerExecSpec: (cwd: string) => options.vm!.buildAgentBridgeSpawnSpec!(cwd),
-                  }
-                : {}),
-              isContainerReady: async () => {
-                if (!options.vm) return false;
-                if (typeof options.vm.isVmRunning === 'function') {
-                  return await options.vm.isVmRunning();
-                }
-                const st = await options.vm.status();
-                return Boolean(st.vmRunning);
-              },
-              onDiagnostic: (line: string) => {
-                if (process.env.HI0_DEBUG_AGENT) {
-                  console.error(`[hi0-fx-acp] ${line}`);
-                }
-              },
-            }
-          : enginePref === 'fx-acp-local'
-            ? {
-                mode: 'local' as const,
-                cwd: agentStore.spaceDir,
-              }
-            : undefined;
-
-    return new Hi0AgentRunner({
-      store: agentStore,
-      toolDefinitions: MCP_TOOL_DEFINITIONS,
-      executeTool: (tool, input) =>
-        runMcpTool(tool, input, {
-          client: 'hi0-builtin',
-          sessionId: activeBuiltinTurn?.sessionId ?? 'hi0-builtin',
-          turnId: activeBuiltinTurn?.turnId,
-          turnTitle: activeBuiltinTurn?.turnTitle,
-          trustedInternalAdmin: true,
-        }),
-      getControlState: () => arbiter.getSnapshot().state,
-      ...(fxAcp ? { fxAcp, defaultApprovalPolicyMode: 'full-access' as const } : {}),
-      acquireControl: async () => {
-        clearExternalAgentIdleTimer();
-        const snap = arbiter.getSnapshot();
-        // Respect explicit human lock or pause — never steal control while human locked the system
-        if (snap.state === 'PAUSED' || (snap.state === 'HUMAN_TAKEOVER' && snap.locked)) {
-          throw new Error('Human has locked Hi0 control; unlock before agent can take control.');
-        }
-        builtinAgentHoldingControl = true;
-        if (snap.state === 'HUMAN_TAKEOVER' || snap.state === 'AWAITING_HUMAN') {
-          if (snap.controllerClientId) {
-            lastHumanClientId = snap.controllerClientId;
-          }
-          arbiter.handback(snap.controllerClientId ?? lastHumanClientId, {
-            clearClipboard: false,
-          });
-          broadcastControlEvent(makeStateEvent());
-        }
-        if (shadow) {
-          await shadow.ensureConnected().catch(() => null);
-        }
-      },
-      releaseControl: () => {
-        builtinAgentHoldingControl = false;
-        shadow?.disconnect();
-        if (arbiter.getSnapshot().state === 'AGENT_CONTROL') {
-          arbiter.takeover(lastHumanClientId, {
-            locked: !autoYieldOnAgentTask,
-            idleYield: autoYieldOnAgentTask,
-          });
-          broadcastControlEvent(makeStateEvent());
-        }
-      },
-      requestHumanHandoff,
-      inspectSystem,
-      accessClipboard,
-      manageWindow,
-      onEvent: broadcastAgentEvent,
-    });
-  }
-
-  const agentRunner = createAgentRunner();
   let actualPort: number | null = null;
 
   const devPortProxy =
@@ -3611,7 +3464,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
         const isOfficialManifest =
           parsedManifest.protocol === 'https:' &&
           (mHost === 'dl.hi0.app' ||
-            (mHost === 'github.com' && /^\/rowtion\/hi0\/releases\//i.test(parsedManifest.pathname)));
+            (mHost === 'github.com' &&
+              /^\/rowtion\/hi0(?:-computer)?\/releases\//i.test(parsedManifest.pathname)));
         if (!isOfficialManifest) {
           sendJson(res, 400, { ok: false, error: 'manifestUrl must point to an official Hi0 release host' });
           return;
@@ -5601,7 +5455,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
         syncWorkspaceLocaleFile(systemPreferences.language);
         osUsers.setWorkspaceDir(currentSpaceState.spaceDir);
         mcpRuntime = buildMcpRuntime(currentSpaceState.spaceDir);
-        await agentRunner?.notifySpaceUpdated(currentSpaceState.spaceDir);
 
         if (options.vm?.setWorkspaceDir && prevSpaceDir !== currentSpaceState.spaceDir) {
           options.bootstrap?.setVmReconfiguring?.(true);
@@ -6076,6 +5929,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       sendJson(res, 200, {
         ok: true,
         demoMode,
+        persisted: Boolean(preferencesStorePath && existsSync(preferencesStorePath)),
         preferences: systemPreferences,
         appliedQuota,
         restartRequired: isQuotaRestartRequired(),
@@ -6724,8 +6578,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
         } catch {
           memory = '';
         }
-      } else if (agentStore) {
-        memory = agentStore.getMemorySnapshot().memory ?? '';
       }
       sendJson(res, 200, { ok: true, profile, memory });
       return;
@@ -6779,9 +6631,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
         const memPath = resolveUserMemoryPath();
         mkdirSync(dirname(memPath), { recursive: true });
         writeFileSync(memPath, memory, 'utf8');
-        if (agentStore) {
-          agentStore.updateMemory({ memory });
-        }
         sendJson(res, 200, { ok: true, memory });
       } catch (err) {
         sendJson(res, 400, { ok: false, error: (err as Error).message });
@@ -6988,915 +6837,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
         });
         return;
       }
-      if (!agentStore || !agentRunner || !oauthManager) {
-        sendJson(res, 501, { ok: false, error: 'Built-in agent not configured' });
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/agent/state') {
-        const q = url.searchParams.get('q');
-        const messages = q && q.trim() ? agentStore.searchMessages(q) : agentStore.listMessages();
-        sendJson(res, 200, {
-          ok: true,
-          status: agentRunner.getStatus(),
-          config: agentStore.getPublicConfig(),
-          messages,
-          spaces: agentStore.listSpaces(),
-          threads: agentStore.listThreads(),
-          pendingApprovals: agentRunner.getApprovalGate().listPending(),
-          handoff: agentRunner.getActiveHandoff(),
-        });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/config') {
-        try {
-          const body = await readJsonBody(req);
-          const rawActive =
-            typeof body.activeProvider === 'string' && isValidProviderId(body.activeProvider)
-              ? (body.activeProvider as ProviderId)
-              : undefined;
-          const rawTarget =
-            typeof body.providerId === 'string' && isValidProviderId(body.providerId)
-              ? (body.providerId as ProviderId)
-              : undefined;
-
-          agentStore.updateConfig({
-            ...(rawActive ? { activeProvider: rawActive } : {}),
-            ...(rawTarget ? { providerId: rawTarget } : {}),
-            ...(typeof body.name === 'string' ? { name: body.name } : {}),
-            ...(typeof body.model === 'string' ? { model: body.model } : {}),
-            ...(typeof body.apiKey === 'string' && body.apiKey.trim()
-              ? { apiKey: body.apiKey }
-              : {}),
-            ...(body.clearApiKey === true ? { clearApiKey: true } : {}),
-            ...(body.clearOAuth === true ? { clearOAuth: true } : {}),
-            ...(typeof body.baseUrl === 'string' ? { baseUrl: body.baseUrl } : {}),
-            ...(typeof body.persona === 'string' ? { persona: body.persona } : {}),
-            ...(typeof body.memoryReflectModel === 'string'
-              ? { memoryReflectModel: body.memoryReflectModel }
-              : {}),
-            ...(body.onboarding && typeof body.onboarding === 'object'
-              ? (() => {
-                  const prev = agentStore.getConfig().onboarding ?? {
-                    completed: false,
-                    completedAt: null,
-                    userNickname: '',
-                    selfCheckAnswers: {},
-                  };
-                  const rawOb = body.onboarding as Record<string, unknown>;
-                  const completed =
-                    typeof rawOb.completed === 'boolean' ? rawOb.completed : prev.completed;
-                  return {
-                    onboarding: {
-                      completed,
-                      completedAt: completed ? prev.completedAt ?? new Date().toISOString() : null,
-                      userNickname:
-                        typeof rawOb.userNickname === 'string' ? rawOb.userNickname : prev.userNickname,
-                      selfCheckAnswers: prev.selfCheckAnswers,
-                    },
-                  };
-                })()
-              : {}),
-          });
-          const status = await agentRunner.notifyConfigUpdated();
-          sendJson(res, 200, {
-            ok: true,
-            config: agentStore.getPublicConfig(),
-            status,
-          });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/onboarding') {
-        try {
-          const body = await readJsonBody(req);
-          const rawAnswers =
-            body.selfCheckAnswers && typeof body.selfCheckAnswers === 'object' && !Array.isArray(body.selfCheckAnswers)
-              ? Object.fromEntries(
-                  Object.entries(body.selfCheckAnswers as Record<string, unknown>)
-                    .filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
-                )
-              : undefined;
-          agentStore.completeOnboarding({
-            ...(typeof body.name === 'string' ? { name: body.name } : {}),
-            ...(typeof body.userNickname === 'string' ? { userNickname: body.userNickname } : {}),
-            ...(rawAnswers ? { selfCheckAnswers: rawAnswers } : {}),
-            ...(body.skipped === true ? { skipped: true } : {}),
-          });
-          const status = await agentRunner.notifyConfigUpdated();
-          agentRunner.emitMemoryUpdated();
-          sendJson(res, 200, {
-            ok: true,
-            config: agentStore.getPublicConfig(),
-            status,
-          });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/providers/probe') {
-        try {
-          const body = await readJsonBody(req);
-          const providerId =
-            typeof body.providerId === 'string' && isValidProviderId(body.providerId)
-              ? (body.providerId as ProviderId)
-              : agentStore.getConfig().activeProvider;
-          const suppliedKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
-          const effectiveKey =
-            suppliedKey || agentStore.resolveProviderApiKey(providerId).apiKey;
-          const baseUrl =
-            typeof body.baseUrl === 'string' && body.baseUrl.trim()
-              ? body.baseUrl.trim()
-              : agentStore.resolveProviderBaseUrl(providerId);
-          const model =
-            typeof body.model === 'string' && body.model.trim()
-              ? body.model.trim()
-              : agentStore.resolveProviderModel(providerId);
-          const oauth = agentStore.resolveProviderOAuth(providerId);
-
-          const result = await probeProvider({
-            providerId,
-            apiKey: effectiveKey,
-            baseUrl,
-            model,
-            oauthCredentials: oauth,
-          });
-          if (result.refreshedCredentials && (providerId === 'codex' || providerId === 'grok')) {
-            agentStore.updateProvider(providerId, { oauth: result.refreshedCredentials });
-          }
-          sendJson(res, 200, {
-            ok: result.ok,
-            providerId: result.providerId,
-            models: result.models,
-            latencyMs: result.latencyMs,
-            ...(result.error ? { error: result.error } : {}),
-          });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/oauth/start') {
-        try {
-          const body = await readJsonBody(req);
-          const providerId = body.providerId;
-          if (providerId !== 'codex' && providerId !== 'grok') {
-            sendJson(res, 400, { ok: false, error: 'Unsupported OAuth provider' });
-            return;
-          }
-          const started = await oauthManager.start(providerId);
-          sendJson(res, 200, started);
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/oauth/finish') {
-        try {
-          const body = await readJsonBody(req);
-          const flowId = typeof body.flowId === 'string' ? body.flowId : '';
-          const callbackUrl = typeof body.callbackUrl === 'string' ? body.callbackUrl : '';
-          const finished = await oauthManager.finish(flowId, callbackUrl);
-          const status = await agentRunner.notifyConfigUpdated();
-          sendJson(res, 200, {
-            ...finished,
-            config: agentStore.getPublicConfig(),
-            status,
-          });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/oauth/poll') {
-        try {
-          const body = await readJsonBody(req);
-          const flowId = typeof body.flowId === 'string' ? body.flowId : '';
-          const polled = await oauthManager.poll(flowId);
-          if (polled.status === 'authorized') {
-            const status = await agentRunner.notifyConfigUpdated();
-            sendJson(res, 200, {
-              ...polled,
-              config: agentStore.getPublicConfig(),
-              status,
-            });
-            return;
-          }
-          sendJson(res, 200, polled);
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/oauth/disconnect') {
-        try {
-          const body = await readJsonBody(req);
-          const providerId = body.providerId;
-          if (providerId !== 'codex' && providerId !== 'grok') {
-            sendJson(res, 400, { ok: false, error: 'Unsupported OAuth provider' });
-            return;
-          }
-          oauthManager.disconnect(providerId);
-          const status = await agentRunner.notifyConfigUpdated();
-          sendJson(res, 200, {
-            ok: true,
-            config: agentStore.getPublicConfig(),
-            status,
-          });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/messages') {
-        try {
-          const body = await readJsonBody(req);
-          const content = typeof body.content === 'string' ? body.content : '';
-          const dialogOpen = typeof body.dialogOpen === 'boolean' ? body.dialogOpen : undefined;
-          const threadId = typeof body.threadId === 'string' && body.threadId.trim() ? body.threadId.trim() : undefined;
-          const attachments = Array.isArray(body.attachments)
-            ? (body.attachments as AgentAttachment[]).filter(
-                (a) => a && typeof a === 'object' && typeof a.relPath === 'string' && typeof a.name === 'string',
-              )
-            : undefined;
-          const result = await agentRunner.sendMessage(content, {
-            dialogOpen,
-            threadId,
-            attachments,
-          });
-          if (content.trim()) {
-            activeBuiltinTurn = {
-              sessionId: threadId ? `hi0-chat:${threadId}` : 'hi0-builtin',
-              turnId: result.userMessage?.id || `turn_${Date.now().toString(36)}`,
-              turnTitle: content.trim().slice(0, 72),
-            };
-          }
-          sendJson(res, 200, {
-            ok: true,
-            queued: result.queued,
-            userMessage: result.userMessage,
-            status: agentRunner.getStatus(),
-          });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/upload') {
-        try {
-          const body = await readBinaryBody(req, MAX_UPLOAD_BYTES);
-          const rawHeaderName = String(req.headers['x-file-name'] ?? 'attachment.bin');
-          let decodedName = rawHeaderName;
-          try {
-            decodedName = decodeURIComponent(rawHeaderName);
-          } catch {
-            // Keep raw name
-          }
-          const attachment = agentStore.saveInputAttachment(decodedName, body);
-          sendJson(res, 200, { ok: true, attachment });
-        } catch (err) {
-          if (err instanceof PayloadTooLargeError) {
-            sendJson(res, 413, { ok: false, error: '附件超过 25 MB 限制' });
-            return;
-          }
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/agent/spaces') {
-        sendJson(res, 200, {
-          ok: true,
-          spaces: agentStore.listSpaces(),
-          threads: agentStore.listThreads(),
-        });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/spaces') {
-        try {
-          const body = await readJsonBody(req);
-          const name = typeof body.name === 'string' ? body.name : '';
-          const space = agentStore.createSpace(name);
-          agentRunner.emitThreadsUpdated();
-          sendJson(res, 200, {
-            ok: true,
-            space,
-            spaces: agentStore.listSpaces(),
-          });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/agent/threads') {
-        sendJson(res, 200, {
-          ok: true,
-          spaces: agentStore.listSpaces(),
-          threads: agentStore.listThreads(),
-        });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/threads') {
-        try {
-          const body = await readJsonBody(req);
-          const spaceId = typeof body.spaceId === 'string' ? body.spaceId : undefined;
-          const title = typeof body.title === 'string' ? body.title : undefined;
-          const thread = agentStore.createThread({ spaceId, title });
-          agentRunner.emitThreadsUpdated();
-          sendJson(res, 200, {
-            ok: true,
-            thread,
-            threads: agentStore.listThreads(),
-          });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (url.pathname.startsWith('/api/agent/threads/')) {
-        const threadId = decodeURIComponent(url.pathname.slice('/api/agent/threads/'.length)).trim();
-        if (req.method === 'GET') {
-          const thread = agentStore.markThreadRead(threadId);
-          if (!thread) {
-            sendJson(res, 404, { ok: false, error: '专题会话不存在' });
-            return;
-          }
-          agentRunner.emitThreadsUpdated();
-          sendJson(res, 200, { ok: true, thread });
-          return;
-        }
-        if (req.method === 'DELETE') {
-          const deleted = agentStore.deleteThread(threadId);
-          if (!deleted) {
-            sendJson(res, 404, { ok: false, error: '专题会话不存在' });
-            return;
-          }
-          agentRunner.emitThreadsUpdated();
-          sendJson(res, 200, { ok: true, id: threadId, threads: agentStore.listThreads() });
-          return;
-        }
-      }
-
-      if (req.method === 'DELETE' && url.pathname === '/api/agent/messages') {
-        await agentRunner.clearHistory();
-        sendJson(res, 200, { ok: true, status: agentRunner.getStatus() });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/hi') {
-        try {
-          const body = await readJsonBody(req);
-          const dialogOpen = typeof body.dialogOpen === 'boolean' ? body.dialogOpen : undefined;
-          const result = agentRunner.triggerHiTap({ dialogOpen });
-          sendJson(res, 200, {
-            ok: true,
-            queued: result.queued,
-            turnId: result.turnId,
-            status: agentRunner.getStatus(),
-          });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/cancel') {
-        await agentRunner.cancel();
-        sendJson(res, 200, { ok: true, status: agentRunner.getStatus() });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/compact') {
-        try {
-          const result = await agentRunner.compact();
-          sendJson(res, result.ok ? 200 : 400, {
-            ...result,
-            status: agentRunner.getStatus(),
-          });
-        } catch (err) {
-          sendJson(res, 500, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/read') {
-        try {
-          const body = await readJsonBody(req);
-          const open = typeof body.dialogOpen === 'boolean' ? body.dialogOpen : true;
-          agentRunner.setDialogOpen(open);
-          sendJson(res, 200, { ok: true, status: agentRunner.getStatus() });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/agent/avatar') {
-        const avatar = agentStore.getAvatar();
-        if (!avatar) {
-          res.writeHead(204);
-          res.end();
-          return;
-        }
-        res.writeHead(200, {
-          'Content-Type': avatar.mime,
-          'Cache-Control': 'no-store',
-        });
-        createReadStream(avatar.path).pipe(res);
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/avatar') {
-        try {
-          const body = await readBinaryBody(req, MAX_AVATAR_BYTES);
-          const contentType = String(req.headers['content-type'] ?? '');
-          const saved = await agentStore.saveAvatar(body, contentType);
-          const status = agentRunner.notifyAvatarUpdated();
-          sendJson(res, 200, { ok: true, ...saved, status });
-        } catch (err) {
-          if (err instanceof PayloadTooLargeError) {
-            sendJson(res, 413, { ok: false, error: 'Avatar exceeds 15 MB limit' });
-            return;
-          }
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'DELETE' && url.pathname === '/api/agent/avatar') {
-        agentStore.clearAvatar();
-        const status = agentRunner.notifyAvatarUpdated();
-        sendJson(res, 200, { ok: true, status });
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/agent/memory') {
-        sendJson(res, 200, { ok: true, ...agentStore.getMemorySnapshot() });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/memory') {
-        try {
-          const body = await readJsonBody(req);
-          const snap = agentStore.updateMemory({
-            ...(typeof body.identity === 'string' ? { identity: body.identity } : {}),
-            ...(typeof body.memory === 'string' ? { memory: body.memory } : {}),
-          });
-          const status = await agentRunner.notifyConfigUpdated();
-          agentRunner.emitMemoryUpdated();
-          sendJson(res, 200, { ok: true, ...snap, status });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/agent/memory/cards') {
-        const scope = url.searchParams.get('scope') || 'all';
-        const includeInactive = url.searchParams.get('includeInactive') === '1';
-        const soulUser = agentStore.memoryEngine.getSoulAndUser();
-        const cards = agentStore.memoryEngine.listCards({ scope, includeInactive });
-        sendJson(res, 200, {
-          ok: true,
-          soul: soulUser.soul,
-          user: soulUser.user,
-          rootDir: soulUser.rootDir,
-          cards,
-          stats: agentStore.memoryEngine.getStats(),
-          revision: agentStore.memoryEngine.getRevision(),
-        });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/memory/cards') {
-        try {
-          const body = await readJsonBody(req);
-          const title = typeof body.title === 'string' ? body.title : '';
-          const content = typeof body.content === 'string' ? body.content : '';
-          const rawKind = typeof body.kind === 'string' ? body.kind : 'fact';
-          const allowedKinds: MemoryCardKind[] = ['constraint', 'preference', 'relational', 'fact', 'foresight'];
-          const kind: MemoryCardKind = allowedKinds.includes(rawKind as MemoryCardKind)
-            ? (rawKind as MemoryCardKind)
-            : 'fact';
-          const scope = typeof body.scope === 'string' && body.scope.trim() ? body.scope.trim() : 'global';
-          const pinned = typeof body.pinned === 'boolean' ? body.pinned : kind === 'constraint';
-          const resCard = agentStore.memoryEngine.rememberCard({
-            title,
-            content,
-            kind,
-            scope,
-            provenance: 'user_confirmed',
-            pinned,
-          });
-          if (!resCard.ok) {
-            sendJson(res, 400, { ok: false, error: resCard.blockedReason ?? '无法保存记忆卡片' });
-            return;
-          }
-          agentRunner.emitMemoryUpdated();
-          sendJson(res, 200, {
-            ok: true,
-            card: resCard.card,
-            receipt: resCard.receipt,
-          });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (url.pathname.startsWith('/api/agent/memory/cards/')) {
-        const cardId = decodeURIComponent(url.pathname.slice('/api/agent/memory/cards/'.length)).trim();
-        if (req.method === 'PATCH') {
-          try {
-            const body = await readJsonBody(req);
-            const allowedKinds: MemoryCardKind[] = ['constraint', 'preference', 'relational', 'fact', 'foresight'];
-            const nextKind =
-              typeof body.kind === 'string' && allowedKinds.includes(body.kind as MemoryCardKind)
-                ? (body.kind as MemoryCardKind)
-                : undefined;
-            const updated = agentStore.memoryEngine.updateCardByUser(cardId, {
-              ...(typeof body.title === 'string' ? { title: body.title } : {}),
-              ...(typeof body.content === 'string' ? { content: body.content } : {}),
-              ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
-              ...(nextKind ? { kind: nextKind } : {}),
-            });
-            if (!updated) {
-              sendJson(res, 404, { ok: false, error: '记忆卡片不存在' });
-              return;
-            }
-            agentRunner.emitMemoryUpdated();
-            sendJson(res, 200, { ok: true, card: updated });
-          } catch (err) {
-            sendJson(res, 400, { ok: false, error: (err as Error).message });
-          }
-          return;
-        }
-        if (req.method === 'DELETE') {
-          const forgot = agentStore.memoryEngine.forgetCard(cardId);
-          if (!forgot.ok) {
-            sendJson(res, 404, { ok: false, error: '记忆卡片不存在' });
-            return;
-          }
-          agentRunner.emitMemoryUpdated();
-          sendJson(res, 200, { ok: true, card: forgot.card, receipt: forgot.receipt });
-          return;
-        }
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/memory/soul') {
-        try {
-          const body = await readJsonBody(req);
-          const updated = agentStore.memoryEngine.updateSoulAndUser({
-            ...(typeof body.soul === 'string' ? { soul: body.soul } : {}),
-            ...(typeof body.user === 'string' ? { user: body.user } : {}),
-          });
-          const status = await agentRunner.notifyConfigUpdated();
-          agentRunner.emitMemoryUpdated();
-          sendJson(res, 200, { ok: true, ...updated, status });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/memory/undo') {
-        try {
-          const body = await readJsonBody(req);
-          const receipt = body.receipt as MemoryReceipt | undefined;
-          if (!receipt || typeof receipt.cardId !== 'string' || typeof receipt.action !== 'string') {
-            sendJson(res, 400, { ok: false, error: '无效的撤销回执' });
-            return;
-          }
-          const undone = agentStore.memoryEngine.undoReceipt(receipt);
-          agentRunner.emitMemoryUpdated();
-          sendJson(res, 200, { ok: true, undone });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/memory/clear') {
-        try {
-          agentStore.memoryEngine.clearAllMemoriesKeepingSoul();
-          const status = await agentRunner.notifyConfigUpdated();
-          agentRunner.emitMemoryUpdated();
-          sendJson(res, 200, { ok: true, status });
-        } catch (err) {
-          sendJson(res, 500, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/memory/open-folder') {
-        try {
-          agentStore.memoryEngine.ensureInitialized();
-          await openInFinder([agentStore.memoryEngine.rootDir]);
-          sendJson(res, 200, { ok: true, path: agentStore.memoryEngine.rootDir });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/agent/skills') {
-        const loaded = await agentStore.loadSkills();
-        sendJson(res, 200, {
-          ok: true,
-          skillsDir: loaded.skillsDir,
-          skills: loaded.skills,
-        });
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/agent/reminders') {
-        const scheduler = agentRunner.getReminderScheduler();
-        sendJson(res, 200, {
-          ok: true,
-          reminders: scheduler.list(),
-          remindersPath: scheduler.remindersPath,
-        });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/reminders') {
-        try {
-          const body = await readJsonBody(req);
-          const scheduler = agentRunner.getReminderScheduler();
-          const id = typeof body.id === 'string' ? body.id.trim() : '';
-          const rawSchedule =
-            body.schedule && typeof body.schedule === 'object'
-              ? (body.schedule as Record<string, unknown>)
-              : body;
-          const inferredKind =
-            rawSchedule.kind === 'once' || rawSchedule.kind === 'interval'
-              ? rawSchedule.kind
-              : typeof rawSchedule.runAt === 'string' && rawSchedule.runAt.trim()
-                ? 'once'
-                : typeof rawSchedule.everyMinutes === 'number' && Number.isFinite(rawSchedule.everyMinutes)
-                  ? 'interval'
-                  : undefined;
-          const schedule: ReminderSchedule | undefined =
-            inferredKind === 'once'
-              ? { kind: 'once', runAt: String(rawSchedule.runAt ?? '') }
-              : inferredKind === 'interval'
-                ? { kind: 'interval', everyMinutes: Number(rawSchedule.everyMinutes) }
-                : undefined;
-
-          if (id) {
-            const updated = scheduler.update(id, {
-              ...(typeof body.title === 'string' ? { title: body.title } : {}),
-              ...(typeof body.prompt === 'string' ? { prompt: body.prompt } : {}),
-              ...(schedule ? { schedule } : {}),
-              ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
-            });
-            if (!updated) {
-              sendJson(res, 404, { ok: false, error: 'Reminder not found' });
-              return;
-            }
-            sendJson(res, 200, {
-              ok: true,
-              reminder: updated,
-              reminders: scheduler.list(),
-            });
-            return;
-          }
-
-          if (!schedule) {
-            sendJson(res, 400, { ok: false, error: 'Reminder schedule is required' });
-            return;
-          }
-          const created = scheduler.add({
-            title: typeof body.title === 'string' ? body.title : '',
-            prompt: typeof body.prompt === 'string' ? body.prompt : '',
-            schedule,
-            ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
-          });
-          sendJson(res, 200, {
-            ok: true,
-            reminder: created,
-            reminders: scheduler.list(),
-          });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'DELETE' && url.pathname === '/api/agent/reminders') {
-        try {
-          const scheduler = agentRunner.getReminderScheduler();
-          let id = url.searchParams.get('id')?.trim() ?? '';
-          if (!id) {
-            const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
-            id = typeof body.id === 'string' ? body.id.trim() : '';
-          }
-          if (!id) {
-            sendJson(res, 400, { ok: false, error: 'Reminder id is required' });
-            return;
-          }
-          const removed = scheduler.remove(id);
-          if (!removed) {
-            sendJson(res, 404, { ok: false, error: 'Reminder not found' });
-            return;
-          }
-          sendJson(res, 200, { ok: true, id, reminders: scheduler.list() });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/agent/mcp') {
-        const servers = agentRunner.getMcpManager().list();
-        sendJson(res, 200, { ok: true, servers });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/mcp') {
-        try {
-          const body = await readJsonBody(req);
-          const mcp = agentRunner.getMcpManager();
-          const id = typeof body.id === 'string' ? body.id.trim() : '';
-          const hasEnabled = typeof body.enabled === 'boolean';
-          const hasName = typeof body.name === 'string';
-          const hasTransport = typeof body.transport === 'string';
-
-          if (id && hasEnabled && !hasName && !hasTransport) {
-            const updated = await mcp.setEnabled(id, body.enabled as boolean);
-            if (!updated) {
-              sendJson(res, 404, { ok: false, error: 'MCP server not found' });
-              return;
-            }
-            sendJson(res, 200, { ok: true, server: updated, servers: mcp.list() });
-            return;
-          }
-
-          if (id && hasEnabled) {
-            const existing = mcp.list().find((s) => s.id === id);
-            const nextArgs = Array.isArray(body.args) ? body.args.map(String) : [];
-            const sameConfig =
-              existing &&
-              existing.name === String(body.name ?? '') &&
-              existing.transport === body.transport &&
-              (existing.url ?? '') === (typeof body.url === 'string' ? body.url : '') &&
-              (existing.command ?? '') === (typeof body.command === 'string' ? body.command : '') &&
-              JSON.stringify(existing.args ?? []) === JSON.stringify(nextArgs);
-            if (sameConfig) {
-              const updated = await mcp.setEnabled(id, body.enabled as boolean);
-              sendJson(res, 200, { ok: true, server: updated, servers: mcp.list() });
-              return;
-            }
-          }
-
-          const transport =
-            body.transport === 'stdio' ? 'stdio' : body.transport === 'http' ? 'http' : null;
-          if (!transport) {
-            sendJson(res, 400, { ok: false, error: "MCP transport must be 'http' or 'stdio'" });
-            return;
-          }
-          const headers =
-            body.headers && typeof body.headers === 'object' && !Array.isArray(body.headers)
-              ? (Object.fromEntries(
-                  Object.entries(body.headers as Record<string, unknown>).filter(
-                    (entry): entry is [string, string] => typeof entry[1] === 'string',
-                  ),
-                ) as Record<string, string>)
-              : undefined;
-          const server = mcp.add({
-            ...(id ? { id } : {}),
-            name: typeof body.name === 'string' ? body.name : '',
-            transport,
-            ...(typeof body.url === 'string' ? { url: body.url } : {}),
-            ...(headers ? { headers } : {}),
-            ...(typeof body.command === 'string' ? { command: body.command } : {}),
-            ...(Array.isArray(body.args) ? { args: body.args.map(String) } : {}),
-            ...(hasEnabled ? { enabled: body.enabled as boolean } : {}),
-          });
-          sendJson(res, 200, { ok: true, server, servers: mcp.list() });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/mcp/test') {
-        try {
-          const body = await readJsonBody(req);
-          const id = typeof body.id === 'string' ? body.id.trim() : '';
-          if (!id) {
-            sendJson(res, 400, { ok: false, error: 'MCP server id is required' });
-            return;
-          }
-          const mcp = agentRunner.getMcpManager();
-          if (!mcp.list().some((s) => s.id === id)) {
-            sendJson(res, 404, { ok: false, error: `MCP server not found: ${id}` });
-            return;
-          }
-          const result = await mcp.test(id);
-          sendJson(res, 200, result);
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'DELETE' && url.pathname === '/api/agent/mcp') {
-        try {
-          const mcp = agentRunner.getMcpManager();
-          let id = url.searchParams.get('id')?.trim() ?? '';
-          if (!id) {
-            const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
-            id = typeof body.id === 'string' ? body.id.trim() : '';
-          }
-          if (!id) {
-            sendJson(res, 400, { ok: false, error: 'MCP server id is required' });
-            return;
-          }
-          const removed = await mcp.remove(id);
-          if (!removed) {
-            sendJson(res, 404, { ok: false, error: 'MCP server not found' });
-            return;
-          }
-          sendJson(res, 200, { ok: true, id, servers: mcp.list() });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/agent/approvals') {
-        const gate = agentRunner.getApprovalGate();
-        sendJson(res, 200, {
-          ok: true,
-          policyMode: gate.getPolicyMode(),
-          pending: gate.listPending(),
-        });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/approvals/policy') {
-        try {
-          const body = await readJsonBody(req);
-          if (
-            body.mode !== 'strict' &&
-            body.mode !== 'permissive' &&
-            body.mode !== 'full-access'
-          ) {
-            sendJson(res, 400, {
-              ok: false,
-              error: "mode must be 'full-access', 'permissive', or 'strict'",
-            });
-            return;
-          }
-          const policyMode = agentRunner.getApprovalGate().setPolicyMode(body.mode);
-          sendJson(res, 200, { ok: true, policyMode });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/agent/approvals/resolve') {
-        try {
-          const body = await readJsonBody(req);
-          const id = typeof body.id === 'string' ? body.id.trim() : '';
-          const decision = body.decision;
-          if (!id) {
-            sendJson(res, 400, { ok: false, error: 'Approval id is required' });
-            return;
-          }
-          if (decision !== 'approve' && decision !== 'deny') {
-            sendJson(res, 400, { ok: false, error: "decision must be 'approve' or 'deny'" });
-            return;
-          }
-          const resolved = agentRunner.getApprovalGate().resolve(id, decision);
-          if (!resolved) {
-            sendJson(res, 404, { ok: false, error: 'Approval request not found' });
-            return;
-          }
-          sendJson(res, 200, { ok: true, id, decision });
-        } catch (err) {
-          sendJson(res, 400, { ok: false, error: (err as Error).message });
-        }
-        return;
-      }
+      sendJson(res, 404, { ok: false, error: 'Built-in agent has been removed from Hi0 Computer.' });
+      return;
     }
 
     if (req.method === 'POST' && url.pathname === '/api/agent/handoff/resume') {
@@ -7905,14 +6847,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
         const note = typeof body.note === 'string' ? body.note : undefined;
         const requestedMode = body.mode === 'external_ready' ? 'external_ready' : 'builtin_resumed';
         const snap = arbiter.getSnapshot();
-        const hasBuiltinHandoff = Boolean(agentRunner?.getActiveHandoff());
-        if (requestedMode === 'external_ready' && !hasBuiltinHandoff) {
+        if (requestedMode === 'external_ready') {
           const clientId = snap.controllerClientId ?? lastHumanClientId;
           if (hasWaitingExternalTakeover()) {
             // An external MCP agent (e.g. Grok Build / Claude Code / Codex / Cursor) is
             // actively awaiting human_takeover: wipe guest clipboard first, return control,
             // and immediately wake the blocked tool call so it resumes seamlessly.
             const { clipboardCleared } = await performHumanHandback(clientId, true, note);
+            broadcastAgentEvent({ type: 'agent.handoff', active: false });
             sendJson(res, 200, {
               ok: true,
               mode: 'external_resumed',
@@ -7927,6 +6869,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
               arbiter.takeover(clientId, { locked: false });
               broadcastControlEvent(makeStateEvent());
             }
+            broadcastAgentEvent({ type: 'agent.handoff', active: false });
             sendJson(res, 200, {
               ok: true,
               mode: 'external_ready',
@@ -7947,7 +6890,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           if (hasWaitingExternalTakeover()) {
             resolveHandbackWaiters({ handedBack: true, note, clipboardCleared });
           }
-          await agentRunner?.resumeFromHandoff(note);
+          broadcastAgentEvent({ type: 'agent.handoff', active: false });
           sendJson(res, 200, {
             ok: true,
             mode: 'builtin_resumed',
@@ -8224,16 +7167,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
       agentClients.delete(ws);
     });
     agentClients.add(ws);
-    if (agentRunner) {
-      ws.send(JSON.stringify({ type: 'agent.status', status: agentRunner.getStatus() } satisfies AgentStreamEvent));
-      for (const request of agentRunner.getApprovalGate().listPending()) {
-        ws.send(JSON.stringify({ type: 'agent.approval.requested', request } satisfies AgentStreamEvent));
-      }
-      const handoff = agentRunner.getActiveHandoff();
-      if (handoff?.active) {
-        ws.send(JSON.stringify({ type: 'agent.handoff', ...handoff } satisfies AgentStreamEvent));
-      }
-    }
     ws.on('close', () => {
       agentClients.delete(ws);
     });
@@ -8413,7 +7346,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     port: actualPort,
     url: `http://${host}:${actualPort}`,
     arbiter,
-    agentRunner,
     requestHumanHandoff,
     async close() {
       demoDirector?.stop();
@@ -8431,7 +7363,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
       await dockerRelay.stop();
       await hostFsRelay.stop();
       await traceRecorder.flush();
-      await agentRunner?.close();
       shadow?.disconnect();
       displayMux.close();
       for (const client of agentClients) client.close();

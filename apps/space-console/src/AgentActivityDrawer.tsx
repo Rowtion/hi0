@@ -32,6 +32,10 @@ import {
 } from 'lucide-react';
 import { openInFinder } from './chat/space-types';
 import { ActivityHierarchyPanel } from './components/ActivityHierarchyPanel';
+import {
+  DynamicIslandConnectView,
+  type IslandCustomAgentUser,
+} from './components/DynamicIslandConnectView';
 import { MacScrollArea } from './components/MacScrollArea';
 import {
   MorphingLabel,
@@ -43,7 +47,11 @@ import './components/dynamic-island-morph.css';
 import { useI18n } from './i18n';
 import { formatActivitySummary } from './lib/activity-summary';
 import { formatTracePhaseTitle } from './lib/trace-i18n';
-import { BUILTIN_AGENT_META, type BuiltinClientId } from './onboarding/ai-agents';
+import {
+  BUILTIN_AGENT_META,
+  type BuiltinClientId,
+  type HostMcpClientStatus,
+} from './onboarding/ai-agents';
 
 export interface LiveActivityHighlight {
   actionId?: string;
@@ -219,6 +227,11 @@ export interface AgentActivityDrawerProps {
   recentOutputs: LiveWorkspaceOutput[];
   unseenOutputsCount?: number;
   recentClientCount: number;
+  mcpClientsLoaded?: boolean;
+  connectedAgentCount?: number;
+  hostMcpClients?: HostMcpClientStatus[];
+  customAgentUsers?: IslandCustomAgentUser[];
+  onAgentChanged?: () => void;
   blockedNotice: BlockedAgentNotice | null;
   onDismissBlocked: () => void;
   onHandback: () => void;
@@ -333,6 +346,11 @@ export function AgentActivityDrawer({
   recentOutputs,
   unseenOutputsCount = 0,
   recentClientCount,
+  mcpClientsLoaded = false,
+  connectedAgentCount = 0,
+  hostMcpClients = [],
+  customAgentUsers = [],
+  onAgentChanged,
   blockedNotice,
   onDismissBlocked,
   onHandback,
@@ -348,8 +366,10 @@ export function AgentActivityDrawer({
 }: AgentActivityDrawerProps) {
   const { t, tp, locale } = useI18n();
   const [activeTab, setActiveTab] = useState<'stream' | 'outputs'>('stream');
+  const [expandedView, setExpandedView] = useState<'activity' | 'connect'>('activity');
   const [outputsMounted, setOutputsMounted] = useState(false);
   const [userFilter, setUserFilter] = useState<string>('all');
+  const prevOpenRef = useRef(open);
 
   useEffect(() => {
     if (requestedTab) {
@@ -381,15 +401,33 @@ export function AgentActivityDrawer({
     (controlState === 'HUMAN_TAKEOVER' && controlLocked) || controlState === 'AWAITING_HUMAN';
   const isTemporaryHuman = controlState === 'HUMAN_TAKEOVER' && !controlLocked;
 
-  const islandState: 'blocked' | 'working' | 'locked' | 'human' | 'ready' = isBlocked
-    ? 'blocked'
-    : isLockedMode
-      ? 'locked'
-      : runningEntry || isAgentMode
-        ? 'working'
-        : isTemporaryHuman
-          ? 'human'
-          : 'ready';
+  const hasHistoryOrOutputs = entries.length > 0 || recentOutputs.length > 0;
+  const isUnconnectedSystem = !demoMode && mcpClientsLoaded && connectedAgentCount === 0;
+  const isEmptyUnconnected = isUnconnectedSystem && !hasHistoryOrOutputs;
+
+  // Latch expanded view when opening the Dynamic Island so connecting the first agent
+  // inside the Connect card does not abruptly yank the panel away mid-click.
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      setExpandedView(isEmptyUnconnected ? 'connect' : 'activity');
+    } else if (!open) {
+      setExpandedView('activity');
+    }
+    prevOpenRef.current = open;
+  }, [open, isEmptyUnconnected]);
+
+  const islandState: 'blocked' | 'working' | 'locked' | 'human' | 'unconnected' | 'ready' =
+    isBlocked
+      ? 'blocked'
+      : isLockedMode
+        ? 'locked'
+        : runningEntry || isAgentMode
+          ? 'working'
+          : isTemporaryHuman
+            ? 'human'
+            : isEmptyUnconnected
+              ? 'unconnected'
+              : 'ready';
 
   // Collapse expanded Dynamic Island on outside click or Escape
   useEffect(() => {
@@ -483,7 +521,7 @@ export function AgentActivityDrawer({
   const reducedMotion = useReducedMotion() ?? false;
   const hasVisibleToasts = toasts.length > 0;
   const hideIslandShell =
-    islandState === 'ready' && entries.length === 0 && !agentStageActive && !open;
+    islandState === 'ready' && !isEmptyUnconnected && entries.length === 0 && !agentStageActive && !open;
 
   if (hideIslandShell && !hasVisibleToasts) {
     return null;
@@ -500,7 +538,7 @@ export function AgentActivityDrawer({
     liveHierarchies[0]?.phases[liveHierarchies[0].phases.length - 1]?.kind ??
     null;
 
-  const morphMode: 'idle' | 'locked' | 'compact' | 'expanded' | 'alert' = open
+  const morphMode: 'idle' | 'unconnected' | 'locked' | 'compact' | 'expanded' | 'alert' = open
     ? 'expanded'
     : isBlocked && blockedNotice
       ? 'alert'
@@ -508,11 +546,15 @@ export function AgentActivityDrawer({
         ? 'locked'
         : runningEntry || isAgentMode
           ? 'compact'
-          : 'idle';
+          : isEmptyUnconnected
+            ? 'unconnected'
+            : 'idle';
 
   const targetWidth: number | 'auto' =
     morphMode === 'expanded'
-      ? 520
+      ? expandedView === 'connect'
+        ? 472
+        : 520
       : morphMode === 'alert'
         ? 356
         : morphMode === 'compact'
@@ -523,7 +565,14 @@ export function AgentActivityDrawer({
     morphMode === 'expanded' ? 'auto' : morphMode === 'alert' ? 40 : 36;
 
   // 18px is already a full semicircle pill at 36px height -> morphing 18px <-> 22px stays optically pure under FLIP
-  const targetRadius = morphMode === 'expanded' ? 22 : morphMode === 'alert' ? 20 : 18;
+  const targetRadius =
+    morphMode === 'expanded'
+      ? expandedView === 'connect'
+        ? 24
+        : 22
+      : morphMode === 'alert'
+        ? 20
+        : 18;
 
   const compactTitle = runningEntry
     ? (runningEntry.phaseTitle ? formatTracePhaseTitle(runningEntry.phaseTitle, locale) : '') ||
@@ -617,7 +666,7 @@ export function AgentActivityDrawer({
                   <X size={13} aria-hidden="true" />
                 </button>
               </motion.div>
-            ) : morphMode === 'idle' || morphMode === 'locked' ? (
+            ) : morphMode === 'idle' || morphMode === 'locked' || morphMode === 'unconnected' ? (
               <motion.button
                 key="mode-status-pill"
                 layout={reducedMotion ? false : 'position'}
@@ -639,7 +688,13 @@ export function AgentActivityDrawer({
               >
                 <span
                   className="hi0-di-status-dot"
-                  data-tone={morphMode === 'locked' ? 'amber' : 'ready'}
+                  data-tone={
+                    morphMode === 'locked'
+                      ? 'amber'
+                      : morphMode === 'unconnected'
+                        ? 'red'
+                        : 'ready'
+                  }
                   aria-hidden="true"
                 />
                 <MorphingLabel
@@ -648,12 +703,18 @@ export function AgentActivityDrawer({
                       ? controlState === 'AWAITING_HUMAN'
                         ? t('desktop.control.awaitingHuman')
                         : t('drawer.state.locked')
-                      : agentStageActive
-                        ? t('drawer.state.agentManaging')
-                        : t('drawer.state.hi0Ready')
+                      : morphMode === 'unconnected'
+                        ? t('drawer.state.unconnected')
+                        : agentStageActive
+                          ? t('drawer.state.agentManaging')
+                          : t('drawer.state.hi0Ready')
                   }
                   className={
-                    morphMode === 'locked' ? 'hi0-di-lock-pill__label' : 'hi0-di-pill-idle-text'
+                    morphMode === 'locked'
+                      ? 'hi0-di-lock-pill__label'
+                      : morphMode === 'unconnected'
+                        ? 'hi0-di-pill-unconnected-text'
+                        : 'hi0-di-pill-idle-text'
                   }
                 />
                 {morphMode === 'locked' && compactBadge ? (
@@ -704,6 +765,41 @@ export function AgentActivityDrawer({
                   ) : null}
                 </span>
               </motion.button>
+            ) : expandedView === 'connect' ? (
+              <motion.div
+                key="mode-expanded-connect"
+                layout={reducedMotion ? false : 'position'}
+                className="hi0-di-expanded"
+                style={{ width: targetWidth, maxWidth: 'calc(100vw - 28px)' }}
+                initial={{
+                  opacity: 0,
+                  scale: reducedMotion ? 1 : 0.96,
+                  filter: reducedMotion ? 'none' : 'blur(6px)',
+                }}
+                animate={{
+                  opacity: 1,
+                  scale: 1,
+                  filter: 'blur(0px)',
+                  transition: {
+                    delay: reducedMotion ? 0 : 0.055,
+                    duration: 0.2,
+                    ease: [0.16, 1, 0.3, 1],
+                  },
+                }}
+                exit={{
+                  opacity: 0,
+                  scale: reducedMotion ? 1 : 0.97,
+                  filter: reducedMotion ? 'none' : 'blur(4px)',
+                  transition: { duration: 0.095, ease: [0.7, 0, 0.84, 0] },
+                }}
+              >
+                <DynamicIslandConnectView
+                  clients={hostMcpClients}
+                  customUsers={customAgentUsers}
+                  onClose={() => onOpenChange(false)}
+                  onAgentChanged={onAgentChanged}
+                />
+              </motion.div>
             ) : (
               <motion.div
                 key="mode-expanded"
@@ -1024,6 +1120,19 @@ export function AgentActivityDrawer({
                 ) : (
                   <div className="hi0-island__empty">{t('drawer.emptyOutputs')}</div>
                 )}
+              </div>
+            ) : null}
+
+            {isUnconnectedSystem && hasHistoryOrOutputs ? (
+              <div className="hi0-di-history-connect-banner" role="status">
+                <span>{t('drawer.connect.historyBanner')}</span>
+                <button
+                  type="button"
+                  className="hi0-di-history-connect-banner__btn"
+                  onClick={() => setExpandedView('connect')}
+                >
+                  {t('drawer.connect.historyAction')}
+                </button>
               </div>
             ) : null}
               </motion.div>

@@ -72,7 +72,7 @@ function resolveInitialLocale(): LocaleId {
   } catch {
     // Ignore restricted storage environments
   }
-  return DEFAULT_LOCALE;
+  return detectBrowserLocale();
 }
 
 let currentSnapshot: I18nSnapshot = {
@@ -370,8 +370,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     void fetch('/api/system/preferences')
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { ok?: boolean; preferences?: { language?: string } } | null) => {
-        if (cancelled || !data?.ok) return;
+      .then((data: { ok?: boolean; persisted?: boolean; preferences?: { language?: string } } | null) => {
+        if (cancelled || !data?.ok || data.persisted === false) return;
         const serverLocale = normalizeLocale(data.preferences?.language);
         if (serverLocale && serverLocale !== getLocale()) {
           void setLocale(serverLocale, { persist: false });

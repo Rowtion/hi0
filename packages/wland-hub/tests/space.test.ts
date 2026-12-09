@@ -175,9 +175,10 @@ test(
       assert.equal(selected.initialized, true);
       assert.equal(selected.spaceDir, chosenSpace);
       assert.deepEqual(vmWorkspaceChanges, [chosenSpace]);
-      assert.ok(existsSync(join(chosenSpace, '.hi0', 'IDENTITY.md')));
-      assert.ok(existsSync(join(chosenSpace, '.hi0', 'MEMORY.md')));
-      assert.ok(existsSync(join(chosenSpace, '.hi0', 'skills', 'desktop-workflow', 'SKILL.md')));
+      assert.ok(existsSync(join(chosenSpace, '.hi0')));
+      assert.ok(existsSync(join(chosenSpace, 'input')));
+      assert.ok(existsSync(join(chosenSpace, 'downloads')));
+      assert.ok(existsSync(join(chosenSpace, 'out')));
 
       // 3. GET /api/space/file serves safe Space files with Cache-Control: no-store and blocks traversal/symlinks
       writeFileSync(join(chosenSpace, 'out', 'note.txt'), 'space-hello', 'utf8');
@@ -218,79 +219,6 @@ test(
         [realChosenSpace],
         ['-R', join(realChosenSpace, 'out', 'note.txt')],
       ]);
-
-      // 5. GET/POST /api/agent/memory & GET /api/agent/skills
-      const memGetRes = await fetch(`${hub.url}/api/agent/memory`);
-      assert.equal(memGetRes.status, 200);
-      const memGet = (await memGetRes.json()) as {
-        ok: boolean;
-        identity: string;
-        memory: string;
-        identityPath: string;
-        memoryPath: string;
-      };
-      assert.equal(memGet.identityPath, join(chosenSpace, '.hi0', 'IDENTITY.md'));
-
-      const memPostRes = await fetch(`${hub.url}/api/agent/memory`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ memory: '# Space Memory\n\n- Custom fact' }),
-      });
-      assert.equal(memPostRes.status, 200);
-      const memPost = (await memPostRes.json()) as { ok: boolean; memory: string };
-      assert.ok(memPost.memory.includes('Custom fact'));
-
-      mkdirSync(join(chosenSpace, '.hi0', 'skills', 'pdf-helper'), { recursive: true });
-      writeFileSync(
-        join(chosenSpace, '.hi0', 'skills', 'pdf-helper', 'SKILL.md'),
-        '---\nname: pdf-helper\ndescription: Extract text from PDFs\n---\nUse pdftotext.\n',
-        'utf8',
-      );
-      const skillsRes = await fetch(`${hub.url}/api/agent/skills`);
-      assert.equal(skillsRes.status, 200);
-      const skillsBody = (await skillsRes.json()) as {
-        ok: boolean;
-        skillsDir: string;
-        skills: Array<{ id: string; name: string; description: string; filePath: string }>;
-      };
-      assert.equal(skillsBody.ok, true);
-      assert.equal(skillsBody.skillsDir, join(chosenSpace, '.hi0', 'skills'));
-      assert.deepEqual(
-        skillsBody.skills.map((s) => s.name),
-        ['desktop-workflow', 'pdf-helper'],
-      );
-      assert.ok(skillsBody.skills.every((s) => typeof s.id === 'string' && typeof s.filePath === 'string'));
-
-      // 6. GET/POST/DELETE /api/agent/reminders (both nested schedule and flat everyMinutes/runAt)
-      const remCreateRes = await fetch(`${hub.url}/api/agent/reminders`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: 'Daily digest',
-          prompt: 'Check downloads folder',
-          everyMinutes: 30,
-        }),
-      });
-      assert.equal(remCreateRes.status, 200);
-      const remCreate = (await remCreateRes.json()) as {
-        ok: boolean;
-        reminder: { id: string; title: string };
-        reminders: Array<{ id: string }>;
-      };
-      assert.equal(remCreate.ok, true);
-      assert.equal(remCreate.reminders.length, 1);
-
-      const remListRes = await fetch(`${hub.url}/api/agent/reminders`);
-      const remList = (await remListRes.json()) as { reminders: Array<{ id: string }> };
-      assert.equal(remList.reminders.length, 1);
-
-      const remDelRes = await fetch(
-        `${hub.url}/api/agent/reminders?id=${encodeURIComponent(remCreate.reminder.id)}`,
-        { method: 'DELETE' },
-      );
-      assert.equal(remDelRes.status, 200);
-      const remDel = (await remDelRes.json()) as { ok: boolean; reminders: unknown[] };
-      assert.equal(remDel.reminders.length, 0);
     } finally {
       await hub.close();
     }
@@ -497,7 +425,7 @@ test(
       assert.equal(body.initialized, true);
       assert.equal(body.spaceDir, suggestedDefault);
       assert.ok(existsSync(join(suggestedDefault, '.hi0', 'space-marker.json')));
-      assert.ok(existsSync(join(suggestedDefault, '.hi0', 'IDENTITY.md')));
+      assert.ok(existsSync(join(suggestedDefault, 'out')));
       assert.ok(existsSync(join(suggestedDefault, '.hi0', 'locale.json')));
     } finally {
       await hub.close();

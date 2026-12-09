@@ -259,20 +259,18 @@ export class DockerVmDriver extends BaseHttpGuestVmDriver {
     };
   }
 
-  buildAgentBridgeSpawnSpec(cwd: string): GuestExecSpec {
+  buildGuestPythonSpawnSpec(
+    pythonArgs: readonly string[],
+    options?: { cwd?: string; user?: 'root' | 'shelluser' | 'guiuser'; interactive?: boolean },
+  ): GuestExecSpec {
+    const args = ['exec'];
+    if (options?.interactive !== false) {
+      args.push('-i');
+    }
+    args.push('-u', options?.user ?? 'root', '-w', options?.cwd || '/workspace', this.vmName, 'python3', ...pythonArgs);
     return {
       command: this.cliBin,
-      args: [
-        'exec',
-        '-i',
-        '-u',
-        'root',
-        '-w',
-        cwd || '/workspace',
-        this.vmName,
-        'python3',
-        '/usr/local/lib/hi0/hi0_agent_bridge.py',
-      ],
+      args,
       env: this.env(),
     };
   }

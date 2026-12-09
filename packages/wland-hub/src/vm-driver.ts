@@ -588,34 +588,25 @@ export abstract class BaseHttpGuestVmDriver {
   protected abstract removeStoppedGuestUnlocked(): Promise<void>;
   protected abstract buildShellExecSpec(command: string, resolvedCwd: string): GuestExecSpec;
   protected abstract buildGuestPythonExecSpec(pyScript: string, arg: string): GuestExecSpec;
-  abstract buildAgentBridgeSpawnSpec(cwd: string): GuestExecSpec;
+  abstract buildGuestPythonSpawnSpec(
+    pythonArgs: readonly string[],
+    options?: { cwd?: string; user?: 'root' | 'shelluser' | 'guiuser'; interactive?: boolean },
+  ): GuestExecSpec;
 
   buildDockerRelaySpawnSpec(): GuestExecSpec {
-    const spec = this.buildAgentBridgeSpawnSpec('/workspace');
-    return {
-      ...spec,
-      args: spec.args.map((arg) =>
-        arg === '/usr/local/lib/hi0/hi0_agent_bridge.py'
-          ? '/usr/local/lib/hi0/hi0_docker_proxy.py'
-          : arg,
-      ),
-    };
+    return this.buildGuestPythonSpawnSpec(['/usr/local/lib/hi0/hi0_docker_proxy.py'], {
+      cwd: '/workspace',
+      user: 'root',
+      interactive: true,
+    });
   }
 
   buildHostFsRelaySpawnSpec(): GuestExecSpec {
-    const spec = this.buildAgentBridgeSpawnSpec('/workspace');
-    const args: string[] = [];
-    for (const arg of spec.args) {
-      if (arg === '/usr/local/lib/hi0/hi0_agent_bridge.py') {
-        args.push('-u', '-c', HI0_HOSTFS_FUSE_BOOTSTRAP_PY);
-      } else {
-        args.push(arg);
-      }
-    }
-    return {
-      ...spec,
-      args,
-    };
+    return this.buildGuestPythonSpawnSpec(['-u', '-c', HI0_HOSTFS_FUSE_BOOTSTRAP_PY], {
+      cwd: '/workspace',
+      user: 'root',
+      interactive: true,
+    });
   }
 
   /**
@@ -623,7 +614,7 @@ export abstract class BaseHttpGuestVmDriver {
    * `shelluser` using stdin/stdout framing — works identically across Apple Container, Docker,
    * and WSL with zero container image rebuild required.
    */
-  buildCodeModeSpawnSpec(runnerPyCode: string, _cwd: string): GuestExecSpec {
+  buildCodeModeSpawnSpec(runnerPyCode: string, cwd: string): GuestExecSpec {
     if (this.localMode) {
       const localEnv = {
         ...this.env(),
@@ -652,22 +643,11 @@ export abstract class BaseHttpGuestVmDriver {
       };
     }
 
-    const base = this.buildAgentBridgeSpawnSpec('/workspace');
-    const args: string[] = [];
-    for (let i = 0; i < base.args.length; i += 1) {
-      const arg = base.args[i];
-      if (arg === 'root' && i > 0 && base.args[i - 1] === '-u') {
-        args.push('shelluser');
-      } else if (arg === '/usr/local/lib/hi0/hi0_agent_bridge.py') {
-        args.push('-u', '-c', runnerPyCode);
-      } else {
-        args.push(arg);
-      }
-    }
-    return {
-      ...base,
-      args,
-    };
+    return this.buildGuestPythonSpawnSpec(['-u', '-c', runnerPyCode], {
+      cwd: cwd || '/workspace',
+      user: 'shelluser',
+      interactive: true,
+    });
   }
 
   async getEngineDiagnostics(): Promise<EngineDiagnostics> {
@@ -864,17 +844,12 @@ export abstract class BaseHttpGuestVmDriver {
     if (this.libreOfficeDefaultsApplied) return;
     this.libreOfficeDefaultsApplied = true;
     try {
-      const base = this.buildAgentBridgeSpawnSpec('/workspace');
-      const args: string[] = [];
-      for (const arg of base.args) {
-        if (arg === '-i') continue;
-        if (arg === '/usr/local/lib/hi0/hi0_agent_bridge.py') {
-          args.push('-c', ENSURE_LIBREOFFICE_DEFAULTS_PY);
-        } else {
-          args.push(arg);
-        }
-      }
-      await execFileAsync(base.command, args, { env: base.env, timeout: 4_000 }).catch(() => undefined);
+      const spec = this.buildGuestPythonSpawnSpec(['-c', ENSURE_LIBREOFFICE_DEFAULTS_PY], {
+        cwd: '/workspace',
+        user: 'root',
+        interactive: false,
+      });
+      await execFileAsync(spec.command, spec.args, { env: spec.env, timeout: 4_000 }).catch(() => undefined);
     } catch {
       // Non-fatal
     }
@@ -1471,17 +1446,12 @@ export abstract class BaseHttpGuestVmDriver {
 
   private async forceTerminateChromiumInGuest(): Promise<void> {
     try {
-      const base = this.buildAgentBridgeSpawnSpec('/workspace');
-      const args: string[] = [];
-      for (const arg of base.args) {
-        if (arg === '-i') continue;
-        if (arg === '/usr/local/lib/hi0/hi0_agent_bridge.py') {
-          args.push('-c', FORCE_CLOSE_CHROMIUM_PY);
-        } else {
-          args.push(arg);
-        }
-      }
-      await execFileAsync(base.command, args, { env: base.env, timeout: 4_000 }).catch(() => undefined);
+      const spec = this.buildGuestPythonSpawnSpec(['-c', FORCE_CLOSE_CHROMIUM_PY], {
+        cwd: '/workspace',
+        user: 'root',
+        interactive: false,
+      });
+      await execFileAsync(spec.command, spec.args, { env: spec.env, timeout: 4_000 }).catch(() => undefined);
     } catch {
       // Non-fatal fallback
     }
@@ -1822,20 +1792,18 @@ export class AppleContainerVmDriver extends BaseHttpGuestVmDriver {
     };
   }
 
-  buildAgentBridgeSpawnSpec(cwd: string): GuestExecSpec {
+  buildGuestPythonSpawnSpec(
+    pythonArgs: readonly string[],
+    options?: { cwd?: string; user?: 'root' | 'shelluser' | 'guiuser'; interactive?: boolean },
+  ): GuestExecSpec {
+    const args = ['exec'];
+    if (options?.interactive !== false) {
+      args.push('-i');
+    }
+    args.push('-u', options?.user ?? 'root', '-w', options?.cwd || '/workspace', this.vmName, 'python3', ...pythonArgs);
     return {
       command: 'container',
-      args: [
-        'exec',
-        '-i',
-        '-u',
-        'root',
-        '-w',
-        cwd || '/workspace',
-        this.vmName,
-        'python3',
-        '/usr/local/lib/hi0/hi0_agent_bridge.py',
-      ],
+      args,
       env: this.env(),
     };
   }
