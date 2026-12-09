@@ -1475,6 +1475,52 @@ test('CDP ui_pointer without app focuses Chromium over a focused GTK file choose
   assert.equal(classified.floatingKeys.has('c2s1'), true);
   assert.equal(classified.floatingKeys.has('c1s1'), false);
 
+  // 1b. LibreOffice Writer opening compact (~780x560) on the same Wayland conn as Calc stays a primary strip window
+  const loClassified = classifyFloatingDialogs(
+    [
+      {
+        key: 'c5s1',
+        conn: 5,
+        width: 1024,
+        height: 680,
+        minW: 0,
+        minH: 0,
+        maxW: 0,
+        maxH: 0,
+        appId: 'libreoffice-calc',
+        title: 'WeeklySales.xlsx — LibreOffice Calc',
+      },
+      {
+        key: 'c5s2',
+        conn: 5,
+        width: 780,
+        height: 560,
+        minW: 0,
+        minH: 0,
+        maxW: 0,
+        maxH: 0,
+        appId: 'libreoffice-writer',
+        title: 'Report.docx — LibreOffice Writer',
+      },
+      {
+        key: 'c5s3',
+        conn: 5,
+        width: 520,
+        height: 360,
+        minW: 0,
+        minH: 0,
+        maxW: 0,
+        maxH: 0,
+        appId: 'soffice',
+        title: 'Confirm File Format',
+      },
+    ],
+    ['c5s1'],
+  );
+  assert.equal(loClassified.floatingKeys.has('c5s1'), false);
+  assert.equal(loClassified.floatingKeys.has('c5s2'), false);
+  assert.equal(loClassified.floatingKeys.has('c5s3'), true);
+
   // 2. ui_pointer(drag, channel="cdp") without `app` focuses Chromium, never the focused GTK dialog
   const wins = [
     {

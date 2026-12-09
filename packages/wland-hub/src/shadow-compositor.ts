@@ -253,6 +253,18 @@ export function classifyFloatingDialogs(
     primaryByConn.set(conn, primary.key);
 
     for (const w of sorted.slice(1)) {
+      const wAppLower = (w.appId ?? '').toLowerCase();
+      const wTitle = (w.title ?? '').trim();
+      const isFileChooserTitle = FILE_CHOOSER_TITLE_RE.test(wTitle);
+      const isPrimaryDocumentWindow =
+        !isFileChooserTitle &&
+        (/^libreoffice-(writer|calc|impress|draw|math|base|startcenter)$/.test(wAppLower) ||
+          /\blibreoffice\s+(writer|calc|impress|draw|math|base)\s*$/i.test(wTitle) ||
+          wAppLower.startsWith('chrome-') ||
+          wAppLower === 'code' ||
+          wAppLower === 'com.microsoft.vscode');
+      if (isPrimaryDocumentWindow) continue;
+
       const isSizeBounded =
         (w.maxW > 0 && w.maxW < 960) ||
         (w.maxH > 0 && w.maxH < 720) ||
@@ -263,10 +275,9 @@ export function classifyFloatingDialogs(
       const isSubordinateDialogAppId = Boolean(
         w.appId &&
           primary.appId &&
-          w.appId.toLowerCase() !== primary.appId.toLowerCase() &&
-          w.appId.toLowerCase() === 'soffice',
+          wAppLower !== primary.appId.toLowerCase() &&
+          wAppLower === 'soffice',
       );
-      const isFileChooserTitle = FILE_CHOOSER_TITLE_RE.test((w.title ?? '').trim());
       if (isSizeBounded || isCompactDialog || isSubordinateDialogAppId || isFileChooserTitle) {
         floatingKeys.add(w.key);
       }
