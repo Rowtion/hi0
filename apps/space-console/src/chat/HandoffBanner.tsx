@@ -63,7 +63,14 @@ export function HandoffBanner({
         setError(data.error ?? t('security.handoff.resumeFailed'));
         return;
       }
-      if (data.mode === 'external_ready' && externalClient) {
+      const isEmbedded = typeof window !== 'undefined' && window.parent && window.parent !== window;
+      if (isEmbedded) {
+        try {
+          window.parent.postMessage({ type: 'hi0:handoff-resumed', mode: data.mode ?? 'external_ready' }, '*');
+        } catch {
+          // Ignore cross-origin postMessage restrictions
+        }
+      } else if (data.mode === 'external_ready' && externalClient) {
         void fetch(`/api/mcp/clients/${encodeURIComponent(externalClient.id)}/open`, {
           method: 'POST',
         }).catch(() => null);

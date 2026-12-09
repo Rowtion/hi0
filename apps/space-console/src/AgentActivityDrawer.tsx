@@ -52,6 +52,7 @@ export interface LiveActivityHighlight {
   width: number;
   height: number;
   space: 'viewport_logical';
+  windowKey?: string;
   kind?: ActivityHighlightKind;
   from?: ActivityHighlightPoint;
   to?: ActivityHighlightPoint;

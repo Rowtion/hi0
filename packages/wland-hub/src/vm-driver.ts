@@ -115,6 +115,8 @@ export interface CdpTarget {
   url: string;
   attached?: boolean;
   webSocketDebuggerUrl?: string;
+  tabId?: string;
+  appId?: string;
 }
 
 export interface CdpCommandResult<T = unknown> {

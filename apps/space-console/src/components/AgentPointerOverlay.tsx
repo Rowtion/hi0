@@ -80,10 +80,11 @@ export function AgentPointerOverlay({ highlight, win }: AgentPointerOverlayProps
   const { locale } = useI18n();
   const agentName = highlight.userDisplayName || 'Agent';
 
-  // Unique gesture key so enriching userColor/userDisplayName for the same actionId never restarts motion
+  // Unique gesture key: dedupes action.intent + activity.highlight metadata updates for the
+  // same gesture while cleanly restarting animation for each stroke inside a multi-stroke call.
   const gestureKey = useMemo(() => {
-    if (highlight.actionId) return highlight.actionId;
     return [
+      highlight.actionId ?? '',
       kind,
       highlight.x,
       highlight.y,

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>画板 · Hi0</title>
+  <title>Canvas · Hi0</title>
   <link rel="icon" type="image/svg+xml" href="/apps/canvas/icon.svg" />
   <style id="hi0-fallback-tokens">
     /* Fallback Hi0 HIG 2.0 (Cloud & Abyss) tokens when opened standalone outside guest_launcher.
@@ -769,6 +769,8 @@
         // Canonical logical dimensions captured on first stroke so resizes scale uniformly without clipping.
         baseW: 0,
         baseH: 0,
+        cachedRect: null,
+        rafId: 0,
       };
 
       const canvas = document.getElementById('board');
@@ -781,15 +783,41 @@
       const saveBtn = document.getElementById('saveBtn');
       const clearBtn = document.getElementById('clearBtn');
 
+      function getContentBounds() {
+        let minX = 0;
+        let minY = 0;
+        let maxX = state.baseW || 1;
+        let maxY = state.baseH || 1;
+        const consider = (s) => {
+          if (!s || !s.points) return;
+          const pad = Math.max(8, (s.eraser ? s.size * 1.3 : s.size) + 6);
+          for (const p of s.points) {
+            if (p.x - pad < minX) minX = p.x - pad;
+            if (p.y - pad < minY) minY = p.y - pad;
+            if (p.x + pad > maxX) maxX = p.x + pad;
+            if (p.y + pad > maxY) maxY = p.y + pad;
+          }
+        };
+        for (const s of state.strokes) consider(s);
+        if (state.activeStroke) consider(state.activeStroke);
+        return {
+          minX,
+          minY,
+          width: Math.max(1, maxX - minX),
+          height: Math.max(1, maxY - minY),
+        };
+      }
+
       function getCanvasTransform(rect) {
         const w = rect.width || 1;
         const h = rect.height || 1;
         if (!state.baseW || !state.baseH) {
           return { scale: 1, ox: 0, oy: 0 };
         }
-        const scale = Math.min(w / state.baseW, h / state.baseH);
-        const ox = (w - state.baseW * scale) / 2;
-        const oy = (h - state.baseH * scale) / 2;
+        const b = state.frozenBounds || getContentBounds();
+        const scale = Math.min(w / b.width, h / b.height);
+        const ox = (w - b.width * scale) / 2 - b.minX * scale;
+        const oy = (h - b.height * scale) / 2 - b.minY * scale;
         return { scale, ox, oy };
       }
 
@@ -861,10 +889,14 @@
         renderPalette();
       }
 
-      function drawStrokeOnCtx(targetCtx, stroke) {
-        const pts = stroke.points;
-        if (!pts || pts.length === 0) return;
-        targetCtx.save();
+      function getBoardRect() {
+        if (!state.cachedRect || !state.cachedRect.width || !state.cachedRect.height) {
+          state.cachedRect = canvas.getBoundingClientRect();
+        }
+        return state.cachedRect;
+      }
+
+      function applyStrokeStyle(targetCtx, stroke) {
         targetCtx.lineCap = 'round';
         targetCtx.lineJoin = 'round';
         targetCtx.lineWidth = stroke.eraser ? stroke.size * 2.4 : stroke.size;
@@ -873,9 +905,17 @@
           targetCtx.strokeStyle = 'rgba(0, 0, 0, 1)';
           targetCtx.fillStyle = 'rgba(0, 0, 0, 1)';
         } else {
+          targetCtx.globalCompositeOperation = 'source-over';
           targetCtx.strokeStyle = stroke.color;
           targetCtx.fillStyle = stroke.color;
         }
+      }
+
+      function drawStrokeOnCtx(targetCtx, stroke) {
+        const pts = stroke.points;
+        if (!pts || pts.length === 0) return;
+        targetCtx.save();
+        applyStrokeStyle(targetCtx, stroke);
         targetCtx.beginPath();
         if (pts.length === 1) {
           targetCtx.arc(pts[0].x, pts[0].y, targetCtx.lineWidth / 2, 0, Math.PI * 2);
@@ -894,8 +934,77 @@
         targetCtx.restore();
       }
 
+      function flushActiveStroke(finalize) {
+        state.rafId = 0;
+        const stroke = state.activeStroke;
+        if (!stroke) return;
+        const pts = stroke.points;
+        const len = pts.length;
+        if (len === 0) return;
+        const rect = getBoardRect();
+        if (!rect.width || !rect.height) return;
+
+        const dpr = window.devicePixelRatio || 1;
+        const { scale, ox, oy } = getCanvasTransform(rect);
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.translate(ox, oy);
+        ctx.scale(scale, scale);
+        applyStrokeStyle(ctx, stroke);
+
+        if (stroke.drawnIdx === 0) {
+          ctx.beginPath();
+          ctx.arc(pts[0].x, pts[0].y, ctx.lineWidth / 2, 0, Math.PI * 2);
+          ctx.fill();
+          stroke.drawnIdx = 1;
+        }
+
+        if (len >= 3 && stroke.drawnIdx <= len - 2) {
+          ctx.beginPath();
+          const startIdx = Math.max(1, stroke.drawnIdx);
+          if (startIdx === 1) {
+            ctx.moveTo(pts[0].x, pts[0].y);
+          } else {
+            ctx.moveTo(
+              (pts[startIdx - 1].x + pts[startIdx].x) / 2,
+              (pts[startIdx - 1].y + pts[startIdx].y) / 2,
+            );
+          }
+          for (let i = startIdx; i < len - 1; i += 1) {
+            const mx = (pts[i].x + pts[i + 1].x) / 2;
+            const my = (pts[i].y + pts[i + 1].y) / 2;
+            ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+          }
+          ctx.stroke();
+          stroke.drawnIdx = len - 1;
+        }
+
+        if (finalize && len >= 2) {
+          ctx.beginPath();
+          if (len === 2) {
+            ctx.moveTo(pts[0].x, pts[0].y);
+          } else {
+            ctx.moveTo(
+              (pts[len - 2].x + pts[len - 1].x) / 2,
+              (pts[len - 2].y + pts[len - 1].y) / 2,
+            );
+          }
+          ctx.lineTo(pts[len - 1].x, pts[len - 1].y);
+          ctx.stroke();
+          stroke.drawnIdx = len;
+        }
+
+        ctx.restore();
+      }
+
+      function scheduleActiveFlush() {
+        if (!state.rafId) {
+          state.rafId = window.requestAnimationFrame(() => flushActiveStroke(false));
+        }
+      }
+
       function redrawAll() {
-        const rect = canvas.getBoundingClientRect();
+        const rect = getBoardRect();
         if (!rect.width || !rect.height) return;
         const dpr = window.devicePixelRatio || 1;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -909,12 +1018,18 @@
         }
         if (state.activeStroke) {
           drawStrokeOnCtx(ctx, state.activeStroke);
+          state.activeStroke.drawnIdx = state.activeStroke.points.length;
         }
         ctx.restore();
       }
 
       function resizeCanvas() {
+        if (state.drawing && state.activeStroke) {
+          finishStroke();
+        }
+        state.frozenBounds = null;
         const rect = canvas.getBoundingClientRect();
+        state.cachedRect = rect;
         if (!rect.width || !rect.height) return;
         if (state.strokes.length === 0 && !state.activeStroke) {
           state.baseW = rect.width;
@@ -927,7 +1042,7 @@
       }
 
       function canvasPoint(evt) {
-        const rect = canvas.getBoundingClientRect();
+        const rect = getBoardRect();
         if (!state.baseW || !state.baseH) {
           state.baseW = rect.width || 1;
           state.baseH = rect.height || 1;
@@ -942,10 +1057,18 @@
       }
 
       function beginStroke(pt) {
+        // Never lose a previous stroke if its pointerup event was swallowed by Wayland/window edges.
+        if (state.activeStroke) {
+          finishStroke();
+        }
         const rect = canvas.getBoundingClientRect();
+        state.cachedRect = rect;
         if (state.strokes.length === 0 && !state.activeStroke && rect.width && rect.height) {
           state.baseW = rect.width;
           state.baseH = rect.height;
+        }
+        if (!state.frozenBounds) {
+          state.frozenBounds = getContentBounds();
         }
         state.drawing = true;
         state.redoStack = [];
@@ -954,28 +1077,33 @@
           size: state.size,
           eraser: state.tool === 'eraser',
           points: [pt],
+          drawnIdx: 0,
         };
         updateHistoryButtons();
-        redrawAll();
+        flushActiveStroke(false);
       }
 
       function extendStroke(pt) {
         if (!state.drawing || !state.activeStroke) return;
         const pts = state.activeStroke.points;
         const prev = pts[pts.length - 1];
-        if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.5) {
+        if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 2.0) {
           pts.push(pt);
-          redrawAll();
+          scheduleActiveFlush();
         }
       }
 
       function finishStroke() {
         if (!state.drawing || !state.activeStroke) return;
+        if (state.rafId) {
+          window.cancelAnimationFrame(state.rafId);
+          state.rafId = 0;
+        }
+        flushActiveStroke(true);
         state.drawing = false;
         state.strokes.push(state.activeStroke);
         state.activeStroke = null;
         updateHistoryButtons();
-        redrawAll();
       }
 
       function exportPng() {
@@ -1004,22 +1132,43 @@
           if (e.button !== 0 && e.pointerType === 'mouse') return;
           e.preventDefault();
           try { canvas.setPointerCapture(e.pointerId); } catch {}
+          state.cachedRect = canvas.getBoundingClientRect();
           beginStroke(canvasPoint(e));
         });
         canvas.addEventListener('pointermove', (e) => {
           if (!state.drawing) return;
+          // If the button was released outside the window/iframe, commit the stroke immediately.
+          if (e.pointerType === 'mouse' && e.buttons === 0) {
+            finishStroke();
+            return;
+          }
           e.preventDefault();
           extendStroke(canvasPoint(e));
         });
-        canvas.addEventListener('pointerup', () => finishStroke());
+        canvas.addEventListener('pointerup', (e) => {
+          if (state.drawing) extendStroke(canvasPoint(e));
+          finishStroke();
+        });
         canvas.addEventListener('pointercancel', () => finishStroke());
+        canvas.addEventListener('lostpointercapture', () => finishStroke());
+        window.addEventListener('pointerup', () => finishStroke());
+        window.addEventListener('blur', () => finishStroke());
       } else {
         canvas.addEventListener('mousedown', (e) => {
           if (e.button !== 0) return;
+          state.cachedRect = canvas.getBoundingClientRect();
           beginStroke(canvasPoint(e));
         });
-        window.addEventListener('mousemove', (e) => extendStroke(canvasPoint(e)));
+        window.addEventListener('mousemove', (e) => {
+          if (!state.drawing) return;
+          if (e.buttons === 0) {
+            finishStroke();
+            return;
+          }
+          extendStroke(canvasPoint(e));
+        });
         window.addEventListener('mouseup', () => finishStroke());
+        window.addEventListener('blur', () => finishStroke());
       }
 
       penToolBtn.addEventListener('click', () => {
@@ -1038,8 +1187,10 @@
       });
 
       undoBtn.addEventListener('click', () => {
+        if (state.activeStroke) finishStroke();
         if (state.strokes.length === 0) return;
         state.redoStack.push(state.strokes.pop());
+        state.frozenBounds = null;
         if (state.strokes.length === 0) {
           const rect = canvas.getBoundingClientRect();
           if (rect.width && rect.height) {
@@ -1054,16 +1205,22 @@
       redoBtn.addEventListener('click', () => {
         if (state.redoStack.length === 0) return;
         state.strokes.push(state.redoStack.pop());
+        state.frozenBounds = null;
         updateHistoryButtons();
         redrawAll();
       });
 
-      saveBtn.addEventListener('click', exportPng);
+      saveBtn.addEventListener('click', () => {
+        if (state.activeStroke) finishStroke();
+        exportPng();
+      });
 
       clearBtn.addEventListener('click', () => {
         state.strokes = [];
         state.redoStack = [];
         state.activeStroke = null;
+        state.drawing = false;
+        state.frozenBounds = null;
         const rect = canvas.getBoundingClientRect();
         if (rect.width && rect.height) {
           state.baseW = rect.width;

@@ -35,6 +35,7 @@ export interface RuntimeHighlightPayload {
   y: number;
   width: number;
   height: number;
+  windowKey?: string;
   kind?: ActivityHighlightKind;
   from?: ActivityHighlightPoint;
   to?: ActivityHighlightPoint;
@@ -154,7 +155,7 @@ const TRACE_DECLARE_SCHEMA_PRIMARY = {
           },
           title: {
             type: 'string',
-            description: 'Short human-readable title in the user language (e.g. "太阳系交互网页" or "Q3 Competitive Report", NEVER raw technical filenames).',
+            description: 'Short human-readable title in the user language (e.g. "Interactive Solar System" or "Q3 Competitive Report", NEVER raw technical filenames).',
           },
         },
         required: ['path', 'title'],
@@ -1151,7 +1152,7 @@ export function isAllowedNavigationUrl(rawUrl: string): boolean {
   return false;
 }
 
-function buildAppWindowNeedles(app: string, info?: GuestAppInfo): string[] {
+function buildAppWindowNeedles(app: string, info?: GuestAppInfo, resolvedApp?: string): string[] {
   const needles: string[] = [];
   const push = (val?: string) => {
     const clean = val?.trim().toLowerCase();
@@ -1160,8 +1161,16 @@ function buildAppWindowNeedles(app: string, info?: GuestAppInfo): string[] {
     }
   };
   push(app);
+  if (resolvedApp) push(resolvedApp);
+  if (app.trim().toLowerCase() === 'canvas') {
+    push('chrome-127.0.0.1__apps_canvas');
+    push('apps_canvas');
+    push('canvas');
+    push('画板');
+  }
   if (
     app === 'chromium' ||
+    resolvedApp === 'chromium' ||
     /^(?:https?:|file:)/i.test(app) ||
     /\.(?:html?)$/i.test(app)
   ) {
@@ -1195,10 +1204,13 @@ async function waitForLaunchedWindow(
   app: string,
   info?: GuestAppInfo,
   timeoutMs = 3500,
-  options?: { beforeKeys?: Set<string>; args?: string[] },
+  options?: { beforeKeys?: Set<string>; args?: string[]; tabId?: string; resolvedApp?: string },
 ) {
-  const needles = buildAppWindowNeedles(app, info);
+  const needles = buildAppWindowNeedles(app, info, options?.resolvedApp);
   const directTarget = isDirectLaunchTarget(app);
+  const tabAppIdNeedle = options?.tabId
+    ? `chrome-127.0.0.1__browser_t_${options.tabId.trim().toLowerCase()}`
+    : undefined;
   const argNeedles: string[] = [];
   for (const rawArg of options?.args ?? []) {
     const clean = rawArg.trim();
@@ -1215,6 +1227,8 @@ async function waitForLaunchedWindow(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const wins = shadow.windows();
+    const matchesTab = (w: { appId: string }) =>
+      Boolean(tabAppIdNeedle && w.appId.toLowerCase().includes(tabAppIdNeedle));
     const matchesApp = (w: { appId: string; title: string }) => {
       const appId = w.appId.toLowerCase();
       const title = w.title.toLowerCase();
@@ -1225,12 +1239,20 @@ async function waitForLaunchedWindow(
       return argNeedles.length > 0 && argNeedles.some((n) => title.includes(n));
     };
 
-    // 1. Prefer a brand-new window matching arg or app (or any newly mapped window for direct custom/Agent launches)
+    // 0. Exact browser tab window match when guest_launcher returned tabId (e.g. canvas, chromium URL)
+    if (tabAppIdNeedle) {
+      const exactTab = wins.find((w) => matchesTab(w));
+      if (exactTab) return exactTab;
+    }
+
+    // 1. Prefer a brand-new window matching arg or app (or any newly mapped window for browser/direct launches)
     if (beforeKeys && beforeKeys.size > 0) {
       const brandNew =
         wins.find((w) => !beforeKeys.has(w.key) && matchesArg(w)) ??
         wins.find((w) => !beforeKeys.has(w.key) && matchesApp(w)) ??
-        (directTarget ? wins.find((w) => !beforeKeys.has(w.key)) : undefined);
+        (directTarget || options?.resolvedApp === 'chromium' || app.trim().toLowerCase() === 'canvas'
+          ? wins.find((w) => !beforeKeys.has(w.key))
+          : undefined);
       if (brandNew) return brandNew;
     } else if (directTarget && wins.length > 0) {
       return wins[wins.length - 1];
@@ -1438,7 +1460,7 @@ export function resolveCdpRoute(
     if (l.startsWith('http://') || l.startsWith('https://') || l.startsWith('file://')) {
       return { useCdp: true, isBrowserUrl: true };
     }
-    if (l.includes('chrom') || l.includes('browser')) {
+    if (l.includes('chrom') || l.includes('browser') || l === 'canvas') {
       return { useCdp: true };
     }
     return { useCdp: false };
@@ -1469,6 +1491,9 @@ export function selectCdpTargetForApp(
   const expectedUrls: string[] = [];
   if (ctx.storeApp?.url) expectedUrls.push(ctx.storeApp.url);
   if (ctx.app && /^https?:\/\//i.test(ctx.app.trim())) expectedUrls.push(ctx.app.trim());
+  if (ctx.app && ctx.app.trim().toLowerCase() === 'canvas') {
+    expectedUrls.push('http://127.0.0.1:48081/apps/canvas');
+  }
 
   const chromeHint = ctx.win?.appId ? parseChromeAppIdHint(ctx.win.appId) : null;
   const cleanWinTitle = (ctx.win?.title || '')
@@ -2004,6 +2029,12 @@ export function createMcpRuntime(options: {
       };
       pushNeedle(query.app);
       const lowerApp = query.app.trim().toLowerCase();
+      if (lowerApp === 'canvas') {
+        pushNeedle('chrome-127.0.0.1__apps_canvas');
+        pushNeedle('apps_canvas');
+        pushNeedle('canvas');
+        pushNeedle('画板');
+      }
       // Hi0 launches Chromium tabs via --app=http://127.0.0.1:48081/browser/t/<id>,
       // whose Wayland app_id is chrome-127.0.0.1__browser_t_<id>-Default.
       if (
@@ -2065,6 +2096,119 @@ export function createMcpRuntime(options: {
       storeApp: cdpRoute.storeApp,
     });
     return picked?.targetId;
+  }
+
+  async function focusWindowForCdpTarget(
+    resolvedTargetId: string | undefined,
+    cdpPort: number | undefined,
+    hint?: { windowId?: string; app?: string; win?: ReturnType<ShadowCompositor['findWindow']> },
+  ): Promise<ReturnType<ShadowCompositor['findWindow']>> {
+    if (!shadow) return hint?.win;
+    await shadow.ensureConnected().catch(() => null);
+    const list = shadow.windows();
+    if (list.length === 0) return undefined;
+
+    let win: ReturnType<ShadowCompositor['findWindow']>;
+    if (hint?.windowId) {
+      win = shadow.findWindow({ windowId: hint.windowId });
+    }
+    if (!win && resolvedTargetId && vm?.cdpTargets) {
+      const targets = await vm.cdpTargets(cdpPort).catch(() => []);
+      const target = targets.find((t) => t.targetId === resolvedTargetId);
+      if (target) {
+        if (target.appId) {
+          const wantAppId = target.appId.toLowerCase();
+          win = list.find((w) => (w.appId || '').toLowerCase() === wantAppId);
+        }
+        if (!win && target.tabId) {
+          const tabNeedle = `chrome-127.0.0.1__browser_t_${target.tabId.toLowerCase()}`;
+          win = list.find((w) => (w.appId || '').toLowerCase().includes(tabNeedle));
+        }
+        if (!win && target.title) {
+          const tTitle = target.title.trim().toLowerCase();
+          if (tTitle.length >= 2) {
+            win =
+              list.find((w) => (w.title || '').trim().toLowerCase() === tTitle) ??
+              list.find((w) => (w.title || '').trim().toLowerCase().includes(tTitle));
+          }
+        }
+      }
+    }
+    if (!win && hint?.win) {
+      win = shadow.findWindow({ windowId: hint.win.key }) ?? hint.win;
+    }
+    if (!win && hint?.app) {
+      win = findMatchingWindow({ app: hint.app });
+    }
+    if (!win) {
+      win = list.find((w) => w.focused) ?? list[0];
+    }
+    const activeFocusKey =
+      typeof shadow.getActiveFocusKey === 'function' ? shadow.getActiveFocusKey() : win?.key;
+    if (win && (!win.focused || (activeFocusKey !== null && activeFocusKey !== win.key))) {
+      const focused =
+        typeof shadow.windowAction === 'function'
+          ? await shadow.windowAction({ windowId: win.key }, 'focus').catch(() => null)
+          : null;
+      win = shadow.findWindow({ windowId: win.key }) ?? focused ?? win;
+    }
+    return win;
+  }
+
+  async function focusWindowForCompositorPointer(
+    hint: { windowId?: string; app?: string; existingWinKey?: string },
+    refPoint?: { x: number; y: number },
+    isWindowRelative = false,
+  ): Promise<{ win?: ReturnType<ShadowCompositor['findWindow']>; dx: number; dy: number }> {
+    if (!shadow) return { dx: 0, dy: 0 };
+    await shadow.ensureConnected().catch(() => null);
+    let win = hint.existingWinKey
+      ? shadow.findWindow({ windowId: hint.existingWinKey })
+      : hint.windowId || hint.app
+        ? findMatchingWindow({ windowId: hint.windowId, app: hint.app })
+        : undefined;
+    if (!win && refPoint && !isWindowRelative) {
+      const list = shadow.windows().filter((w) => !w.minimized && !w.hidden);
+      const contains = (w: { x: number; y: number; width: number; height: number }) =>
+        refPoint.x >= w.x &&
+        refPoint.x <= w.x + w.width &&
+        refPoint.y >= w.y &&
+        refPoint.y <= w.y + w.height;
+      const focusedWin = list.find((w) => w.focused);
+      if (focusedWin && contains(focusedWin)) {
+        win = focusedWin;
+      } else {
+        win = [...list].sort((a, b) => b.z - a.z).find(contains) ?? focusedWin ?? list[0];
+      }
+    }
+    if (!win) {
+      win = shadow.windows().find((w) => w.focused);
+      return { win, dx: 0, dy: 0 };
+    }
+    const activeFocusKey =
+      typeof shadow.getActiveFocusKey === 'function' ? shadow.getActiveFocusKey() : win.key;
+    if (win.focused && (activeFocusKey === null || activeFocusKey === win.key)) {
+      return { win, dx: 0, dy: 0 };
+    }
+    const oldX = win.x;
+    const oldY = win.y;
+    const oldW = win.width;
+    const oldH = win.height;
+    const pointInsideOld =
+      !isWindowRelative &&
+      refPoint !== undefined &&
+      refPoint.x >= oldX &&
+      refPoint.x <= oldX + oldW &&
+      refPoint.y >= oldY &&
+      refPoint.y <= oldY + oldH;
+    const focused =
+      typeof shadow.windowAction === 'function'
+        ? await shadow.windowAction({ windowId: win.key }, 'focus').catch(() => null)
+        : null;
+    const nextWin = shadow.findWindow({ windowId: win.key }) ?? focused ?? win;
+    const dx = pointInsideOld ? nextWin.x - oldX : 0;
+    const dy = pointInsideOld ? nextWin.y - oldY : 0;
+    return { win: nextWin, dx, dy };
   }
 
   async function resolveWorkspaceRoot(): Promise<string> {
@@ -2566,7 +2710,7 @@ export function createMcpRuntime(options: {
       const reason =
         typeof input.reason === 'string' && input.reason.trim()
           ? input.reason.trim()
-          : '需要人工接管操作';
+          : 'Human takeover requested';
       const windowId =
         typeof input.windowId === 'string' && input.windowId.trim()
           ? input.windowId.trim()
@@ -2846,9 +2990,16 @@ export function createMcpRuntime(options: {
         }
         let windowInfo: Record<string, unknown> | undefined;
         if (shadow) {
+          const resTabId =
+            typeof (res as { tabId?: unknown }).tabId === 'string'
+              ? (res as { tabId: string }).tabId
+              : undefined;
+          const resApp = typeof res.app === 'string' ? res.app : undefined;
           const win = await waitForLaunchedWindow(shadow, app, appInfo, 3500, {
             beforeKeys,
             args,
+            tabId: resTabId,
+            resolvedApp: resApp,
           }).catch(() => undefined);
           if (win) {
             const reqLayout =
@@ -2873,7 +3024,9 @@ export function createMcpRuntime(options: {
                 })
                 .catch(() => null);
             } else {
-              shadow.arrangeStrip(win.key);
+              await shadow.windowAction({ windowId: win.key }, 'focus').catch(() => {
+                shadow.arrangeStrip(win.key);
+              });
             }
             const settledWin = shadow.findWindow({ windowId: win.key }) ?? win;
             windowInfo = {
@@ -2959,6 +3112,7 @@ export function createMcpRuntime(options: {
           const cdpRoute = resolveCdpRoute(app, matchedWin, reqCdpPort);
           const effectivePort = reqCdpPort ?? cdpRoute.cdpPort;
           targetId = await resolveCdpTargetId(targetId, cdpRoute, { app, win: matchedWin });
+          await focusWindowForCdpTarget(targetId, effectivePort, { windowId, app, win: matchedWin });
           const cdp = await requireCdp();
           const nav = await cdp<{ errorText?: string }>(
             'Page.navigate',
@@ -3027,7 +3181,7 @@ export function createMcpRuntime(options: {
             typeof input.width === 'number' ||
             typeof input.height === 'number';
           if (action === 'bounds' && !hasExplicitBoundsWrite) {
-            const win = shadow.findWindow({ windowId, app });
+            const win = findMatchingWindow({ windowId, app }) ?? shadow.findWindow({ windowId, app });
             if (!win) return makeFail('WINDOW_NOT_FOUND', 'Window not found');
             return makeOk({
               windowId: win.key,
@@ -3040,8 +3194,10 @@ export function createMcpRuntime(options: {
               focused: win.focused,
             });
           }
+          const resolvedActionWin =
+            windowId || app ? findMatchingWindow({ windowId, app }) : undefined;
           const updated = await shadow.windowAction(
-            { windowId, app },
+            { windowId: resolvedActionWin?.key ?? windowId, app },
             action,
             {
               x: typeof input.x === 'number' ? input.x : undefined,
@@ -3588,6 +3744,11 @@ export function createMcpRuntime(options: {
           const cdpRoute = resolveCdpRoute(reqApp, matchedWin, reqCdpPort);
           cdpPort = reqCdpPort ?? cdpRoute.cdpPort;
           targetId = await resolveCdpTargetId(targetId, cdpRoute, { app: reqApp, win: matchedWin });
+          await focusWindowForCdpTarget(targetId, cdpPort, {
+            windowId: reqWindowId,
+            app: reqApp,
+            win: matchedWin,
+          });
           const cdp = await requireCdp();
           const nav = await cdp<{ errorText?: string }>('Page.navigate', { url }, targetId, cdpPort);
           if (!nav.ok || nav.result?.errorText) {
@@ -3678,6 +3839,29 @@ export function createMcpRuntime(options: {
         let resolvedNode: ObservedNodeRecord | undefined;
         let snapRecord: SnapshotRecord | undefined;
         let atspiDegraded = false;
+        let highlightEmitted = false;
+        const emitActHighlight = (opts?: {
+          kindOverride?: ActivityHighlightKind;
+          windowKey?: string;
+          offsetX?: number;
+          offsetY?: number;
+        }) => {
+          if (highlightEmitted || cx === undefined || cy === undefined) return;
+          highlightEmitted = true;
+          const hx = cx + (opts?.offsetX ?? 0);
+          const hy = cy + (opts?.offsetY ?? 0);
+          const hw = resolvedNode?.width && resolvedNode.width > 8 ? resolvedNode.width : 44;
+          const hh = resolvedNode?.height && resolvedNode.height > 8 ? resolvedNode.height : 32;
+          hooks?.onHighlight?.({
+            x: Math.max(0, Math.round(hx - hw / 2)),
+            y: Math.max(0, Math.round(hy - hh / 2)),
+            width: Math.round(hw),
+            height: Math.round(hh),
+            ...(opts?.windowKey ? { windowKey: opts.windowKey } : {}),
+            kind: opts?.kindOverride ?? (action === 'click' || action === 'dblclick' ? 'click' : 'element'),
+            to: { x: Math.round(hx), y: Math.round(hy) },
+          });
+        };
 
         if (effectiveRef !== undefined) {
           const parsed = parseNodeRef(effectiveRef);
@@ -3718,6 +3902,10 @@ export function createMcpRuntime(options: {
           }
 
           if (resolvedNode.channel === 'atspi' && reqChannel !== 'compositor') {
+            emitActHighlight({
+              kindOverride: action === 'hover' ? 'move' : action === 'click' ? 'click' : 'element',
+              windowKey: resolvedNode.windowKey ?? snapRecord?.windowKey,
+            });
             const atspiPath = resolvedNode.atspiPath;
             let atspiErr: string | undefined;
             // On GTK3/Wayland, AT-SPI grab_focus does NOT open hover submenus or trigger hover tooltips;
@@ -3863,19 +4051,6 @@ export function createMcpRuntime(options: {
           }
         }
 
-        if (cx !== undefined && cy !== undefined) {
-          const hw = resolvedNode?.width && resolvedNode.width > 8 ? resolvedNode.width : 44;
-          const hh = resolvedNode?.height && resolvedNode.height > 8 ? resolvedNode.height : 32;
-          hooks?.onHighlight?.({
-            x: Math.max(0, Math.round(cx - hw / 2)),
-            y: Math.max(0, Math.round(cy - hh / 2)),
-            width: Math.round(hw),
-            height: Math.round(hh),
-            kind: 'element',
-            to: { x: Math.round(cx), y: Math.round(cy) },
-          });
-        }
-
         if (shadow && effectiveRef === undefined && (reqWindowId || reqApp || reqChannel === 'auto')) {
           await shadow.ensureConnected().catch(() => null);
         }
@@ -3942,8 +4117,13 @@ export function createMcpRuntime(options: {
             // on an already-visible screen — doing so can shift newly mapped dialogs right out from under (x, y).
             if ((!isPointerDesktopAction && !targetWin.focused) || (explicitTarget && !targetWin.focused)) {
               await shadow.windowAction({ windowId: targetWin.key }, 'focus');
+              targetWin = shadow.findWindow({ windowId: targetWin.key }) ?? targetWin;
             }
           }
+          emitActHighlight({
+            kindOverride: action === 'hover' ? 'move' : undefined,
+            windowKey: targetWin?.key,
+          });
           const windowsBefore = shadow.windows();
 
           if (action === 'click' || action === 'dblclick') {
@@ -4021,6 +4201,17 @@ export function createMcpRuntime(options: {
             win: matchedActWin,
           });
         }
+        const cdpActWin = await focusWindowForCdpTarget(targetId, cdpPort, {
+          windowId: reqWindowId ?? resolvedNode?.windowKey ?? snapRecord?.windowKey,
+          app: reqApp ?? snapRecord?.appName,
+          win: matchedActWin,
+        });
+        emitActHighlight({
+          kindOverride: action === 'hover' ? 'move' : undefined,
+          windowKey: cdpActWin?.key,
+          offsetX: cdpActWin?.x ?? 0,
+          offsetY: cdpActWin?.y ?? 0,
+        });
         const before =
           input.returnDelta !== false
             ? await evalPage<{ url: string; title: string }>(
@@ -4156,17 +4347,34 @@ export function createMcpRuntime(options: {
       if (tool === 'ui_pointer') {
         const action = String(input.action ?? '');
         const reqChannel = typeof input.channel === 'string' ? input.channel : 'auto';
-        const reqCoordSpace = typeof input.coordinateSpace === 'string' ? input.coordinateSpace : 'desktop';
+        const rawCoordSpace = input.coordinateSpace ?? input.coordinate_space;
+        const reqCoordSpace = typeof rawCoordSpace === 'string' ? rawCoordSpace : 'desktop';
         const reqApp = typeof input.app === 'string' ? input.app : undefined;
-        const reqWindowId = typeof input.windowId === 'string' ? input.windowId : undefined;
-        const parsedPort = parseOptionalCdpPortInput(input.cdpPort);
+        const rawWinId = input.windowId ?? input.window_id;
+        const reqWindowId = typeof rawWinId === 'string' ? rawWinId : undefined;
+        const parsedPort = parseOptionalCdpPortInput(input.cdpPort ?? input.cdp_port);
         if (parsedPort.error) return makeFail('ACTION_BLOCKED', parsedPort.error);
         const reqCdpPort = parsedPort.port;
-        let targetId = typeof input.targetId === 'string' ? input.targetId : undefined;
-        let x = typeof input.x === 'number' ? input.x : 0;
-        let y = typeof input.y === 'number' ? input.y : 0;
-        let endX = typeof input.endX === 'number' ? input.endX : undefined;
-        let endY = typeof input.endY === 'number' ? input.endY : undefined;
+        const rawTargetId = input.targetId ?? input.target_id;
+        let targetId = typeof rawTargetId === 'string' ? rawTargetId : undefined;
+        const firstNum = (...vals: unknown[]): number | undefined => {
+          for (const v of vals) {
+            if (typeof v === 'number' && Number.isFinite(v)) return v;
+          }
+          return undefined;
+        };
+        const inX = firstNum(input.x, input.startX, input.start_x, input.fromX, input.from_x, input.x1);
+        const inY = firstNum(input.y, input.startY, input.start_y, input.fromY, input.from_y, input.y1);
+        let x = inX ?? 0;
+        let y = inY ?? 0;
+        let endX = firstNum(input.endX, input.end_x, input.toX, input.to_x, input.x2);
+        let endY = firstNum(input.endY, input.end_y, input.toY, input.to_y, input.y2);
+        if (action === 'drag' && (inX === undefined || inY === undefined || endX === undefined || endY === undefined)) {
+          return makeFail(
+            'ACTION_BLOCKED',
+            'drag requires numeric start and end coordinates: x, y, endX, endY',
+          );
+        }
         const button = (input.button === 'right' || input.button === 'middle' ? input.button : 'left') as Button;
         const wantCdp = reqChannel === 'cdp' || Boolean(targetId) || reqCdpPort !== undefined;
         let ptrWinOrigin: { x: number; y: number } | undefined;
@@ -4181,8 +4389,8 @@ export function createMcpRuntime(options: {
           }
           ptrWinOrigin = { x: originRes.win.x, y: originRes.win.y };
           ptrOriginWinId = originRes.win.key;
-          if (typeof input.x === 'number') x = Math.round(ptrWinOrigin.x + x);
-          if (typeof input.y === 'number') y = Math.round(ptrWinOrigin.y + y);
+          if (inX !== undefined) x = Math.round(ptrWinOrigin.x + x);
+          if (inY !== undefined) y = Math.round(ptrWinOrigin.y + y);
           if (endX !== undefined) endX = Math.round(ptrWinOrigin.x + endX);
           if (endY !== undefined) endY = Math.round(ptrWinOrigin.y + endY);
         }
@@ -4220,49 +4428,80 @@ export function createMcpRuntime(options: {
               ? Math.max(0, Math.min(Math.round(input.stepDelayMs), 60))
               : 6;
 
-          // Compute stroke bounding box for gentle human focus highlight
-          let minX = Infinity;
-          let minY = Infinity;
-          let maxX = -Infinity;
-          let maxY = -Infinity;
-          for (const s of strokes) {
-            for (const p of s) {
-              if (p.x < minX) minX = p.x;
-              if (p.y < minY) minY = p.y;
-              if (p.x > maxX) maxX = p.x;
-              if (p.y > maxY) maxY = p.y;
+          const emitSingleStrokeHighlight = (
+            stroke: Array<{ x: number; y: number }>,
+            estDurationMs: number,
+            opts?: { windowKey?: string; offsetX?: number; offsetY?: number },
+          ) => {
+            if (!stroke.length) return;
+            const ox = opts?.offsetX ?? 0;
+            const oy = opts?.offsetY ?? 0;
+            const shifted = ox !== 0 || oy !== 0
+              ? stroke.map((p) => ({ x: p.x + ox, y: p.y + oy }))
+              : stroke;
+            let sMinX = Infinity;
+            let sMinY = Infinity;
+            let sMaxX = -Infinity;
+            let sMaxY = -Infinity;
+            for (const p of shifted) {
+              if (p.x < sMinX) sMinX = p.x;
+              if (p.y < sMinY) sMinY = p.y;
+              if (p.x > sMaxX) sMaxX = p.x;
+              if (p.y > sMaxY) sMaxY = p.y;
             }
-          }
-          if (Number.isFinite(minX) && Number.isFinite(minY)) {
-            const sampledPoints = sampleStrokeHighlightPoints(strokes, 36);
-            let totalSegSteps = 0;
-            for (const s of strokes) {
-              for (let i = 1; i < s.length; i += 1) {
-                const segDist = Math.hypot(s[i].x - s[i - 1].x, s[i].y - s[i - 1].y);
-                totalSegSteps += Math.max(1, Math.min(10, Math.ceil(segDist / 16)));
-              }
-            }
-            const estDurationMs = Math.max(
-              320,
-              Math.min(1600, totalSegSteps * Math.max(6, stepDelayMs) + 120),
-            );
+            if (!Number.isFinite(sMinX) || !Number.isFinite(sMinY)) return;
+            const sampledPoints = sampleStrokeHighlightPoints([shifted], 36);
             hooks?.onHighlight?.({
-              x: Math.max(0, Math.round(minX - 6)),
-              y: Math.max(0, Math.round(minY - 6)),
-              width: Math.max(24, Math.round(maxX - minX + 12)),
-              height: Math.max(24, Math.round(maxY - minY + 12)),
-              kind: 'stroke',
-              ...(sampledPoints.length > 0 ? { from: sampledPoints[0], to: sampledPoints[sampledPoints.length - 1] } : {}),
+              x: Math.max(0, Math.round(sMinX - 6)),
+              y: Math.max(0, Math.round(sMinY - 6)),
+              width: Math.max(24, Math.round(sMaxX - sMinX + 12)),
+              height: Math.max(24, Math.round(sMaxY - sMinY + 12)),
+              ...(opts?.windowKey ? { windowKey: opts.windowKey } : {}),
+              kind: sampledPoints.length >= 2 ? 'stroke' : 'click',
+              ...(sampledPoints.length > 0
+                ? { from: sampledPoints[0], to: sampledPoints[sampledPoints.length - 1] }
+                : {}),
               ...(sampledPoints.length >= 2 ? { points: sampledPoints } : {}),
               durationMs: estDurationMs,
             });
-          }
+          };
 
           if (shadow && !wantCdp) {
-            const res = await shadow.pointerStroke(strokes, { button, stepDelayMs });
+            const firstPt = strokes[0]?.[0];
+            const focused = await focusWindowForCompositorPointer(
+              { windowId: reqWindowId, app: reqApp, existingWinKey: ptrOriginWinId },
+              firstPt,
+              Boolean(ptrWinOrigin),
+            );
+            const effectiveStrokes =
+              focused.dx !== 0 || focused.dy !== 0
+                ? strokes.map((s) =>
+                    s.map((p) => ({
+                      x: Math.round(p.x + focused.dx),
+                      y: Math.round(p.y + focused.dy),
+                    })),
+                  )
+                : strokes;
+            let emittedAnyStrokeHighlight = false;
+            const res = await shadow.pointerStroke(effectiveStrokes, {
+              button,
+              stepDelayMs,
+              onStrokeStart: (stroke, _idx, estDurationMs) => {
+                emittedAnyStrokeHighlight = true;
+                emitSingleStrokeHighlight(stroke, estDurationMs, {
+                  windowKey: focused.win?.key,
+                });
+              },
+            });
+            if (!emittedAnyStrokeHighlight && effectiveStrokes.length > 0) {
+              emitSingleStrokeHighlight(effectiveStrokes[0], 600, {
+                windowKey: focused.win?.key,
+              });
+            }
             return makeOk({
               action: 'stroke',
               channel: 'compositor',
+              ...(focused.win ? { windowId: focused.win.key } : {}),
               strokeCount: res.strokeCount,
               pointCount: res.pointCount,
               eventCount: res.eventCount,
@@ -4274,11 +4513,27 @@ export function createMcpRuntime(options: {
             app: reqApp,
             win: matchedPtrWin,
           });
+          const cdpStrokeWin = await focusWindowForCdpTarget(targetId, ptrCdpPort, {
+            windowId: reqWindowId,
+            app: reqApp,
+            win: matchedPtrWin,
+          });
           const cdp = await requireCdp();
           const buttonsMask = button === 'right' ? 2 : button === 'middle' ? 4 : 1;
           let pointCount = 0;
           let eventCount = 0;
           for (const stroke of strokes) {
+            let segSteps = 0;
+            for (let i = 1; i < stroke.length; i += 1) {
+              const segDist = Math.hypot(stroke[i].x - stroke[i - 1].x, stroke[i].y - stroke[i - 1].y);
+              segSteps += Math.max(1, Math.min(10, Math.ceil(segDist / 16)));
+            }
+            const estStrokeMs = Math.max(240, Math.min(2400, segSteps * Math.max(6, stepDelayMs) + 120));
+            emitSingleStrokeHighlight(stroke, estStrokeMs, {
+              windowKey: cdpStrokeWin?.key,
+              offsetX: cdpStrokeWin?.x ?? 0,
+              offsetY: cdpStrokeWin?.y ?? 0,
+            });
             pointCount += stroke.length;
             let prev = stroke[0];
             await cdp(
@@ -4344,45 +4599,61 @@ export function createMcpRuntime(options: {
           });
         }
 
-        if (action === 'drag' && typeof input.x === 'number' && typeof input.y === 'number') {
-          const ex = endX ?? x;
-          const ey = endY ?? y;
-          const minX = Math.min(x, ex);
-          const minY = Math.min(y, ey);
-          const maxX = Math.max(x, ex);
-          const maxY = Math.max(y, ey);
-          const dist = Math.hypot(ex - x, ey - y);
-          const dragSteps = Math.max(4, Math.min(12, Math.ceil(dist / 24)));
-          const dragDurationMs = Math.max(260, Math.min(900, 50 + dragSteps * 20));
-          hooks?.onHighlight?.({
-            x: Math.max(0, Math.round(minX - 6)),
-            y: Math.max(0, Math.round(minY - 6)),
-            width: Math.max(24, Math.round(maxX - minX + 12)),
-            height: Math.max(24, Math.round(maxY - minY + 12)),
-            kind: 'drag',
-            from: { x: Math.round(x), y: Math.round(y) },
-            to: { x: Math.round(ex), y: Math.round(ey) },
-            durationMs: dragDurationMs,
-          });
-        } else if (action !== 'key' && (typeof input.x === 'number' || typeof input.y === 'number')) {
-          hooks?.onHighlight?.({
-            x: Math.max(0, Math.round(x - 18)),
-            y: Math.max(0, Math.round(y - 18)),
-            width: 36,
-            height: 36,
-            kind: action === 'move' ? 'move' : 'click',
-            to: { x: Math.round(x), y: Math.round(y) },
-          });
-        }
+        const emitPointerHighlight = (opts?: { windowKey?: string; offsetX?: number; offsetY?: number }) => {
+          const ox = opts?.offsetX ?? 0;
+          const oy = opts?.offsetY ?? 0;
+          if (action === 'drag' && inX !== undefined && inY !== undefined) {
+            const sx = x + ox;
+            const sy = y + oy;
+            const ex = (endX ?? x) + ox;
+            const ey = (endY ?? y) + oy;
+            const minX = Math.min(sx, ex);
+            const minY = Math.min(sy, ey);
+            const maxX = Math.max(sx, ex);
+            const maxY = Math.max(sy, ey);
+            const dist = Math.hypot(ex - sx, ey - sy);
+            const dragSteps = Math.max(4, Math.min(12, Math.ceil(dist / 24)));
+            const dragDurationMs = Math.max(260, Math.min(900, 50 + dragSteps * 20));
+            hooks?.onHighlight?.({
+              x: Math.max(0, Math.round(minX - 6)),
+              y: Math.max(0, Math.round(minY - 6)),
+              width: Math.max(24, Math.round(maxX - minX + 12)),
+              height: Math.max(24, Math.round(maxY - minY + 12)),
+              ...(opts?.windowKey ? { windowKey: opts.windowKey } : {}),
+              kind: 'drag',
+              from: { x: Math.round(sx), y: Math.round(sy) },
+              to: { x: Math.round(ex), y: Math.round(ey) },
+              durationMs: dragDurationMs,
+            });
+          } else if (action !== 'key' && (inX !== undefined || inY !== undefined)) {
+            const hx = x + ox;
+            const hy = y + oy;
+            hooks?.onHighlight?.({
+              x: Math.max(0, Math.round(hx - 18)),
+              y: Math.max(0, Math.round(hy - 18)),
+              width: 36,
+              height: 36,
+              ...(opts?.windowKey ? { windowKey: opts.windowKey } : {}),
+              kind: action === 'move' ? 'move' : 'click',
+              to: { x: Math.round(hx), y: Math.round(hy) },
+            });
+          }
+        };
 
         if (shadow && !wantCdp) {
-          if (action === 'key' && (reqWindowId || reqApp)) {
-            await shadow.ensureConnected().catch(() => null);
-            const targetPtrWin = findMatchingWindow({ windowId: reqWindowId, app: reqApp });
-            if (targetPtrWin && !targetPtrWin.focused) {
-              await shadow.windowAction({ windowId: targetPtrWin.key }, 'focus').catch(() => null);
-            }
+          const hasCoords = inX !== undefined || inY !== undefined;
+          const focused = await focusWindowForCompositorPointer(
+            { windowId: reqWindowId, app: reqApp, existingWinKey: ptrOriginWinId },
+            action !== 'key' && hasCoords ? { x, y } : undefined,
+            Boolean(ptrWinOrigin),
+          );
+          if (focused.dx !== 0 || focused.dy !== 0) {
+            x = Math.round(x + focused.dx);
+            y = Math.round(y + focused.dy);
+            if (endX !== undefined) endX = Math.round(endX + focused.dx);
+            if (endY !== undefined) endY = Math.round(endY + focused.dy);
           }
+          emitPointerHighlight({ windowKey: focused.win?.key });
           const trackDelta = action === 'click' || action === 'dblclick' || action === 'key';
           const ptrWindowsBefore = trackDelta ? shadow.windows() : [];
 
@@ -4410,6 +4681,7 @@ export function createMcpRuntime(options: {
             ...(endX !== undefined ? { endX } : {}),
             ...(endY !== undefined ? { endY } : {}),
             ...(ptrWinOrigin ? { coordinateSpace: 'window', windowOrigin: ptrWinOrigin, windowId: ptrOriginWinId } : {}),
+            ...(!ptrWinOrigin && focused.win ? { windowId: focused.win.key } : {}),
             ...(ptrWindowDelta ? { windowDelta: ptrWindowDelta } : {}),
           });
         }
@@ -4417,6 +4689,16 @@ export function createMcpRuntime(options: {
         targetId = await resolveCdpTargetId(targetId, ptrCdpRoute, {
           app: reqApp,
           win: matchedPtrWin,
+        });
+        const cdpPtrWin = await focusWindowForCdpTarget(targetId, ptrCdpPort, {
+          windowId: reqWindowId,
+          app: reqApp,
+          win: matchedPtrWin,
+        });
+        emitPointerHighlight({
+          windowKey: cdpPtrWin?.key,
+          offsetX: cdpPtrWin?.x ?? 0,
+          offsetY: cdpPtrWin?.y ?? 0,
         });
         const cdp = await requireCdp();
         if (action === 'move') {
@@ -4441,6 +4723,49 @@ export function createMcpRuntime(options: {
           await cdp(
             'Input.dispatchMouseEvent',
             { type: 'mouseReleased', x, y, button, clickCount: 1 },
+            targetId,
+            ptrCdpPort,
+          );
+        } else if (action === 'drag') {
+          const ex = Math.round(endX ?? x);
+          const ey = Math.round(endY ?? y);
+          const buttonsMask = button === 'right' ? 2 : button === 'middle' ? 4 : 1;
+          const dist = Math.hypot(ex - x, ey - y);
+          const steps = Math.max(4, Math.min(12, Math.ceil(dist / 24)));
+          await cdp(
+            'Input.dispatchMouseEvent',
+            { type: 'mouseMoved', x, y, button: 'none', buttons: 0, pointerType: 'mouse' },
+            targetId,
+            ptrCdpPort,
+          );
+          await cdp(
+            'Input.dispatchMouseEvent',
+            { type: 'mousePressed', x, y, button, buttons: buttonsMask, clickCount: 1, pointerType: 'mouse' },
+            targetId,
+            ptrCdpPort,
+          );
+          await new Promise((r) => setTimeout(r, 25));
+          for (let s = 1; s <= steps; s += 1) {
+            const t = s / steps;
+            await cdp(
+              'Input.dispatchMouseEvent',
+              {
+                type: 'mouseMoved',
+                x: Math.round(x + (ex - x) * t),
+                y: Math.round(y + (ey - y) * t),
+                button,
+                buttons: buttonsMask,
+                pointerType: 'mouse',
+              },
+              targetId,
+              ptrCdpPort,
+            );
+            await new Promise((r) => setTimeout(r, 12));
+          }
+          await new Promise((r) => setTimeout(r, 25));
+          await cdp(
+            'Input.dispatchMouseEvent',
+            { type: 'mouseReleased', x: ex, y: ey, button, buttons: 0, clickCount: 1, pointerType: 'mouse' },
             targetId,
             ptrCdpPort,
           );
@@ -4521,6 +4846,11 @@ export function createMcpRuntime(options: {
         const cdpRoute = resolveCdpRoute(app, activeWin, reqCdpPort);
         const typeCdpPort = reqCdpPort ?? cdpRoute.cdpPort;
         targetId = await resolveCdpTargetId(targetId, cdpRoute, { app, win: activeWin });
+        await focusWindowForCdpTarget(targetId, typeCdpPort, {
+          windowId,
+          app,
+          win: activeWin,
+        });
         const cdp = await requireCdp();
         if (input.clear === true) {
           await evalPage(

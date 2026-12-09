@@ -501,6 +501,7 @@ const KNOWN_WINDOW_APP_LABELS: Record<string, { id: string; label?: string; labe
   dbeaver: { id: 'dbeaver', label: 'DBeaver CE' },
   'chrome-127.0.0.1__-default': { id: 'marimo', label: 'marimo' },
   'chrome-127.0.0.1__lab-default': { id: 'jupyterlab', label: 'JupyterLab' },
+  'chrome-127.0.0.1__apps_canvas-default': { id: 'canvas', labelKey: 'catalog.app.canvas' },
 };
 
 function resolveKnownWindowLabel(

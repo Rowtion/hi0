@@ -46,6 +46,9 @@
       "id": "canvas",
       "title": "画板",
       "kind": "builtin",
+      "wmAppIds": [
+        "chrome-127.0.0.1__apps_canvas-Default"
+      ],
       "category": "create",
       "description": "轻盈共享画板，支持人机实时共画",
       "pinnedInDock": false,

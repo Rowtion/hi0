@@ -1450,6 +1450,12 @@ export function App() {
   async function handleOpenWorkspaceOutput(workspacePath: string) {
     markOutputsSeen();
     const cleanRel = workspacePath.replace(/^\/workspace\/?/, '').replace(/^\/+/, '');
+    if (demoMode && cleanRel && !workspacePath.trim().endsWith('/')) {
+      quickLookAutoOpenedRef.current = false;
+      setQuickLookSiblings(null);
+      setQuickLookPath(normalizeWorkspaceRel(cleanRel));
+      return;
+    }
     const cls = classifyWorkspaceFile(cleanRel);
     if (cls.kind === 'video' || cls.kind === 'archive' || cls.kind === 'installer' || cls.kind === 'binary') {
       void openInFinder(cleanRel);

@@ -146,8 +146,8 @@ const BUILTIN_APP_GUIDES: ReadonlyArray<{
 }> = [
   {
     appId: 'file-roller',
-    title: '归档管理器',
-    subtitle: '系统内置压缩包浏览与多格式解压工具',
+    title: 'Archive Manager',
+    subtitle: 'Built-in archive browser and multi-format extractor',
     channels: ['atspi', 'wayland', 'shell'],
     agentGuide: [
       '# Archive Manager in Hi0',

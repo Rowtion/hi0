@@ -880,6 +880,18 @@ function syncAllWindows(
   const liveBrowserTabs: Array<{ id: string; appId: string; title: string; key: string; vw: ViewWindow }> = [];
   let anyBrowserFocused = false;
 
+  // Ensure BROWSER_CAPSULE_KEY claims its initial base z-index BEFORE standalone windows
+  // so standalone apps (like Canvas or VS Code) opened after the browser don't get buried behind it.
+  if (
+    browserBridge &&
+    wl.view.windows().some((vw) => {
+      const tid = parseBrowserTabId(vw.appId);
+      return tid !== null && !browserBridge.closingTabIds.has(tid);
+    })
+  ) {
+    zCoord.getOrAssignKey(BROWSER_CAPSULE_KEY, false);
+  }
+
   for (const vw of wl.view.windows()) {
     if (isLegacyLinuxFilesAppId(vw.appId)) {
       vw.element.style.display = 'none';
@@ -1267,6 +1279,9 @@ export function WlandStage({
   >([]);
   const [apiBrowserTabs, setApiBrowserTabs] = useState<BrowserTabItem[]>([]);
   const [browserActiveTabId, setBrowserActiveTabId] = useState<string | null>(null);
+  const lastServerActiveTabIdRef = useRef<string | null>(null);
+  const userPickedBrowserTabRef = useRef(false);
+  const isAgentControlRef = useRef(false);
   const [browserMinimized, setBrowserMinimized] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem('hi0.browser.minimized') === '1';
@@ -1333,10 +1348,24 @@ export function WlandStage({
         const filtered = data.tabs.filter((t) => !browserClosingIdsRef.current.has(t.id));
         setApiBrowserTabs(filtered);
         if (data.activeTabId && !browserClosingIdsRef.current.has(data.activeTabId)) {
+          const prevServerActive = lastServerActiveTabIdRef.current;
+          const isInitialSync = prevServerActive === null;
+          const serverChanged = prevServerActive !== null && prevServerActive !== data.activeTabId;
+          lastServerActiveTabIdRef.current = data.activeTabId;
+          const shouldAdoptServer =
+            (serverChanged || (isInitialSync && !userPickedBrowserTabRef.current)) &&
+            filtered.some((t) => t.id === data.activeTabId);
           setBrowserActiveTabId((prev) => {
+            if (shouldAdoptServer) {
+              browserActiveTabIdRef.current = data.activeTabId ?? null;
+              return data.activeTabId ?? null;
+            }
             if (prev && filtered.some((t) => t.id === prev)) return prev;
             return data.activeTabId ?? filtered[0]?.id ?? null;
           });
+          if (shouldAdoptServer && !isAgentControlRef.current) {
+            requestAnimationFrame(() => publishCurrent());
+          }
         }
       }
     } catch {
@@ -1703,10 +1732,13 @@ export function WlandStage({
   }, [apps, controlState, agentBusy, locale]);
 
   const isAgentControl = controlState === 'AGENT_CONTROL';
+  isAgentControlRef.current = isAgentControl;
   const wasAgentControlRef = useRef(false);
+  const lastAgentFocusedKeyRef = useRef<string | null>(null);
   const [agentStage, setAgentStage] = useState<AgentStageState | null>(null);
   const agentStageRef = useRef<AgentStageState | null>(null);
   agentStageRef.current = agentStage;
+  const pullAgentStageRef = useRef<(() => void) | null>(null);
   const [agentStageHandoff, setAgentStageHandoff] = useState<'idle' | 'holding' | 'fading'>('idle');
   const [liveSurfaceCount, setLiveSurfaceCount] = useState(0);
   const [windowPreviews, setWindowPreviews] = useState<Record<string, string>>({});
@@ -1757,11 +1789,24 @@ export function WlandStage({
   useEffect(() => {
     if (isAgentControl) {
       wasAgentControlRef.current = true;
+      userPickedBrowserTabRef.current = false;
     }
   }, [isAgentControl]);
 
   useEffect(() => {
     if (!isAgentControl) {
+      // Carry the Agent Stage's active window/tab seamlessly into Human Mode (e.g. Co-draw handoff)
+      const stageSnap = agentStageRef.current;
+      if (stageSnap?.focusedKey) {
+        lastAgentFocusedKeyRef.current = stageSnap.focusedKey;
+        const focusedStageWin = stageSnap.windows.find((w) => w.key === stageSnap.focusedKey);
+        const focusedTabId = focusedStageWin ? parseBrowserTabId(focusedStageWin.appId) : null;
+        if (focusedTabId && !browserClosingIdsRef.current.has(focusedTabId)) {
+          lastServerActiveTabIdRef.current = focusedTabId;
+          browserActiveTabIdRef.current = focusedTabId;
+          setBrowserActiveTabId(focusedTabId);
+        }
+      }
       // Hold the last rendered Agent Stage previews as a zero-flicker bridge while
       // the live Wayland WebSocket reconnects and paints its first interactive frame.
       if ((agentStageRef.current?.windows.length ?? 0) > 0 && windowPreviewMetaRef.current.size > 0) {
@@ -1855,10 +1900,14 @@ export function WlandStage({
       }
     };
 
+    pullAgentStageRef.current = () => {
+      void pullStage();
+    };
     void pullStage();
     const id = window.setInterval(() => void pullStage(), 220);
     return () => {
       cancelled = true;
+      pullAgentStageRef.current = null;
       window.clearInterval(id);
     };
   }, [isAgentControl, clearAgentStagePreviews]);
@@ -1910,6 +1959,14 @@ export function WlandStage({
     const count = isAgentControl ? (agentStage?.windows.length ?? 0) : 0;
     onAgentStageCountChange?.(count);
   }, [isAgentControl, agentStage?.windows.length, onAgentStageCountChange]);
+
+  useEffect(() => {
+    if (!isAgentControl) return;
+    const targetKey = actionHighlight?.windowKey;
+    if (targetKey && targetKey !== agentStageRef.current?.focusedKey) {
+      pullAgentStageRef.current?.();
+    }
+  }, [isAgentControl, actionHighlight?.windowKey]);
 
   const handleFocusAgentWindow = (key: string) => {
     void fetch('/api/agent/stage/focus', {
@@ -2096,36 +2153,84 @@ export function WlandStage({
     const hydrateManualLayouts = (wl: Wland) => {
       void fetch('/api/windows/layout', { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
-        .then((data: { ok?: boolean; windows?: HubManualWindowLayout[] } | null) => {
-          if (cancelled || !instance || !data?.ok || !Array.isArray(data.windows) || data.windows.length === 0) {
-            return;
-          }
-          const vp = getStageViewport(el);
-          let latestBrowserItem: HubManualWindowLayout | null = null;
-          pendingAgentLayouts.clear();
-          for (const item of data.windows) {
-            if (parseBrowserTabId(item.appId)) {
-              if (!latestBrowserItem || item.updatedAt >= latestBrowserItem.updatedAt) {
-                latestBrowserItem = item;
+        .then(
+          (
+            data: {
+              ok?: boolean;
+              focusedKey?: string | null;
+              focusedAppId?: string | null;
+              windows?: HubManualWindowLayout[];
+            } | null,
+          ) => {
+            if (cancelled || !instance || !data?.ok) {
+              return;
+            }
+            const layoutWins = Array.isArray(data.windows) ? data.windows : [];
+            if (layoutWins.length > 0) {
+              const vp = getStageViewport(el);
+              let latestBrowserItem: HubManualWindowLayout | null = null;
+              pendingAgentLayouts.clear();
+              for (const item of layoutWins) {
+                if (parseBrowserTabId(item.appId)) {
+                  if (!latestBrowserItem || item.updatedAt >= latestBrowserItem.updatedAt) {
+                    latestBrowserItem = item;
+                  }
+                } else {
+                  pendingAgentLayouts.set(item.key, item);
+                }
               }
-            } else {
-              pendingAgentLayouts.set(item.key, item);
+              if (latestBrowserItem) {
+                if (latestBrowserItem.layout === 'maximize') {
+                  setBrowserMaximized(true);
+                } else {
+                  setBrowserMaximized(false);
+                  setBrowserRect(resolveHydratedRect(latestBrowserItem, vp, false));
+                }
+                requestAnimationFrame(() => fitActiveBrowserTabRef.current(true));
+                window.setTimeout(() => {
+                  if (!cancelled) fitActiveBrowserTabRef.current(true);
+                }, 320);
+              }
+              applyPendingAgentLayouts(wl);
             }
-          }
-          if (latestBrowserItem) {
-            if (latestBrowserItem.layout === 'maximize') {
-              setBrowserMaximized(true);
-            } else {
-              setBrowserMaximized(false);
-              setBrowserRect(resolveHydratedRect(latestBrowserItem, vp, false));
+
+            // Raise and focus whichever window the Agent was actively operating before handoff
+            // (works identically for in-place handoff, fresh tabs, and page reloads).
+            const focusTargetKey = data.focusedKey ?? null;
+            const focusTargetAppId = data.focusedAppId?.trim().toLowerCase() ?? null;
+            if (focusTargetKey || focusTargetAppId) {
+              const viewWins = wl.view.windows();
+              const targetVw =
+                (focusTargetKey ? viewWins.find((w) => w.key === focusTargetKey) : undefined) ??
+                (focusTargetAppId
+                  ? viewWins.find((w) => (w.appId || '').trim().toLowerCase() === focusTargetAppId)
+                  : undefined);
+              if (targetVw) {
+                const handoffTabId = parseBrowserTabId(targetVw.appId);
+                if (handoffTabId) {
+                  lastServerActiveTabIdRef.current = handoffTabId;
+                  browserActiveTabIdRef.current = handoffTabId;
+                  setBrowserActiveTabId(handoffTabId);
+                  focusActiveBrowserSurface(handoffTabId);
+                } else {
+                  setBrowserFocused(false);
+                  raiseWindowKey(
+                    targetVw.key,
+                    targetVw.element,
+                    pinnedKeysRef.current.has(targetVw.key),
+                    true,
+                  );
+                  const liveWin = wl.windows().find((w) => w.key === targetVw.key);
+                  if (liveWin) {
+                    if (liveWin.minimized) liveWin.restore();
+                    liveWin.raise();
+                  }
+                }
+                publish(wl);
+              }
             }
-            requestAnimationFrame(() => fitActiveBrowserTabRef.current(true));
-            window.setTimeout(() => {
-              if (!cancelled) fitActiveBrowserTabRef.current(true);
-            }, 320);
-          }
-          applyPendingAgentLayouts(wl);
-        })
+          },
+        )
         .catch(() => undefined);
     };
 
@@ -2237,6 +2342,30 @@ export function WlandStage({
             }
             publish(instance);
             hydrateManualLayouts(instance);
+            const liveWins = instance.windows();
+            const handoffKey =
+              lastAgentFocusedKeyRef.current ??
+              liveWins.find((w) => w.focused && !w.minimized)?.key ??
+              null;
+            lastAgentFocusedKeyRef.current = null;
+            if (handoffKey) {
+              const targetVw = instance.view.windows().find((w) => w.key === handoffKey);
+              if (targetVw) {
+                const handoffTabId = parseBrowserTabId(targetVw.appId);
+                if (handoffTabId) {
+                  focusActiveBrowserSurface(handoffTabId);
+                } else {
+                  setBrowserFocused(false);
+                  raiseWindowKey(targetVw.key, targetVw.element, pinnedKeysRef.current.has(targetVw.key), true);
+                  const liveWin = liveWins.find((w) => w.key === targetVw.key);
+                  if (liveWin) {
+                    if (liveWin.minimized) liveWin.restore();
+                    liveWin.raise();
+                  }
+                }
+                publish(instance);
+              }
+            }
           }
         } else if (ev.type === 'maximize' || ev.type === 'fullscreen') {
           if (instance) {
@@ -2416,6 +2545,8 @@ export function WlandStage({
   };
 
   const handleBrowserSelectTab = (tabId: string) => {
+    userPickedBrowserTabRef.current = true;
+    lastServerActiveTabIdRef.current = tabId;
     setBrowserActiveTabId(tabId);
     browserActiveTabIdRef.current = tabId;
     focusActiveBrowserSurface(tabId);
@@ -2449,6 +2580,8 @@ export function WlandStage({
             setApiBrowserTabs(data.tabs.filter((t) => !browserClosingIdsRef.current.has(t.id)));
           }
           if (data.tab?.id) {
+            userPickedBrowserTabRef.current = true;
+            lastServerActiveTabIdRef.current = data.tab.id;
             setBrowserActiveTabId(data.tab.id);
             browserActiveTabIdRef.current = data.tab.id;
           }
@@ -2639,10 +2772,11 @@ export function WlandStage({
       const height = Math.max(180 + titlebarH, Math.min(maxCardHeight, bodyH + titlebarH));
       return { width, height };
     });
-    const focusedIdx = Math.max(
-      0,
-      wins.findIndex((w) => w.focused || w.key === agentStage?.focusedKey),
-    );
+    const byFocusedKey = agentStage?.focusedKey
+      ? wins.findIndex((w) => w.key === agentStage.focusedKey)
+      : -1;
+    const focusedIdx =
+      byFocusedKey >= 0 ? byFocusedKey : Math.max(0, wins.findIndex((w) => w.focused));
     let offsetBeforeFocused = 0;
     for (let i = 0; i < focusedIdx; i += 1) {
       offsetBeforeFocused += cardSizes[i].width + gap;
@@ -2683,8 +2817,11 @@ export function WlandStage({
                 const isFocused = idx === agentStripLayout.focusedIdx;
                 const cardSize = agentStripLayout.cardSizes[idx];
                 const imgSrc = windowPreviews[win.key];
+                const highlightMatchesWin = actionHighlight?.windowKey
+                  ? actionHighlight.windowKey === win.key
+                  : isFocused;
                 const showPointerOverlay =
-                  isAgentControl && isFocused && Boolean(actionHighlight) && win.width > 0 && win.height > 0;
+                  isAgentControl && highlightMatchesWin && Boolean(actionHighlight) && win.width > 0 && win.height > 0;
 
                 const stripBadge = resolveWindowAppBadge(win.appId, apps, win.title, locale);
                 const stripFirstPartySvg = renderFirstPartyTitlebarIconSvg(

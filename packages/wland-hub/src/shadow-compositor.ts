@@ -208,7 +208,21 @@ export function classifyFloatingDialogs(
 
   for (const [conn, group] of byConn.entries()) {
     if (group.length <= 1) {
-      if (group.length === 1) primaryByConn.set(conn, group[0].key);
+      if (group.length === 1) {
+        const sole = group[0];
+        const soleAppId = (sole.appId ?? '').toLowerCase();
+        const soleTitle = (sole.title ?? '').trim();
+        const isStandaloneFileChooser =
+          visible.length > 1 &&
+          (soleAppId.includes('portal') ||
+            soleAppId.includes('filechooser') ||
+            /^(save|save as|open|open file|select file|export|image export|print)\b/i.test(soleTitle));
+        if (isStandaloneFileChooser) {
+          floatingKeys.add(sole.key);
+        } else {
+          primaryByConn.set(conn, sole.key);
+        }
+      }
       continue;
     }
     // Primary window for a Wayland connection: prefer an existing strip window with largest area,
@@ -320,6 +334,8 @@ export function expandWindowAppNeedles(rawApp: string): string[] {
     push('nautilus', 'pcmanfm', 'files');
   } else if (needle === 'terminal' || needle === 'foot') {
     push('foot', 'terminal');
+  } else if (needle === 'canvas') {
+    push('chrome-127.0.0.1__apps_canvas', 'apps_canvas', 'canvas', '画板');
   }
   return out;
 }
@@ -352,6 +368,7 @@ export class ShadowCompositor {
   private stripOrder: string[] = [];
   private knownFloating = new Set<string>();
   private activeFocusKey: string | null = null;
+  private activeFocusAppId: string | null = null;
   private lastFocusedStripKey: string | null = null;
   private manualGeometry = new Set<string>();
   private manualLayouts = new Map<string, ManualWindowLayout>();
@@ -758,6 +775,9 @@ export class ShadowCompositor {
         null;
     }
 
+    if (this.activeFocusKey && byKey.has(this.activeFocusKey)) {
+      this.activeFocusAppId = byKey.get(this.activeFocusKey)?.appId ?? this.activeFocusAppId;
+    }
     if (this.activeFocusKey && !floatingKeys.has(this.activeFocusKey) && this.stripOrder.includes(this.activeFocusKey)) {
       this.lastFocusedStripKey = this.activeFocusKey;
     }
@@ -849,7 +869,12 @@ export class ShadowCompositor {
     return [...slots, ...floatingSlots];
   }
 
-  getManualWindowLayouts(): { viewport: { width: number; height: number }; windows: ManualWindowLayout[] } {
+  getManualWindowLayouts(): {
+    viewport: { width: number; height: number };
+    focusedKey: string | null;
+    focusedAppId: string | null;
+    windows: ManualWindowLayout[];
+  } {
     if (this.headless && this.synced) {
       const liveKeys = new Set(this.headless.windows().map((w) => w.key));
       for (const k of Array.from(this.manualLayouts.keys())) {
@@ -858,6 +883,8 @@ export class ShadowCompositor {
     }
     return {
       viewport: { ...this.viewport },
+      focusedKey: this.activeFocusKey,
+      focusedAppId: this.activeFocusAppId,
       windows: Array.from(this.manualLayouts.values()),
     };
   }
@@ -935,6 +962,10 @@ export class ShadowCompositor {
     } catch {
       return null;
     }
+  }
+
+  getActiveFocusKey(): string | null {
+    return this.activeFocusKey;
   }
 
   windows(): HeadlessWindow[] {
@@ -1095,6 +1126,8 @@ export class ShadowCompositor {
       if (win.minimized) hl.restore(ref);
       if (win.maximized) hl.setMaximized(ref, false);
       hl.raise(ref);
+      this.activeFocusKey = ref;
+      this.activeFocusAppId = win.appId || this.activeFocusAppId;
       if (rect.x !== undefined || rect.y !== undefined) {
         hl.move(ref, nextX, nextY);
       }
@@ -1115,6 +1148,8 @@ export class ShadowCompositor {
       const nextY = Math.round(params.y ?? win.y);
       this.recordManualLayout(win, { x: nextX, y: nextY, width: win.width, height: win.height });
       hl.raise(ref);
+      this.activeFocusKey = ref;
+      this.activeFocusAppId = win.appId || this.activeFocusAppId;
       hl.move(ref, nextX, nextY);
     } else if (action === 'resize') {
       await applyRect({
@@ -1133,6 +1168,8 @@ export class ShadowCompositor {
         this.recordManualLayout(win, { x: 0, y: 0, width: vp.width, height: vp.height }, 'maximize');
         if (win.minimized) hl.restore(ref);
         hl.raise(ref);
+        this.activeFocusKey = ref;
+        this.activeFocusAppId = win.appId || this.activeFocusAppId;
         hl.setMaximized(ref, true);
         hl.tick();
         await this.waitForFrameSettle(150, 30);
@@ -1271,7 +1308,12 @@ export class ShadowCompositor {
    */
   async pointerStroke(
     strokes: Array<Array<{ x: number; y: number }>>,
-    options: { button?: Button; stepDelayMs?: number; stepsPerSegment?: number } = {},
+    options: {
+      button?: Button;
+      stepDelayMs?: number;
+      stepsPerSegment?: number;
+      onStrokeStart?: (stroke: Array<{ x: number; y: number }>, strokeIndex: number, estDurationMs: number) => void;
+    } = {},
   ): Promise<{ strokeCount: number; pointCount: number; eventCount: number }> {
     const hl = await this.ensureConnected();
     const btn: Button = options.button ?? 'left';
@@ -1282,8 +1324,22 @@ export class ShadowCompositor {
 
     for (const stroke of strokes) {
       if (!Array.isArray(stroke) || stroke.length === 0) continue;
+      const strokeIdx = strokeCount;
       strokeCount += 1;
       pointCount += stroke.length;
+
+      if (options.onStrokeStart) {
+        let segSteps = 0;
+        for (let i = 1; i < stroke.length; i += 1) {
+          const d = Math.hypot(stroke[i].x - stroke[i - 1].x, stroke[i].y - stroke[i - 1].y);
+          segSteps +=
+            options.stepsPerSegment !== undefined
+              ? Math.max(1, Math.min(Math.round(options.stepsPerSegment), 24))
+              : Math.max(1, Math.min(10, Math.ceil(d / 16)));
+        }
+        const estDurationMs = Math.max(240, Math.min(2400, segSteps * Math.max(6, stepDelayMs) + 120));
+        options.onStrokeStart(stroke, strokeIdx, estDurationMs);
+      }
 
       const p0 = stroke[0];
       let prevX = Math.round(p0.x);

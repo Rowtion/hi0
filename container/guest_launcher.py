@@ -2182,10 +2182,15 @@ def _reconcile_browser_tabs_locked(live_pages: list[dict]) -> None:
                     candidate = tid
                     break
             if candidate is None:
-                for tid in page_by_id:
-                    if tid not in assigned_tids:
-                        candidate = tid
-                        break
+                local_app_prefix = f"http://127.0.0.1:{LAUNCHER_PORT}/apps/"
+                for tid, page in page_by_id.items():
+                    if tid in assigned_tids:
+                        continue
+                    purl = str(page.get("url") or "")
+                    if purl.startswith(local_app_prefix):
+                        continue
+                    candidate = tid
+                    break
             if candidate is not None:
                 tab["targetId"] = candidate
                 assigned_tids.add(candidate)
@@ -2698,6 +2703,32 @@ def _launch_local_service_window(app_id: str, url: str) -> dict:
         and not CDP_CLIENT._closed
         and os.path.exists(singleton_sock)
     ):
+        before_ids: set[str] = set()
+        want_clean = url.rstrip("/").lower()
+        try:
+            for t in CDP_CLIENT.get_targets():
+                tid = str(t.get("targetId") or "")
+                if t.get("type") == "page" and tid:
+                    before_ids.add(tid)
+                    turl = str(t.get("url") or "").rstrip("/").lower()
+                    if turl == want_clean or turl.startswith(f"{want_clean}?"):
+                        try:
+                            CDP_CLIENT.call("Target.activateTarget", {"targetId": tid})
+                        except Exception:
+                            pass
+                        _apply_chromium_color_scheme_to_target(tid)
+                        return {
+                            "ok": True,
+                            "app": app_id,
+                            "pid": ch_pid,
+                            "targetId": tid,
+                            "openedUrl": url,
+                            "alreadyRunning": True,
+                            "cdp": True,
+                        }
+        except Exception:
+            pass
+
         chromium_bin = (
             CHROMIUM_DIRECT_BIN
             if os.path.isfile(CHROMIUM_DIRECT_BIN) and os.access(CHROMIUM_DIRECT_BIN, os.X_OK)
@@ -2706,13 +2737,30 @@ def _launch_local_service_window(app_id: str, url: str) -> dict:
         try:
             fwd = subprocess.run(
                 [chromium_bin, "--no-sandbox", f"--user-data-dir={PROFILE_DIR}", f"--app={url}"],
-                env=_gui_env(),
+                env=_gui_env(_chromium_wayland_display()),
                 capture_output=True,
                 text=True,
                 timeout=6.0,
             )
             if fwd.returncode == 0:
-                _sync_chromium_color_scheme_async()
+                new_tid: str | None = None
+                deadline = time.time() + 1.8
+                while time.time() < deadline:
+                    try:
+                        for t in CDP_CLIENT.get_targets():
+                            tid = str(t.get("targetId") or "")
+                            if t.get("type") == "page" and tid and tid not in before_ids:
+                                new_tid = tid
+                                break
+                    except Exception:
+                        break
+                    if new_tid:
+                        break
+                    time.sleep(0.08)
+                if new_tid:
+                    _apply_chromium_color_scheme_to_target(new_tid)
+                else:
+                    _sync_chromium_color_scheme_async()
                 return {
                     "ok": True,
                     "app": app_id,
@@ -2720,6 +2768,7 @@ def _launch_local_service_window(app_id: str, url: str) -> dict:
                     "openedUrl": url,
                     "alreadyRunning": False,
                     "cdp": True,
+                    **({"targetId": new_tid} if new_tid else {}),
                 }
         except Exception:
             pass
@@ -3161,7 +3210,7 @@ def launch_app(app: str, args: list[str] | None = None) -> dict:
     clean_args = [str(a).strip() for a in (args or []) if isinstance(a, str) and str(a).strip()]
     if app in ("canvas", "draw-guess", "webapp-draw-guess"):
         ensure_workspace_subdirs()
-        return open_url_in_chromium(f"http://127.0.0.1:{LAUNCHER_PORT}/apps/canvas")
+        return _launch_local_service_window("canvas", f"http://127.0.0.1:{LAUNCHER_PORT}/apps/canvas")
     entry = by_id.get(app)
     if not entry:
         direct = _launch_direct_target(app, clean_args)
@@ -5145,6 +5194,67 @@ class AtspiBridge:
             pass
         return out
 
+    def _safe_labelled_by_name(self, acc) -> str:
+        """Resolve GTK3/ATK ATK_RELATION_LABELLED_BY text when a control's own accessible name is empty."""
+        try:
+            Atspi = self._lib()
+            rels = acc.get_relation_set()
+            if not rels:
+                return ""
+            parts: list[str] = []
+            for rel in rels:
+                if rel is None:
+                    continue
+                try:
+                    if rel.get_relation_type() != Atspi.RelationType.LABELLED_BY:
+                        continue
+                    n_targets = rel.get_n_targets()
+                except Exception:
+                    continue
+                for ti in range(min(int(n_targets or 0), 4)):
+                    try:
+                        target = rel.get_target(ti)
+                        if target is None:
+                            continue
+                        tname = str(target.get_name() or "").strip()
+                        if not tname:
+                            tname = self._safe_text(target).strip()
+                        tname = tname.rstrip(":").strip()
+                        if tname and tname not in parts:
+                            parts.append(tname)
+                    except Exception:
+                        continue
+            return " ".join(parts).strip()
+        except Exception:
+            return ""
+
+    def _safe_child_label_name(self, acc, depth: int = 0) -> str:
+        """Extract visible label text nested inside GTK3 buttons/toggles/menu items when own name is empty."""
+        if depth > 2:
+            return ""
+        try:
+            cnt = int(acc.get_child_count() or 0)
+        except Exception:
+            return ""
+        parts: list[str] = []
+        for ci in range(min(cnt, 6)):
+            try:
+                ch = acc.get_child_at_index(ci)
+                if ch is None:
+                    continue
+                crole = str(ch.get_role_name() or "").lower()
+                if crole in ("label", "text", "accel label", "static"):
+                    cname = str(ch.get_name() or "").strip() or self._safe_text(ch).strip()
+                    if cname and cname not in parts:
+                        parts.append(cname)
+                elif depth < 2 and crole in ("panel", "filler", "box", "frame", "grouping"):
+                    nested = self._safe_child_label_name(ch, depth + 1)
+                    if nested and nested not in parts:
+                        parts.append(nested)
+            except Exception:
+                continue
+        return " ".join(parts).strip()
+
     def _safe_value(self, acc, role: str = "") -> dict | None:
         if role not in ("spin button", "slider", "dial", "progress bar", "scroll bar"):
             return None
@@ -5220,8 +5330,8 @@ class AtspiBridge:
             needle = (app_filter or "").strip()
             title_needle = (window_title or "").strip()
             query_needle = (query or "").strip().lower()
-            limit = max(1, min(int(max_nodes), 150))
-            max_visited = 2500
+            limit = max(1, min(int(max_nodes), 240))
+            max_visited = 3200
             visited = 0
             target_pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
 
@@ -5309,6 +5419,7 @@ class AtspiBridge:
             }
 
             nodes: list[dict] = []
+            low_priority_nodes: list[dict] = []
             hidden_query_matches: list[dict] = []
             picked_app = ""
             picked_win = ""
@@ -5374,10 +5485,6 @@ class AtspiBridge:
                     except Exception:
                         continue
 
-                    # Skip collapsed menus before issuing further D-Bus calls on their metadata
-                    if not query_needle and _is_closed_menu_container(role, state_set, acc):
-                        continue
-
                     is_visible_state = "showing" in state_set or "visible" in state_set
                     # Fast-prune unshown non-interactive containers during unfiltered observe
                     if not query_needle and not is_visible_state:
@@ -5393,6 +5500,34 @@ class AtspiBridge:
 
                     try:
                         name = str(acc.get_name() or "")
+                        if not name.strip() and role in (
+                            "spin button",
+                            "slider",
+                            "text",
+                            "entry",
+                            "combo box",
+                            "check box",
+                            "radio button",
+                            "toggle button",
+                            "push button",
+                            "menu button",
+                            "menu item",
+                            "search box",
+                            "password text",
+                        ):
+                            name = self._safe_labelled_by_name(acc)
+                        if not name.strip() and role in (
+                            "push button",
+                            "toggle button",
+                            "menu button",
+                            "check box",
+                            "radio button",
+                            "menu item",
+                            "check menu item",
+                            "radio menu item",
+                            "page tab",
+                        ):
+                            name = self._safe_child_label_name(acc)
                         actions = self._safe_actions(acc)
                         text = self._safe_text(acc)
                         bounds = self._safe_rect(acc, Atspi.CoordType.WINDOW)
@@ -5423,6 +5558,19 @@ class AtspiBridge:
 
                     if is_meaningful and has_content:
                         desc = str(acc.get_description() or "")
+                        if not name.strip() and desc.strip() and role in (
+                            "push button",
+                            "toggle button",
+                            "menu button",
+                            "check box",
+                            "radio button",
+                            "spin button",
+                            "slider",
+                            "combo box",
+                        ):
+                            first_line = desc.strip().splitlines()[0].strip()
+                            if 0 < len(first_line) <= 64:
+                                name = first_line
                         val_info = self._safe_value(acc, role)
                         if query_needle:
                             if query_needle in f"{role} {name} {text} {desc}".lower():
@@ -5457,7 +5605,19 @@ class AtspiBridge:
                             }
                             if val_info:
                                 rec.update(val_info)
-                            nodes.append(rec)
+                            # Defer completely unnamed toolbar/icon buttons so they never starve
+                            # real labeled dialog controls, buttons (OK/Cancel), or menu items.
+                            is_nameless_button = (
+                                role in ("push button", "toggle button", "menu button", "icon")
+                                and not name.strip()
+                                and not text.strip()
+                                and not desc.strip()
+                            )
+                            if is_nameless_button:
+                                if len(low_priority_nodes) < limit:
+                                    low_priority_nodes.append(rec)
+                            else:
+                                nodes.append(rec)
 
                     # Skip descending into collapsed menus during unfiltered observe so closed submenus
                     # (e.g. LibreOffice File->New->... with 300+ unmapped enabled items) never drown out the UI.
@@ -5501,7 +5661,7 @@ class AtspiBridge:
                 if is_showing and ("modal" in st or wrole in ("dialog", "alert", "file chooser", "color chooser", "font chooser")):
                     score += 12
                 if "active" in st:
-                    score += 8
+                    score += 10
                 if "showing" in st:
                     score += 4
                 if "visible" in st:
@@ -5513,7 +5673,9 @@ class AtspiBridge:
                         score += 1
                 except Exception:
                     pass
-                return (score, -wi_idx)
+                # Tie-break toward newer windows (higher wi_idx) so newly opened non-modal
+                # floating tool dialogs (e.g. GIMP GEGL frames) are observed before the main frame.
+                return (score, wi_idx if (is_showing and has_area) else -wi_idx)
 
             # Fallback: if an app matched but title filter yielded 0 windows, pick the app's primary visible window
             if not matched_windows and all_windows:
@@ -5533,6 +5695,57 @@ class AtspiBridge:
 
             if query_needle and len(nodes) < limit and hidden_query_matches:
                 nodes.extend(hidden_query_matches[: limit - len(nodes)])
+            elif not query_needle and len(nodes) < limit and low_priority_nodes:
+                nodes.extend(low_priority_nodes[: limit - len(nodes)])
+
+            # Fallback label enrichment: for GTK3/GIMP/LibreOffice numeric/input controls whose
+            # accessible name and LABELLED_BY relation are both empty, pair with same-row label text.
+            label_candidates: list[tuple[str, float, float, float]] = []
+            for rec in nodes:
+                if rec.get("role") != "label":
+                    continue
+                ltext = str(rec.get("name") or rec.get("text") or "").strip().rstrip(":").strip()
+                lb = rec.get("bounds")
+                if not ltext or not _has_mapped_bounds(lb):
+                    continue
+                lcy = float(lb["y"]) + float(lb["height"]) * 0.5
+                label_candidates.append((ltext, float(lb["x"]), float(lb["x"]) + float(lb["width"]), lcy))
+
+            if label_candidates:
+                unnamed_input_roles = {
+                    "spin button",
+                    "slider",
+                    "text",
+                    "entry",
+                    "combo box",
+                    "search box",
+                    "password text",
+                }
+                for rec in nodes:
+                    if rec.get("role") not in unnamed_input_roles or str(rec.get("name") or "").strip():
+                        continue
+                    cb = rec.get("bounds")
+                    if not _has_mapped_bounds(cb):
+                        continue
+                    cx = float(cb["x"])
+                    cy = float(cb["y"]) + float(cb["height"]) * 0.5
+                    row_tol = max(14.0, float(cb["height"]) * 0.65)
+                    best_text = ""
+                    best_score = 1e9
+                    for ltext, lx, lright, lcy in label_candidates:
+                        dy = abs(lcy - cy)
+                        if dy > row_tol:
+                            continue
+                        # Prefer labels positioned to the left of (or overlapping) the control on the same row
+                        dx = cx - lright if lright <= cx + 8 else (lx - cx) + 200.0
+                        if dx < -80.0:
+                            continue
+                        score = dy * 4.0 + abs(dx)
+                        if score < best_score:
+                            best_score = score
+                            best_text = ltext
+                    if best_text:
+                        rec["name"] = best_text
 
             return {
                 "appName": picked_app or (target_apps[0][2] if target_apps else ""),
@@ -5878,7 +6091,29 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 targets = CDP_CLIENT.get_targets()
-                self._send_json(200, {"ok": True, "targets": targets})
+                live_pages = [t for t in targets if t.get("type") == "page"]
+                tab_by_tid: dict[str, dict] = {}
+                with BROWSER_TABS_LOCK:
+                    _reconcile_browser_tabs_locked(live_pages)
+                    for tab in BROWSER_TABS:
+                        tid = str(tab.get("targetId") or "")
+                        if tid:
+                            tab_by_tid[tid] = tab
+                enriched: list[dict] = []
+                canvas_url_prefix = f"http://127.0.0.1:{LAUNCHER_PORT}/apps/canvas"
+                for t in targets:
+                    item = dict(t)
+                    tid = str(item.get("targetId") or "")
+                    tab = tab_by_tid.get(tid)
+                    if tab:
+                        if tab.get("id"):
+                            item["tabId"] = tab["id"]
+                        if tab.get("appId"):
+                            item["appId"] = tab["appId"]
+                    elif str(item.get("url") or "").startswith(canvas_url_prefix):
+                        item["appId"] = "chrome-127.0.0.1__apps_canvas-Default"
+                    enriched.append(item)
+                self._send_json(200, {"ok": True, "targets": enriched})
             except Exception as err:
                 self._send_json(502, {"ok": False, "error": str(err), "targets": []})
             return

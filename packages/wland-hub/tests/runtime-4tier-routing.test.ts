@@ -962,7 +962,8 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
     }),
     15_000,
   );
-  // Demo mode stays snappy
+  // Demo mode also holds AGENT_CONTROL during mid-task thinking pauses (never flickers back to Idle at 3s)
+  // and yields cleanly after final output delivery (or immediately when host calls /api/desktop/release)
   assert.equal(
     computeExternalAgentIdleYieldMs({
       tool: 'hi0_search',
@@ -971,7 +972,7 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
       deliveredOutputsCount: 0,
       callSucceeded: true,
     }),
-    1_500,
+    180_000,
   );
   assert.equal(
     computeExternalAgentIdleYieldMs({
@@ -981,7 +982,17 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
       deliveredOutputsCount: 0,
       callSucceeded: true,
     }),
-    3_000,
+    180_000,
+  );
+  assert.equal(
+    computeExternalAgentIdleYieldMs({
+      tool: 'hi0_execute',
+      demoMode: true,
+      hasUnfinishedPlan: false,
+      deliveredOutputsCount: 1,
+      callSucceeded: true,
+    }),
+    15_000,
   );
 });
 

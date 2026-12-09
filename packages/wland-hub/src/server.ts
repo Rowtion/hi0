@@ -297,10 +297,6 @@ export interface ExternalAgentIdleYieldContext {
  * promptly after final task delivery (15s) or abandoned sessions (3m).
  */
 export function computeExternalAgentIdleYieldMs(ctx: ExternalAgentIdleYieldContext): number {
-  const isQuickReadOnly = ctx.tool === 'app_list' || ctx.tool === 'hi0_search';
-  if (ctx.demoMode) {
-    return isQuickReadOnly ? 1_500 : 3_000;
-  }
   if (ctx.callSucceeded && ctx.deliveredOutputsCount > 0 && !ctx.hasUnfinishedPlan) {
     return 15_000;
   }
@@ -2330,7 +2326,20 @@ export async function createHubServer(options: HubServerOptions = {}) {
             appListRes.data && typeof appListRes.data === 'object' && !Array.isArray(appListRes.data)
               ? (appListRes.data as Record<string, unknown>)
               : {};
-          // Compact verbose app metadata (~8KB -> ~1.2KB) so external LLMs reason faster on Turn 1
+          // Compact verbose app metadata (~8KB -> ~1.2KB) so external LLMs reason faster on Turn 1.
+          // Normalize built-in app titles to English so bilingual models never drift into Chinese
+          // on English prompts after reading `hi0_search` results.
+          const MCP_APP_ENGLISH_TITLES: Record<string, string> = {
+            chromium: 'Chromium',
+            nautilus: 'Files',
+            foot: 'Terminal',
+            canvas: 'Canvas',
+            eog: 'Image Viewer',
+            'gnome-text-editor': 'Text Editor',
+            papers: 'Document Viewer',
+            'file-roller': 'Archive Manager',
+            siyuan: 'SiYuan Notes',
+          };
           const rawApps = Array.isArray(appListData.apps) ? appListData.apps : [];
           const compactApps = rawApps
             .map((item) => {
@@ -2338,7 +2347,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
               const obj = item as Record<string, unknown>;
               const id = typeof obj.id === 'string' ? obj.id : '';
               if (!id) return null;
-              const title = typeof obj.title === 'string' && obj.title !== id ? obj.title : undefined;
+              const rawTitle = typeof obj.title === 'string' && obj.title !== id ? obj.title : undefined;
+              const title =
+                MCP_APP_ENGLISH_TITLES[id] ??
+                (rawTitle && !/[\u4e00-\u9fff]/.test(rawTitle) ? rawTitle : undefined);
               const running = obj.running === true ? true : undefined;
               return { id, ...(title ? { title } : {}), ...(running ? { running } : {}) };
             })
@@ -6920,6 +6932,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           contentType.startsWith('application/xml') ||
           contentType.startsWith('text/xml');
         const isPdf = fileExt === '.pdf' || contentType.startsWith('application/pdf');
+        const pdfFrameAncestors = frameAncestorsHeader ?? "frame-ancestors 'self'";
         const cspHeader = wantDownload
           ? undefined
           : isInteractiveHtml
@@ -6927,7 +6940,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             : isStaticMarkup
               ? "default-src 'none'; sandbox"
               : isPdf
-                ? "default-src 'none'; object-src 'self'; script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+                ? `default-src 'none'; object-src 'self'; script-src 'none'; base-uri 'none'; form-action 'none'; ${pdfFrameAncestors}`
                 : undefined;
         const safeDownloadName = basename(target).replace(/[\r\n"\\]/g, '_') || 'download';
         const asciiDownloadName = safeDownloadName.replace(/[^\x20-\x7e]/g, '_') || 'download';
