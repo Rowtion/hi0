@@ -23,10 +23,10 @@ jobs:
               repo,
               issue_number: pull_number,
               body: [
-                'Thanks for your interest in **Hi0**!',
+                'Thanks for your interest in **Hi0 Computer**!',
                 '',
-                'While Hi0 is in rapid early alpha, we are **not accepting external Pull Requests** and keep code changes maintainer-only.',
-                'Please feel free to report bugs or request features in **[Issues](https://github.com/Rowtion/hi0/issues)**, or share ideas in **[Discussions](https://github.com/Rowtion/hi0/discussions)**.',
+                'While Hi0 Computer is in rapid early alpha, we are **not accepting external Pull Requests** and keep code changes maintainer-only.',
+                'Please feel free to report bugs or request features in **[Issues](https://github.com/Rowtion/hi0-computer/issues)**, or share ideas in **[Discussions](https://github.com/Rowtion/hi0-computer/discussions)**.',
               ].join('\n'),
             });
             await github.rest.pulls.update({

@@ -3,10 +3,12 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/hi0-logo-dark.svg" />
       <source media="(prefers-color-scheme: light)" srcset="assets/hi0-logo-light.svg" />
-      <img alt="Hi0" src="assets/hi0-logo-light.svg" height="48" />
+      <img alt="Hi0 Computer" src="assets/hi0-logo-light.svg" height="48" />
     </picture>
   </a>
 </p>
+
+<h1 align="center">Hi0 Computer</h1>
 
 <p align="center">
   面向 MCP Agent 的本地 Linux 隔离桌面，基于纯 Wayland 按窗口实时流式呈现（120 FPS）。
@@ -15,7 +17,7 @@
 <p align="center">
   <a href="https://demo.hi0.app"><strong>在线 Demo</strong></a> ·
   <a href="https://hi0.app">官网</a> ·
-  <a href="https://github.com/Rowtion/hi0/releases">版本列表</a> ·
+  <a href="https://github.com/Rowtion/hi0-computer/releases">版本列表</a> ·
   <a href="LICENSE">Apache-2.0</a>
 </p>
 
@@ -24,10 +26,10 @@
 </p>
 
 <p align="center">
-  <img src="assets/hero-desktop.jpg" alt="Hi0 实时运行外部 MCP Agent 驱动的 3D CAD 工作台" width="100%" />
+  <img src="assets/hero-desktop.jpg" alt="Hi0 Computer 实时运行外部 MCP Agent 驱动的 3D CAD 工作台" width="100%" />
 </p>
 
-Hi0 在本机微虚拟机中为外部 AI Agent（Claude Code、Codex、Grok Build、Antigravity、OpenClaw 等 MCP 客户端）提供一套独立隔离的 Linux 图形桌面。Agent 不再抢占宿主机鼠标，也不必盲跑在无头脚本里：它直接操作隔离环境中的真实桌面软件，你可以在一旁实时围观，随时一键锁定或接管。
+**Hi0 Computer** 在本机微虚拟机中为外部 AI Agent（Claude Code、Codex、Grok Build、Antigravity、OpenClaw 等 MCP 客户端）提供一套独立隔离的 Linux 图形桌面。Agent 不再抢占宿主机鼠标，也不必盲跑在无头脚本里：它直接操作隔离环境中的真实桌面软件，你可以在一旁实时围观，随时一键锁定或接管。
 
 > **免安装在线体验：** [**demo.hi0.app**](https://demo.hi0.app) — 直接接入你自己的 MCP Agent 实测云端隔离桌面，或在 [**hi0.app/#real-runs**](https://hi0.app/#real-runs) 观看零脚本真实桌面实操录像。
 
@@ -108,19 +110,19 @@ Hi0 在本机微虚拟机中为外部 AI Agent（Claude Code、Codex、Grok Buil
 
 需要 [Apple `container`](https://github.com/apple/container)：
 
-1. 下载已通过 Apple 公证的 [`Hi0-0.1.8.dmg`](https://dl.hi0.app/Hi0-0.1.8.dmg)（亦见 [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.8)），将 `Hi0.app` 拖入 `/Applications`。
-2. 打开 Hi0：若尚未安装 Apple `container`，引导页会直接引导安装 Apple 官方签名 `.pkg`（或执行 `brew install --cask container`），随后自动拉取 ARM64 运行时镜像、初始化工作目录并拉起桌面。
+1. 下载已通过 Apple 公证的 [`Hi0-0.1.8.dmg`](https://dl.hi0.app/Hi0-0.1.8.dmg)（亦见 [GitHub Releases](https://github.com/Rowtion/hi0-computer/releases/tag/v0.1.8)），将 `Hi0.app` 拖入 `/Applications`。
+2. 打开 Hi0 Computer：若尚未安装 Apple `container`，引导页会直接引导安装 Apple 官方签名 `.pkg`（或执行 `brew install --cask container`），随后自动拉取 ARM64 运行时镜像、初始化工作目录并拉起桌面。
 
 ### Windows（Windows 11 x64）
 
 需要 WSL 2（内置零弹窗静默安装引导）：
 
-1. 下载安装版 [`Hi0-0.1.8-win-x64-setup.exe`](https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-setup.exe) 或便携版 [`Hi0-0.1.8-win-x64-portable.zip`](https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-portable.zip)（亦见 [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.8)）。
-2. 启动 Hi0，首次引导会自动静默检测/安装 WSL 2，导入 Linux amd64 运行时（支持 `/dev/dxg` DirectX 12 GPU 加速）并拉起桌面。
+1. 下载安装版 [`Hi0-0.1.8-win-x64-setup.exe`](https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-setup.exe) 或便携版 [`Hi0-0.1.8-win-x64-portable.zip`](https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-portable.zip)（亦见 [GitHub Releases](https://github.com/Rowtion/hi0-computer/releases/tag/v0.1.8)）。
+2. 启动 Hi0 Computer，首次引导会自动静默检测/安装 WSL 2，导入 Linux amd64 运行时（支持 `/dev/dxg` DirectX 12 GPU 加速）并拉起桌面。
 
 ## 接入外部 Agent
 
-在 Hi0 中打开 **设置 → AI 用户与连接**，可自动扫描已安装的客户端并一键写入配置；或在任意支持 Streamable HTTP 的 MCP 客户端中直接配置：
+在 Hi0 Computer 中打开 **设置 → AI 用户与连接**，可自动扫描已安装的客户端并一键写入配置；或在任意支持 Streamable HTTP 的 MCP 客户端中直接配置：
 
 ```json
 {
@@ -134,7 +136,7 @@ Hi0 在本机微虚拟机中为外部 AI Agent（Claude Code、Codex、Grok Buil
 
 ## 当前状态与已知局限
 
-Hi0 仍处于早期发布阶段（`v0.1.8`），接口和行为可能快速变动，请勿存放重要生产数据。
+Hi0 Computer 仍处于早期发布阶段（`v0.1.8`），接口和行为可能快速变动，请勿存放重要生产数据。
 
 - **macOS 暂不支持硬件 GPU 直通。** Apple `container` 目前尚未开放 VirtIO-GPU，macOS 下 Chromium 的 WebGL 与重度 3D 渲染走软件光栅化（Windows 11 x64 走 WSL 2 `/dev/dxg` DirectX 12 GPU 加速）。
 - **纯 Wayland，不含 XWayland。** 仅支持 X11 的旧 Linux GUI 应用无法运行，请优先使用 Wayland 原生应用（Chromium、VS Code、Obsidian、LibreOffice、Foot、Nautilus、marimo、JupyterLab）或 WebApp。

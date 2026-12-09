@@ -95,7 +95,10 @@ export function isAllowedUpdateDownloadUrl(
   const host = parsed.hostname.toLowerCase();
   if (ALLOWED_UPDATE_INITIAL_HOSTS.has(host)) return true;
   if (options?.allowRedirectHosts && ALLOWED_UPDATE_REDIRECT_HOSTS.has(host)) return true;
-  if (host === 'github.com' && /^\/rowtion\/hi0\/releases\/download\//i.test(parsed.pathname)) {
+  if (
+    host === 'github.com' &&
+    /^\/rowtion\/hi0(?:-computer)?\/releases\/download\//i.test(parsed.pathname)
+  ) {
     return true;
   }
   return false;

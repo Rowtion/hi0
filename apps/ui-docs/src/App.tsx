@@ -686,7 +686,7 @@ export function App() {
 
               <a
                 className="st-nav-pill st-holo"
-                href="https://github.com/Rowtion/hi0"
+                href="https://github.com/Rowtion/hi0-computer"
                 target="_blank"
                 rel="noreferrer"
                 aria-label="GitHub"

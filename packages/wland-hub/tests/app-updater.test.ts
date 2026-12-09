@@ -40,8 +40,17 @@ function createFakeAppBundle(dir: string, name = 'Hi0.app'): string {
 test('isAllowedUpdateDownloadUrl permits only official Hi0 release HTTPS hosts (redirect hosts only on redirects)', () => {
   assert.equal(isAllowedUpdateDownloadUrl('https://dl.hi0.app/Hi0-0.1.3.dmg'), true);
   assert.equal(
+    isAllowedUpdateDownloadUrl('https://github.com/Rowtion/hi0-computer/releases/download/v0.1.3/Hi0-0.1.3.dmg'),
+    true,
+  );
+  // Keep legacy Rowtion/hi0 release URL compatibility across repository rename
+  assert.equal(
     isAllowedUpdateDownloadUrl('https://github.com/Rowtion/hi0/releases/download/v0.1.3/Hi0-0.1.3.dmg'),
     true,
+  );
+  assert.equal(
+    isAllowedUpdateDownloadUrl('https://github.com/Rowtion/hi0-evil/releases/download/v0.1.3/Hi0-0.1.3.dmg'),
+    false,
   );
   // Arbitrary GitHub release CDN assets are NOT allowed as initial URLs (prevents arbitrary repo downloads)
   assert.equal(

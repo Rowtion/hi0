@@ -8,9 +8,9 @@ export const CURRENT_HI0_VERSION =
 export const DEFAULT_UPDATE_MANIFEST_URL =
   'https://dl.hi0.app/releases/latest.json';
 export const DEFAULT_RELEASES_API_URL =
-  'https://api.github.com/repos/Rowtion/hi0/releases?per_page=8';
+  'https://api.github.com/repos/Rowtion/hi0-computer/releases?per_page=8';
 export const DEFAULT_RELEASES_PAGE_URL =
-  'https://github.com/Rowtion/hi0/releases/latest';
+  'https://github.com/Rowtion/hi0-computer/releases/latest';
 
 const ALLOWED_EXTERNAL_EXACT_HOSTS = new Set([
   'auth.openai.com',
@@ -38,7 +38,7 @@ export function parseAllowedExternalHostUrl(rawUrl: string): URL | null {
   if (ALLOWED_EXTERNAL_EXACT_HOSTS.has(host)) {
     return parsed;
   }
-  if (host === 'github.com' && /^\/rowtion\/hi0(\/|$)/i.test(parsed.pathname)) {
+  if (host === 'github.com' && /^\/rowtion\/hi0(?:-computer)?(\/|$)/i.test(parsed.pathname)) {
     return parsed;
   }
   return null;

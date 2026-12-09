@@ -3,10 +3,12 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/hi0-logo-dark.svg" />
       <source media="(prefers-color-scheme: light)" srcset="assets/hi0-logo-light.svg" />
-      <img alt="Hi0" src="assets/hi0-logo-light.svg" height="48" />
+      <img alt="Hi0 Computer" src="assets/hi0-logo-light.svg" height="48" />
     </picture>
   </a>
 </p>
+
+<h1 align="center">Hi0 Computer</h1>
 
 <p align="center">
   A local Linux desktop sandbox for MCP agents, streamed per-window over Wayland at 120 FPS.
@@ -15,7 +17,7 @@
 <p align="center">
   <a href="https://demo.hi0.app"><strong>Live Demo</strong></a> ·
   <a href="https://hi0.app">Website</a> ·
-  <a href="https://github.com/Rowtion/hi0/releases">Releases</a> ·
+  <a href="https://github.com/Rowtion/hi0-computer/releases">Releases</a> ·
   <a href="LICENSE">Apache-2.0</a>
 </p>
 
@@ -24,10 +26,10 @@
 </p>
 
 <p align="center">
-  <img src="assets/hero-desktop.jpg" alt="Hi0 running an interactive 3D CAD workspace driven by an external MCP agent" width="100%" />
+  <img src="assets/hero-desktop.jpg" alt="Hi0 Computer running an interactive 3D CAD workspace driven by an external MCP agent" width="100%" />
 </p>
 
-Hi0 gives external AI agents (Claude Code, Codex, Grok Build, Antigravity, OpenClaw, and other MCP clients) their own isolated Linux desktop inside a local micro-VM. Instead of hijacking your host cursor or running blind in headless scripts, agents work inside real Linux GUI apps while you watch live and click once to take over or lock input.
+**Hi0 Computer** gives external AI agents (Claude Code, Codex, Grok Build, Antigravity, OpenClaw, and other MCP clients) their own isolated Linux desktop inside a local micro-VM. Instead of hijacking your host cursor or running blind in headless scripts, agents work inside real Linux GUI apps while you watch live and click once to take over or lock input.
 
 > **Try it in your browser:** [**demo.hi0.app**](https://demo.hi0.app) — connect your own MCP agent to an instant cloud sandbox, or watch real zero-script desktop runs at [**hi0.app/#real-runs**](https://hi0.app/#real-runs).
 
@@ -89,7 +91,7 @@ A few design choices worth calling out:
 
 ## MCP tools
 
-Hi0 exposes 12 tools over Streamable HTTP (`http://127.0.0.1:17700/mcp`) and stdio (`@hi0/mcp-server`):
+Hi0 Computer exposes 12 tools over Streamable HTTP (`http://127.0.0.1:17700/mcp`) and stdio (`@hi0/mcp-server`):
 
 | Group | Tools |
 | :--- | :--- |
@@ -104,19 +106,19 @@ Hi0 exposes 12 tools over Streamable HTTP (`http://127.0.0.1:17700/mcp`) and std
 
 Requires [Apple `container`](https://github.com/apple/container):
 
-1. Download the Apple-notarized [`Hi0-0.1.8.dmg`](https://dl.hi0.app/Hi0-0.1.8.dmg) (also on [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.8)) and drag `Hi0.app` to `/Applications`.
-2. Launch Hi0. If Apple `container` is not installed yet, Hi0 guides you through installing the official Apple-signed `.pkg` (or `brew install --cask container`), pulls the ARM64 Linux runtime image, initializes your workspace folder, and boots the desktop.
+1. Download the Apple-notarized [`Hi0-0.1.8.dmg`](https://dl.hi0.app/Hi0-0.1.8.dmg) (also on [GitHub Releases](https://github.com/Rowtion/hi0-computer/releases/tag/v0.1.8)) and drag `Hi0.app` to `/Applications`.
+2. Launch Hi0 Computer. If Apple `container` is not installed yet, Hi0 Computer guides you through installing the official Apple-signed `.pkg` (or `brew install --cask container`), pulls the ARM64 Linux runtime image, initializes your workspace folder, and boots the desktop.
 
 ### Windows (Windows 11 x64)
 
 Requires WSL 2 (zero-popup guided install included):
 
-1. Download [`Hi0-0.1.8-win-x64-setup.exe`](https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-setup.exe) or the portable ZIP [`Hi0-0.1.8-win-x64-portable.zip`](https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-portable.zip) (also on [GitHub Releases](https://github.com/Rowtion/hi0/releases/tag/v0.1.8)).
-2. Launch Hi0. First-run onboarding silently verifies/installs WSL 2, imports the Linux amd64 runtime (with `/dev/dxg` DirectX 12 GPU acceleration), and boots the desktop.
+1. Download [`Hi0-0.1.8-win-x64-setup.exe`](https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-setup.exe) or the portable ZIP [`Hi0-0.1.8-win-x64-portable.zip`](https://dl.hi0.app/releases/v0.1.8/Hi0-0.1.8-win-x64-portable.zip) (also on [GitHub Releases](https://github.com/Rowtion/hi0-computer/releases/tag/v0.1.8)).
+2. Launch Hi0 Computer. First-run onboarding silently verifies/installs WSL 2, imports the Linux amd64 runtime (with `/dev/dxg` DirectX 12 GPU acceleration), and boots the desktop.
 
 ## Connect an agent
 
-Open **Settings → AI Users & Connections** in Hi0 to detect installed clients and write their MCP config automatically, or point any Streamable HTTP MCP client at:
+Open **Settings → AI Users & Connections** in Hi0 Computer to detect installed clients and write their MCP config automatically, or point any Streamable HTTP MCP client at:
 
 ```json
 {
@@ -130,7 +132,7 @@ Open **Settings → AI Users & Connections** in Hi0 to detect installed clients 
 
 ## Current status and limitations
 
-Hi0 is an early release (`v0.1.8`). Expect rapid changes and do not keep sensitive production data in it yet.
+Hi0 Computer is an early release (`v0.1.8`). Expect rapid changes and do not keep sensitive production data in it yet.
 
 - **No hardware GPU on macOS yet.** Apple `container` does not currently expose VirtIO-GPU, so Chromium WebGL and heavy 3D canvases run on software rasterization on macOS. (Windows 11 x64 uses WSL 2 with `/dev/dxg` DirectX 12 GPU acceleration.)
 - **Pure Wayland, no XWayland.** X11-only Linux GUI apps will not launch; stick to Wayland-native apps (Chromium, VS Code, Obsidian, LibreOffice, Foot, Nautilus, marimo, JupyterLab) or WebApps.

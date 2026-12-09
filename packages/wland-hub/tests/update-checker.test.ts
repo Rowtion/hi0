@@ -88,10 +88,19 @@ test('checkForHi0Update picks highest non-draft release and DMG asset URL', asyn
 test('parseAllowedExternalHostUrl permits official Hi0 release & OAuth HTTPS URLs only', () => {
   assert.ok(
     parseAllowedExternalHostUrl(
+      'https://github.com/Rowtion/hi0-computer/releases/download/v0.1.0-alpha.2/Hi0-0.1.0-alpha.2-arm64.dmg',
+    ),
+  );
+  assert.ok(parseAllowedExternalHostUrl('https://github.com/Rowtion/hi0-computer/releases/latest'));
+  // Legacy Rowtion/hi0 URLs remain allowed across repository rename
+  assert.ok(
+    parseAllowedExternalHostUrl(
       'https://github.com/Rowtion/hi0/releases/download/v0.1.0-alpha.2/Hi0-0.1.0-alpha.2-arm64.dmg',
     ),
   );
   assert.ok(parseAllowedExternalHostUrl('https://github.com/Rowtion/hi0/releases/latest'));
+  assert.equal(parseAllowedExternalHostUrl('https://github.com/Rowtion/hi0-evil/releases/latest'), null);
+  assert.equal(parseAllowedExternalHostUrl('https://github.com/Rowtion/hi0-computer-evil'), null);
   assert.ok(parseAllowedExternalHostUrl('https://hi0.app'));
   assert.ok(parseAllowedExternalHostUrl('https://dl.hi0.app/releases/v0.1.0-alpha.2/Hi0.dmg'));
   assert.ok(parseAllowedExternalHostUrl('https://auth.openai.com/oauth/authorize'));
