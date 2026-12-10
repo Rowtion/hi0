@@ -403,7 +403,7 @@ function defaultSpawnDetachedMacCleanup(args: {
     '  rm -rf "$DATA_DIR" 2>/dev/null || true',
     'fi',
     'if [ -n "$APP_BUNDLE" ] && [ -d "$APP_BUNDLE" ] && [ ! -L "$APP_BUNDLE" ]; then',
-    '  /usr/bin/osascript -e \'on run argv\' -e \'tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)\' -e \'end run\' "$APP_BUNDLE" >/dev/null 2>&1 || mv "$APP_BUNDLE" "$HOME/.Trash/Hi0-$(date +%s).app" 2>/dev/null || true',
+    '  mv "$APP_BUNDLE" "$HOME/.Trash/Hi0-$(date +%s).app" 2>/dev/null || true',
     'fi',
     'rm -f "$SELF" 2>/dev/null || true',
     '',

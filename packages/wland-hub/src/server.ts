@@ -6014,6 +6014,17 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
         const result = await executeUninstall(uninstallOpts, buildUninstallerDeps());
         willQuit = result.willQuit;
+        if (!uninstallOpts.dryRun) {
+          if (uninstallOpts.removeRuntime) {
+            options.bootstrap?.resetToIdle?.({ imagePresent: false });
+          }
+          if (uninstallOpts.removeMcpAndSkills) {
+            recentMcpClients.clear();
+          }
+          if (uninstallOpts.removeAppData && spaceConfig) {
+            currentSpaceState = spaceConfig.getState();
+          }
+        }
         sendJson(res, result.ok ? 200 : 500, {
           ok: result.ok,
           result,

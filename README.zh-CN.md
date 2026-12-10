@@ -174,7 +174,7 @@ pnpm typecheck && pnpm test && pnpm design:check
 
 在 macOS 上直接将 `Hi0.app` 拖入废纸篓只会移除应用本体，不会自动清理 Linux 运行镜像（`hi0-runtime:v1`）或宿主客户端中的 MCP 配置。如需零残留卸载：
 
-- **应用内一键卸载（推荐）：** 打开 **设置 → 通用 → 卸载 Hi0 Computer**，透明查看本机占用并勾选清理项（容器与镜像、MCP 配置与 Agent Skill、应用数据/日志/缓存、移至废纸篓并退出 `Hi0.app`，以及按需选择是否删除工作区或停止 Apple `container` 后台服务）。
+- **应用内一键卸载（推荐）：** 打开 **设置 → 通用 → 卸载 Hi0 Computer**，透明查看本机占用并清理容器与镜像、MCP 配置与 Agent Skill、应用数据/日志/缓存（可选删除工作区或停止 Apple `container` 后台服务）。清理完成后画面会自动回到未安装镜像的初始界面——无需申请任何访达权限，如需移除应用本身直接把 `Hi0.app` 拖进废纸篓即可。
 - **命令行卸载：**
   ```bash
   pnpm hi0 uninstall                    # 仅预览所有检测到的残留项（不删除任何文件）

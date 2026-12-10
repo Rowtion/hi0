@@ -353,6 +353,28 @@ test('Hub uninstall endpoints enforce confirm flag, support dryRun, and lock in 
     assert.equal(dryJson.ok, true);
     assert.equal(dryJson.result.dryRun, true);
 
+    const realExec = await fetch(`${hub.url}/api/system/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        confirm: true,
+        removeRuntime: true,
+        removeMcpAndSkills: true,
+        removeAppData: true,
+        removeAppBundle: false,
+      }),
+    });
+    assert.equal(realExec.status, 200);
+    const bootAfter = await fetch(`${hub.url}/api/system/bootstrap`);
+    assert.equal(bootAfter.status, 200);
+    const bootJson = (await bootAfter.json()) as {
+      ok: boolean;
+      bootstrap: { phase: string; ready: boolean };
+    };
+    assert.equal(bootJson.ok, true);
+    assert.equal(bootJson.bootstrap.phase, 'idle');
+    assert.equal(bootJson.bootstrap.ready, false);
+
     const demoPlan = await fetch(`${demoHub.url}/api/system/uninstall-plan`);
     assert.equal(demoPlan.status, 403);
     const demoExec = await fetch(`${demoHub.url}/api/system/uninstall`, {

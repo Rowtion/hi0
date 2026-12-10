@@ -158,6 +158,7 @@ export interface SettingsModalProps {
   onOpenResources?: () => void;
   initialUpdateInfo?: Hi0UpdateInfo | null;
   onUpdateInfoChange?: (info: Hi0UpdateInfo | null) => void;
+  onUninstalled?: (opts: { removedRuntime: boolean; removedAppData: boolean }) => void;
 }
 
 export function SettingsModal({
@@ -184,6 +185,7 @@ export function SettingsModal({
   onOpenResources,
   initialUpdateInfo = null,
   onUpdateInfoChange,
+  onUninstalled,
 }: SettingsModalProps) {
   const { t, locale, setLocale, locales } = useI18n();
   const [route, setRoute] = useState<SettingsRouteId>('general');
@@ -831,7 +833,7 @@ export function SettingsModal({
                           ) : null}
                         </AnimatePresence>
 
-                        <UninstallSection disabled={resetting} />
+                        <UninstallSection disabled={resetting} onUninstalled={onUninstalled} />
                       </div>
                     ) : null}
                   </>

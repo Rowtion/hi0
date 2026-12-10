@@ -50,9 +50,10 @@ function formatSize(bytes: number): string {
 
 export interface UninstallSectionProps {
   disabled?: boolean;
+  onUninstalled?: (opts: { removedRuntime: boolean; removedAppData: boolean }) => void;
 }
 
-export function UninstallSection({ disabled = false }: UninstallSectionProps) {
+export function UninstallSection({ disabled = false, onUninstalled }: UninstallSectionProps) {
   const { t } = useI18n();
   const reducedMotion = useReducedMotion();
 
@@ -64,13 +65,12 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
   const [removeRuntime, setRemoveRuntime] = useState(true);
   const [removeMcpAndSkills, setRemoveMcpAndSkills] = useState(true);
   const [removeAppData, setRemoveAppData] = useState(true);
-  const [removeAppBundle, setRemoveAppBundle] = useState(true);
   const [removeWorkspace, setRemoveWorkspace] = useState(false);
   const [stopContainerEngine, setStopContainerEngine] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [execError, setExecError] = useState<string | null>(null);
-  const [doneState, setDoneState] = useState<{ willQuit: boolean; message: string } | null>(null);
+  const [doneMessage, setDoneMessage] = useState<string | null>(null);
   const [copiedCmd, setCopiedCmd] = useState(false);
 
   const fetchPlan = useCallback(async () => {
@@ -84,7 +84,6 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
         setPlan(null);
       } else {
         setPlan(data.plan);
-        setRemoveAppBundle(Boolean(data.plan.appBundlePath));
         setRemoveWorkspace(false);
       }
     } catch (err) {
@@ -98,7 +97,7 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
   useEffect(() => {
     if (!open) return;
     setExecError(null);
-    setDoneState(null);
+    setDoneMessage(null);
     void fetchPlan();
   }, [open, fetchPlan]);
 
@@ -106,7 +105,6 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
     removeRuntime ||
     removeMcpAndSkills ||
     removeAppData ||
-    (Boolean(plan?.appBundlePath) && removeAppBundle) ||
     (!plan?.workspaceProtectedReason && Boolean(plan?.workspaceExists) && removeWorkspace) ||
     (Boolean(plan?.appleContainerInstalled) && stopContainerEngine);
 
@@ -126,21 +124,17 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
           removeWorkspace:
             !plan?.workspaceProtectedReason && Boolean(plan?.workspaceExists) && removeWorkspace,
           stopContainerEngine: Boolean(plan?.appleContainerInstalled) && stopContainerEngine,
-          removeAppBundle: Boolean(plan?.appBundlePath) && removeAppBundle,
+          removeAppBundle: false,
         }),
       });
       const data = (await res.json()) as UninstallExecuteResponse;
       if (!res.ok || !data.ok) {
         setExecError(data.error || data.result?.errors?.join('; ') || `HTTP ${res.status}`);
       } else {
-        const willQuit = Boolean(data.result?.willQuit);
-        setDoneState({
-          willQuit,
-          message: willQuit
-            ? t('settings.general.uninstallQuitting')
-            : t('settings.general.uninstallDone'),
-        });
-        if (!willQuit) {
+        setDoneMessage(t('settings.general.uninstallDone'));
+        if (onUninstalled) {
+          onUninstalled({ removedRuntime: removeRuntime, removedAppData: removeAppData });
+        } else {
           void fetchPlan();
         }
       }
@@ -250,7 +244,7 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
                       <input
                         type="checkbox"
                         checked={removeRuntime}
-                        disabled={submitting || doneState?.willQuit}
+                        disabled={submitting}
                         onChange={(e) => setRemoveRuntime(e.target.checked)}
                       />
                       <span className="hi0-macset__uninstall-item-body">
@@ -267,7 +261,7 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
                       <input
                         type="checkbox"
                         checked={removeMcpAndSkills}
-                        disabled={submitting || doneState?.willQuit}
+                        disabled={submitting}
                         onChange={(e) => setRemoveMcpAndSkills(e.target.checked)}
                       />
                       <span className="hi0-macset__uninstall-item-body">
@@ -282,7 +276,7 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
                       <input
                         type="checkbox"
                         checked={removeAppData}
-                        disabled={submitting || doneState?.willQuit}
+                        disabled={submitting}
                         onChange={(e) => setRemoveAppData(e.target.checked)}
                       />
                       <span className="hi0-macset__uninstall-item-body">
@@ -294,25 +288,6 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
                         </span>
                       </span>
                     </label>
-
-                    {plan.appBundlePath ? (
-                      <label className="hi0-macset__uninstall-item">
-                        <input
-                          type="checkbox"
-                          checked={removeAppBundle}
-                          disabled={submitting || doneState?.willQuit}
-                          onChange={(e) => setRemoveAppBundle(e.target.checked)}
-                        />
-                        <span className="hi0-macset__uninstall-item-body">
-                          <span className="hi0-macset__uninstall-item-label">
-                            {t('settings.general.uninstallOptAppBundle')}
-                          </span>
-                          <span className="hi0-macset__uninstall-item-meta hi0-macset__mono">
-                            {plan.appBundlePath}
-                          </span>
-                        </span>
-                      </label>
-                    ) : null}
 
                     {plan.workspaceDir ? (
                       <label
@@ -327,7 +302,6 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
                           checked={removeWorkspace}
                           disabled={
                             submitting ||
-                            doneState?.willQuit ||
                             Boolean(plan.workspaceProtectedReason) ||
                             !plan.workspaceExists
                           }
@@ -351,7 +325,7 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
                         <input
                           type="checkbox"
                           checked={stopContainerEngine}
-                          disabled={submitting || doneState?.willQuit}
+                          disabled={submitting}
                           onChange={(e) => setStopContainerEngine(e.target.checked)}
                         />
                         <span className="hi0-macset__uninstall-item-body">
@@ -395,9 +369,9 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
               ) : null}
 
               {execError ? <div className="hi0-macset__uninstall-error">{execError}</div> : null}
-              {doneState ? (
+              {doneMessage ? (
                 <div className="hi0-macset__uninstall-done" role="status">
-                  {doneState.message}
+                  {doneMessage}
                 </div>
               ) : null}
 
@@ -405,7 +379,7 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
                 <ArcButton
                   size="sm"
                   variant="secondary"
-                  disabled={submitting || doneState?.willQuit}
+                  disabled={submitting}
                   onClick={() => setOpen(false)}
                 >
                   {t('common.cancel')}
@@ -414,7 +388,7 @@ export function UninstallSection({ disabled = false }: UninstallSectionProps) {
                   size="sm"
                   variant="danger"
                   loading={submitting}
-                  disabled={!plan || !anySelected || submitting || doneState?.willQuit}
+                  disabled={!plan || !anySelected || submitting}
                   onClick={() => void handleConfirm()}
                 >
                   <Trash2 size={13} aria-hidden="true" />

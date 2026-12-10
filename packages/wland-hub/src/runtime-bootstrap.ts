@@ -277,6 +277,35 @@ export class RuntimeBootstrapManager {
     }
   }
 
+  resetToIdle(opts?: {
+    imagePresent?: boolean | null;
+    containerCliInstalled?: boolean | null;
+  }): RuntimeBootstrapSnapshot {
+    this.cancel();
+    this.runGeneration += 1;
+    this.vmReconfiguring = false;
+    this.patch({
+      phase: 'idle',
+      ready: false,
+      needsReboot: false,
+      containerCliInstalled:
+        opts?.containerCliInstalled !== undefined
+          ? opts.containerCliInstalled
+          : this.state.containerCliInstalled,
+      imagePresent: opts?.imagePresent !== undefined ? opts.imagePresent : false,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      percent: 0,
+      speedBps: 0,
+      etaSec: null,
+      sourceUrl: null,
+      error: null,
+      errorCode: null,
+      canRetry: false,
+    });
+    return this.getSnapshot();
+  }
+
   reconcileVmStatus(vmStatus: { vmRunning: boolean; waylandReady: boolean }): void {
     if (this.inflight || this.vmReconfiguring) return;
     if (

@@ -3049,6 +3049,30 @@ export function App() {
             }}
             initialUpdateInfo={updateInfo}
             onUpdateInfoChange={setUpdateInfo}
+            onUninstalled={({ removedRuntime, removedAppData }) => {
+              setSettingsOpen(false);
+              autoConnectPromptedRef.current = false;
+              setAgentRevision((r) => r + 1);
+              if (removedRuntime || removedAppData) {
+                try {
+                  localStorage.removeItem('hi0.onboarding.v1.done');
+                } catch {
+                  // Ignore storage errors
+                }
+                setWorkspaceDir('');
+                setWindows([]);
+                setOnboardingDefaultDir('');
+                setOsOnboardingOpen(true);
+                void fetch('/api/space')
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((data: { ok?: boolean; space?: { defaultSpaceDir?: string } } | null) => {
+                    if (data?.ok && data.space?.defaultSpaceDir) {
+                      setOnboardingDefaultDir(data.space.defaultSpaceDir);
+                    }
+                  })
+                  .catch(() => null);
+              }
+            }}
           />
         </Suspense>
       ) : null}

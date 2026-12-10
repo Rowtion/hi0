@@ -174,7 +174,7 @@ pnpm typecheck && pnpm test && pnpm design:check
 
 Dragging `Hi0.app` to the macOS Trash removes the app bundle only — it cannot automatically delete the Linux runtime image (`hi0-runtime:v1`) or host MCP entries. For a zero-residue uninstall:
 
-- **In-app (recommended):** Open **Settings → General → Uninstall Hi0 Computer** to inspect exact local footprints and choose which components to remove (containers & images, MCP configs & Agent Skill, app data/logs/caches, `Hi0.app`, and optionally your workspace folder or stopping the Apple `container` background service).
+- **In-app (recommended):** Open **Settings → General → Uninstall Hi0 Computer** to inspect exact local footprints and remove containers & images, MCP configs & Agent Skill, and app data/logs/caches (with optional workspace cleanup or stopping the Apple `container` service). Once cleared, the app returns to the clean initial setup screen — drag `Hi0.app` to Trash if you want to remove the app bundle too (zero Finder permissions required).
 - **From CLI:**
   ```bash
   pnpm hi0 uninstall                    # preview everything detected (dry run)
