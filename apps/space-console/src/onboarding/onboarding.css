@@ -61,6 +61,31 @@
     filter 460ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+:root[data-hi0-shell='macos'] .hi0-os-ob,
+:root[data-hi0-shell='windows'] .hi0-os-ob {
+  padding-top: max(44px, 4.8vh);
+}
+
+.hi0-os-ob__drag-strip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 36px;
+  z-index: 10;
+  pointer-events: none;
+}
+
+:root[data-hi0-shell='macos'] .hi0-os-ob__drag-strip {
+  left: 78px;
+  pointer-events: auto;
+}
+
+:root[data-hi0-shell='windows'] .hi0-os-ob__drag-strip {
+  right: 138px;
+  pointer-events: auto;
+}
+
 .hi0-os-ob[data-exiting='true'] {
   opacity: 0;
   transform: scale(1.032);
@@ -278,7 +303,13 @@
 }
 
 .hi0-os-ob__mount-inner {
+  min-height: 0;
   overflow: hidden;
+  padding: 0;
+}
+
+.hi0-os-ob__mount[data-shown='true'] .hi0-os-ob__mount-inner {
+  overflow: visible;
   padding: 4px 0 8px;
 }
 

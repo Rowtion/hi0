@@ -238,9 +238,9 @@ function WaveBackgroundCanvas({
 
   const propsRef = useRef({ targetProgress, energyMode, isDark, reducedMotion });
   propsRef.current = { targetProgress, energyMode, isDark, reducedMotion };
+  const drawStaticRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    if (reducedMotion) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const gl = canvas.getContext('webgl', {
@@ -311,60 +311,112 @@ function WaveBackgroundCanvas({
     };
 
     const state = {
-      display: 0,
-      lag: 0,
+      display: propsRef.current.targetProgress,
+      lag: Math.max(0, propsRef.current.targetProgress - 0.03),
       vel: 0,
       energy: 1,
-      t: 0,
+      t: 1.6,
       lastTs: 0,
     };
 
-    let rafId = 0;
-    const render = (ts: number) => {
+    const paintFrame = (
+      timeVal: number,
+      progVal: number,
+      lagVal: number,
+      velVal: number,
+      energyVal: number,
+      darkVal: boolean,
+    ) => {
       const parent = canvas.parentElement;
       const rect = parent?.getBoundingClientRect();
-      if (rect && rect.width > 1 && rect.height > 1) {
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
-        const tw = Math.round(rect.width * dpr);
-        const th = Math.round(rect.height * dpr);
-        if (canvas.width !== tw || canvas.height !== th) {
-          canvas.width = tw;
-          canvas.height = th;
-          gl.viewport(0, 0, tw, th);
-        }
-
-        const dt = state.lastTs ? Math.min(0.05, (ts - state.lastTs) / 1000) : 0.016;
-        state.lastTs = ts;
-        state.t += dt;
-
-        const { targetProgress: tgt, energyMode: mode, isDark: dark } = propsRef.current;
-        const prevDisplay = state.display;
-        const rate = 1 - Math.exp(-dt * 4.2);
-        const lagRate = 1 - Math.exp(-dt * 2.2);
-        state.display += (tgt - state.display) * rate;
-        state.lag += (state.display - state.lag) * lagRate;
-
-        const instVel = dt > 0 ? (state.display - prevDisplay) / dt : 0;
-        state.vel += (instVel - state.vel) * (1 - Math.exp(-dt * 6.0));
-
-        const targetEnergy = mode === 'done' ? 0.25 : mode === 'paused' ? 0.55 : 1.0;
-        state.energy += (targetEnergy - state.energy) * (1 - Math.exp(-dt * 2.5));
-
-        gl.uniform2f(loc.res, tw, th);
-        gl.uniform1f(loc.time, state.t);
-        gl.uniform1f(loc.prog, state.display);
-        gl.uniform1f(loc.lag, state.lag);
-        gl.uniform1f(loc.vel, Math.max(-0.35, Math.min(0.35, state.vel)));
-        gl.uniform1f(loc.energy, state.energy);
-        gl.uniform1f(loc.dark, dark ? 1.0 : 0.0);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      if (!rect || rect.width <= 1 || rect.height <= 1) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const tw = Math.round(rect.width * dpr);
+      const th = Math.round(rect.height * dpr);
+      if (canvas.width !== tw || canvas.height !== th) {
+        canvas.width = tw;
+        canvas.height = th;
+        gl.viewport(0, 0, tw, th);
       }
+      gl.uniform2f(loc.res, tw, th);
+      gl.uniform1f(loc.time, timeVal);
+      gl.uniform1f(loc.prog, progVal);
+      gl.uniform1f(loc.lag, lagVal);
+      gl.uniform1f(loc.vel, velVal);
+      gl.uniform1f(loc.energy, energyVal);
+      gl.uniform1f(loc.dark, darkVal ? 1.0 : 0.0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    };
+
+    drawStaticRef.current = () => {
+      const { targetProgress: tgt, isDark: dark } = propsRef.current;
+      const clamped = Math.max(0, Math.min(1.07, tgt));
+      const lag = clamped > 0 ? Math.max(0, clamped - 0.03) : 0;
+      paintFrame(1.6, clamped, lag, 0, 0.72, dark);
+    };
+
+    let rafId = 0;
+    const stopLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const render = (ts: number) => {
+      if (propsRef.current.reducedMotion) {
+        stopLoop();
+        drawStaticRef.current?.();
+        return;
+      }
+      const dt = state.lastTs ? Math.min(0.05, (ts - state.lastTs) / 1000) : 0.016;
+      state.lastTs = ts;
+      state.t += dt;
+
+      const { targetProgress: tgt, energyMode: mode, isDark: dark } = propsRef.current;
+      const prevDisplay = state.display;
+      const rate = 1 - Math.exp(-dt * 4.2);
+      const lagRate = 1 - Math.exp(-dt * 2.2);
+      state.display += (tgt - state.display) * rate;
+      state.lag += (state.display - state.lag) * lagRate;
+
+      const instVel = dt > 0 ? (state.display - prevDisplay) / dt : 0;
+      state.vel += (instVel - state.vel) * (1 - Math.exp(-dt * 6.0));
+
+      const targetEnergy = mode === 'done' ? 0.25 : mode === 'paused' ? 0.55 : 1.0;
+      state.energy += (targetEnergy - state.energy) * (1 - Math.exp(-dt * 2.5));
+
+      paintFrame(
+        state.t,
+        state.display,
+        state.lag,
+        Math.max(-0.35, Math.min(0.35, state.vel)),
+        state.energy,
+        dark,
+      );
       rafId = window.requestAnimationFrame(render);
     };
 
-    rafId = window.requestAnimationFrame(render);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && canvas.parentElement) {
+      ro = new ResizeObserver(() => {
+        if (propsRef.current.reducedMotion) {
+          drawStaticRef.current?.();
+        }
+      });
+      ro.observe(canvas.parentElement);
+    }
+
+    if (propsRef.current.reducedMotion) {
+      drawStaticRef.current();
+    } else {
+      rafId = window.requestAnimationFrame(render);
+    }
+
     return () => {
-      window.cancelAnimationFrame(rafId);
+      stopLoop();
+      drawStaticRef.current = null;
+      ro?.disconnect();
       gl.deleteBuffer(buffer);
       gl.deleteProgram(program);
       gl.deleteShader(vs);
@@ -372,7 +424,13 @@ function WaveBackgroundCanvas({
     };
   }, [reducedMotion]);
 
-  if (reducedMotion || glFailed) {
+  useEffect(() => {
+    if (reducedMotion) {
+      drawStaticRef.current?.();
+    }
+  }, [targetProgress, energyMode, isDark, reducedMotion]);
+
+  if (glFailed) {
     const clamped = Math.max(0, Math.min(1, targetProgress));
     return (
       <div
@@ -909,8 +967,34 @@ export function Hi0Onboarding({
       aria-modal="true"
       aria-label={headingText}
     >
+      {/* Top native shell drag strip (clears macOS traffic lights / Windows caption controls) */}
+      <div
+        className="hi0-os-ob__drag-strip"
+        aria-hidden="true"
+        onMouseDown={(ev) => {
+          if (ev.button !== 0) return;
+          window.hi0Native?.startWindowDrag?.();
+        }}
+        onDoubleClick={() => {
+          window.hi0Native?.toggleWindowZoom?.();
+        }}
+      />
+
       {/* Top Bar: Pure Brand Mark + 11-Locale W3C Autonym Picker */}
-      <header className="hi0-os-ob__top">
+      <header
+        className="hi0-os-ob__top"
+        onMouseDown={(ev) => {
+          if (ev.button !== 0) return;
+          const target = ev.target as HTMLElement | null;
+          if (target?.closest('button, a, input, [role="listbox"], .hi0-os-ob__lang-wrap')) return;
+          window.hi0Native?.startWindowDrag?.();
+        }}
+        onDoubleClick={(ev) => {
+          const target = ev.target as HTMLElement | null;
+          if (target?.closest('button, a, input, [role="listbox"], .hi0-os-ob__lang-wrap')) return;
+          window.hi0Native?.toggleWindowZoom?.();
+        }}
+      >
         <div className="hi0-os-ob__mark" aria-label="Hi0 Computer">
           <Hi0Wordmark aria-label="Hi0 Computer" />
         </div>

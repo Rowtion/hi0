@@ -21,6 +21,10 @@ import {
   type BuiltinClientId,
   type HostMcpClientStatus,
 } from '../onboarding/ai-agents';
+import {
+  buildCustomAgentConnectPrompt,
+  pickDefaultCustomAgentName,
+} from '../onboarding/custom-agent-prompt';
 import './mcp-flow.css';
 
 export interface McpSettingsSectionProps {
@@ -153,7 +157,7 @@ export function McpSettingsSection({
   settingsOpen,
   onChanged,
 }: McpSettingsSectionProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [hostClients, setHostClients] = useState<HostMcpClientStatus[]>([]);
   const [osUsers, setOsUsers] = useState<OsUser[]>([]);
   const [loading, setLoading] = useState(false);
@@ -172,6 +176,7 @@ export function McpSettingsSection({
     null,
   );
   const [copiedTokenUser, setCopiedTokenUser] = useState<string | null>(null);
+  const [copiedPromptUser, setCopiedPromptUser] = useState<string | null>(null);
 
   const [customDraftName, setCustomDraftName] = useState('');
   const [creatingCustom, setCreatingCustom] = useState(false);
@@ -305,25 +310,53 @@ export function McpSettingsSection({
     }
   }
 
+  async function requestFreshToken(userId: string): Promise<string | null> {
+    const res = await fetch(`/api/users/${encodeURIComponent(userId)}/rotate-token`, {
+      method: 'POST',
+    });
+    const data = (await res.json().catch(() => ({ ok: false }))) as {
+      ok?: boolean;
+      token?: string;
+      users?: OsUser[];
+      error?: string;
+    };
+    if (!res.ok || !data.ok || !data.token) {
+      setError(data.error ?? t('settings.mcp.rotateTokenError'));
+      return null;
+    }
+    if (Array.isArray(data.users)) setOsUsers(data.users);
+    setRevealedToken({ userId, token: data.token });
+    return data.token;
+  }
+
+  function copyPromptForToken(userId: string, token: string): string {
+    const prompt = buildCustomAgentConnectPrompt({ token, locale });
+    void navigator.clipboard?.writeText(prompt).catch(() => null);
+    setCopiedPromptUser(userId);
+    window.setTimeout(() => setCopiedPromptUser((prev) => (prev === userId ? null : prev)), 1800);
+    return prompt;
+  }
+
   async function handleRotateUserToken(userId: string) {
     setBusyUserId(userId);
     setError(null);
     try {
-      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/rotate-token`, {
-        method: 'POST',
-      });
-      const data = (await res.json().catch(() => ({ ok: false }))) as {
-        ok?: boolean;
-        token?: string;
-        users?: OsUser[];
-        error?: string;
-      };
-      if (!res.ok || !data.ok || !data.token) {
-        setError(data.error ?? t('settings.mcp.rotateTokenError'));
-        return;
+      await requestFreshToken(userId);
+    } catch {
+      setError(t('settings.mcp.serviceUnavailable'));
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  async function handleGenerateAndCopyPrompt(userId: string) {
+    setBusyUserId(userId);
+    setError(null);
+    try {
+      const token = await requestFreshToken(userId);
+      if (token) {
+        copyPromptForToken(userId, token);
       }
-      if (Array.isArray(data.users)) setOsUsers(data.users);
-      setRevealedToken({ userId, token: data.token });
     } catch {
       setError(t('settings.mcp.serviceUnavailable'));
     } finally {
@@ -359,11 +392,10 @@ export function McpSettingsSection({
 
   async function handleCreateCustomUser(ev: FormEvent) {
     ev.preventDefault();
-    const displayName = customDraftName.trim();
-    if (!displayName) {
-      setError(t('settings.mcp.nameRequired'));
-      return;
-    }
+    if (creatingCustom) return;
+    const displayName =
+      customDraftName.trim() ||
+      pickDefaultCustomAgentName(customRegisteredUsers.map((u) => u.displayName));
     setCreatingCustom(true);
     setError(null);
     try {
@@ -375,6 +407,7 @@ export function McpSettingsSection({
       const data = (await res.json().catch(() => ({ ok: false }))) as {
         ok?: boolean;
         user?: OsUser;
+        token?: string;
         users?: OsUser[];
         error?: string;
       };
@@ -384,6 +417,17 @@ export function McpSettingsSection({
       }
       if (Array.isArray(data.users)) setOsUsers(data.users);
       else await loadHostClientsAndUsers();
+
+      let resolvedToken = typeof data.token === 'string' && data.token ? data.token : null;
+      if (!resolvedToken) {
+        resolvedToken = await requestFreshToken(data.user.id);
+      } else {
+        setRevealedToken({ userId: data.user.id, token: resolvedToken });
+      }
+      if (resolvedToken) {
+        copyPromptForToken(data.user.id, resolvedToken);
+      }
+
       setCustomDraftName('');
       setSelection({ kind: 'custom-user', userId: data.user.id });
       onChanged?.();
@@ -409,6 +453,22 @@ export function McpSettingsSection({
       ),
     [osUsers, builtinUserIds, hostClients.length],
   );
+
+  // Live poll while viewing an awaiting custom Agent so handshake flips status automatically
+  const awaitingSelectedCustomUser = Boolean(
+    settingsOpen &&
+      selection?.kind === 'custom-user' &&
+      osUserById.get(selection.userId)?.enabled &&
+      !osUserById.get(selection.userId)?.lastSeenAt,
+  );
+
+  useEffect(() => {
+    if (!awaitingSelectedCustomUser) return;
+    const timer = window.setInterval(() => {
+      void loadHostClientsAndUsers();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [awaitingSelectedCustomUser, loadHostClientsAndUsers]);
 
   // Partition built-in clients cleanly: any connected client (MCP config written) appears in Connected.
   const { registeredBuiltins, detectedUnconnected, undetectedBuiltins } = useMemo(() => {
@@ -570,10 +630,9 @@ export function McpSettingsSection({
               size="sm"
               variant="primary"
               loading={creatingCustom}
-              disabled={!customDraftName.trim()}
             >
               <Plus size={13} aria-hidden="true" />
-              <span>{t('settings.mcp.customCreateAction')}</span>
+              <span>{t('drawer.connect.customCreate')}</span>
             </ArcButton>
           </div>
         </form>
@@ -601,6 +660,13 @@ export function McpSettingsSection({
       );
     }
 
+    const activeCustomToken = revealedToken?.userId === user.id ? revealedToken.token : null;
+    const activeCustomPrompt = activeCustomToken
+      ? buildCustomAgentConnectPrompt({ token: activeCustomToken, locale })
+      : null;
+    const isCustomConnected = Boolean(user.enabled && user.lastSeenAt);
+    const isCustomAwaiting = Boolean(user.enabled && !user.lastSeenAt);
+
     return (
       <div className="hi0-pref-stack">
         <div className="hi0-ai-detail-nav">
@@ -626,15 +692,19 @@ export function McpSettingsSection({
               customName={user.displayName}
               customColor={user.color}
               size="lg"
-              connected={Boolean(user.enabled)}
-              awaiting={false}
+              connected={isCustomConnected}
+              awaiting={isCustomAwaiting}
               disabled={!user.enabled}
             />
             <div className="hi0-ai-detail-hero__text">
               <div className="hi0-ai-detail-hero__title">{user.displayName}</div>
               <div className="hi0-ai-detail-hero__badges">
-                <ArcBadge size="sm" tone={user.enabled ? 'success' : 'neutral'}>
-                  {user.enabled ? t('settings.mcp.status.connected') : t('settings.mcp.statusDisabled')}
+                <ArcBadge size="sm" tone={isCustomConnected ? 'success' : 'neutral'}>
+                  {!user.enabled
+                    ? t('settings.mcp.statusDisabled')
+                    : isCustomConnected
+                      ? t('settings.mcp.status.connected')
+                      : t('settings.mcp.status.awaitingHandshake')}
                 </ArcBadge>
                 {user.actionCount > 0 ? (
                   <ArcBadge size="sm" tone="neutral">
@@ -644,6 +714,48 @@ export function McpSettingsSection({
               </div>
             </div>
           </div>
+        </div>
+
+        <div className="hi0-macset__group">
+          {activeCustomPrompt && activeCustomToken ? (
+            <div className="hi0-mcp-prompt-box">
+              <div className="hi0-mcp-prompt-box__head">
+                <span className="hi0-mcp-prompt-box__label">
+                  {t('drawer.connect.customTitle')}
+                </span>
+                <ArcButton
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => copyPromptForToken(user.id, activeCustomToken)}
+                >
+                  {copiedPromptUser === user.id ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : (
+                    <Copy size={12} aria-hidden="true" />
+                  )}
+                  <span>
+                    {copiedPromptUser === user.id
+                      ? t('common.copied')
+                      : t('drawer.connect.customCopyJson')}
+                  </span>
+                </ArcButton>
+              </div>
+              <pre className="hi0-mcp-prompt-box__pre">{activeCustomPrompt}</pre>
+            </div>
+          ) : (
+            <div className="hi0-macset__row">
+              <span className="hi0-macset__row-title">{t('drawer.connect.customTitle')}</span>
+              <ArcButton
+                size="sm"
+                variant="primary"
+                loading={busyUserId === user.id}
+                onClick={() => void handleGenerateAndCopyPrompt(user.id)}
+              >
+                <Copy size={12} aria-hidden="true" />
+                <span>{t('drawer.connect.customCreate')}</span>
+              </ArcButton>
+            </div>
+          )}
         </div>
 
         {renderUserAccessCard(user, true)}
@@ -922,24 +1034,31 @@ export function McpSettingsSection({
 
               {customRegisteredUsers.map((user) => {
                 const isEnabled = Boolean(user.enabled);
+                const isConnected = isEnabled && Boolean(user.lastSeenAt);
+                const isAwaiting = isEnabled && !user.lastSeenAt;
                 return (
                   <button
                     key={user.id}
                     type="button"
                     className="hi0-ai-tile"
-                    data-connected={isEnabled}
+                    data-connected={isConnected}
                     onClick={() => setSelection({ kind: 'custom-user', userId: user.id })}
                   >
                     <AgentOrb
                       clientId={isBuiltinClientId(user.id) ? user.id : undefined}
                       customName={user.displayName}
                       customColor={user.color}
-                      connected={isEnabled}
+                      connected={isConnected}
+                      awaiting={isAwaiting}
                       disabled={!user.enabled}
                     />
                     <span className="hi0-ai-tile__name">{user.displayName}</span>
-                    <span className="hi0-ai-tile__meta" data-live={isEnabled}>
-                      {user.enabled ? t('settings.mcp.status.connected') : t('settings.mcp.statusDisabled')}
+                    <span className="hi0-ai-tile__meta" data-live={isConnected}>
+                      {!user.enabled
+                        ? t('settings.mcp.statusDisabled')
+                        : isConnected
+                          ? t('settings.mcp.status.connected')
+                          : t('settings.mcp.status.awaitingHandshake')}
                     </span>
                   </button>
                 );

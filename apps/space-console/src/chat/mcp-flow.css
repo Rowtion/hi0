@@ -44,3 +44,38 @@
 .hi0-ob-brand-icon--invert {
   filter: invert(1);
 }
+
+.hi0-mcp-prompt-box {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hi0-mcp-prompt-box__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hi0-mcp-prompt-box__label {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--hi0-ink-secondary);
+}
+
+.hi0-mcp-prompt-box__pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--hi0-border-subtle);
+  background: var(--hi0-sunken);
+  color: var(--hi0-ink-strong);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

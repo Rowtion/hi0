@@ -18,6 +18,7 @@ import {
   executeUninstall,
   getWorkspaceProtectionReason,
   inspectUninstallPlan,
+  removeAppDataTree,
   resolveRemovableMacAppBundle,
   type UninstallExecResult,
 } from '../src/uninstaller.js';
@@ -386,6 +387,122 @@ test('Hub uninstall endpoints enforce confirm flag, support dryRun, and lock in 
   } finally {
     await hub.close();
     await demoHub.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('Windows clean uninstall preserves live WebView2 profile and skips locked EBUSY handles cleanly', async () => {
+  const home = makeTempDir();
+  try {
+    const baseDataDir = join(home, 'AppData', 'Local', 'Hi0');
+    const crashpadFile = join(baseDataDir, 'webview2', 'EBWebView', 'CrashpadMetrics-active.pma');
+    const runtimeArchive = join(baseDataDir, 'downloads', 'hi0-runtime.tar.gz');
+    const wslDisk = join(baseDataDir, 'wsl', 'ext4.vhdx');
+    const lockedLogFile = join(baseDataDir, 'logs', 'hi0-hub.log');
+    const unlockedLogFile = join(baseDataDir, 'logs', 'old-session.log');
+    const spaceConfigFile = join(baseDataDir, 'space.json');
+
+    mkdirSync(join(baseDataDir, 'webview2', 'EBWebView'), { recursive: true });
+    mkdirSync(join(baseDataDir, 'downloads'), { recursive: true });
+    mkdirSync(join(baseDataDir, 'wsl'), { recursive: true });
+    mkdirSync(join(baseDataDir, 'logs'), { recursive: true });
+
+    writeFileSync(crashpadFile, 'active-crashpad-pma', 'utf8');
+    writeFileSync(runtimeArchive, '1234567890', 'utf8');
+    writeFileSync(wslDisk, 'vhdx-bytes', 'utf8');
+    writeFileSync(lockedLogFile, 'active log\n', 'utf8');
+    writeFileSync(unlockedLogFile, 'stale log\n', 'utf8');
+    writeFileSync(spaceConfigFile, '{"initialized":true,"spaceDir":"C:\\\\Users\\\\tester\\\\Hi0"}\n', 'utf8');
+
+    const beforePlan = await inspectUninstallPlan({
+      platform: 'win32',
+      homeDir: home,
+      env: {},
+      baseDataDir,
+      execFn: async () => ({ ok: true, stdout: '', stderr: '' }),
+    });
+    assert.equal(beforePlan.appDataPaths[0]?.exists, true);
+    // Excludes crashpadFile ('active-crashpad-pma', 19 bytes)
+    assert.ok(beforePlan.estimatedAppDataBytes > 0);
+    assert.equal(
+      beforePlan.estimatedAppDataBytes,
+      Buffer.byteLength('1234567890') +
+        Buffer.byteLength('vhdx-bytes') +
+        Buffer.byteLength('active log\n') +
+        Buffer.byteLength('stale log\n') +
+        Buffer.byteLength('{"initialized":true,"spaceDir":"C:\\\\Users\\\\tester\\\\Hi0"}\n'),
+    );
+
+    const ebusyRm: typeof rmSync = (p, opts) => {
+      const target = String(p);
+      if (target === crashpadFile || target === lockedLogFile || target === join(baseDataDir, 'logs')) {
+        const err = Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${target}'`), {
+          code: 'EBUSY',
+        });
+        throw err;
+      }
+      rmSync(p, opts);
+    };
+
+    const res = await executeUninstall(
+      {
+        removeRuntime: false,
+        removeMcpAndSkills: false,
+        removeAppData: true,
+        removeWorkspace: false,
+        removeAppBundle: false,
+      },
+      {
+        platform: 'win32',
+        homeDir: home,
+        env: {},
+        baseDataDir,
+        rmFn: ebusyRm,
+        execFn: async () => ({ ok: true, stdout: '', stderr: '' }),
+      },
+    );
+
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.errors, []);
+    assert.equal(existsSync(crashpadFile), true);
+    assert.equal(existsSync(runtimeArchive), false);
+    assert.equal(existsSync(wslDisk), false);
+    assert.equal(existsSync(spaceConfigFile), false);
+    assert.equal(existsSync(unlockedLogFile), false);
+    assert.equal(existsSync(lockedLogFile), true);
+
+    const afterWithLockedLog = await inspectUninstallPlan({
+      platform: 'win32',
+      homeDir: home,
+      env: {},
+      baseDataDir,
+      execFn: async () => ({ ok: true, stdout: '', stderr: '' }),
+    });
+    assert.equal(afterWithLockedLog.estimatedAppDataBytes, Buffer.byteLength('active log\n'));
+
+    // Once only the preserved `webview2` profile remains, inspectUninstallPlan reports 0 B
+    rmSync(join(baseDataDir, 'logs'), { recursive: true, force: true });
+    const afterPlan = await inspectUninstallPlan({
+      platform: 'win32',
+      homeDir: home,
+      env: {},
+      baseDataDir,
+      execFn: async () => ({ ok: true, stdout: '', stderr: '' }),
+    });
+    assert.equal(afterPlan.estimatedAppDataBytes, 0);
+    assert.equal(afterPlan.appDataPaths[0]?.exists, false);
+
+    // Direct helper check: non-preserved EBUSY directory still cleans unlocked siblings
+    mkdirSync(join(baseDataDir, 'logs'), { recursive: true });
+    writeFileSync(lockedLogFile, 'active log\n', 'utf8');
+    writeFileSync(unlockedLogFile, 'retry stale log\n', 'utf8');
+    removeAppDataTree(join(baseDataDir, 'logs'), {
+      platform: 'win32',
+      rmFn: ebusyRm,
+    });
+    assert.equal(existsSync(unlockedLogFile), false);
+    assert.equal(existsSync(lockedLogFile), true);
+  } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });

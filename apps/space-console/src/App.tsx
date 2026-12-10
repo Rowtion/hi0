@@ -29,6 +29,7 @@ import { DockOutputsStack } from './components/DockOutputsStack';
 import { SpaceQuickLookOverlay } from './components/SpaceQuickLookOverlay';
 import { ACTIVITY_IMAGE_EXTS, extOfName, normalizeWorkspaceRel } from './native-apps/activity-helpers';
 import { formatActivitySummary, type LocalizableActivitySummary } from './lib/activity-summary';
+import { isWindowsDesktopShell } from './lib/host-platform';
 import {
   computeMaxOutputMtimeMs,
   countUnseenOutputs,
@@ -165,6 +166,7 @@ interface StatusResponse {
   bootstrap?: {
     phase: string;
     ready: boolean;
+    imagePresent?: boolean | null;
     runtimeEngine?: 'apple-container' | 'wsl2' | 'docker' | 'podman';
     error: string | null;
     errorCode: string | null;
@@ -231,6 +233,18 @@ export function App() {
       // Ignore
     }
   }, [theme, themePreference]);
+
+  useEffect(() => {
+    const shell = window.hi0Native;
+    if (!shell) return;
+    if (shell.platform === 'windows') {
+      document.documentElement.dataset.hi0Shell = 'windows';
+    } else if (shell.isDesktopShell && !document.documentElement.dataset.hi0Shell) {
+      document.documentElement.dataset.hi0Shell = 'macos';
+    }
+  }, []);
+
+  const windowsShell = isWindowsDesktopShell();
 
   const embedMode = useMemo(() => {
     try {
@@ -730,6 +744,7 @@ export function App() {
             displayName: u.displayName || u.id,
             color: u.color || '#4c95f5',
             enabled: u.enabled,
+            connected: Boolean(u.lastSeenAt),
           }));
         setHostMcpClients(clients);
         setCustomAgentUsers(customUsers);
@@ -747,7 +762,9 @@ export function App() {
   }, [demoMode, embedMode, agentRevision, osOnboardingOpen]);
 
   const connectedAgentCount = useMemo(
-    () => hostMcpClients.filter((c) => c.connected).length + customAgentUsers.length,
+    () =>
+      hostMcpClients.filter((c) => c.connected).length +
+      customAgentUsers.filter((u) => u.enabled && Boolean(u.connected)).length,
     [hostMcpClients, customAgentUsers],
   );
 
@@ -771,6 +788,21 @@ export function App() {
       setWaitingExternalTakeover(Boolean(data.waitingExternalTakeover));
       setVmRunning(data.vm.vmRunning);
       setWaylandReady(data.vm.waylandReady);
+      if (
+        !data.demoMode &&
+        !embedMode &&
+        !settingsOpenRef.current &&
+        !data.vm.waylandReady &&
+        data.bootstrap?.phase === 'idle' &&
+        data.bootstrap?.imagePresent === false
+      ) {
+        try {
+          localStorage.removeItem('hi0.onboarding.v1.done');
+        } catch {
+          // Ignore storage errors
+        }
+        setOsOnboardingOpen(true);
+      }
       if (
         !data.vm.waylandReady &&
         data.bootstrap &&
@@ -2481,56 +2513,58 @@ export function App() {
         />
       ) : null}
 
-      {/* Invisible native macOS top drag strip + Centered Floating Status Capsule */}
+      {/* Invisible native top drag strip + always-on Windows caption controls + Centered Floating Status Capsule */}
+      {!fullscreenWindow && !setupModalOpen ? (
+        <div
+          className="hi0-shell-drag-strip"
+          aria-hidden="true"
+          onMouseDown={(ev) => {
+            if (ev.button !== 0) return;
+            window.hi0Native?.startWindowDrag?.();
+          }}
+          onDoubleClick={() => {
+            window.hi0Native?.toggleWindowZoom?.();
+          }}
+        />
+      ) : null}
+
+      {windowsShell ? (
+        <div className="hi0-shell-win-controls" role="group" aria-label="Window controls">
+          <button
+            type="button"
+            className="hi0-shell-win-controls__btn"
+            aria-label="Minimize"
+            onClick={() => window.hi0Native?.minimizeWindow?.()}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M1 5h8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="hi0-shell-win-controls__btn"
+            aria-label="Maximize"
+            onClick={() => window.hi0Native?.toggleWindowZoom?.()}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" strokeWidth="1.1" rx="0.8" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="hi0-shell-win-controls__btn hi0-shell-win-controls__btn--close"
+            aria-label="Close"
+            onClick={() => window.hi0Native?.closeWindow?.()}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M1.8 1.8l6.4 6.4M8.2 1.8L1.8 8.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+      ) : null}
+
       {!handoffVisible && !folderApprovalVisible && !fullscreenWindow && !setupModalOpen ? (
         <>
-          <div
-            className="hi0-shell-drag-strip"
-            aria-hidden="true"
-            onMouseDown={(ev) => {
-              if (ev.button !== 0) return;
-              window.hi0Native?.startWindowDrag?.();
-            }}
-            onDoubleClick={() => {
-              window.hi0Native?.toggleWindowZoom?.();
-            }}
-          />
-
-          {typeof document !== 'undefined' && document.documentElement?.dataset?.hi0Shell === 'windows' ? (
-            <div className="hi0-shell-win-controls" role="group" aria-label="Window controls">
-              <button
-                type="button"
-                className="hi0-shell-win-controls__btn"
-                aria-label="Minimize"
-                onClick={() => window.hi0Native?.minimizeWindow?.()}
-              >
-                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                  <path d="M1 5h8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className="hi0-shell-win-controls__btn"
-                aria-label="Maximize"
-                onClick={() => window.hi0Native?.toggleWindowZoom?.()}
-              >
-                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                  <rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" strokeWidth="1.1" rx="0.8" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className="hi0-shell-win-controls__btn hi0-shell-win-controls__btn--close"
-                aria-label="Close"
-                onClick={() => window.hi0Native?.closeWindow?.()}
-              >
-                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                  <path d="M1.8 1.8l6.4 6.4M8.2 1.8L1.8 8.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-                </svg>
-              </button>
-            </div>
-          ) : null}
-
           <AgentActivityDrawer
             demoMode={demoMode}
             open={activityDrawerOpen}
@@ -3082,11 +3116,22 @@ export function App() {
                 setOsOnboardingOpen(true);
                 void fetch('/api/space')
                   .then((r) => (r.ok ? r.json() : null))
-                  .then((data: { ok?: boolean; space?: { defaultSpaceDir?: string } } | null) => {
-                    if (data?.ok && data.space?.defaultSpaceDir) {
-                      setOnboardingDefaultDir(data.space.defaultSpaceDir);
-                    }
-                  })
+                  .then(
+                    (
+                      data: {
+                        ok?: boolean;
+                        defaultSpaceDir?: string;
+                        spaceDir?: string;
+                        space?: { defaultSpaceDir?: string };
+                      } | null,
+                    ) => {
+                      const nextDir =
+                        data?.defaultSpaceDir || data?.space?.defaultSpaceDir || data?.spaceDir;
+                      if (data?.ok && nextDir) {
+                        setOnboardingDefaultDir(nextDir);
+                      }
+                    },
+                  )
                   .catch(() => null);
               }
             }}

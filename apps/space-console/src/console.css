@@ -4379,7 +4379,7 @@
   height: 36px;
   display: inline-flex;
   align-items: stretch;
-  z-index: 4230;
+  z-index: 6200;
   pointer-events: auto;
 }
 
@@ -4410,7 +4410,8 @@
   background: rgb(26 48 69 / 8%);
 }
 
-.hi0-shell-win-controls__btn--close:hover {
+.hi0-shell-win-controls__btn--close:hover,
+:root[data-theme='light'] .hi0-shell-win-controls__btn--close:hover {
   background: #e81123;
   color: #ffffff;
 }

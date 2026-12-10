@@ -93,6 +93,15 @@ export interface UninstallResult {
   appleContainerUninstallCommand: string | null;
 }
 
+export interface UninstallerRmOptions {
+  recursive?: boolean;
+  force?: boolean;
+  maxRetries?: number;
+  retryDelay?: number;
+}
+
+export type UninstallerRmFn = (path: string, options?: UninstallerRmOptions) => void;
+
 export interface UninstallerDeps {
   platform?: NodeJS.Platform;
   homeDir?: string;
@@ -106,6 +115,7 @@ export interface UninstallerDeps {
   stdioScriptPath?: string;
   appBundlePath?: string | null;
   shellPid?: number | null;
+  rmFn?: UninstallerRmFn;
   execFn?: (file: string, args: string[], timeoutMs?: number) => Promise<UninstallExecResult>;
   spawnDetachedCleanupFn?: (args: {
     shellPid: number | null;
@@ -117,14 +127,28 @@ export interface UninstallerDeps {
 const DEFAULT_VM_NAME = 'hi0-computer';
 const DEFAULT_IMAGE_NAME = 'hi0-runtime:v1';
 const REPO_SENTINEL_FILES = ['.git', 'package.json', 'Cargo.toml', 'pyproject.toml', 'go.mod'] as const;
+const WIN_ACTIVE_LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']);
+
+function resolveWslExecutableForWin(env: NodeJS.ProcessEnv): string {
+  const pf = env.ProgramFiles || 'C:\\Program Files';
+  const modernWsl = join(pf, 'WSL', 'wsl.exe');
+  const modernSvc = join(pf, 'WSL', 'wslservice.exe');
+  if (existsSync(modernWsl) && existsSync(modernSvc)) {
+    return modernWsl;
+  }
+  return 'wsl.exe';
+}
 
 function makeDefaultExecFn(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
 ): (file: string, args: string[], timeoutMs?: number) => Promise<UninstallExecResult> {
-  const toolEnv = buildHostToolEnv(env, platform);
-  return (file, args, timeoutMs = 15_000) =>
-    execFileAsync(file, args, { timeout: timeoutMs, env: toolEnv, windowsHide: true })
+  const toolEnv =
+    platform === 'win32' ? { ...buildHostToolEnv(env, platform), WSL_UTF8: '1' } : buildHostToolEnv(env, platform);
+  return (file, args, timeoutMs = 15_000) => {
+    const resolvedFile =
+      platform === 'win32' && file === 'wsl.exe' ? resolveWslExecutableForWin(env) : file;
+    return execFileAsync(resolvedFile, args, { timeout: timeoutMs, env: toolEnv, windowsHide: true })
       .then(({ stdout, stderr }) => ({
         ok: true,
         stdout: String(stdout ?? '').trim(),
@@ -136,9 +160,10 @@ function makeDefaultExecFn(
           ok: false,
           stdout: String(e?.stdout ?? '').trim(),
           stderr: String(e?.stderr ?? '').trim(),
-          error: e?.code === 'ENOENT' ? `${file} not found` : (e?.message ?? String(err)),
+          error: e?.code === 'ENOENT' ? `${resolvedFile} not found` : (e?.message ?? String(err)),
         };
       });
+  };
 }
 
 function lstatSafe(p: string): ReturnType<typeof lstatSync> | null {
@@ -180,6 +205,139 @@ function computeDirBytesBounded(targetPath: string, maxEntries = 4000): number {
     }
   }
   return total;
+}
+
+function isWindowsLockError(err: unknown, platform: NodeJS.Platform): boolean {
+  if (platform !== 'win32' || !err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string' && WIN_ACTIVE_LOCK_CODES.has(code);
+}
+
+/**
+ * Inspect an app data entry for uninstall accounting. On Windows, ignores the
+ * live WebView2 profile folder (`webview2/`) inside primary `%LOCALAPPDATA%\Hi0`
+ * because Chromium holds exclusive handles (`CrashpadMetrics-active.pma`) while open.
+ */
+function inspectAppDataEntry(
+  targetPath: string,
+  options: { platform: NodeJS.Platform; isPrimaryBaseDataDir: boolean },
+): UninstallPathEntry {
+  const st = lstatSafe(targetPath);
+  if (!st || st.isSymbolicLink()) {
+    return { path: targetPath, exists: false, bytes: 0 };
+  }
+  if (options.platform === 'win32' && options.isPrimaryBaseDataDir && st.isDirectory()) {
+    let entries;
+    try {
+      entries = readdirSync(targetPath, { withFileTypes: true });
+    } catch {
+      return { path: targetPath, exists: true, bytes: 0 };
+    }
+    let hasRemovable = false;
+    let bytes = 0;
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      if (entry.name.toLowerCase() === 'webview2') continue;
+      hasRemovable = true;
+      bytes += computeDirBytesBounded(join(targetPath, entry.name));
+    }
+    return { path: targetPath, exists: hasRemovable, bytes };
+  }
+  return {
+    path: targetPath,
+    exists: true,
+    bytes: computeDirBytesBounded(targetPath),
+  };
+}
+
+/**
+ * Remove an app data directory tree cleanly while:
+ * - Never following symlinks;
+ * - Preserving active top-level directories listed in `preserveTopLevelNames`
+ *   (e.g. `webview2` while `Hi0.exe` / Edge WebView2 is still open);
+ * - On Windows (`EBUSY` / `EPERM` / `EACCES` / `ENOTEMPTY`), descending entry-by-entry
+ *   so every unlocked file inside a directory is deleted and only active file handles skip safely.
+ */
+export function removeAppDataTree(
+  targetPath: string,
+  options?: {
+    platform?: NodeJS.Platform;
+    preserveTopLevelNames?: ReadonlySet<string>;
+    rmFn?: UninstallerRmFn;
+  },
+): void {
+  const platform = options?.platform ?? process.platform;
+  const rmFn = options?.rmFn ?? rmSync;
+  const preserve = options?.preserveTopLevelNames
+    ? new Set(Array.from(options.preserveTopLevelNames, (s) => s.toLowerCase()))
+    : null;
+
+  const st = lstatSafe(targetPath);
+  if (!st || st.isSymbolicLink()) return;
+
+  const removeEntryResilient = (entryPath: string): void => {
+    const est = lstatSafe(entryPath);
+    if (!est || est.isSymbolicLink()) return;
+    try {
+      rmFn(entryPath, { recursive: true, force: true, maxRetries: 2, retryDelay: 60 });
+      return;
+    } catch (err) {
+      if (!isWindowsLockError(err, platform)) {
+        throw err;
+      }
+      if (!est.isDirectory()) {
+        return; // Active file handle held by running Windows process (skip cleanly)
+      }
+      let children;
+      try {
+        children = readdirSync(entryPath, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const child of children) {
+        if (child.isSymbolicLink()) continue;
+        removeEntryResilient(join(entryPath, child.name));
+      }
+      try {
+        rmFn(entryPath, { recursive: true, force: true });
+      } catch (dirErr) {
+        if (!isWindowsLockError(dirErr, platform)) {
+          throw dirErr;
+        }
+      }
+    }
+  };
+
+  if (!st.isDirectory() || !preserve || preserve.size === 0) {
+    removeEntryResilient(targetPath);
+    return;
+  }
+
+  let children;
+  try {
+    children = readdirSync(targetPath, { withFileTypes: true });
+  } catch (err) {
+    if (isWindowsLockError(err, platform)) return;
+    throw err;
+  }
+  let preservedAny = false;
+  for (const child of children) {
+    if (child.isSymbolicLink()) continue;
+    if (preserve.has(child.name.toLowerCase())) {
+      preservedAny = true;
+      continue;
+    }
+    removeEntryResilient(join(targetPath, child.name));
+  }
+  if (!preservedAny) {
+    try {
+      rmFn(targetPath, { recursive: true, force: true });
+    } catch (err) {
+      if (!isWindowsLockError(err, platform)) {
+        throw err;
+      }
+    }
+  }
 }
 
 /**
@@ -497,15 +655,7 @@ export async function inspectUninstallPlan(deps: UninstallerDeps = {}): Promise<
 
   const installedSkillDirs = resolveInstalledSkillDirs(homeDir);
   const appDataPaths = resolveHostAppDataPaths({ platform, homeDir, baseDataDir, env }).map(
-    (p) => {
-      const st = lstatSafe(p);
-      const exists = Boolean(st && !st.isSymbolicLink());
-      return {
-        path: p,
-        exists,
-        bytes: exists ? computeDirBytesBounded(p) : 0,
-      };
-    },
+    (p, idx) => inspectAppDataEntry(p, { platform, isPrimaryBaseDataDir: idx === 0 }),
   );
   const estimatedAppDataBytes = appDataPaths.reduce((sum, item) => sum + item.bytes, 0);
 
@@ -653,7 +803,11 @@ export async function executeUninstall(
         const wslErrors: string[] = [];
         for (const distro of plan.containers) {
           await execFn('wsl.exe', ['--terminate', distro], 15_000);
-          const unreg = await execFn('wsl.exe', ['--unregister', distro], 30_000);
+          let unreg = await execFn('wsl.exe', ['--unregister', distro], 30_000);
+          if (!unreg.ok) {
+            await new Promise((r) => setTimeout(r, 600));
+            unreg = await execFn('wsl.exe', ['--unregister', distro], 30_000);
+          }
           if (!unreg.ok) wslErrors.push(`${distro}: ${unreg.error || unreg.stderr}`);
         }
         if (wslErrors.length > 0) errors.push(...wslErrors);
@@ -843,8 +997,16 @@ export async function executeUninstall(
         }
         const st = lstatSafe(p);
         if (!st || st.isSymbolicLink()) continue;
+        const preserveTopLevelNames =
+          platform === 'win32' && primaryDataDir && p === primaryDataDir
+            ? new Set(['webview2'])
+            : undefined;
         try {
-          rmSync(p, { recursive: true, force: true });
+          removeAppDataTree(p, {
+            platform,
+            preserveTopLevelNames,
+            rmFn: deps.rmFn,
+          });
         } catch (err) {
           dataErrors.push(`${p}: ${err instanceof Error ? err.message : String(err)}`);
         }

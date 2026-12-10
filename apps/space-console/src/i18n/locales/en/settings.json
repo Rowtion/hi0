@@ -464,7 +464,7 @@
   "settings.env.noMatchingServices": "No matching services or ports",
   "settings.env.noMatchingApps": "No matching apps",
   "settings.mcp.registeredSection": "Registered & Connected",
-  "settings.mcp.detectedSection": "Detected on This Mac",
+  "settings.mcp.detectedSection": "Detected on This Device",
   "settings.mcp.otherSupportedSection": "More Supported",
   "settings.mcp.customAddLabel": "Custom",
   "settings.mcp.customTitle": "Add Custom AI User",

@@ -627,6 +627,10 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
     }
   }
 
+  private activeWslBin(): string {
+    return this.resolvedRuntimeWslBin ?? this.wslBin;
+  }
+
   private wslEnv(): NodeJS.ProcessEnv {
     return {
       ...this.env(),
@@ -1021,7 +1025,7 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
 
     this.lastEntryStderr = '';
     const args = this.buildEntrypointCommandArgs();
-    const proc = this.spawnWslFn(this.wslBin, args, this.wslEnv());
+    const proc = this.spawnWslFn(this.activeWslBin(), args, this.wslEnv());
     this.guestEntryProc = proc;
     this.activeMappedPorts = { displayPort: this.displayPort, launcherPort: this.launcherPort };
     this.writePersistedPorts(this.displayPort, this.launcherPort);
@@ -1083,7 +1087,7 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
 
   protected buildShellExecSpec(command: string, resolvedCwd: string): GuestExecSpec {
     return {
-      command: this.wslBin,
+      command: this.activeWslBin(),
       args: [
         '-d',
         this.distroName,
@@ -1102,7 +1106,7 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
 
   protected buildGuestPythonExecSpec(pyScript: string, arg: string): GuestExecSpec {
     return {
-      command: this.wslBin,
+      command: this.activeWslBin(),
       args: ['-d', this.distroName, '-u', 'guiuser', '--', 'python3', '-c', pyScript, arg],
       env: this.wslEnv(),
     };
@@ -1113,7 +1117,7 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
     options?: { cwd?: string; user?: 'root' | 'shelluser' | 'guiuser'; interactive?: boolean },
   ): GuestExecSpec {
     return {
-      command: this.wslBin,
+      command: this.activeWslBin(),
       args: [
         '-d',
         this.distroName,

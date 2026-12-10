@@ -360,12 +360,27 @@ Remove-Item -Recurse -Force 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uni
 Remove-Item -Recurse -Force 'HKCU:\Software\Hi0Computer'
 
 if ({purge_flag}) {{
-  wsl.exe --terminate Hi0Computer 2>$null
-  wsl.exe --unregister Hi0Computer 2>$null
+  $wslExe = Join-Path $env:ProgramFiles 'WSL\wsl.exe'
+  if (-not (Test-Path $wslExe)) {{ $wslExe = 'wsl.exe' }}
+  & $wslExe --terminate Hi0Computer 2>$null
+  & $wslExe --unregister Hi0Computer 2>$null
+  & $wslExe --terminate hi0-computer 2>$null
+  & $wslExe --unregister hi0-computer 2>$null
+
   $appData = Join-Path $env:LOCALAPPDATA 'Hi0'
-  Remove-Item -Recurse -Force (Join-Path $appData 'webview2')
-  Remove-Item -Recurse -Force (Join-Path $appData 'logs')
-  Remove-Item -Recurse -Force (Join-Path $appData 'wsl')
+  if (Test-Path $appData) {{
+    for ($i = 0; $i -lt 10; $i++) {{
+      Remove-Item -Recurse -Force $appData
+      if (-not (Test-Path $appData)) {{ break }}
+      Start-Sleep -Milliseconds 250
+    }}
+  }}
+
+  $userHome = [Environment]::GetFolderPath('UserProfile')
+  if ($userHome) {{
+    Remove-Item -Recurse -Force (Join-Path $userHome '.agents\skills\hi0-computer')
+    Remove-Item -Recurse -Force (Join-Path $userHome '.claude\skills\hi0-computer')
+  }}
 }}
 
 if (Test-Path $instDir) {{

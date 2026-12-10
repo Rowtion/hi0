@@ -3138,8 +3138,7 @@ export function WlandStage({
           )
         : null}
 
-      {!hasEverBeenReady ? (
-        bootstrapIssue ? (() => {
+      {bootstrapIssue && (!hasEverBeenReady || !isAgentControl) ? (() => {
           const isMissingCli = bootstrapIssue.phase === 'need_container_cli';
           const isSpaceConflict = Boolean(
             bootstrapIssue.error?.includes('SPACE_DIR_NOT_EMPTY') ||
@@ -3233,12 +3232,11 @@ export function WlandStage({
               ) : null}
             </div>
           );
-        })() : (
+        })() : !hasEverBeenReady ? (
           <div className="hi0-stage-pill" role="status">
             <span className="hi0-pill-dot" />
             <span>{t('stage.status.waking')}</span>
           </div>
-        )
       ) : !isAgentControl && linkStatus === 'error' ? (
         <div className="hi0-stage-pill hi0-stage-pill--action" role="status">
           <span>{takenOver ? t('stage.status.takenOver') : t('stage.status.disconnected')}</span>

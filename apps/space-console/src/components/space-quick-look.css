@@ -40,6 +40,10 @@
   background: var(--hi0-control-hover, #eaeaef);
 }
 
+:root[data-hi0-shell='windows'] .hi0-ql-close {
+  top: 44px;
+}
+
 .hi0-ql-close:active {
   transform: scale(0.92);
 }
