@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -784,6 +784,64 @@ test('Hub exposes GET /api/system/bootstrap/wsl and async POST /api/system/boots
     assert.equal(pollBody.installer.needsReboot, true);
   } finally {
     await hub.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('WslVmDriver.loadImageArchive clears orphaned ext4.vhdx before --import and falls back on ERROR_FILE_EXISTS', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hi0-wsl-import-'));
+  try {
+    // Case 1: wsl --list --quiet does NOT include Hi0Computer, yet ext4.vhdx remains on disk
+    const installDir1 = join(dir, 'wsl1', 'Hi0Computer');
+    mkdirSync(installDir1, { recursive: true });
+    writeFileSync(join(installDir1, 'ext4.vhdx'), 'stale-vhdx', 'utf8');
+    let vhdxExistedAtImport = true;
+
+    const driver1 = new WslVmDriver({
+      baseDataDir: dir,
+      wslInstallDir: installDir1,
+      execWsl: async (args) => {
+        if (args[0] === '--list' && args[1] === '--quiet') {
+          return { stdout: 'Ubuntu\n', stderr: '' };
+        }
+        if (args[0] === '--import') {
+          vhdxExistedAtImport = existsSync(join(installDir1, 'ext4.vhdx'));
+          return { stdout: '', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      },
+    });
+    await driver1.loadImageArchive(join(dir, 'rootfs.tar'));
+    assert.equal(vhdxExistedAtImport, false);
+
+    // Case 2: First --import fails with ERROR_FILE_EXISTS -> retries into a clean timestamped subdirectory
+    const installDir2 = join(dir, 'wsl2', 'Hi0Computer');
+    const importDirs: string[] = [];
+    const driver2 = new WslVmDriver({
+      baseDataDir: dir,
+      wslInstallDir: installDir2,
+      execWsl: async (args) => {
+        if (args[0] === '--list' && args[1] === '--quiet') {
+          return { stdout: '', stderr: '' };
+        }
+        if (args[0] === '--import') {
+          importDirs.push(args[2]!);
+          if (importDirs.length === 1) {
+            throw new Error(
+              'The supplied install location is already in use. Error code: Wsl/Service/RegisterDistro/ERROR_FILE_EXISTS',
+            );
+          }
+          return { stdout: '', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      },
+    });
+    await driver2.loadImageArchive(join(dir, 'rootfs.tar'));
+    assert.equal(importDirs.length, 2);
+    assert.equal(importDirs[0], installDir2);
+    assert.notEqual(importDirs[1], installDir2);
+    assert.ok(existsSync(importDirs[1]!));
+  } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

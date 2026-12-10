@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { release, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import {
   decodeWslOutput,
   getDefaultGuestArch,
@@ -908,26 +908,118 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
     }
   }
 
+  private isDirEmpty(dirPath: string): boolean {
+    if (!existsSync(dirPath)) return false;
+    try {
+      return readdirSync(dirPath).length === 0;
+    } catch {
+      return false;
+    }
+  }
+
+  private allocateFreshInstallDir(): string {
+    const parentDir = dirname(this.wslInstallDir);
+    mkdirSync(parentDir, { recursive: true });
+    let suffix = Date.now();
+    let candidate = join(parentDir, `${this.distroName}-${suffix}`);
+    while (existsSync(candidate)) {
+      suffix += 1;
+      candidate = join(parentDir, `${this.distroName}-${suffix}`);
+    }
+    mkdirSync(candidate, { recursive: true });
+    return candidate;
+  }
+
   async loadImageArchive(tarPath: string): Promise<void> {
     if (this.localMode) return;
-    mkdirSync(this.wslInstallDir, { recursive: true });
-    // Replace any half-imported distro cleanly
-    if (await this.hasImage()) {
+
+    // Always clean up any existing or legacy Hi0 WSL distro registration, even if `hasImage()` is false
+    const legacyCandidates = new Set(
+      [this.distroName, 'Hi0Computer', 'hi0-computer', 'hi0-space'].map((n) => n.toLowerCase()),
+    );
+    let existingDistros: string[] = [];
+    try {
+      const { stdout } = await this.execWslFn(['--list', '--quiet'], 10_000);
+      existingDistros = parseWslDistroList(stdout);
+    } catch {
+      // Ignore if WSL list fails
+    }
+
+    const toRemoveMap = new Map<string, string>();
+    for (const d of existingDistros) {
+      if (legacyCandidates.has(d.toLowerCase()) && !toRemoveMap.has(d.toLowerCase())) {
+        toRemoveMap.set(d.toLowerCase(), d);
+      }
+    }
+    if (!toRemoveMap.has(this.distroName.toLowerCase())) {
+      toRemoveMap.set(this.distroName.toLowerCase(), this.distroName);
+    }
+
+    for (const distro of toRemoveMap.values()) {
       try {
-        await this.execWslFn(['--terminate', this.distroName], 15_000);
+        await this.execWslFn(['--terminate', distro], 15_000);
       } catch {
         // Ignore
+      }
+      let unregOk = false;
+      try {
+        await this.execWslFn(['--unregister', distro], 30_000);
+        unregOk = true;
+      } catch {
+        // Retry once after a short settle delay
+      }
+      if (!unregOk) {
+        await new Promise((r) => setTimeout(r, 500));
+        try {
+          await this.execWslFn(['--unregister', distro], 30_000);
+        } catch {
+          // Ignore
+        }
+      }
+    }
+
+    // Clear target install dir before --import to eliminate orphaned ext4.vhdx ERROR_FILE_EXISTS
+    try {
+      rmSync(this.wslInstallDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 6,
+        retryDelay: 300,
+      });
+    } catch {
+      // Fallback below
+    }
+    try {
+      mkdirSync(this.wslInstallDir, { recursive: true });
+    } catch {
+      // Fallback below
+    }
+
+    const targetDir = this.isDirEmpty(this.wslInstallDir)
+      ? this.wslInstallDir
+      : this.allocateFreshInstallDir();
+
+    try {
+      await this.execWslFn(
+        ['--import', this.distroName, targetDir, tarPath, '--version', '2'],
+        300_000,
+      );
+    } catch (err) {
+      const msg = (err as Error)?.message ?? String(err);
+      if (!/ERROR_FILE_EXISTS|install location is already in use/i.test(msg)) {
+        throw err;
       }
       try {
         await this.execWslFn(['--unregister', this.distroName], 30_000);
       } catch {
         // Ignore
       }
+      const fallbackDir = this.allocateFreshInstallDir();
+      await this.execWslFn(
+        ['--import', this.distroName, fallbackDir, tarPath, '--version', '2'],
+        300_000,
+      );
     }
-    await this.execWslFn(
-      ['--import', this.distroName, this.wslInstallDir, tarPath, '--version', '2'],
-      300_000,
-    );
   }
 
   async isVmRunning(): Promise<boolean> {
@@ -1082,6 +1174,14 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
       rmSync(this.wslInstallDir, { recursive: true, force: true });
     } catch {
       // Ignore
+    }
+    const parentDir = dirname(this.wslInstallDir);
+    if (basename(parentDir).toLowerCase() === 'wsl') {
+      try {
+        rmSync(parentDir, { recursive: true, force: true });
+      } catch {
+        // Ignore
+      }
     }
   }
 

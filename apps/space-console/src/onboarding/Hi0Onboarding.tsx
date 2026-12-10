@@ -33,6 +33,7 @@ interface RuntimeBootstrapSnapshot {
   speedBps: number;
   containerDownloadUrl?: string;
   error: string | null;
+  errorCode?: string | null;
 }
 
 interface AppleContainerInstallSnapshot {
@@ -215,8 +216,23 @@ function resolveOverallPercent(snap: RuntimeBootstrapSnapshot | null, confirmed:
       return 93;
     case 'starting_vm':
       return 97;
-    case 'error':
-      return Math.max(12, Math.min(95, snap.percent || 12));
+    case 'error': {
+      switch (snap.errorCode) {
+        case 'VM_START_FAILED':
+          return 97;
+        case 'IMPORT_FAILED':
+          return 93;
+        case 'CHECKSUM_MISMATCH':
+          return 88;
+        case 'DOWNLOAD_FAILED':
+        case 'MANIFEST_FETCH_FAILED': {
+          const p = Math.max(0, Math.min(100, snap.percent || 0));
+          return Math.max(14, Math.min(84, Math.round(14 + p * 0.7)));
+        }
+        default:
+          return 12;
+      }
+    }
     default:
       return 8;
   }
@@ -815,39 +831,56 @@ export function Hi0Onboarding({
 
   // Map real backend bootstrap phase into the 4 strictly progressive rows
   const phase = bootstrap?.phase ?? 'idle';
+  const errCode = phase === 'error' ? (bootstrap?.errorCode ?? null) : null;
+  const errRowIndex: 0 | 1 | 2 | 3 | null =
+    phase !== 'error'
+      ? null
+      : errCode === 'VM_START_FAILED' || bootstrap?.imagePresent === true
+        ? 3
+        : errCode === 'CHECKSUM_MISMATCH' || errCode === 'IMPORT_FAILED'
+          ? 2
+          : errCode === 'MANIFEST_FETCH_FAILED' || errCode === 'DOWNLOAD_FAILED'
+            ? 1
+            : 0;
+
   const row0State: 'active' | 'warn' | 'error' | 'done' =
     isReady ||
     phase === 'downloading' ||
     phase === 'verifying' ||
     phase === 'importing' ||
-    phase === 'starting_vm'
+    phase === 'starting_vm' ||
+    (errRowIndex !== null && errRowIndex > 0)
       ? 'done'
       : phase === 'need_container_cli'
         ? 'warn'
-        : phase === 'error'
+        : errRowIndex === 0
           ? 'error'
           : 'active';
 
   const row1Visible = confirmed && row0State === 'done';
   const row1State: 'active' | 'error' | 'done' =
-    isReady || phase === 'verifying' || phase === 'importing' || phase === 'starting_vm'
+    isReady ||
+    phase === 'verifying' ||
+    phase === 'importing' ||
+    phase === 'starting_vm' ||
+    (errRowIndex !== null && errRowIndex > 1)
       ? 'done'
-      : phase === 'error' && bootstrap?.imagePresent === false
+      : errRowIndex === 1
         ? 'error'
         : 'active';
 
   const row2Visible = confirmed && row1Visible && row1State === 'done';
   const row2State: 'active' | 'error' | 'done' =
-    isReady || phase === 'starting_vm'
+    isReady || phase === 'starting_vm' || (errRowIndex !== null && errRowIndex > 2)
       ? 'done'
-      : phase === 'error' && row1State === 'done'
+      : errRowIndex === 2
         ? 'error'
         : 'active';
 
   const row3Visible = confirmed && row2Visible && row2State === 'done';
   const row3State: 'active' | 'error' | 'done' = isReady
     ? 'done'
-    : phase === 'error' && row2State === 'done'
+    : errRowIndex === 3
       ? 'error'
       : 'active';
 
