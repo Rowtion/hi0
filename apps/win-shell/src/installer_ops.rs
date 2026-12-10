@@ -5,7 +5,7 @@ use std::io::Write;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 #[cfg(windows)]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(windows)]
 use std::process::{Command, Stdio};
 #[cfg(windows)]
@@ -17,19 +17,51 @@ use crate::runtime::log_dir;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Official Microsoft-signed WSL 2.7.14 x64 MSI (complete modern WSL2 + kernel + WSLg + WslService).
-/// Works silently (`msiexec /qn /norestart`) on Windows 10 21H2+ and Windows 11 22H2–25H2
-/// even BEFORE reboot, eliminating the Win11 24H2/25H2 `wsl.exe` interactive black terminal prompt.
-pub const WSL2_MODERN_MSI_MIRROR_URL: &str =
-    "https://dl.hi0.app/runtime/v1/wsl-2.7.14.0-x64.msi";
-pub const WSL2_MODERN_MSI_GITHUB_URL: &str =
-    "https://github.com/microsoft/WSL/releases/download/2.7.14/wsl.2.7.14.0.x64.msi";
-pub const WSL2_MODERN_MSI_SHA256: &str =
-    "db084e536279a59e90a26ec598d8aa8a4dff8309f41d078fd06242953ac1ebcd";
+/// Pre-check result from `dism.exe /online /english /get-features /format:table`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DismFeaturePrecheck {
+    pub wsl_enabled: bool,
+    pub vmp_enabled: bool,
+    pub reboot_pending: bool,
+}
 
-/// Legacy Windows 10 (< build 19041 / pre-MSI WSL) kernel-only update fallback.
-pub const WSL2_KERNEL_UPDATE_MSI_URL: &str =
-    "https://wslstorestorage.blob.core.windows.net/wslblob/wsl_update_x64.msi";
+/// Parse `dism.exe /online /english /get-features /format:table` output for
+/// `Microsoft-Windows-Subsystem-Linux` and `VirtualMachinePlatform`.
+pub fn parse_dism_feature_precheck(output: &str) -> DismFeaturePrecheck {
+    let mut wsl_enabled = false;
+    let mut vmp_enabled = false;
+    let mut reboot_pending = false;
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split('|').map(|s| s.trim()).collect();
+        if parts.len() >= 2 {
+            let name = parts[0];
+            let state = parts[1];
+            let is_wsl = name.eq_ignore_ascii_case("Microsoft-Windows-Subsystem-Linux");
+            let is_vmp = name.eq_ignore_ascii_case("VirtualMachinePlatform");
+            if is_wsl || is_vmp {
+                if state.eq_ignore_ascii_case("Enabled") {
+                    if is_wsl {
+                        wsl_enabled = true;
+                    } else {
+                        vmp_enabled = true;
+                    }
+                } else if state.eq_ignore_ascii_case("Enable Pending") {
+                    reboot_pending = true;
+                    if is_wsl {
+                        wsl_enabled = true;
+                    } else {
+                        vmp_enabled = true;
+                    }
+                }
+            }
+        }
+    }
+    DismFeaturePrecheck {
+        wsl_enabled,
+        vmp_enabled,
+        reboot_pending,
+    }
+}
 
 #[cfg(windows)]
 fn append_sandbox_log(line: &str) {
@@ -134,42 +166,6 @@ pub fn text_indicates_wsl_issue(text: &str) -> bool {
         || text_indicates_reboot(text)
 }
 
-/// Extract a 64-character lowercase SHA-256 hex digest from `certutil.exe -hashfile <path> SHA256`.
-pub fn parse_certutil_sha256(output: &str) -> Option<String> {
-    for line in output.lines() {
-        let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-        if compact.len() == 64 && compact.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Some(compact.to_ascii_lowercase());
-        }
-    }
-    None
-}
-
-#[cfg(windows)]
-fn run_hidden(exe: &str, args: &[&str]) -> (i32, String) {
-    let mut cmd = Command::new(exe);
-    cmd.args(args)
-        .env("WSL_UTF8", "1")
-        .stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    match cmd.output() {
-        Ok(out) => {
-            let code = out.status.code().unwrap_or(1);
-            let stdout = decode_windows_cli_bytes(&out.stdout);
-            let stderr = decode_windows_cli_bytes(&out.stderr);
-            let combined = format!("{stdout}\n{stderr}").trim().to_string();
-            (code, combined)
-        }
-        Err(err) => (1, format!("spawn {exe} failed: {err}")),
-    }
-}
-
-/// Check whether modern MSI/MSIX WSL2 (`WslService` / `%ProgramFiles%\WSL\wslservice.exe`)
-/// is already installed WITHOUT invoking `wsl.exe` (avoiding the Windows 11 24H2/25H2
-/// inbox `wsl.exe` interactive "Press any key to install" console popup).
 #[cfg(windows)]
 fn has_modern_wsl_runtime() -> bool {
     let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
@@ -197,113 +193,26 @@ fn resolve_wsl_exe() -> String {
     "wsl.exe".to_string()
 }
 
+/// Spawn a hidden Windows CLI process (`CREATE_NO_WINDOW`) and decode UTF-8 / UTF-16LE output.
 #[cfg(windows)]
-fn verify_file_sha256(path: &Path, expected_hex: &str) -> bool {
-    let path_str = path.to_string_lossy().to_string();
-    let (code, out) = run_hidden("certutil.exe", &["-hashfile", &path_str, "SHA256"]);
-    if code != 0 {
-        append_sandbox_log(&format!("certutil hash failed (code={code}): {out}"));
-        return false;
+fn run_hidden(exe: &str, args: &[&str]) -> (i32, String) {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .env("WSL_UTF8", "1")
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    match parse_certutil_sha256(&out) {
-        Some(actual) if actual.eq_ignore_ascii_case(expected_hex) => true,
-        Some(actual) => {
-            append_sandbox_log(&format!(
-                "MSI SHA-256 mismatch: expected={expected_hex} actual={actual}"
-            ));
-            false
+    match cmd.output() {
+        Ok(out) => {
+            let code = out.status.code().unwrap_or(1);
+            let stdout = decode_windows_cli_bytes(&out.stdout);
+            let stderr = decode_windows_cli_bytes(&out.stderr);
+            let combined = format!("{stdout}\n{stderr}").trim().to_string();
+            (code, combined)
         }
-        None => {
-            append_sandbox_log(&format!("Could not parse certutil SHA-256 output: {out}"));
-            false
-        }
-    }
-}
-
-#[cfg(windows)]
-fn download_file_hidden(url: &str, dest: &Path) -> bool {
-    let _ = fs::remove_file(dest);
-    let dest_str = dest.to_string_lossy().to_string();
-    let (curl_code, curl_out) = run_hidden(
-        "curl.exe",
-        &[
-            "-fsSL",
-            "--retry",
-            "2",
-            "--connect-timeout",
-            "20",
-            "--max-time",
-            "300",
-            "-o",
-            &dest_str,
-            url,
-        ],
-    );
-    if curl_code == 0 && dest.is_file() {
-        return true;
-    }
-    append_sandbox_log(&format!(
-        "curl.exe download failed for {url} (code={curl_code}): {curl_out}"
-    ));
-
-    let _ = fs::remove_file(dest);
-    let dl_cmd = format!(
-        "$ProgressPreference='SilentlyContinue'; \
-         try {{ [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }} catch {{}}; \
-         Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing -TimeoutSec 300",
-        url.replace('\'', "''"),
-        dest_str.replace('\'', "''")
-    );
-    let (ps_code, ps_out) = run_hidden(
-        "powershell.exe",
-        &["-NoProfile", "-NonInteractive", "-Command", &dl_cmd],
-    );
-    if ps_code == 0 && dest.is_file() {
-        return true;
-    }
-    append_sandbox_log(&format!(
-        "PowerShell download failed for {url} (code={ps_code}): {ps_out}"
-    ));
-    false
-}
-
-#[cfg(windows)]
-fn install_modern_wsl_msi() -> (bool, bool) {
-    let msi_path: PathBuf = std::env::temp_dir().join(format!(
-        "hi0-wsl-modern-{}.msi",
-        std::process::id()
-    ));
-    let urls = [WSL2_MODERN_MSI_MIRROR_URL, WSL2_MODERN_MSI_GITHUB_URL];
-    let mut downloaded = false;
-    for url in urls {
-        append_sandbox_log(&format!("Downloading official Microsoft WSL 2 MSI from {url}..."));
-        if download_file_hidden(url, &msi_path)
-            && verify_file_sha256(&msi_path, WSL2_MODERN_MSI_SHA256)
-        {
-            downloaded = true;
-            break;
-        }
-        let _ = fs::remove_file(&msi_path);
-    }
-
-    if !downloaded {
-        return (false, false);
-    }
-
-    let msi_str = msi_path.to_string_lossy().to_string();
-    let log_path = log_dir().join("hi0-wsl-msi.log");
-    let log_str = log_path.to_string_lossy().to_string();
-    let (m_code, m_out) = run_hidden(
-        "msiexec.exe",
-        &["/i", &msi_str, "/qn", "/norestart", "/l*v", &log_str],
-    );
-    append_sandbox_log(&format!("modern WSL msiexec (code={m_code}): {m_out}"));
-    let _ = fs::remove_file(&msi_path);
-
-    if m_code == 0 || m_code == 3010 || m_code == 1638 {
-        (true, m_code == 3010)
-    } else {
-        (false, false)
+        Err(err) => (1, format!("spawn {exe} failed: {err}")),
     }
 }
 
@@ -332,11 +241,12 @@ pub fn run_stop_running() -> i32 {
     0
 }
 
-/// Silently enable Windows sandbox (WSL2 + VirtualMachinePlatform + official Microsoft WSL 2 MSI)
-/// during elevated Hi0 installation with ZERO interactive console windows.
+/// Offline-first Windows sandbox feature pre-enablement during elevated Hi0 installation:
+/// 100% network-free (zero MSI downloads in setup.exe!) so the installer finishes quickly.
+/// Large WSL 2 MSI download/install (247 MiB) happens with live progress inside onboarding.
 /// Returns:
-/// - `0`    : WSL2 is ready (no reboot needed)
-/// - `3010` : WSL2 features + modern WSL 2 MSI installed; Windows reboot required
+/// - `0`    : Windows WSL + VirtualMachinePlatform features enabled (no reboot needed)
+/// - `3010` : Features enabled; Windows reboot required
 /// - `1`    : Setup could not complete (details logged to `%LOCALAPPDATA%\Hi0\logs\hi0-sandbox-setup.log`)
 pub fn run_setup_sandbox() -> i32 {
     #[cfg(not(windows))]
@@ -346,7 +256,7 @@ pub fn run_setup_sandbox() -> i32 {
 
     #[cfg(windows)]
     {
-        append_sandbox_log("==> Checking existing WSL2 status (zero-popup pre-check)");
+        append_sandbox_log("==> Checking existing WSL2 & virtualization features (100% offline)");
         let modern_present = has_modern_wsl_runtime();
         append_sandbox_log(&format!("has_modern_wsl_runtime={modern_present}"));
 
@@ -355,132 +265,98 @@ pub fn run_setup_sandbox() -> i32 {
             let (st_code, st_out) = run_hidden(&wsl_exe, &["--status"]);
             append_sandbox_log(&format!("{wsl_exe} --status (code={st_code}): {st_out}"));
             if st_code == 0 && !text_indicates_wsl_issue(&st_out) {
-                append_sandbox_log("Modern WSL2 already ready; skipping setup.");
+                append_sandbox_log("Modern WSL2 already ready; skipping DISM.");
                 return 0;
             }
             if st_code != 0 && !text_indicates_wsl_issue(&st_out) {
                 let (ver_code, ver_out) = run_hidden(&wsl_exe, &["--version"]);
                 append_sandbox_log(&format!("{wsl_exe} --version (code={ver_code}): {ver_out}"));
                 if ver_code == 0 && !text_indicates_wsl_issue(&ver_out) {
-                    append_sandbox_log("Modern WSL2 ready via --version; skipping setup.");
+                    append_sandbox_log("Modern WSL2 ready via --version; skipping DISM.");
                     return 0;
                 }
             }
+        }
+
+        let (gf_code, gf_out) = run_hidden(
+            "dism.exe",
+            &["/online", "/english", "/get-features", "/format:table"],
+        );
+        let pre = if gf_code == 0 {
+            parse_dism_feature_precheck(&gf_out)
         } else {
-            append_sandbox_log(
-                "WslService not detected; skipping wsl.exe --status to prevent Win11 24H2/25H2 interactive prompt.",
+            DismFeaturePrecheck {
+                wsl_enabled: false,
+                vmp_enabled: false,
+                reboot_pending: false,
+            }
+        };
+        append_sandbox_log(&format!(
+            "DISM precheck (code={gf_code}): wsl_enabled={}, vmp_enabled={}, reboot_pending={}",
+            pre.wsl_enabled, pre.vmp_enabled, pre.reboot_pending
+        ));
+
+        let mut needs_reboot = pre.reboot_pending;
+        let mut wsl_ok = pre.wsl_enabled;
+        if !wsl_ok {
+            let (d1_code, d1_out) = run_hidden(
+                "dism.exe",
+                &[
+                    "/online",
+                    "/enable-feature",
+                    "/featurename:Microsoft-Windows-Subsystem-Linux",
+                    "/all",
+                    "/norestart",
+                ],
             );
-        }
-
-        let mut needs_reboot = false;
-
-        // 1. Always enable built-in Windows WSL + VirtualMachinePlatform offline via DISM (0 network)
-        let (d1_code, d1_out) = run_hidden(
-            "dism.exe",
-            &[
-                "/online",
-                "/enable-feature",
-                "/featurename:Microsoft-Windows-Subsystem-Linux",
-                "/all",
-                "/norestart",
-            ],
-        );
-        append_sandbox_log(&format!("DISM WSL (code={d1_code}): {d1_out}"));
-
-        let (d2_code, d2_out) = run_hidden(
-            "dism.exe",
-            &[
-                "/online",
-                "/enable-feature",
-                "/featurename:VirtualMachinePlatform",
-                "/all",
-                "/norestart",
-            ],
-        );
-        append_sandbox_log(&format!("DISM VirtualMachinePlatform (code={d2_code}): {d2_out}"));
-
-        let dism_ok = (d1_code == 0 || d1_code == 3010) && (d2_code == 0 || d2_code == 3010);
-        if d1_code == 3010
-            || d2_code == 3010
-            || text_indicates_reboot(&d1_out)
-            || text_indicates_reboot(&d2_out)
-        {
-            needs_reboot = true;
-        }
-
-        // 2. Install official Microsoft-signed modern WSL 2 MSI (`wsl.2.7.14.0.x64.msi`):
-        //    - Works silently (`msiexec /qn /norestart`) even BEFORE reboot on Win10 21H2+ and Win11 22H2–25H2
-        //    - Eliminates the Win11 24H2/25H2 inbox `wsl.exe` interactive "Press any key" black console
-        //    - Primary mirror on `dl.hi0.app` CDN (fast globally + Mainland China), fallback to GitHub Releases
-        let mut kernel_ok = modern_present;
-
-        if !kernel_ok {
-            let (msi_ok, msi_reboot) = install_modern_wsl_msi();
-            if msi_ok {
-                kernel_ok = true;
-                if msi_reboot {
-                    needs_reboot = true;
-                }
+            append_sandbox_log(&format!("DISM WSL (code={d1_code}): {d1_out}"));
+            wsl_ok = d1_code == 0 || d1_code == 3010;
+            if d1_code == 3010 || text_indicates_reboot(&d1_out) {
+                needs_reboot = true;
             }
         }
 
-        // 3. Fallback if modern WSL MSI failed (e.g. legacy Windows 10 < build 19041):
-        //    Try `wsl.exe --update --web-download` only if WslService is already present, else legacy kernel MSI.
-        if !kernel_ok && has_modern_wsl_runtime() {
-            let wsl_exe = resolve_wsl_exe();
-            let (u_code, u_out) = run_hidden(&wsl_exe, &["--update", "--web-download"]);
-            append_sandbox_log(&format!("{wsl_exe} --update --web-download (code={u_code}): {u_out}"));
-            if u_code == 0 || u_code == 3010 || text_indicates_reboot(&u_out) {
-                kernel_ok = true;
-                if u_code == 3010 || text_indicates_reboot(&u_out) {
-                    needs_reboot = true;
-                }
+        let mut vmp_ok = pre.vmp_enabled;
+        if !vmp_ok {
+            let (d2_code, d2_out) = run_hidden(
+                "dism.exe",
+                &[
+                    "/online",
+                    "/enable-feature",
+                    "/featurename:VirtualMachinePlatform",
+                    "/all",
+                    "/norestart",
+                ],
+            );
+            append_sandbox_log(&format!("DISM VirtualMachinePlatform (code={d2_code}): {d2_out}"));
+            vmp_ok = d2_code == 0 || d2_code == 3010;
+            if d2_code == 3010 || text_indicates_reboot(&d2_out) {
+                needs_reboot = true;
             }
         }
 
-        if !kernel_ok {
-            let msi_path: PathBuf = std::env::temp_dir().join(format!(
-                "hi0-wsl-legacy-update-{}.msi",
-                std::process::id()
-            ));
-            append_sandbox_log("Fallback: downloading legacy Microsoft Azure CDN WSL2 kernel update MSI...");
-            if download_file_hidden(WSL2_KERNEL_UPDATE_MSI_URL, &msi_path) {
-                let msi_str = msi_path.to_string_lossy().to_string();
-                let (m_code, m_out) = run_hidden(
-                    "msiexec.exe",
-                    &["/i", &msi_str, "/qn", "/norestart"],
-                );
-                append_sandbox_log(&format!("legacy msiexec (code={m_code}): {m_out}"));
-                if m_code == 0 || m_code == 3010 || m_code == 1638 {
-                    kernel_ok = true;
-                    if m_code == 3010 {
-                        needs_reboot = true;
-                    }
-                }
-            }
-            let _ = fs::remove_file(&msi_path);
-        }
-
-        if kernel_ok && !needs_reboot && has_modern_wsl_runtime() {
+        if wsl_ok && vmp_ok && !needs_reboot && modern_present {
             let wsl_exe = resolve_wsl_exe();
             let (sv_code, sv_out) = run_hidden(&wsl_exe, &["--set-default-version", "2"]);
-            append_sandbox_log(&format!("{wsl_exe} --set-default-version 2 (code={sv_code}): {sv_out}"));
+            append_sandbox_log(&format!(
+                "{wsl_exe} --set-default-version 2 (code={sv_code}): {sv_out}"
+            ));
             if text_indicates_reboot(&sv_out) {
                 needs_reboot = true;
             }
         }
 
-        if dism_ok && kernel_ok {
+        if wsl_ok && vmp_ok {
             if needs_reboot {
-                append_sandbox_log("Sandbox setup complete; reboot required (exit 3010).");
+                append_sandbox_log("Offline sandbox features enabled; reboot required (exit 3010).");
                 3010
             } else {
-                append_sandbox_log("Sandbox setup complete; ready without reboot (exit 0).");
+                append_sandbox_log("Offline sandbox features ready (exit 0).");
                 0
             }
         } else {
             append_sandbox_log(&format!(
-                "Sandbox setup incomplete (dism_ok={dism_ok}, kernel_ok={kernel_ok}, needs_reboot={needs_reboot}); exit 1."
+                "Offline sandbox setup incomplete (wsl_ok={wsl_ok}, vmp_ok={vmp_ok}, needs_reboot={needs_reboot}); exit 1."
             ));
             1
         }
@@ -525,17 +401,25 @@ mod tests {
     }
 
     #[test]
-    fn parses_certutil_sha256_output() {
-        let sample = "SHA256 hash of C:\\Temp\\wsl.msi:\nDB084E536279A59E90A26EC598D8AA8A4DFF8309F41D078FD06242953AC1EBCD\nCertUtil: -hashfile command completed successfully.\n";
+    fn parses_dism_feature_precheck() {
+        let enabled_table = "Feature Name | State\n-------------------------- | ------\nMicrosoft-Windows-Subsystem-Linux | Enabled\nVirtualMachinePlatform | Enabled\n";
         assert_eq!(
-            parse_certutil_sha256(sample).as_deref(),
-            Some(WSL2_MODERN_MSI_SHA256)
+            parse_dism_feature_precheck(enabled_table),
+            DismFeaturePrecheck {
+                wsl_enabled: true,
+                vmp_enabled: true,
+                reboot_pending: false,
+            }
         );
-        let spaced = "SHA256 hash:\ndb 08 4e 53 62 79 a5 9e 90 a2 6e c5 98 d8 aa 8a 4d ff 83 09 f4 1d 07 8f d0 62 42 95 3a c1 eb cd\n";
+
+        let mixed_table = "Microsoft-Windows-Subsystem-Linux | Enable Pending\nVirtualMachinePlatform | Disabled\n";
         assert_eq!(
-            parse_certutil_sha256(spaced).as_deref(),
-            Some(WSL2_MODERN_MSI_SHA256)
+            parse_dism_feature_precheck(mixed_table),
+            DismFeaturePrecheck {
+                wsl_enabled: true,
+                vmp_enabled: false,
+                reboot_pending: true,
+            }
         );
-        assert_eq!(parse_certutil_sha256("CertUtil: failed"), None);
     }
 }

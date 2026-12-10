@@ -196,6 +196,7 @@ import {
   type RuntimeBootstrapSnapshot,
 } from './runtime-bootstrap.js';
 import { AppleContainerInstaller } from './apple-container-installer.js';
+import { WslRuntimeInstaller } from './wsl-runtime-installer.js';
 import { MacAppUpdater } from './app-updater.js';
 import {
   executeUninstall,
@@ -268,7 +269,7 @@ export type VmController = McpVmController & {
   buildCodeModeSpawnSpec?: (runnerPyCode: string, cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   buildDockerRelaySpawnSpec?: () => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   buildHostFsRelaySpawnSpec?: () => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
-  installWslEngine?: () => Promise<{ ok: boolean; needsReboot: boolean; output: string }>;
+  installWslEngine?: (opts?: { preDownloadedMsiPath?: string }) => Promise<{ ok: boolean; needsReboot: boolean; output: string }>;
 };
 
 export interface HubServerOptions {
@@ -296,6 +297,7 @@ export interface HubServerOptions {
   vm?: VmController;
   bootstrap?: RuntimeBootstrapManager;
   appleContainerInstaller?: AppleContainerInstaller;
+  wslRuntimeInstaller?: WslRuntimeInstaller;
   appUpdater?: MacAppUpdater;
   /** Optional update checker override for deterministic tests. */
   checkForUpdate?: typeof checkForHi0Update;
@@ -1042,6 +1044,23 @@ export async function createHubServer(options: HubServerOptions = {}) {
       cacheDir: options.baseDataDir
         ? join(resolve(options.baseDataDir), 'downloads')
         : join(osTmpdir(), 'hi0-downloads'),
+    });
+  const wslRuntimeInstaller =
+    options.wslRuntimeInstaller ??
+    new WslRuntimeInstaller({
+      cacheDir: options.baseDataDir
+        ? join(resolve(options.baseDataDir), 'downloads')
+        : join(osTmpdir(), 'hi0-downloads'),
+      installMsiFn: async (msiPath) => {
+        if (!options.vm?.installWslEngine) {
+          return {
+            ok: false,
+            needsReboot: false,
+            output: 'WSL2 installation driver not configured',
+          };
+        }
+        return await options.vm.installWslEngine({ preDownloadedMsiPath: msiPath });
+      },
     });
   const appUpdater =
     options.appUpdater ??
@@ -3597,8 +3616,27 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/system/bootstrap/wsl') {
+      sendJson(res, 200, { ok: true, installer: wslRuntimeInstaller.getSnapshot() });
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/system/bootstrap/install-wsl') {
-      if (process.platform !== 'win32' || !options.vm?.installWslEngine) {
+      if (process.platform !== 'win32' && !options.wslRuntimeInstaller && !options.vm?.installWslEngine) {
+        sendJson(res, 400, { ok: false, error: 'WSL2 installation is only supported on Windows' });
+        return;
+      }
+      const body = (await readJsonBody(req).catch(() => ({}))) as { async?: boolean } | null;
+      if (body?.async) {
+        if (!options.wslRuntimeInstaller && !options.vm?.installWslEngine) {
+          sendJson(res, 400, { ok: false, error: 'WSL2 installation driver not configured' });
+          return;
+        }
+        const installer = wslRuntimeInstaller.startInstall();
+        sendJson(res, 200, { ok: true, installer });
+        return;
+      }
+      if (!options.vm?.installWslEngine) {
         sendJson(res, 400, { ok: false, error: 'WSL2 installation is only supported on Windows' });
         return;
       }

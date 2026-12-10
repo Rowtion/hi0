@@ -222,6 +222,7 @@ export const WSL2_MODERN_MSI_GITHUB_URL =
   'https://github.com/microsoft/WSL/releases/download/2.7.14/wsl.2.7.14.0.x64.msi';
 export const WSL2_MODERN_MSI_SHA256 =
   'db084e536279a59e90a26ec598d8aa8a4dff8309f41d078fd06242953ac1ebcd';
+export const WSL2_MODERN_MSI_SIZE_BYTES = 258_990_080;
 
 /** Legacy Windows 10 (< build 19041) kernel-only update fallback. */
 export const WSL2_KERNEL_UPDATE_MSI_URL =
@@ -257,12 +258,14 @@ export function buildWslInstallPowerShellScript(options: {
   resultPath: string;
   msiTempPath: string;
   needsKernelUpdate?: boolean;
+  preDownloadedMsiPath?: string;
   modernMsiUrls?: string[];
   modernMsiSha256?: string;
   kernelMsiUrl?: string;
 }): string {
   const resultPs = escapePsSingleQuote(options.resultPath);
   const msiPs = escapePsSingleQuote(options.msiTempPath);
+  const preDownloadedPs = escapePsSingleQuote(options.preDownloadedMsiPath ?? '');
   const modernUrls = options.modernMsiUrls ?? [
     WSL2_MODERN_MSI_MIRROR_URL,
     WSL2_MODERN_MSI_GITHUB_URL,
@@ -280,6 +283,7 @@ export function buildWslInstallPowerShellScript(options: {
     'try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}',
     `$resultPath = '${resultPs}'`,
     `$msiPath = '${msiPs}'`,
+    `$preDownloadedMsi = '${preDownloadedPs}'`,
     `$modernMsiUrls = @(${modernUrlsPs})`,
     `$modernMsiSha256 = '${modernShaPs}'`,
     `$legacyMsiUrl = '${msiUrlPs}'`,
@@ -333,15 +337,14 @@ export function buildWslInstallPowerShellScript(options: {
     '}',
     '',
     'function Download-FileFast([string]$url, [string]$dest) {',
-    '  if (Test-Path $dest) { Remove-Item -Force $dest -ErrorAction SilentlyContinue }',
     '  $curlExe = Get-Command "curl.exe" -ErrorAction SilentlyContinue',
     '  if ($null -ne $curlExe) {',
-    '    $c = Invoke-Step ("curl.exe " + $url) "curl.exe" @("-fsSL", "--retry", "2", "--connect-timeout", "20", "--max-time", "300", "-o", $dest, $url)',
+    '    $c = Invoke-Step ("curl.exe " + $url) "curl.exe" @("-fsSL", "-C", "-", "--retry", "3", "--connect-timeout", "20", "--speed-limit", "10240", "--speed-time", "30", "-o", $dest, $url)',
     '    if ($c.code -eq 0 -and (Test-Path $dest)) { return $true }',
     '  }',
     '  try {',
     '    if (Test-Path $dest) { Remove-Item -Force $dest -ErrorAction SilentlyContinue }',
-    '    Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing -TimeoutSec 300',
+    '    Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing',
     '    return (Test-Path $dest)',
     '  } catch {',
     '    Add-Log ("Invoke-WebRequest failed: " + $_.Exception.Message)',
@@ -351,14 +354,35 @@ export function buildWslInstallPowerShellScript(options: {
     '',
     'try {',
     '  if (-not $kernelOnly) {',
-    '    $r1 = Invoke-Step "DISM enable Microsoft-Windows-Subsystem-Linux" "dism.exe" @("/online", "/enable-feature", "/featurename:Microsoft-Windows-Subsystem-Linux", "/all", "/norestart")',
-    '    $r2 = Invoke-Step "DISM enable VirtualMachinePlatform" "dism.exe" @("/online", "/enable-feature", "/featurename:VirtualMachinePlatform", "/all", "/norestart")',
-    '    if (($r1.code -eq 0 -or $r1.code -eq 3010) -and ($r2.code -eq 0 -or $r2.code -eq 3010)) {',
-    '      $dismOk = $true',
-    '      if ($r1.code -eq 3010 -or $r2.code -eq 3010 -or (Test-RebootText $r1.text) -or (Test-RebootText $r2.text)) {',
-    '        $needsReboot = $true',
+    '    $pre = Invoke-Step "DISM check features" "dism.exe" @("/online", "/english", "/get-features", "/format:table")',
+    '    $wslReady = $false',
+    '    $vmpReady = $false',
+    '    if ($pre.code -eq 0 -and $pre.text) {',
+    '      foreach ($line in ($pre.text -split "`r?`n")) {',
+    '        if ($line -match "^\\s*(Microsoft-Windows-Subsystem-Linux|VirtualMachinePlatform)\\s*\\|\\s*(.+)$") {',
+    '          $fname = $Matches[1].Trim()',
+    '          $fstate = $Matches[2].Trim()',
+    '          if ($fstate -match "^(Enabled|Enable Pending)$") {',
+    '            if ($fname -eq "Microsoft-Windows-Subsystem-Linux") { $wslReady = $true }',
+    '            if ($fname -eq "VirtualMachinePlatform") { $vmpReady = $true }',
+    '            if ($fstate -eq "Enable Pending") { $needsReboot = $true }',
+    '          }',
+    '        }',
     '      }',
     '    }',
+    '    $wslOk = $wslReady',
+    '    if (-not $wslOk) {',
+    '      $r1 = Invoke-Step "DISM enable Microsoft-Windows-Subsystem-Linux" "dism.exe" @("/online", "/enable-feature", "/featurename:Microsoft-Windows-Subsystem-Linux", "/all", "/norestart")',
+    '      if ($r1.code -eq 0 -or $r1.code -eq 3010) { $wslOk = $true }',
+    '      if ($r1.code -eq 3010 -or (Test-RebootText $r1.text)) { $needsReboot = $true }',
+    '    }',
+    '    $vmpOk = $vmpReady',
+    '    if (-not $vmpOk) {',
+    '      $r2 = Invoke-Step "DISM enable VirtualMachinePlatform" "dism.exe" @("/online", "/enable-feature", "/featurename:VirtualMachinePlatform", "/all", "/norestart")',
+    '      if ($r2.code -eq 0 -or $r2.code -eq 3010) { $vmpOk = $true }',
+    '      if ($r2.code -eq 3010 -or (Test-RebootText $r2.text)) { $needsReboot = $true }',
+    '    }',
+    '    if ($wslOk -and $vmpOk) { $dismOk = $true }',
     '  } else {',
     '    $dismOk = $true',
     '  }',
@@ -369,7 +393,33 @@ export function buildWslInstallPowerShellScript(options: {
     '    $method = "existing-wsl-service"',
     '  }',
     '',
-    '  if (-not $kernelOk) {',
+    '  $preMsiHandled = $false',
+    '  if (-not $kernelOk -and $preDownloadedMsi.Length -gt 0 -and (Test-Path $preDownloadedMsi)) {',
+    '    try {',
+    '      Add-Log ("==> Verifying pre-downloaded WSL 2 MSI: " + $preDownloadedMsi)',
+    '      $actualHash = (Get-FileHash -Path $preDownloadedMsi -Algorithm SHA256).Hash.ToLowerInvariant()',
+    '      if ($actualHash -ne $modernMsiSha256.ToLowerInvariant()) {',
+    '        Add-Log ("Pre-downloaded MSI SHA-256 mismatch: " + $actualHash)',
+    '      } else {',
+    '        $preMsiHandled = $true',
+    '        $mp = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/i", $preDownloadedMsi, "/qn", "/norestart") -Wait -PassThru -WindowStyle Hidden',
+    '        $mCode = if ($null -ne $mp.ExitCode) { [int]$mp.ExitCode } else { 1 }',
+    '        Add-Log ("pre-downloaded WSL msiexec exit code: " + $mCode)',
+    '        if ($mCode -eq 0 -or $mCode -eq 3010 -or $mCode -eq 1638) {',
+    '          $kernelOk = $true',
+    '          $method = "pre-downloaded-wsl-msi"',
+    '          if ($mCode -eq 3010) { $needsReboot = $true }',
+    '        } else {',
+    '          $finalCode = $mCode',
+    '        }',
+    '      }',
+    '    } catch {',
+    '      Add-Log ("Pre-downloaded WSL MSI install failed: " + $_.Exception.Message)',
+    '      $finalCode = 1',
+    '    }',
+    '  }',
+    '',
+    '  if (-not $kernelOk -and -not $preMsiHandled) {',
     '    foreach ($url in $modernMsiUrls) {',
     '      Add-Log ("==> Downloading official Microsoft WSL 2 MSI: " + $url)',
     '      if (Download-FileFast $url $msiPath) {',
@@ -702,7 +752,9 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
    *   4. Falls back to Microsoft Azure global CDN `wsl_update_x64.msi` (Mainland China DNS-safe)
    * - Writes a structured UTF-8 JSON report so real errors & reboot requirements are surfaced clearly.
    */
-  async installWslEngine(): Promise<{ ok: boolean; needsReboot: boolean; output: string }> {
+  async installWslEngine(
+    opts?: { preDownloadedMsiPath?: string },
+  ): Promise<{ ok: boolean; needsReboot: boolean; output: string }> {
     const diag = await this.getEngineDiagnostics().catch(
       (): EngineDiagnostics => ({ available: false }),
     );
@@ -718,6 +770,7 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
           resultPath,
           msiTempPath,
           needsKernelUpdate: Boolean(diag.needsKernelUpdate),
+          preDownloadedMsiPath: opts?.preDownloadedMsiPath,
         });
         // UTF-8 with BOM ensures Windows PowerShell 5.1 parses UTF-8 script text reliably
         writeFileSync(scriptPath, `\uFEFF${scriptContent}`, 'utf8');

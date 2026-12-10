@@ -27,6 +27,8 @@ import { RuntimeBootstrapManager } from '../src/runtime-bootstrap.js';
 import { isDirectoryEmpty, isSensitiveHostRoot } from '../src/space-config.js';
 import { selectReleaseDownloadAsset } from '../src/update-checker.js';
 import { createVmDriver, resolveVmRuntimeKind } from '../src/vm-driver-factory.js';
+import { createHubServer } from '../src/server.js';
+import { WslRuntimeInstaller } from '../src/wsl-runtime-installer.js';
 import {
   buildWslInstallPowerShellScript,
   parseWslInstallScriptResult,
@@ -512,8 +514,10 @@ test('buildWslInstallPowerShellScript builds offline DISM + official WSL 2 MSI C
     resultPath: "C:\\Users\\O'Brien\\AppData\\Local\\Temp\\hi0-wsl-result.json",
     msiTempPath: "C:\\Users\\O'Brien\\AppData\\Local\\Temp\\hi0-wsl-update.msi",
     needsKernelUpdate: false,
+    preDownloadedMsiPath: "C:\\Users\\O'Brien\\AppData\\Local\\Hi0\\downloads\\wsl-2.7.14.0-x64.msi",
   });
   assert.match(script, /dism\.exe/);
+  assert.match(script, /\/get-features/);
   assert.match(script, /Microsoft-Windows-Subsystem-Linux/);
   assert.match(script, /VirtualMachinePlatform/);
   assert.ok(script.includes(WSL2_MODERN_MSI_MIRROR_URL));
@@ -522,8 +526,10 @@ test('buildWslInstallPowerShellScript builds offline DISM + official WSL 2 MSI C
   assert.match(script, /Get-FileHash/);
   assert.match(script, /msiexec\.exe/);
   assert.match(script, /--web-download/);
+  assert.match(script, /--speed-limit/);
   assert.ok(script.includes(WSL2_KERNEL_UPDATE_MSI_URL));
   assert.ok(script.includes("O''Brien"));
+  assert.ok(script.includes("wsl-2.7.14.0-x64.msi"));
 
   const parsed = parseWslInstallScriptResult(
     '\uFEFF{"ok":true,"needsReboot":true,"method":"microsoft-cdn-msi","exitCode":0,"output":"done"}',
@@ -653,6 +659,132 @@ test('MacAppUpdater supports Windows in-app self-update with SHA-256, HI0SFX01 v
     rmSync(spawnedScriptPath!, { force: true });
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('WslRuntimeInstaller downloads via parallel HTTP Range, verifies SHA-256, reuses cache across UAC retries, and cleans up after install', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hi0-wsl-inst-'));
+  try {
+    const payload = Buffer.alloc(1500, 0x57);
+    for (let i = 0; i < payload.length; i += 1) {
+      payload[i] = (i * 31) & 0xff;
+    }
+    const sha256 = createHash('sha256').update(payload).digest('hex');
+
+    let downloadCalls = 0;
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            'accept-ranges': 'bytes',
+            'content-length': String(payload.length),
+          },
+        });
+      }
+      downloadCalls += 1;
+      const rangeHeader =
+        init?.headers && typeof (init.headers as Record<string, string>).Range === 'string'
+          ? (init.headers as Record<string, string>).Range
+          : '';
+      const m = rangeHeader.match(/^bytes=(\d+)-(\d+)$/);
+      if (m) {
+        const start = Number(m[1]);
+        const end = Number(m[2]);
+        const slice = payload.subarray(start, end + 1);
+        return new Response(slice, {
+          status: 206,
+          headers: {
+            'content-length': String(slice.length),
+            'content-range': `bytes ${start}-${end}/${payload.length}`,
+          },
+        });
+      }
+      return new Response(payload, {
+        status: 200,
+        headers: { 'content-length': String(payload.length) },
+      });
+    };
+
+    let failFirstInstall = true;
+    const installedPaths: string[] = [];
+    const installer = new WslRuntimeInstaller({
+      cacheDir: dir,
+      mirrorUrl: 'https://dl.hi0.app/runtime/v1/wsl-test.msi',
+      upstreamUrl: 'https://github.com/microsoft/WSL/releases/download/2.7.14/wsl.2.7.14.0.x64.msi',
+      expectedSha256: sha256,
+      expectedSizeBytes: payload.length,
+      minParallelBytes: 1024,
+      chunkSizeBytes: 256,
+      parallelConcurrency: 6,
+      fetchFn: fakeFetch,
+      installMsiFn: async (msiPath) => {
+        installedPaths.push(msiPath);
+        if (failFirstInstall) {
+          failFirstInstall = false;
+          return { ok: false, needsReboot: false, output: 'UAC cancelled by user' };
+        }
+        return { ok: true, needsReboot: false, output: 'installed' };
+      },
+    });
+
+    // First attempt: parallel Range download -> SHA-256 verified -> UAC fails -> cached MSI preserved
+    const snap1 = await installer.installAndWait();
+    assert.equal(snap1.phase, 'error');
+    assert.ok(downloadCalls > 1, 'Expected multi-chunk parallel Range requests');
+    assert.equal(installedPaths.length, 1);
+
+    // Second attempt: 0 HTTP requests, reuses SHA-256 verified cached MSI, succeeds, and deletes MSI cache
+    const callsBeforeRetry = downloadCalls;
+    const snap2 = await installer.installAndWait();
+    assert.equal(snap2.phase, 'done');
+    assert.equal(downloadCalls, callsBeforeRetry);
+    assert.equal(installedPaths.length, 2);
+    assert.equal(snap2.msiPath, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('Hub exposes GET /api/system/bootstrap/wsl and async POST /api/system/bootstrap/install-wsl', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hi0-wsl-hub-'));
+  const installer = new WslRuntimeInstaller({
+    cacheDir: join(dir, 'downloads'),
+    expectedSizeBytes: 100,
+    fetchFn: async () => new Response(Buffer.alloc(100), { status: 200 }),
+    expectedSha256: createHash('sha256').update(Buffer.alloc(100)).digest('hex'),
+    installMsiFn: async () => ({ ok: true, needsReboot: true, output: 'reboot needed' }),
+  });
+  const hub = await createHubServer({
+    port: 0,
+    workspaceDir: dir,
+    baseDataDir: dir,
+    wslRuntimeInstaller: installer,
+  });
+  try {
+    const startRes = await fetch(`${hub.url}/api/system/bootstrap/install-wsl`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ async: true }),
+    });
+    assert.equal(startRes.status, 200);
+    const startBody = (await startRes.json()) as { ok: boolean; installer?: { phase: string } };
+    assert.equal(startBody.ok, true);
+    assert.ok(startBody.installer?.phase);
+
+    await installer.installAndWait();
+    const pollRes = await fetch(`${hub.url}/api/system/bootstrap/wsl`);
+    assert.equal(pollRes.status, 200);
+    const pollBody = (await pollRes.json()) as {
+      ok: boolean;
+      installer: { phase: string; needsReboot: boolean };
+    };
+    assert.equal(pollBody.installer.phase, 'needs_reboot');
+    assert.equal(pollBody.installer.needsReboot, true);
+  } finally {
+    await hub.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
