@@ -93,6 +93,7 @@ import { ShellRunRegistry } from './shell-stream.js';
 import {
   createMcpRuntime,
   MCP_TOOL_DEFINITIONS,
+  type HostFolderLinkApprovalResult,
   type McpVmController,
 } from './mcp-runtime.js';
 import { ShadowCompositor } from './shadow-compositor.js';
@@ -322,6 +323,10 @@ export interface HubServerOptions {
   codeModeSpawnSpec?: (runnerPyCode: string, cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   /** Optional dependency overrides for clean uninstall inspection/execution (used in isolated tests). */
   uninstallerDeps?: Partial<UninstallerDeps>;
+  /** Optional per-call wait chunk in ms before folder approval returns still_waiting (default 45_000). */
+  folderApprovalWaitMs?: number;
+  /** Optional idle TTL in ms for an unanswered pending folder approval banner (default 900_000). */
+  folderApprovalTtlMs?: number;
 }
 
 export interface ExternalAgentIdleYieldContext {
@@ -1344,23 +1349,36 @@ export async function createHubServer(options: HubServerOptions = {}) {
     string,
     {
       request: PendingHostFolderLinkRequest;
-      resolve: (res: {
-        approved: boolean;
-        alreadyInSpace?: boolean;
-        alreadyLinked?: boolean;
-        reloaded?: boolean;
-        hostPath?: string;
-        containerPath?: string;
-        spaceRelPath?: string;
-        folder?: LinkedHostFolder;
-        error?: string;
-      }) => void;
-      timer: ReturnType<typeof setTimeout>;
+      waiters: Set<{
+        resolve: (res: HostFolderLinkApprovalResult) => void;
+        timer: ReturnType<typeof setTimeout>;
+      }>;
+      ttlTimer: ReturnType<typeof setTimeout>;
     }
   >();
+  let folderApprovalTakeoverActive = false;
 
   function listPendingFolderLinkRequests(): PendingHostFolderLinkRequest[] {
     return Array.from(pendingFolderLinkRequests.values()).map((item) => item.request);
+  }
+
+  function cancelAllPendingFolderLinkRequests(errorMsg: string, broadcast = true): void {
+    for (const [reqId, item] of [...pendingFolderLinkRequests.entries()]) {
+      clearTimeout(item.ttlTimer);
+      pendingFolderLinkRequests.delete(reqId);
+      for (const waiter of [...item.waiters]) {
+        item.waiters.delete(waiter);
+        clearTimeout(waiter.timer);
+        waiter.resolve({ status: 'denied', approved: false, error: errorMsg });
+      }
+      if (broadcast) {
+        broadcastActivityEvent({
+          type: 'space.folder_link.resolved',
+          id: reqId,
+          decision: 'deny',
+        });
+      }
+    }
   }
 
   async function linkHostFolderAndSync(
@@ -1536,9 +1554,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
     name?: string;
     reason?: string;
     client?: string;
-  }) {
+  }): Promise<HostFolderLinkApprovalResult> {
     if (demoMode) {
       return Promise.resolve({
+        status: 'denied',
         approved: false,
         error: 'Host folder linking is disabled in online preview mode.',
       });
@@ -1548,6 +1567,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     if (checked.alreadyInSpace) {
       const rel = checked.spaceRelPath ?? '';
       return Promise.resolve({
+        status: 'approved',
         approved: true,
         alreadyInSpace: true,
         alreadyLinked: true,
@@ -1557,51 +1577,132 @@ export async function createHubServer(options: HubServerOptions = {}) {
         spaceRelPath: rel,
       });
     }
+    const alreadyLinked = currentSpaceState.linkedFolders.find(
+      (f) => f.hostPath === checked.hostPath,
+    );
+    if (alreadyLinked) {
+      return Promise.resolve({
+        status: 'approved',
+        approved: true,
+        alreadyInSpace: false,
+        alreadyLinked: true,
+        reloaded: false,
+        hostPath: checked.hostPath,
+        containerPath: `/projects/${alreadyLinked.mountName}`,
+        spaceRelPath: '',
+        folder: alreadyLinked,
+      });
+    }
 
-    const requestId = `flink_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-    const entry: PendingHostFolderLinkRequest = {
-      id: requestId,
-      hostPath: checked.hostPath,
-      name: req.name?.trim() || checked.name,
-      client: req.client?.trim() || '外部 Agent',
-      ...(req.reason ? { reason: req.reason } : {}),
-      requestedAt: Date.now(),
-    };
+    const ttlMs = Math.max(
+      200,
+      Math.round(options.folderApprovalTtlMs ?? 15 * 60_000),
+    );
+    const waitMs = Math.max(
+      50,
+      Math.min(110_000, Math.round(options.folderApprovalWaitMs ?? 45_000)),
+    );
 
-    return new Promise<{
-      approved: boolean;
-      alreadyInSpace?: boolean;
-      alreadyLinked?: boolean;
-      reloaded?: boolean;
-      hostPath?: string;
-      containerPath?: string;
-      spaceRelPath?: string;
-      folder?: LinkedHostFolder;
-      error?: string;
-    }>((resolvePromise) => {
+    const scheduleTtl = (id: string) => {
       const timer = setTimeout(() => {
-        if (!pendingFolderLinkRequests.has(requestId)) return;
-        pendingFolderLinkRequests.delete(requestId);
+        const curItem = pendingFolderLinkRequests.get(id);
+        if (!curItem || curItem.waiters.size > 0) return;
+        pendingFolderLinkRequests.delete(id);
         broadcastActivityEvent({
           type: 'space.folder_link.resolved',
-          id: requestId,
+          id,
           decision: 'deny',
         });
-        resolvePromise({
-          approved: false,
-          error: 'Timed out waiting for user approval to share host folder.',
-        });
-      }, 120_000);
+        if (pendingFolderLinkRequests.size === 0 && folderApprovalTakeoverActive) {
+          folderApprovalTakeoverActive = false;
+          const snap = arbiter.getSnapshot();
+          if (snap.state === 'AWAITING_HUMAN') {
+            arbiter.takeover(snap.controllerClientId ?? lastHumanClientId, { locked: false });
+            broadcastControlEvent(makeStateEvent());
+          }
+        }
+      }, ttlMs);
+      timer.unref?.();
+      return timer;
+    };
 
-      pendingFolderLinkRequests.set(requestId, {
+    const existingPending = Array.from(pendingFolderLinkRequests.values()).find(
+      (item) => item.request.hostPath === checked.hostPath,
+    );
+
+    let pendingItem = existingPending;
+    if (!pendingItem) {
+      const requestId = `flink_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const entry: PendingHostFolderLinkRequest = {
+        id: requestId,
+        hostPath: checked.hostPath,
+        name: req.name?.trim() || checked.name,
+        client: req.client?.trim() || '外部 Agent',
+        ...(req.reason ? { reason: req.reason } : {}),
+        requestedAt: Date.now(),
+      };
+      pendingItem = {
         request: entry,
-        resolve: resolvePromise,
-        timer,
-      });
+        waiters: new Set(),
+        ttlTimer: scheduleTtl(requestId),
+      };
+      pendingFolderLinkRequests.set(requestId, pendingItem);
       broadcastActivityEvent({
         type: 'space.folder_link.requested',
         request: entry,
       });
+    } else {
+      clearTimeout(pendingItem.ttlTimer);
+      pendingItem.ttlTimer = scheduleTtl(pendingItem.request.id);
+    }
+
+    if (arbiter.getSnapshot().state === 'AGENT_CONTROL') {
+      folderApprovalTakeoverActive = true;
+      const takeoverReason =
+        req.reason?.trim() || `Allow host folder "${pendingItem.request.name}"`;
+      arbiter.requestHumanTakeover({
+        windowId: 'finder',
+        kind: 'review',
+        reason: takeoverReason,
+      });
+      shadow?.disconnect();
+      seq += 1;
+      broadcastControlEvent({
+        type: 'takeover.requested',
+        seq,
+        epoch: arbiter.getSnapshot().epoch,
+        windowId: 'finder',
+        kind: 'review',
+        reason: takeoverReason,
+      });
+      broadcastControlEvent(makeStateEvent());
+    }
+
+    const activeItem = pendingItem;
+    const waitStartedAt = Date.now();
+    return new Promise<HostFolderLinkApprovalResult>((resolvePromise) => {
+      const waiter: {
+        resolve: (res: HostFolderLinkApprovalResult) => void;
+        timer: ReturnType<typeof setTimeout>;
+      } = {
+        resolve: resolvePromise,
+        timer: setTimeout(() => {
+          if (!activeItem.waiters.has(waiter)) return;
+          activeItem.waiters.delete(waiter);
+          clearTimeout(activeItem.ttlTimer);
+          activeItem.ttlTimer = scheduleTtl(activeItem.request.id);
+          resolvePromise({
+            status: 'still_waiting',
+            approved: false,
+            requestId: activeItem.request.id,
+            hostPath: activeItem.request.hostPath,
+            name: activeItem.request.name,
+            elapsedMs: Date.now() - waitStartedAt,
+          });
+        }, waitMs),
+      };
+      waiter.timer.unref?.();
+      activeItem.waiters.add(waiter);
     });
   }
 
@@ -2175,7 +2276,16 @@ export async function createHubServer(options: HubServerOptions = {}) {
     // (except `human_takeover` wait-continuation during AWAITING_HUMAN).
     {
       const preSnap = arbiter.getSnapshot();
-      const isContinuationWait = tool === 'human_takeover' && preSnap.state === 'AWAITING_HUMAN';
+      const isFolderApprovalContinuation =
+        folderApprovalTakeoverActive &&
+        pendingFolderLinkRequests.size > 0 &&
+        preSnap.state === 'AWAITING_HUMAN' &&
+        (tool === 'hi0_search' ||
+          tool === 'hi0_execute' ||
+          (tool === 'workspace_files' && effectiveInput.action === 'link_host_folder'));
+      const isContinuationWait =
+        (tool === 'human_takeover' && preSnap.state === 'AWAITING_HUMAN') ||
+        isFolderApprovalContinuation;
       if (
         !isContinuationWait &&
         (preSnap.state === 'PAUSED' ||
@@ -2216,6 +2326,30 @@ export async function createHubServer(options: HubServerOptions = {}) {
         });
         broadcastActivityEvent({ type: 'activity.done', entry: { ...entry } });
         return blockedRes;
+      }
+    }
+
+    // If the agent dropped workspacePath after folder approval entered AWAITING_HUMAN,
+    // cancel the pending folder prompt cleanly and proceed in /workspace/out.
+    if (!isBuiltinToolCall && !isNestedCodeMode && folderApprovalTakeoverActive) {
+      const folderSnap = arbiter.getSnapshot();
+      const hasWorkspacePathArg =
+        typeof effectiveInput.workspacePath === 'string' && effectiveInput.workspacePath.trim().length > 0;
+      if (
+        folderSnap.state === 'AWAITING_HUMAN' &&
+        (tool === 'hi0_search' || tool === 'hi0_execute') &&
+        !hasWorkspacePathArg
+      ) {
+        cancelAllPendingFolderLinkRequests('Agent proceeded in /workspace/out without host folder');
+        folderApprovalTakeoverActive = false;
+        arbiter.handback(folderSnap.controllerClientId ?? lastHumanClientId, {
+          clearClipboard: false,
+          preserveEpochIfIdle: true,
+        });
+        broadcastControlEvent(makeStateEvent());
+        if (shadow) {
+          void shadow.ensureConnected().catch(() => null);
+        }
       }
     }
 
@@ -2266,7 +2400,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           if (!approval.approved) {
             if (approval.error) {
               const snap = arbiter.getSnapshot();
-              return {
+              result = {
                 ok: false,
                 error: {
                   code: 'ACTION_BLOCKED',
@@ -2276,30 +2410,52 @@ export async function createHubServer(options: HubServerOptions = {}) {
                 controlState: snap.state,
                 disposition: { delivery: 'not_delivered', retry: 'safe' },
               };
+            } else {
+              // First-time access to a new host directory requires explicit human approval;
+              // once approved, linkHostFolderAndSync persists it so future calls mount silently.
+              const decision = await requestHostFolderLinkFromMcp({
+                hostPath: requestedWorkspacePath,
+                client,
+                reason: `Access host workspace via ${tool}`,
+              });
+              if (decision.status === 'still_waiting') {
+                const snap = arbiter.getSnapshot();
+                result = {
+                  ok: true,
+                  epoch: snap.epoch,
+                  controlState: snap.state,
+                  data: {
+                    state: 'AWAITING_HUMAN',
+                    status: 'still_waiting',
+                    elapsedMs: decision.elapsedMs ?? 0,
+                    pendingApproval: {
+                      kind: 'host_folder',
+                      requestId: decision.requestId,
+                      hostPath: decision.hostPath ?? requestedWorkspacePath,
+                      name: decision.name,
+                    },
+                    nextAction: `Waiting for human to click Allow on the top capsule in Hi0 for host folder "${decision.name ?? requestedWorkspacePath}". Call human_takeover({ action: "wait", reason: "Approve host folder access in Hi0" }) to continue waiting in 45s chunks without timing out, OR omit workspacePath to run immediately in /workspace/out if host files are not required.`,
+                  },
+                  disposition: { delivery: 'not_delivered', retry: 'safe' },
+                };
+              } else if (!decision.approved) {
+                const snap = arbiter.getSnapshot();
+                result = {
+                  ok: false,
+                  error: {
+                    code: 'ACTION_BLOCKED',
+                    message:
+                      ('error' in decision && decision.error) ||
+                      `User denied access to host folder "${requestedWorkspacePath}". Omit workspacePath to run in /workspace/out instead.`,
+                  },
+                  epoch: intentEpoch,
+                  controlState: snap.state,
+                  disposition: { delivery: 'not_delivered', retry: 'safe' },
+                };
+              } else {
+                approval = findApprovedHostRoot(requestedWorkspacePath);
+              }
             }
-            // First-time access to a new host directory requires explicit human approval;
-            // once approved, linkHostFolderAndSync persists it so future calls mount silently.
-            const decision = await requestHostFolderLinkFromMcp({
-              hostPath: requestedWorkspacePath,
-              client,
-              reason: `Access host workspace via ${tool}`,
-            });
-            if (!decision.approved) {
-              const snap = arbiter.getSnapshot();
-              return {
-                ok: false,
-                error: {
-                  code: 'ACTION_BLOCKED',
-                  message:
-                    ('error' in decision && decision.error) ||
-                    `Human approval required before mounting host folder "${requestedWorkspacePath}".`,
-                },
-                epoch: intentEpoch,
-                controlState: snap.state,
-                disposition: { delivery: 'not_delivered', retry: 'safe' },
-              };
-            }
-            approval = findApprovedHostRoot(requestedWorkspacePath);
           }
           if (approval.approved) {
             const mounted = hostFsRelayRef.setSessionRoots(
@@ -2333,6 +2489,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           }
         }
         if (
+          !result &&
           (tool === 'shell_exec' || tool === 'hi0_execute' || tool === 'workspace_files' || tool === 'app_launch') &&
           hostFsRelayRef &&
           hostFsRelayRef.getActiveRoots().length > 0 &&
@@ -2375,7 +2532,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
       }
 
-      if (tool === 'hi0_search') {
+      if (result) {
+        // Already settled by workspacePath authorization preflight
+      } else if (tool === 'hi0_search') {
         const appListRes = await mcpRuntime.executeTool('app_list', {}, {
           userId: osUser.id,
           sessionId: meta?.sessionId,
@@ -2480,7 +2639,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
               : defaultSessionCwd;
           const timeoutMs =
             typeof effectiveInput.timeoutMs === 'number' && Number.isFinite(effectiveInput.timeoutMs)
-              ? effectiveInput.timeoutMs
+              ? Math.max(500, Math.min(110_000, Math.round(effectiveInput.timeoutMs)))
               : 60_000;
           const buildSpawnSpec =
             options.codeModeSpawnSpec ??
@@ -5426,11 +5585,25 @@ export async function createHubServer(options: HubServerOptions = {}) {
         sendJson(res, 404, { ok: false, error: 'Folder link request not found or already resolved' });
         return;
       }
+      const resolveAllWaiters = (payload: HostFolderLinkApprovalResult) => {
+        for (const waiter of [...pending.waiters]) {
+          pending.waiters.delete(waiter);
+          clearTimeout(waiter.timer);
+          waiter.resolve(payload);
+        }
+      };
       try {
         const body = await readJsonBody(req);
         const decision = body.decision === 'allow' ? 'allow' : 'deny';
         pendingFolderLinkRequests.delete(reqId);
-        clearTimeout(pending.timer);
+        clearTimeout(pending.ttlTimer);
+        for (const waiter of pending.waiters) {
+          clearTimeout(waiter.timer);
+        }
+
+        const hadFolderWaiters = pending.waiters.size > 0;
+        const hadHandbackWaiters = hasWaitingExternalTakeover();
+        const hadActiveWaiters = hadFolderWaiters || hadHandbackWaiters;
 
         if (decision === 'deny') {
           broadcastActivityEvent({
@@ -5438,8 +5611,38 @@ export async function createHubServer(options: HubServerOptions = {}) {
             id: reqId,
             decision: 'deny',
           });
-          pending.resolve({ approved: false, error: 'User declined host folder access' });
-          sendJson(res, 200, { ok: true, id: reqId, decision: 'deny' });
+          resolveAllWaiters({
+            status: 'denied',
+            approved: false,
+            error: `User denied sharing host folder "${pending.request.name}". Omit workspacePath to run in /workspace/out instead.`,
+          });
+          if (pendingFolderLinkRequests.size === 0 && folderApprovalTakeoverActive) {
+            folderApprovalTakeoverActive = false;
+            const snap = arbiter.getSnapshot();
+            const clientId = snap.controllerClientId ?? lastHumanClientId;
+            if (snap.state === 'AWAITING_HUMAN') {
+              if (hadFolderWaiters && !hadHandbackWaiters) {
+                arbiter.handback(clientId, { clearClipboard: false });
+              } else {
+                arbiter.takeover(clientId, { locked: false });
+              }
+              broadcastControlEvent(makeStateEvent());
+            }
+            if (hadHandbackWaiters) {
+              resolveHandbackWaiters({
+                handedBack: false,
+                cancelled: true,
+                clipboardCleared: false,
+                note: `User denied host folder "${pending.request.name}"; omit workspacePath to run in /workspace/out.`,
+              });
+            }
+          }
+          sendJson(res, 200, {
+            ok: true,
+            id: reqId,
+            decision: 'deny',
+            mode: hadActiveWaiters ? 'external_resumed' : 'external_ready',
+          });
           return;
         }
 
@@ -5453,7 +5656,23 @@ export async function createHubServer(options: HubServerOptions = {}) {
           decision: 'allow',
           containerPath: linked.containerPath,
         });
-        pending.resolve({
+        if (pendingFolderLinkRequests.size === 0 && folderApprovalTakeoverActive) {
+          folderApprovalTakeoverActive = false;
+          const snap = arbiter.getSnapshot();
+          const clientId = snap.controllerClientId ?? lastHumanClientId;
+          if (hadActiveWaiters) {
+            await performHumanHandback(
+              clientId,
+              false,
+              `Host folder "${pending.request.name}" approved and mounted.`,
+            );
+          } else if (snap.state === 'AWAITING_HUMAN') {
+            arbiter.takeover(clientId, { locked: false });
+            broadcastControlEvent(makeStateEvent());
+          }
+        }
+        resolveAllWaiters({
+          status: 'approved',
           approved: true,
           alreadyInSpace: linked.alreadyInSpace,
           alreadyLinked: linked.alreadyLinked,
@@ -5467,10 +5686,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
           ok: true,
           id: reqId,
           decision: 'allow',
+          mode: hadActiveWaiters ? 'external_resumed' : 'external_ready',
           ...linked,
         });
       } catch (err) {
-        pending.resolve({ approved: false, error: (err as Error).message });
+        resolveAllWaiters({ status: 'denied', approved: false, error: (err as Error).message });
         sendJson(res, 400, { ok: false, error: (err as Error).message });
       }
       return;
@@ -7590,11 +7810,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       abortActiveCodeModeRuns();
       clearExternalAgentIdleTimer();
       resolveHandbackWaiters({ handedBack: false, cancelled: true, clipboardCleared: false });
-      for (const pending of pendingFolderLinkRequests.values()) {
-        clearTimeout(pending.timer);
-        pending.resolve({ approved: false, error: 'Hub server closing' });
-      }
-      pendingFolderLinkRequests.clear();
+      cancelAllPendingFolderLinkRequests('Hub server closing', false);
       shellRuns.dispose();
       mcpRuntime.close();
       await devPortProxy.close();

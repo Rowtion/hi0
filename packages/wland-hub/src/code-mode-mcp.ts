@@ -91,7 +91,7 @@ export const CODE_MODE_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] 
         },
         timeoutMs: {
           type: 'number',
-          description: 'Timeout in milliseconds (default 60000, max 300000).',
+          description: 'Timeout in milliseconds (default 60000, max 110000).',
         },
         includeScreenshot: {
           type: 'boolean',
@@ -131,6 +131,12 @@ export const CODE_MODE_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] 
       type: 'object',
       properties: {
         reason: { type: 'string', description: 'Short explanation shown to the human.' },
+        action: {
+          type: 'string',
+          enum: ['request', 'wait'],
+          description:
+            'Optional: pass "wait" to continue waiting for an active human takeover or host-folder approval.',
+        },
         kind: { type: 'string', enum: ['login', 'captcha', 'payment', 'review', 'other'] },
         app: { type: 'string', description: 'Optional app window to focus for the human.' },
         declare: CODE_MODE_DECLARE_SCHEMA,

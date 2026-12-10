@@ -12,6 +12,7 @@ declare global {
       pickFolder?: () => Promise<string | null>;
       setLocale?: (locale: string) => void;
       quitForUpdate?: () => void;
+      requestAttention?: () => void;
     };
   }
 }
@@ -228,7 +229,13 @@ export async function removeLinkedFolder(id: string): Promise<{
 export async function resolveFolderLinkRequest(
   id: string,
   decision: 'allow' | 'deny',
-): Promise<{ ok: boolean; containerPath?: string; reloaded?: boolean; error?: string }> {
+): Promise<{
+  ok: boolean;
+  containerPath?: string;
+  reloaded?: boolean;
+  mode?: 'external_resumed' | 'external_ready';
+  error?: string;
+}> {
   try {
     const res = await fetch(
       `/api/space/linked-folders/requests/${encodeURIComponent(id)}/resolve`,
@@ -242,6 +249,7 @@ export async function resolveFolderLinkRequest(
       ok?: boolean;
       containerPath?: string;
       reloaded?: boolean;
+      mode?: 'external_resumed' | 'external_ready';
       error?: string;
     };
     if (!res.ok || !data.ok) {

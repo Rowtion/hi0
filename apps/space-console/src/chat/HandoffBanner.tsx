@@ -1,7 +1,7 @@
 import type { ControlState } from '@hi0/protocol';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Check, Globe, Hand, LoaderCircle } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motionTokens } from '../ui';
 import { useI18n } from '../i18n';
 import type { BuiltinClientId } from '../onboarding/ai-agents';
@@ -37,6 +37,13 @@ export function HandoffBanner({
   const reduced = useReducedMotion();
 
   const visible = isHandoffVisible(controlState, handoff);
+  const wasVisibleRef = useRef(false);
+  useEffect(() => {
+    if (visible && !wasVisibleRef.current) {
+      window.hi0Native?.requestAttention?.();
+    }
+    wasVisibleRef.current = visible;
+  }, [visible]);
   const isExternalHandoff = !handoff?.active && controlState === 'AWAITING_HUMAN';
   const reason =
     handoff?.reason?.trim() || takeoverReason?.trim() || t('security.handoff.defaultReason');

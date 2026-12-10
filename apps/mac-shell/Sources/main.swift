@@ -335,6 +335,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             },
             quitForUpdate: function() {
               try { window.webkit.messageHandlers.hi0QuitForUpdate.postMessage('apply'); } catch (_) {}
+            },
+            requestAttention: function() {
+              try { window.webkit.messageHandlers.hi0RequestAttention.postMessage('attention'); } catch (_) {}
             }
           };
           var markShell = function() {
@@ -353,6 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         userContent.add(self, name: "hi0SetLocale")
         userContent.add(self, name: "hi0QuitForUpdate")
         userContent.add(self, name: "hi0Retry")
+        userContent.add(self, name: "hi0RequestAttention")
         userContent.addUserScript(
             WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
@@ -488,6 +492,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 self.currentLocale = next
                 self.setupMenu()
                 self.refreshStatusMenuTitles()
+            }
+            return
+        }
+        if message.name == "hi0RequestAttention" {
+            guard message.frameInfo.isMainFrame, isTrustedHubOrigin(message.frameInfo.securityOrigin) else { return }
+            DispatchQueue.main.async {
+                if !NSApp.isActive {
+                    NSApp.requestUserAttention(.informationalRequest)
+                }
             }
             return
         }

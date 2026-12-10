@@ -1702,6 +1702,10 @@ export function resolveAtspiWindowOrigin(
 
 export interface HostFolderLinkApprovalResult {
   approved: boolean;
+  status?: 'approved' | 'denied' | 'still_waiting';
+  requestId?: string;
+  name?: string;
+  elapsedMs?: number;
   alreadyInSpace?: boolean;
   alreadyLinked?: boolean;
   reloaded?: boolean;
@@ -5566,6 +5570,18 @@ export function createMcpRuntime(options: {
             reason: typeof input.reason === 'string' ? input.reason.trim() || undefined : undefined,
             client: typeof input._client === 'string' ? input._client : undefined,
           });
+          if (approval.status === 'still_waiting') {
+            return makeOk({
+              linked: false,
+              state: 'AWAITING_HUMAN',
+              status: 'still_waiting',
+              requestId: approval.requestId,
+              hostPath: approval.hostPath,
+              name: approval.name,
+              elapsedMs: approval.elapsedMs ?? 0,
+              nextAction: `Waiting for human to click Allow on the top capsule in Hi0 for host folder "${approval.name ?? rel.trim()}". Call human_takeover({ action: "wait", reason: "Approve host folder access in Hi0" }) to continue waiting, or proceed in /workspace/out without linking if host files are not required.`,
+            });
+          }
           if (!approval.approved) {
             return makeFail(
               'ACTION_BLOCKED',

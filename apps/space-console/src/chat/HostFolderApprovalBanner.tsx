@@ -1,9 +1,10 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { FolderGit2 } from 'lucide-react';
-import { useState } from 'react';
+import { Check, FolderGit2, LoaderCircle, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { motionTokens } from '../ui';
 import { useI18n } from '../i18n';
-import { ArcAlert, ArcBadge, ArcButton } from '../ui/arc';
+import type { BuiltinClientId } from '../onboarding/ai-agents';
+import { ArcTooltip } from '../ui/arc';
 import {
   resolveFolderLinkRequest,
   type PendingHostFolderLinkRequest,
@@ -11,13 +12,17 @@ import {
 
 export interface HostFolderApprovalBannerProps {
   pending: readonly PendingHostFolderLinkRequest[];
-  offsetBelowApproval?: boolean;
-  onResolved: (id: string, decision: 'allow' | 'deny') => void;
+  externalClient?: { id: BuiltinClientId; name: string } | null;
+  onResolved: (
+    id: string,
+    decision: 'allow' | 'deny',
+    mode?: 'external_resumed' | 'external_ready',
+  ) => void;
 }
 
 export function HostFolderApprovalBanner({
   pending,
-  offsetBelowApproval = false,
+  externalClient = null,
   onResolved,
 }: HostFolderApprovalBannerProps) {
   const { t } = useI18n();
@@ -26,6 +31,12 @@ export function HostFolderApprovalBanner({
   const reduced = useReducedMotion();
 
   const current = pending[0] ?? null;
+
+  useEffect(() => {
+    if (current?.id) {
+      window.hi0Native?.requestAttention?.();
+    }
+  }, [current?.id]);
 
   async function handleDecision(decision: 'allow' | 'deny') {
     if (!current || resolvingId === current.id) return;
@@ -37,30 +48,42 @@ export function HostFolderApprovalBanner({
       setError(res.error ?? t('security.approval.handleFailed'));
       return;
     }
-    onResolved(current.id, decision);
+    if (decision === 'allow' && res.mode === 'external_ready' && externalClient) {
+      const isEmbedded = typeof window !== 'undefined' && window.parent && window.parent !== window;
+      if (!isEmbedded) {
+        void fetch(`/api/mcp/clients/${encodeURIComponent(externalClient.id)}/open`, {
+          method: 'POST',
+        }).catch(() => null);
+      }
+    }
+    onResolved(current.id, decision, res.mode);
   }
+
+  const allowLabel =
+    current && resolvingId === current.id
+      ? t('security.folderApproval.linking')
+      : t('security.folderApproval.allow');
+  const denyLabel = t('security.approval.deny');
+  const orbSpring = { type: 'spring' as const, stiffness: 360, damping: 28, mass: 0.85 };
 
   return (
     <AnimatePresence>
       {current ? (
-        <motion.section
+        <motion.div
           key={current.id}
-          className="hi0-approval-card arc-ui"
-          data-handoff-offset={offsetBelowApproval}
-          data-tone="warning"
+          className="hi0-handoff-cluster arc-ui"
           role="alertdialog"
           aria-modal="false"
           aria-labelledby="hi0-folder-approval-title"
-          aria-describedby="hi0-folder-approval-summary"
-          initial={reduced ? { opacity: 0 } : { opacity: 0, y: -10, scale: 0.97 }}
+          initial={reduced ? { opacity: 0 } : { opacity: 0, y: -12, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={
             reduced
               ? { opacity: 0 }
               : {
                   opacity: 0,
-                  y: -6,
-                  scale: 0.98,
+                  y: -8,
+                  scale: 0.97,
                   transition: { duration: motionTokens.duration.fast },
                 }
           }
@@ -73,60 +96,91 @@ export function HostFolderApprovalBanner({
                 }
           }
         >
-          <div className="hi0-approval-card__head">
-            <ArcBadge
-              size="sm"
-              tone="warning"
-              icon={<FolderGit2 size={12} aria-hidden="true" />}
-            >
-              {t('security.folderApproval.badge')}
-            </ArcBadge>
-            <span className="hi0-approval-tool">{current.client}</span>
-            {pending.length > 1 ? (
-              <span
-                className="hi0-approval-count"
-                aria-label={t('security.approval.pendingCountAria', { count: pending.length })}
-              >
-                1 / {pending.length}
+          <div className="hi0-handoff-bar">
+            <FolderGit2
+              size={14}
+              strokeWidth={2.1}
+              className="hi0-handoff-bar__icon"
+              aria-hidden="true"
+            />
+            <div className="hi0-handoff-bar__body">
+              <span id="hi0-folder-approval-title" className="hi0-handoff-bar__reason">
+                {current.client ? `${current.client} · ` : ''}
+                {t('security.folderApproval.title', { name: current.name })}
               </span>
-            ) : null}
+              <span
+                className="hi0-handoff-bar__target hi0-handoff-bar__target--static"
+                title={current.hostPath}
+              >
+                <span>{current.hostPath}</span>
+              </span>
+              {pending.length > 1 ? (
+                <span className="hi0-handoff-bar__count">1/{pending.length}</span>
+              ) : null}
+              {error ? (
+                <span className="hi0-handoff-bar__error" role="alert">
+                  {error}
+                </span>
+              ) : null}
+            </div>
           </div>
 
-          <h3 id="hi0-folder-approval-title" className="hi0-approval-card__title">
-            {t('security.folderApproval.title', { name: current.name })}
-          </h3>
-
-          <p id="hi0-folder-approval-summary" className="hi0-approval-card__summary">
-            {current.reason
-              ? t('security.folderApproval.summaryWithReason', { reason: current.reason })
-              : t('security.folderApproval.summaryDefault')}
-          </p>
-
-          <code className="hi0-approval-card__target">{current.hostPath}</code>
-
-          {error ? <ArcAlert tone="danger" title={error} /> : null}
-
-          <div className="hi0-approval-card__actions">
-            <ArcButton
-              size="sm"
-              variant="secondary"
+          <ArcTooltip content={denyLabel} side="bottom">
+            <motion.button
+              key="hi0-folder-deny-orb"
+              type="button"
+              className="hi0-handoff-orb hi0-handoff-orb--secondary"
+              aria-label={denyLabel}
               disabled={resolvingId === current.id}
               onClick={() => void handleDecision('deny')}
+              initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.45, x: -12 }}
+              animate={{
+                opacity: 1,
+                scale: 1,
+                x: 0,
+                transition: reduced ? { duration: 0.1 } : orbSpring,
+              }}
+              exit={{
+                opacity: 0,
+                scale: reduced ? 1 : 0.45,
+                x: reduced ? 0 : -12,
+                transition: { duration: 0.14, ease: [0.7, 0, 0.84, 0] },
+              }}
             >
-              {t('security.approval.deny')}
-            </ArcButton>
-            <ArcButton
-              size="sm"
-              variant="primary"
+              <X size={14} strokeWidth={2.3} aria-hidden="true" />
+            </motion.button>
+          </ArcTooltip>
+
+          <ArcTooltip content={allowLabel} side="bottom">
+            <motion.button
+              key="hi0-folder-allow-orb"
+              type="button"
+              className="hi0-handoff-orb"
+              aria-label={allowLabel}
               disabled={resolvingId === current.id}
               onClick={() => void handleDecision('allow')}
+              initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.45, x: -16 }}
+              animate={{
+                opacity: 1,
+                scale: 1,
+                x: 0,
+                transition: reduced ? { duration: 0.1 } : orbSpring,
+              }}
+              exit={{
+                opacity: 0,
+                scale: reduced ? 1 : 0.45,
+                x: reduced ? 0 : -16,
+                transition: { duration: 0.14, ease: [0.7, 0, 0.84, 0] },
+              }}
             >
-              {resolvingId === current.id
-                ? t('security.folderApproval.linking')
-                : t('security.folderApproval.allow')}
-            </ArcButton>
-          </div>
-        </motion.section>
+              {resolvingId === current.id ? (
+                <LoaderCircle size={14} className="hi0-spin" aria-hidden="true" />
+              ) : (
+                <Check size={15} strokeWidth={2.4} aria-hidden="true" />
+              )}
+            </motion.button>
+          </ArcTooltip>
+        </motion.div>
       ) : null}
     </AnimatePresence>
   );

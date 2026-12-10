@@ -472,3 +472,198 @@ test(
     }
   }),
 );
+
+test(
+  'host folder approval uses handover chunked wait (still_waiting), keeps capsule alive, resumes wait, and cancels on fallback',
+  withTempDir(async (dir) => {
+    const baseDataDir = join(dir, 'app-support');
+    const chosenSpace = join(dir, 'Hi0');
+    const hostProjectA = join(dir, 'outside-a');
+    const hostProjectB = join(dir, 'outside-b');
+    mkdirSync(hostProjectA, { recursive: true });
+    mkdirSync(hostProjectB, { recursive: true });
+    writeFileSync(join(hostProjectA, 'data.txt'), 'alpha', 'utf8');
+
+    const spaceConfig = new SpaceConfigManager(baseDataDir);
+    spaceConfig.selectSpace(chosenSpace);
+
+    const hub = await createHubServer({
+      port: 0,
+      host: '127.0.0.1',
+      baseDataDir,
+      spaceConfig,
+      workspaceDir: chosenSpace,
+      folderApprovalWaitMs: 80,
+      vm: {
+        status: async () => ({
+          runtime: 'apple-container',
+          vmName: 'hi0-computer',
+          image: 'hi0-runtime:v1',
+          vmRunning: true,
+          waylandReady: true,
+          workspaceDir: chosenSpace,
+          apps: [],
+        }),
+        launchApp: async () => ({ ok: true, app: 'foot', pid: 1, apps: [] }),
+        installApp: async () => ({ ok: true, apps: [] }),
+        reset: async () => ({
+          runtime: 'apple-container',
+          vmName: 'hi0-computer',
+          image: 'hi0-runtime:v1',
+          vmRunning: true,
+          waylandReady: true,
+          workspaceDir: chosenSpace,
+          apps: [],
+        }),
+        setLinkedFolders: async () => ({ changed: true, recreated: true }),
+      },
+    });
+
+    try {
+      await fetch(`${hub.url}/api/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'cursor', displayName: 'Cursor' }),
+      });
+
+      // 1. hi0_search with unapproved workspacePath returns still_waiting after 80ms without timing out
+      const firstRes = await fetch(`${hub.url}/api/mcp/call`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tool: 'hi0_search',
+          client: 'cursor',
+          input: { query: 'files', workspacePath: hostProjectA },
+        }),
+      });
+      const firstBody = (await firstRes.json()) as {
+        ok: boolean;
+        controlState?: string;
+        data?: { status?: string; pendingApproval?: { requestId?: string } };
+      };
+      assert.equal(firstBody.ok, true);
+      assert.equal(firstBody.controlState, 'AWAITING_HUMAN');
+      assert.equal(firstBody.data?.status, 'still_waiting');
+      const reqIdA = firstBody.data?.pendingApproval?.requestId ?? '';
+      assert.ok(reqIdA, 'still_waiting must expose pendingApproval.requestId');
+
+      // Pending request stays open on banner and no activity entry is left stuck in running
+      const linkedState = (await (await fetch(`${hub.url}/api/space/linked-folders`)).json()) as {
+        pendingRequests: Array<{ id: string }>;
+      };
+      assert.equal(linkedState.pendingRequests.length, 1);
+      assert.equal(linkedState.pendingRequests[0].id, reqIdA);
+
+      const actSnap = (await (await fetch(`${hub.url}/api/activity`)).json()) as {
+        entries: Array<{ status: string }>;
+      };
+      assert.equal(
+        actSnap.entries.some((e) => e.status === 'running'),
+        false,
+      );
+
+      // 2. Re-calling hi0_search with same workspacePath deduplicates pendingRequests
+      const dupRes = await fetch(`${hub.url}/api/mcp/call`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tool: 'hi0_search',
+          client: 'cursor',
+          input: { query: 'files', workspacePath: hostProjectA },
+        }),
+      });
+      const dupBody = (await dupRes.json()) as { ok: boolean; data?: { status?: string } };
+      assert.equal(dupBody.ok, true);
+      assert.equal(dupBody.data?.status, 'still_waiting');
+      const linkedAfterDup = (await (await fetch(`${hub.url}/api/space/linked-folders`)).json()) as {
+        pendingRequests: Array<{ id: string }>;
+      };
+      assert.equal(linkedAfterDup.pendingRequests.length, 1);
+
+      // 3. human_takeover({ action: 'wait' }) waits and wakes up as soon as human clicks Allow
+      const waitPromise = fetch(`${hub.url}/api/mcp/call`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tool: 'human_takeover',
+          client: 'cursor',
+          input: { action: 'wait', reason: 'Approve host folder access', timeoutSeconds: 5 },
+        }),
+      }).then((r) => r.json() as Promise<{ ok: boolean; data?: { status?: string } }>);
+
+      await new Promise((r) => setTimeout(r, 30));
+      const approveRes = await fetch(
+        `${hub.url}/api/space/linked-folders/requests/${encodeURIComponent(reqIdA)}/resolve`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision: 'allow' }),
+        },
+      );
+      assert.equal(approveRes.status, 200);
+      const waitBody = await waitPromise;
+      assert.equal(waitBody.ok, true);
+      assert.equal(waitBody.data?.status, 'handed_back');
+
+      // 4. Subsequent hi0_search with hostProjectA mounts immediately without prompting
+      const mountedSearch = (await (
+        await fetch(`${hub.url}/api/mcp/call`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tool: 'hi0_search',
+            client: 'cursor',
+            input: { query: 'files', workspacePath: hostProjectA },
+          }),
+        })
+      ).json()) as {
+        ok: boolean;
+        data?: { mountedWorkspace?: { hostPath?: string; containerPath?: string } };
+      };
+      assert.equal(mountedSearch.ok, true);
+      assert.equal(mountedSearch.data?.mountedWorkspace?.containerPath, '/host/outside-a');
+
+      // 5. Fallback: if another unapproved folder waits in AWAITING_HUMAN and agent drops workspacePath,
+      // pending banner dismisses cleanly and hi0_search proceeds in /workspace/out
+      const secondWait = (await (
+        await fetch(`${hub.url}/api/mcp/call`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tool: 'hi0_search',
+            client: 'cursor',
+            input: { query: 'files', workspacePath: hostProjectB },
+          }),
+        })
+      ).json()) as { ok: boolean; data?: { status?: string } };
+      assert.equal(secondWait.ok, true);
+      assert.equal(secondWait.data?.status, 'still_waiting');
+
+      const fallbackSearch = (await (
+        await fetch(`${hub.url}/api/mcp/call`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tool: 'hi0_search',
+            client: 'cursor',
+            input: { query: 'files' },
+          }),
+        })
+      ).json()) as {
+        ok: boolean;
+        controlState?: string;
+        data?: { defaultCwd?: string };
+      };
+      assert.equal(fallbackSearch.ok, true);
+      assert.equal(fallbackSearch.controlState, 'AGENT_CONTROL');
+      assert.equal(fallbackSearch.data?.defaultCwd, '/workspace');
+
+      const linkedAfterFallback = (
+        await (await fetch(`${hub.url}/api/space/linked-folders`)).json()
+      ) as { pendingRequests: Array<{ id: string }> };
+      assert.equal(linkedAfterFallback.pendingRequests.length, 0);
+    } finally {
+      await hub.close();
+    }
+  }),
+);

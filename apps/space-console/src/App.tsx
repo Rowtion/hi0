@@ -1231,6 +1231,7 @@ export function App() {
   }, [controlState]);
 
   const handoffVisible = isHandoffVisible(controlState, handoffState);
+  const folderApprovalVisible = pendingFolderLinks.length > 0;
 
   useEffect(() => {
     if (!handoffVisible) {
@@ -2382,7 +2383,7 @@ export function App() {
 
       {/* Desktop toasts are now unified seamlessly beneath the Dynamic Island */}
 
-      {/* Browser Handoff Top Live Activity Pill */}
+      {/* Top Live Activity Capsule: Host Folder Approval or Browser Handoff */}
       {(() => {
         const recentId = (latestActivityEntry?.userId || latestActivityEntry?.client || '')
           .trim()
@@ -2391,50 +2392,66 @@ export function App() {
           ? { id: recentId, name: BUILTIN_AGENT_META[recentId].name }
           : null;
         return (
-          <HandoffBanner
-            controlState={controlState}
-            handoff={handoffState}
-            takeoverReason={takeoverReason}
-            externalClient={recentExternalClient}
-            externalWaiting={waitingExternalTakeover}
-            onFocusTarget={(appId) => {
-              const targetInfo = apps.find((a) => a.id === appId);
-              const matched = findMatchingWindows(windows, targetInfo ?? appId);
-              matched[0]?.raise();
-            }}
-            onResumed={(mode) => {
-              setHandoffState(null);
-              setTakeoverReason(null);
-              if (mode === 'external_ready') {
-                pushDesktopToast({
-                  id: `handoff-ext-ready-${Date.now()}`,
-                  title: t('security.handoff.externalReadyTitle'),
-                  body: recentExternalClient
-                    ? t('security.handoff.externalReadyBodyNamed', {
-                        name: recentExternalClient.name,
-                      })
-                    : t('security.handoff.externalReadyBody'),
-                  tone: 'info',
-                  createdAt: new Date().toISOString(),
-                });
-              }
-              void refreshStatus();
-            }}
-          />
+          <>
+            {!folderApprovalVisible ? (
+              <HandoffBanner
+                controlState={controlState}
+                handoff={handoffState}
+                takeoverReason={takeoverReason}
+                externalClient={recentExternalClient}
+                externalWaiting={waitingExternalTakeover}
+                onFocusTarget={(appId) => {
+                  const targetInfo = apps.find((a) => a.id === appId);
+                  const matched = findMatchingWindows(windows, targetInfo ?? appId);
+                  matched[0]?.raise();
+                }}
+                onResumed={(mode) => {
+                  setHandoffState(null);
+                  setTakeoverReason(null);
+                  if (mode === 'external_ready') {
+                    pushDesktopToast({
+                      id: `handoff-ext-ready-${Date.now()}`,
+                      title: t('security.handoff.externalReadyTitle'),
+                      body: recentExternalClient
+                        ? t('security.handoff.externalReadyBodyNamed', {
+                            name: recentExternalClient.name,
+                          })
+                        : t('security.handoff.externalReadyBody'),
+                      tone: 'info',
+                      createdAt: new Date().toISOString(),
+                    });
+                  }
+                  void refreshStatus();
+                }}
+              />
+            ) : null}
+
+            <HostFolderApprovalBanner
+              pending={pendingFolderLinks}
+              externalClient={recentExternalClient}
+              onResolved={(id, decision, mode) => {
+                setPendingFolderLinks((prev) => prev.filter((r) => r.id !== id));
+                if (decision === 'allow') {
+                  if (mode === 'external_ready') {
+                    pushDesktopToast({
+                      id: `folder-ext-ready-${Date.now()}`,
+                      title: t('security.handoff.externalReadyTitle'),
+                      body: recentExternalClient
+                        ? t('security.handoff.externalReadyBodyNamed', {
+                            name: recentExternalClient.name,
+                          })
+                        : t('security.handoff.externalReadyBody'),
+                      tone: 'info',
+                      createdAt: new Date().toISOString(),
+                    });
+                  }
+                  void refreshStatus();
+                }
+              }}
+            />
+          </>
         );
       })()}
-
-      {/* External Agent Host Folder Link One-Click Approval Card */}
-      <HostFolderApprovalBanner
-        pending={pendingFolderLinks}
-        offsetBelowApproval={handoffVisible}
-        onResolved={(id, decision) => {
-          setPendingFolderLinks((prev) => prev.filter((r) => r.id !== id));
-          if (decision === 'allow') {
-            void refreshStatus();
-          }
-        }}
-      />
 
       {/* Full-viewport interaction shield during AGENT_CONTROL: only Dynamic Island (takeover) responds */}
       {agentActive ? (
@@ -2465,7 +2482,7 @@ export function App() {
       ) : null}
 
       {/* Invisible native macOS top drag strip + Centered Floating Status Capsule */}
-      {!handoffVisible && !fullscreenWindow && !setupModalOpen ? (
+      {!handoffVisible && !folderApprovalVisible && !fullscreenWindow && !setupModalOpen ? (
         <>
           <div
             className="hi0-shell-drag-strip"
@@ -2567,7 +2584,7 @@ export function App() {
       ) : null}
 
       {/* Fallback quiet activity pill only when activity drawer has no entries yet */}
-      {!handoffVisible && agentActivity && activityEntries.length === 0 ? (
+      {!handoffVisible && !folderApprovalVisible && agentActivity && activityEntries.length === 0 ? (
         <div className="hi0-stage-pill" role="status">
           <span className="hi0-pill-dot hi0-pill-dot--agent" />
           <span>{formatActivitySummary(agentActivity, locale)}</span>
