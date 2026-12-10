@@ -413,7 +413,7 @@ export function SpaceQuickLookOverlay({
                 </a>
                 {activeMeta.kind !== 'doc' ? (
                   <a
-                    href={fileUrl}
+                    href={activeMeta.kind === 'html' ? previewUrl : fileUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="hi0-ql-tool-btn"

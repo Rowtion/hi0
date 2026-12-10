@@ -3506,7 +3506,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
       sendJson(res, 200, {
         ok: true,
-        appVersion: process.env.HI0_APP_VERSION || '0.1.8',
+        appVersion: process.env.HI0_APP_VERSION || '0.2.0',
         hostPlatform,
         hostArch: process.arch,
         demoMode,
@@ -4987,7 +4987,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             result: {
               protocolVersion: clientVersion,
               capabilities: { tools: {}, resources: {}, prompts: {} },
-              serverInfo: { name: 'hi0-computer', version: '0.1.8' },
+              serverInfo: { name: 'hi0-computer', version: '0.2.0' },
               instructions:
                 mcpToolMode === 'legacy'
                   ? `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Private home: ${osUsers.containerHomePath(resolvedUser)}; shared dir: /workspace/global.${resourceSummary}${devEnvNote} ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec. Resources: hi0://space/overview, hi0://store/catalog, hi0://apps/<appId>/guide. For login/2FA, call human_takeover (Hi0 never stores passwords). ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`
