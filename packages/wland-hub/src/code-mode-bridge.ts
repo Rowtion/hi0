@@ -67,11 +67,18 @@ function appendTail(current: string, chunk: string): string {
   return `...[truncated]...\n${combined.slice(combined.length - MAX_TAIL_CHARS)}`;
 }
 
-function killChildHard(child: ChildProcess): void {
+function killChildHard(child: ChildProcess, sendAbort = true): void {
+  if (sendAbort && child.stdin && !child.stdin.destroyed && child.stdin.writable) {
+    try {
+      child.stdin.write(`${JSON.stringify({ type: 'abort' })}\n`);
+    } catch {
+      // Ignore broken pipe
+    }
+  }
   try {
-    child.stdin?.write(`${JSON.stringify({ type: 'abort' })}\n`);
+    child.stdin?.end();
   } catch {
-    // Ignore broken pipe
+    // Ignore
   }
   setTimeout(() => {
     try {
@@ -159,6 +166,8 @@ export async function executeCodeModeScript(
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
+      // Prevent async EPIPE errors when writing to a child stdin that already closed (especially on Windows).
+      child.stdin?.on('error', () => {});
     } catch (err) {
       resolvePromise({
         ok: false,
@@ -558,12 +567,14 @@ export class CodeModeDispatcher {
     }
     this.runs.clear();
     if (child) {
-      try {
-        child.stdin?.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
-      } catch {
-        // Ignore
+      if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
+        try {
+          child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
+        } catch {
+          // Ignore
+        }
       }
-      killChildHard(child);
+      killChildHard(child, false);
     }
   }
 
@@ -768,6 +779,7 @@ export class CodeModeDispatcher {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    child.stdin?.on('error', () => {});
     this.child = child;
     this.spawnCount += 1;
 
