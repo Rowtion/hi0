@@ -15,7 +15,7 @@ impl ShellStrings {
     pub fn for_locale(locale: &str) -> Self {
         match locale {
             "zh-Hans" => Self {
-                open_space: "打开 Hi0 Space",
+                open_space: "打开 Hi0 Computer",
                 hide_window: "隐藏窗口",
                 runtime_running: "Runtime 运行中",
                 runtime_starting: "正在启动 Runtime…",
@@ -26,7 +26,7 @@ impl ShellStrings {
                 retry: "重试启动",
             },
             "zh-Hant" => Self {
-                open_space: "開啟 Hi0 Space",
+                open_space: "開啟 Hi0 Computer",
                 hide_window: "隱藏視窗",
                 runtime_running: "Runtime 執行中",
                 runtime_starting: "正在啟動 Runtime…",
@@ -37,7 +37,7 @@ impl ShellStrings {
                 retry: "重試啟動",
             },
             "ja" => Self {
-                open_space: "Hi0 Space を開く",
+                open_space: "Hi0 Computer を開く",
                 hide_window: "ウィンドウを隠す",
                 runtime_running: "Runtime 実行中",
                 runtime_starting: "Runtime を起動中…",
@@ -48,7 +48,7 @@ impl ShellStrings {
                 retry: "再試行",
             },
             "ko" => Self {
-                open_space: "Hi0 Space 열기",
+                open_space: "Hi0 Computer 열기",
                 hide_window: "창 숨기기",
                 runtime_running: "Runtime 실행 중",
                 runtime_starting: "Runtime 시작 중…",
@@ -59,7 +59,7 @@ impl ShellStrings {
                 retry: "다시 시도",
             },
             "fr" => Self {
-                open_space: "Ouvrir Hi0 Space",
+                open_space: "Ouvrir Hi0 Computer",
                 hide_window: "Masquer la fenêtre",
                 runtime_running: "Runtime actif",
                 runtime_starting: "Démarrage du Runtime…",
@@ -70,7 +70,7 @@ impl ShellStrings {
                 retry: "Réessayer",
             },
             "de" => Self {
-                open_space: "Hi0 Space öffnen",
+                open_space: "Hi0 Computer öffnen",
                 hide_window: "Fenster ausblenden",
                 runtime_running: "Runtime aktiv",
                 runtime_starting: "Runtime wird gestartet…",
@@ -81,7 +81,7 @@ impl ShellStrings {
                 retry: "Erneut versuchen",
             },
             "es" => Self {
-                open_space: "Abrir Hi0 Space",
+                open_space: "Abrir Hi0 Computer",
                 hide_window: "Ocultar ventana",
                 runtime_running: "Runtime en ejecución",
                 runtime_starting: "Iniciando Runtime…",
@@ -92,7 +92,7 @@ impl ShellStrings {
                 retry: "Reintentar",
             },
             "it" => Self {
-                open_space: "Apri Hi0 Space",
+                open_space: "Apri Hi0 Computer",
                 hide_window: "Nascondi finestra",
                 runtime_running: "Runtime in esecuzione",
                 runtime_starting: "Avvio di Runtime…",
@@ -103,7 +103,7 @@ impl ShellStrings {
                 retry: "Riprova",
             },
             "pt-BR" => Self {
-                open_space: "Abrir Hi0 Space",
+                open_space: "Abrir Hi0 Computer",
                 hide_window: "Ocultar janela",
                 runtime_running: "Runtime em execução",
                 runtime_starting: "Iniciando Runtime…",
@@ -114,7 +114,7 @@ impl ShellStrings {
                 retry: "Tentar novamente",
             },
             "ru" => Self {
-                open_space: "Открыть Hi0 Space",
+                open_space: "Открыть Hi0 Computer",
                 hide_window: "Скрыть окно",
                 runtime_running: "Runtime запущен",
                 runtime_starting: "Запуск Runtime…",
@@ -125,7 +125,7 @@ impl ShellStrings {
                 retry: "Повторить",
             },
             _ => Self {
-                open_space: "Open Hi0 Space",
+                open_space: "Open Hi0 Computer",
                 hide_window: "Hide Window",
                 runtime_running: "Runtime Running",
                 runtime_starting: "Starting Runtime…",

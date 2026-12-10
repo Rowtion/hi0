@@ -174,7 +174,7 @@
   "stage.agentStrip.managing": "Agent Active",
   "stage.agentStrip.switchWindowAria": "Switch observed window",
   "stage.agentStrip.executingFallback": "Working…",
-  "stage.canvasAria": "Hi0 desktop workspace",
+  "stage.canvasAria": "Hi0 Computer workspace",
   "stage.status.waking": "Waking system…",
   "stage.status.spaceConflict": "Workspace folder is not empty",
   "stage.status.needContainerCli": "Apple container engine required",

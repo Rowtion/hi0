@@ -1,6 +1,6 @@
 # Float Surface
 
-从 Hi0 Space 提取的白色悬浮表面效果。白底、白卡片，通过接触阴影、宽幅柔影和极淡边缘表达层级，不依赖彩色填充、玻璃模糊或持续动画。
+从 Hi0 Computer 提取的白色悬浮表面效果。白底、白卡片，通过接触阴影、宽幅柔影和极淡边缘表达层级，不依赖彩色填充、玻璃模糊或持续动画。
 
 ![演示预览](assets/preview.png)
 
@@ -24,7 +24,7 @@ npm run dev
 </article>
 ```
 
-高度：`low` / `air` / `high`。`air` 保留 Hi0 Space 原版阴影参数。去掉 `data-float-lift` 就不会在悬停时抬升。卡片不设置宽高、内边距和字体，由你的界面决定。
+高度：`low` / `air` / `high`。`air` 保留 Hi0 Computer 原版阴影参数。去掉 `data-float-lift` 就不会在悬停时抬升。卡片不设置宽高、内边距和字体，由你的界面决定。
 
 ## React
 

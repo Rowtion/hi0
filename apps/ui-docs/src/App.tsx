@@ -257,7 +257,7 @@ function OverviewCardPreview({
     case 'input':
       return (
         <div style={{ width: '100%', maxWidth: 230 }}>
-          <Input aria-label="Preview input" defaultValue="hi0-space" clearable size="sm" />
+          <Input aria-label="Preview input" defaultValue="hi0-computer" clearable size="sm" />
         </div>
       );
     case 'password-field':
@@ -381,7 +381,7 @@ function OverviewCardPreview({
         <Button
           variant="secondary"
           size="sm"
-          onClick={() => toast({ title: 'Synced', description: 'Hi0 Space updated.', type: 'success' })}
+          onClick={() => toast({ title: 'Synced', description: 'Hi0 Computer updated.', type: 'success' })}
         >
           Trigger Toast
         </Button>

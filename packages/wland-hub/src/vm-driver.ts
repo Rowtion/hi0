@@ -516,7 +516,7 @@ export abstract class BaseHttpGuestVmDriver {
   private lifecycleTail: Promise<unknown> = Promise.resolve();
 
   constructor(options: VmDriverOptions = {}) {
-    this.vmName = options.vmName ?? 'hi0-space';
+    this.vmName = options.vmName ?? 'hi0-computer';
     this.image = options.image ?? 'hi0-runtime:v1';
     this.guestArch = options.guestArch ?? getDefaultGuestArch();
     this.displayPort = options.displayPort ?? 18080;
@@ -550,7 +550,7 @@ export abstract class BaseHttpGuestVmDriver {
   ensureHostDirs(): void {
     if (!isSafeNewOrExistingSpaceDir(this.workspaceDir)) {
       throw new Error(
-        `SPACE_DIR_NOT_EMPTY: Refusing to initialize Hi0 Space inside non-empty directory ${this.workspaceDir}`,
+        `SPACE_DIR_NOT_EMPTY: Refusing to initialize Hi0 Computer workspace inside non-empty directory ${this.workspaceDir}`,
       );
     }
     ensureSpaceSubdirs(this.workspaceDir);

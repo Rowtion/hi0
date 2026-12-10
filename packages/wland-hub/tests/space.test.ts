@@ -122,7 +122,7 @@ test(
       vm: {
         status: async () => ({
           runtime: 'apple-container',
-          vmName: 'hi0-space',
+          vmName: 'hi0-computer',
           image: 'hi0-runtime:v1',
           vmRunning: false,
           waylandReady: false,
@@ -276,7 +276,7 @@ test(
       vm: {
         status: async () => ({
           runtime: 'apple-container',
-          vmName: 'hi0-space',
+          vmName: 'hi0-computer',
           image: 'hi0-runtime:v1',
           vmRunning: true,
           waylandReady: true,
@@ -287,7 +287,7 @@ test(
         installApp: async () => ({ ok: true, apps: [] }),
         reset: async () => ({
           runtime: 'apple-container',
-          vmName: 'hi0-space',
+          vmName: 'hi0-computer',
           image: 'hi0-runtime:v1',
           vmRunning: true,
           waylandReady: true,
@@ -398,7 +398,7 @@ test(
   'Fresh uninitialized Hub does not prematurely create defaultSpaceDir and accepts selecting it cleanly',
   withTempDir(async (dir) => {
     const baseDataDir = join(dir, 'app-support');
-    const suggestedDefault = join(dir, 'Hi0-Space');
+    const suggestedDefault = join(dir, 'Hi0-Computer');
     const spaceConfig = new SpaceConfigManager(baseDataDir, suggestedDefault);
 
     const hub = await createHubServer({

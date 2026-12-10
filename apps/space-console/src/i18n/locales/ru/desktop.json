@@ -192,7 +192,7 @@
   "stage.agentStrip.managing": "Агент активен",
   "stage.agentStrip.switchWindowAria": "Переключить наблюдаемое окно",
   "stage.agentStrip.executingFallback": "Выполняется действие…",
-  "stage.canvasAria": "Рабочий стол Hi0",
+  "stage.canvasAria": "Рабочий стол Hi0 Computer",
   "stage.status.waking": "Пробуждение системы…",
   "stage.status.spaceConflict": "Папка рабочего пространства не пуста",
   "stage.status.needContainerCli": "Требуется движок Apple container",

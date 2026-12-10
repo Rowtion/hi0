@@ -1,4 +1,4 @@
-# @hi0/ui — Hi0 OS Official Component Library (37 Components + 5 System Prototypes)
+# @hi0/ui — Hi0 Computer Official Component Library (37 Components + 5 System Prototypes)
 
 > HIG 2.1 Calm Cloud & Abyss visual system powered by Vercel Labs UI SDK (`@ui-sdk/core` & `@ui-sdk/react` @ `0.1.0-beta.24`).
 > Zero Tailwind dependency. Single JSON token source (`packages/design-system/tokens.json`). Native Agent Bridge.

@@ -187,7 +187,7 @@ test('MCP runtime keeps 12 frozen V1 tools and relaxes app_launch to dynamic app
     vm: {
       status: async () => ({
         runtime: 'apple-container',
-        vmName: 'hi0-space',
+        vmName: 'hi0-computer',
         image: 'hi0-runtime:v1',
         vmRunning: true,
         waylandReady: true,
@@ -324,7 +324,7 @@ test(
       vm: {
         status: async () => ({
           runtime: 'apple-container',
-          vmName: 'hi0-space',
+          vmName: 'hi0-computer',
           image: 'hi0-runtime:v1',
           vmRunning: true,
           waylandReady: true,
@@ -465,7 +465,7 @@ test(
       vm: {
         status: async () => ({
           runtime: 'apple-container',
-          vmName: 'hi0-space',
+          vmName: 'hi0-computer',
           image: 'hi0-runtime:v1',
           vmRunning: true,
           waylandReady: true,

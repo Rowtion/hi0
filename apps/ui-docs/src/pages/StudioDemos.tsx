@@ -715,7 +715,7 @@ export function useStudioDemo(id: ComponentId, onNavigate: (next: ComponentId) =
 
     case 'input':
       return {
-        code: `import { Input } from '@hi0/ui';\n\n<Input label="Workspace Name" defaultValue="hi0-space" clearable />`,
+        code: `import { Input } from '@hi0/ui';\n\n<Input label="Workspace Name" defaultValue="hi0-computer" clearable />`,
         controls: (
           <div className="docs-ctrl-row">
             <span className="docs-ctrl-label">Error</span>
@@ -726,7 +726,7 @@ export function useStudioDemo(id: ComponentId, onNavigate: (next: ComponentId) =
           <div style={{ width: 'min(340px, 84vw)', display: 'flex', flexDirection: 'column', gap: 12 }}>
             <Input
               label="Workspace Name"
-              defaultValue="hi0-space"
+              defaultValue="hi0-computer"
               leadingIcon={<Globe size={14} />}
               clearable
               required
@@ -932,7 +932,7 @@ export function useStudioDemo(id: ComponentId, onNavigate: (next: ComponentId) =
               </>
             }
           >
-            <Input label="Space Label" defaultValue="hi0-space" />
+            <Input label="Workspace Label" defaultValue="hi0-computer" />
           </Dialog>
         ),
       };

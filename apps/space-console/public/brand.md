@@ -136,8 +136,8 @@ box-shadow:
 
 ## 6. OS Architecture, App Skeletons & Dynamic Island
 
-### Ecosystem Architecture (`Hi0 OS`)
-- **Hi Space** (`surface`): 2D 桌面与会话 · 灵动岛四态 · Hi Tap — 2D 桌面空间 · Agent 灵动岛 · Hi Tap 触感入口
+### Ecosystem Architecture (`Hi0 Computer`)
+- **Desktop Surface** (`surface`): 2D 桌面与会话 · 灵动岛四态 · Hi Tap — 2D 桌面空间 · Agent 灵动岛 · Hi Tap 触感入口
 - **App Runtime** (`runtime`): wland + CDP + AT-SPI · 120 FPS 容器隔离 — wland-hub 会话仲裁 · 四级语义 / 视觉路由 · 隔离 Linux 容器
 - **MCP Protocol** (`protocol`): 标准 MCP 接入 Claude Code / Codex / Cursor / Antigravity — 12 个正交工具 · 0ms 人类接管 · Epoch 围栏失效
 - **Native & Container Apps** (`surface`): GTK4 / Foot PTY / WebApp SDK · SSOT 实时同步换肤 — GTK4 / GTK3 原生应用 · Wayland Foot PTY · WebApp SDK (/sdk/hi0-app.css)

@@ -27,7 +27,7 @@ export interface WindowsWslRuntimePrecheck {
 }
 
 export interface WslVmDriverOptions extends VmDriverOptions {
-  /** WSL2 distro name (defaults to 'Hi0Space'). */
+  /** WSL2 distro name (defaults to 'Hi0Computer'). */
   distroName?: string;
   /** Path to wsl.exe (defaults to 'wsl.exe'). */
   wslBin?: string;
@@ -205,7 +205,7 @@ function parseWslDistroList(raw: string): string[] {
 }
 
 /**
- * Windows native WSL2 dedicated-distro VM driver (`wsl --import Hi0Space ... --version 2`).
+ * Windows native WSL2 dedicated-distro VM driver (`wsl --import Hi0Computer ... --version 2`).
  *
  * Security model:
  * - Image ships `/etc/wsl.conf` with `[automount] enabled = false` and `[interop] enabled = false`,
@@ -510,7 +510,7 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
       ...options,
       guestArch: options.guestArch ?? getDefaultGuestArch(process.arch, 'win32'),
     });
-    this.distroName = options.distroName ?? (options.vmName ? toWslDistroName(options.vmName) : 'Hi0Space');
+    this.distroName = options.distroName ?? (options.vmName ? toWslDistroName(options.vmName) : 'Hi0Computer');
     this.wslBin = options.wslBin ?? 'wsl.exe';
     this.wslInstallDir = options.wslInstallDir ?? join(this.baseDataDir, 'wsl', this.distroName);
     this.usesCustomExecWsl = typeof options.execWsl === 'function';
@@ -1082,6 +1082,6 @@ export function toWslDistroName(vmName: string): string {
     .trim()
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  if (!cleaned || cleaned.toLowerCase() === 'hi0-space') return 'Hi0Space';
+  if (!cleaned || cleaned.toLowerCase() === 'hi0-computer') return 'Hi0Computer';
   return cleaned;
 }

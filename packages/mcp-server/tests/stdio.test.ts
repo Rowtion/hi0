@@ -63,7 +63,7 @@ test('MCP stdio server speaks initialize, tools/list (12 tools), and tools/call 
     const init = (await rpc(1, 'initialize', { protocolVersion: '2024-11-05' })) as {
       result?: { serverInfo?: { name: string }; instructions?: string };
     };
-    assert.equal(init.result?.serverInfo?.name, 'hi0-runtime');
+    assert.equal(init.result?.serverInfo?.name, 'hi0-computer');
     assert.match(init.result?.instructions ?? '', /Code Mode/i);
     assert.match(init.result?.instructions ?? '', /pure Wayland/i);
     assert.match(init.result?.instructions ?? '', /XWayland/i);
@@ -109,10 +109,10 @@ test('MCP stdio server speaks initialize, tools/list (12 tools), and tools/call 
     const promptsRes = (await rpc(7, 'prompts/list')) as {
       result?: { prompts?: Array<{ name: string }> };
     };
-    assert.ok(promptsRes.result?.prompts?.some((p) => p.name === 'hi0-desktop-workflow'));
+    assert.ok(promptsRes.result?.prompts?.some((p) => p.name === 'hi0-computer-workflow'));
 
     const promptGetRes = (await rpc(8, 'prompts/get', {
-      name: 'hi0-desktop-workflow',
+      name: 'hi0-computer-workflow',
     })) as { result?: { messages?: Array<{ content: { text: string } }> } };
     assert.match(promptGetRes.result?.messages?.[0]?.content?.text ?? '', /4-tier|Tiered GUI/i);
   } finally {

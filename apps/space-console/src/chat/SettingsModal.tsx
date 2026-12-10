@@ -842,7 +842,7 @@ export function SettingsModal({
                   <>
                     <div className="hi0-macset__about-hero">
                       <Hi0Wordmark style={{ height: 34, width: 'auto' }} />
-                      <div className="hi0-macset__about-name">Hi0</div>
+                      <div className="hi0-macset__about-name">Hi0 Computer</div>
                       <div className="hi0-macset__about-ver">
                         <span className="hi0-macset__mono">v{HI0_OS_VERSION}</span>
                         <ArcBadge size="sm" tone="info">

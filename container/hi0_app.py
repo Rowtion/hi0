@@ -995,7 +995,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_reg.add_argument("--json", action="store_true", help="Output JSON")
     p_reg.set_defaults(func=_cmd_register)
 
-    p_open = sub.add_parser("open", help="Open any app id, URL, HTML file, or executable/script on Hi0 desktop")
+    p_open = sub.add_parser("open", help="Open any app id, URL, HTML file, or executable/script in Hi0 Computer")
     p_open.add_argument("target", help="App id, http(s):// URL, /workspace/*.html, or executable/script path")
     p_open.add_argument("args", nargs="*", help="Optional arguments")
     p_open.add_argument("--json", action="store_true", help="Output JSON")

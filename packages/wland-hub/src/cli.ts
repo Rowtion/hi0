@@ -37,7 +37,7 @@ async function main() {
         linkedFolders: [],
       };
 
-  const vmName = process.env.HI0_VM_NAME ?? (cloudLocal ? 'hi0-cloud-preview' : 'hi0-space');
+  const vmName = process.env.HI0_VM_NAME ?? (cloudLocal ? 'hi0-cloud-preview' : 'hi0-computer');
   const preferredDisplayPort = Number(process.env.HI0_VM_DISPLAY_PORT ?? (cloudLocal ? 48080 : 18080));
   const preferredLauncherPort = Number(process.env.HI0_VM_LAUNCHER_PORT ?? (cloudLocal ? 48081 : 18081));
 

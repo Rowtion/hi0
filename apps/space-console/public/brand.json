@@ -85,9 +85,9 @@
   ],
   "ecosystem": [
     {
-      "id": "hi0-os",
-      "title": "Hi0 OS",
-      "subtitle": "人类与外部 AI Agent 共处的独立隔离桌面操作系统",
+      "id": "hi0-computer",
+      "title": "Hi0 Computer",
+      "subtitle": "人类与外部 AI Agent 共处的独立隔离桌面环境",
       "layer": "core",
       "children": [
         "hi-space",
@@ -97,8 +97,8 @@
       ]
     },
     {
-      "id": "hi-space",
-      "title": "Hi Space",
+      "id": "desktop-surface",
+      "title": "Desktop Surface",
       "subtitle": "2D 桌面与会话 · 灵动岛四态 · Hi Tap",
       "layer": "surface",
       "children": [

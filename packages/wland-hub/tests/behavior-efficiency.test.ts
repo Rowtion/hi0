@@ -26,7 +26,7 @@ function makeBaseVm(overrides: Partial<McpVmController> = {}): McpVmController {
     async status() {
       return {
         runtime: 'apple-container',
-        vmName: 'hi0-space',
+        vmName: 'hi0-computer',
         image: 'hi0-runtime:v1',
         vmRunning: true,
         waylandReady: true,

@@ -349,7 +349,7 @@ pub fn build_installer_html(
       </span>
     </div>
 
-    <h1 id="title">Hi0 Space</h1>
+    <h1 id="title">Hi0 Computer</h1>
     <p class="sub" id="subtitle"></p>
 
     <!-- Ready -->
@@ -483,7 +483,7 @@ pub fn build_installer_html(
 
     if (mode === 'ready') {{
       cornerEl.textContent = S.cornerInstall;
-      titleEl.textContent = 'Hi0 Space';
+      titleEl.textContent = 'Hi0 Computer';
       subEl.textContent = VERSION + ' · Windows x64';
       showView('view-ready');
     }} else if (mode === 'installing') {{

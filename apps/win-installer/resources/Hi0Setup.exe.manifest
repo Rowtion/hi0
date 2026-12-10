@@ -6,7 +6,7 @@
     name="app.hi0.space.setup"
     type="win32"
   />
-  <description>Hi0 Space Installer</description>
+  <description>Hi0 Computer Installer</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

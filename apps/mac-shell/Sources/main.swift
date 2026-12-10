@@ -23,14 +23,14 @@ private struct ShellStrings {
         switch locale {
         case "zh-Hans":
             return ShellStrings(
-                openSpace: "打开 Hi0",
+                openSpace: "打开 Hi0 Computer",
                 hideWindow: "隐藏窗口",
                 runtimeRunning: "Runtime 运行中",
                 runtimeRunningPort: "Runtime 运行中 · :17700",
                 runtimeStarting: "正在启动 Runtime…",
                 openInBrowser: "在浏览器中打开",
                 reload: "重新加载",
-                quitHi0: "退出 Hi0",
+                quitHi0: "退出 Hi0 Computer",
                 editMenu: "编辑",
                 undo: "撤销",
                 redo: "重做",
@@ -41,14 +41,14 @@ private struct ShellStrings {
             )
         case "zh-Hant":
             return ShellStrings(
-                openSpace: "開啟 Hi0",
+                openSpace: "開啟 Hi0 Computer",
                 hideWindow: "隱藏視窗",
                 runtimeRunning: "Runtime 執行中",
                 runtimeRunningPort: "Runtime 執行中 · :17700",
                 runtimeStarting: "正在啟動 Runtime…",
                 openInBrowser: "在瀏覽器中開啟",
                 reload: "重新載入",
-                quitHi0: "結束 Hi0",
+                quitHi0: "結束 Hi0 Computer",
                 editMenu: "編輯",
                 undo: "還原",
                 redo: "重做",
@@ -59,14 +59,14 @@ private struct ShellStrings {
             )
         case "ja":
             return ShellStrings(
-                openSpace: "Hi0 を開く",
+                openSpace: "Hi0 Computer を開く",
                 hideWindow: "ウインドウを隠す",
                 runtimeRunning: "Runtime 実行中",
                 runtimeRunningPort: "Runtime 実行中 · :17700",
                 runtimeStarting: "Runtime を起動中…",
                 openInBrowser: "ブラウザで開く",
                 reload: "再読み込み",
-                quitHi0: "Hi0 を終了",
+                quitHi0: "Hi0 Computer を終了",
                 editMenu: "編集",
                 undo: "取り消す",
                 redo: "やり直す",
@@ -77,14 +77,14 @@ private struct ShellStrings {
             )
         case "ko":
             return ShellStrings(
-                openSpace: "Hi0 열기",
+                openSpace: "Hi0 Computer 열기",
                 hideWindow: "윈도우 가리기",
                 runtimeRunning: "Runtime 실행 중",
                 runtimeRunningPort: "Runtime 실행 중 · :17700",
                 runtimeStarting: "Runtime 시작 중…",
                 openInBrowser: "브라우저에서 열기",
                 reload: "새로 고침",
-                quitHi0: "Hi0 종료",
+                quitHi0: "Hi0 Computer 종료",
                 editMenu: "편집",
                 undo: "실행 취소",
                 redo: "실행 복귀",
@@ -95,14 +95,14 @@ private struct ShellStrings {
             )
         case "fr":
             return ShellStrings(
-                openSpace: "Ouvrir Hi0",
+                openSpace: "Ouvrir Hi0 Computer",
                 hideWindow: "Masquer la fenêtre",
                 runtimeRunning: "Runtime actif",
                 runtimeRunningPort: "Runtime actif · :17700",
                 runtimeStarting: "Démarrage du Runtime…",
                 openInBrowser: "Ouvrir dans le navigateur",
                 reload: "Recharger",
-                quitHi0: "Quitter Hi0",
+                quitHi0: "Quitter Hi0 Computer",
                 editMenu: "Édition",
                 undo: "Annuler",
                 redo: "Rétablir",
@@ -113,14 +113,14 @@ private struct ShellStrings {
             )
         case "de":
             return ShellStrings(
-                openSpace: "Hi0 öffnen",
+                openSpace: "Hi0 Computer öffnen",
                 hideWindow: "Fenster ausblenden",
                 runtimeRunning: "Runtime aktiv",
                 runtimeRunningPort: "Runtime aktiv · :17700",
                 runtimeStarting: "Runtime wird gestartet…",
                 openInBrowser: "Im Browser öffnen",
                 reload: "Neu laden",
-                quitHi0: "Hi0 beenden",
+                quitHi0: "Hi0 Computer beenden",
                 editMenu: "Bearbeiten",
                 undo: "Widerrufen",
                 redo: "Wiederholen",
@@ -131,14 +131,14 @@ private struct ShellStrings {
             )
         case "es":
             return ShellStrings(
-                openSpace: "Abrir Hi0",
+                openSpace: "Abrir Hi0 Computer",
                 hideWindow: "Ocultar ventana",
                 runtimeRunning: "Runtime en ejecución",
                 runtimeRunningPort: "Runtime en ejecución · :17700",
                 runtimeStarting: "Iniciando Runtime…",
                 openInBrowser: "Abrir en el navegador",
                 reload: "Recargar",
-                quitHi0: "Salir de Hi0",
+                quitHi0: "Salir de Hi0 Computer",
                 editMenu: "Edición",
                 undo: "Deshacer",
                 redo: "Rehacer",
@@ -149,14 +149,14 @@ private struct ShellStrings {
             )
         case "it":
             return ShellStrings(
-                openSpace: "Apri Hi0",
+                openSpace: "Apri Hi0 Computer",
                 hideWindow: "Nascondi finestra",
                 runtimeRunning: "Runtime in esecuzione",
                 runtimeRunningPort: "Runtime in esecuzione · :17700",
                 runtimeStarting: "Avvio di Runtime…",
                 openInBrowser: "Apri nel browser",
                 reload: "Ricarica",
-                quitHi0: "Esci da Hi0",
+                quitHi0: "Esci da Hi0 Computer",
                 editMenu: "Modifica",
                 undo: "Annulla",
                 redo: "Ripristina",
@@ -167,14 +167,14 @@ private struct ShellStrings {
             )
         case "pt-BR":
             return ShellStrings(
-                openSpace: "Abrir Hi0",
+                openSpace: "Abrir Hi0 Computer",
                 hideWindow: "Ocultar janela",
                 runtimeRunning: "Runtime em execução",
                 runtimeRunningPort: "Runtime em execução · :17700",
                 runtimeStarting: "Iniciando Runtime…",
                 openInBrowser: "Abrir no navegador",
                 reload: "Recarregar",
-                quitHi0: "Encerrar Hi0",
+                quitHi0: "Encerrar Hi0 Computer",
                 editMenu: "Editar",
                 undo: "Desfazer",
                 redo: "Refazer",
@@ -185,14 +185,14 @@ private struct ShellStrings {
             )
         case "ru":
             return ShellStrings(
-                openSpace: "Открыть Hi0",
+                openSpace: "Открыть Hi0 Computer",
                 hideWindow: "Скрыть окно",
                 runtimeRunning: "Runtime запущен",
                 runtimeRunningPort: "Runtime запущен · :17700",
                 runtimeStarting: "Запуск Runtime…",
                 openInBrowser: "Открыть в браузере",
                 reload: "Перезагрузить",
-                quitHi0: "Завершить Hi0",
+                quitHi0: "Завершить Hi0 Computer",
                 editMenu: "Правка",
                 undo: "Отменить",
                 redo: "Повторить",
@@ -203,14 +203,14 @@ private struct ShellStrings {
             )
         default:
             return ShellStrings(
-                openSpace: "Open Hi0",
+                openSpace: "Open Hi0 Computer",
                 hideWindow: "Hide Window",
                 runtimeRunning: "Runtime Running",
                 runtimeRunningPort: "Runtime Running · :17700",
                 runtimeStarting: "Starting Runtime…",
                 openInBrowser: "Open in Browser",
                 reload: "Reload",
-                quitHi0: "Quit Hi0",
+                quitHi0: "Quit Hi0 Computer",
                 editMenu: "Edit",
                 undo: "Undo",
                 redo: "Redo",
@@ -378,7 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.backgroundColor = NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .black : .white
         }
-        window.title = "Hi0"
+        window.title = "Hi0 Computer"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
@@ -1082,9 +1082,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let runtime = resolveRuntimePaths() else {
             logShell("runtime or node executable missing")
             showStartupErrorPage(
-                title: currentLocale.hasPrefix("en") ? "Hi0 Runtime Missing" : "未找到 Hi0 本地运行组件",
+                title: currentLocale.hasPrefix("en") ? "Hi0 Computer Runtime Missing" : "未找到 Hi0 Computer 运行组件",
                 detail: currentLocale.hasPrefix("en")
-                    ? "The bundled Hi0 runtime or Node.js (>=22.12) executable could not be found. Reinstall Hi0.app or install Node.js and retry."
+                    ? "The bundled Hi0 Computer runtime or Node.js (>=22.12) executable could not be found. Reinstall Hi0.app or install Node.js and retry."
                     : "未检测到内置运行组件或 Node.js（>=22.12）。请重新安装完整版 Hi0.app，或安装 Node.js 后点击重试。"
             )
             return false
@@ -1148,7 +1148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     self.loadedHub = false
                     self.loadingStarted = false
                     self.showStartupErrorPage(
-                        title: self.currentLocale.hasPrefix("en") ? "Hi0 Service Stopped" : "Hi0 本地服务意外停止",
+                        title: self.currentLocale.hasPrefix("en") ? "Hi0 Computer Service Stopped" : "Hi0 Computer 本地服务意外停止",
                         detail: self.currentLocale.hasPrefix("en")
                             ? "Local runtime exited (code \(terminated.terminationStatus)). Check ~/Library/Logs/Hi0/hi0-hub.log and click Retry."
                             : "本地服务异常退出（退出码 \(terminated.terminationStatus)）。可查看 ~/Library/Logs/Hi0/hi0-hub.log 并点击重试。"
@@ -1165,7 +1165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         } catch {
             logShell("failed to start hi0-hub: \(error.localizedDescription)")
             showStartupErrorPage(
-                title: currentLocale.hasPrefix("en") ? "Failed to Launch Hi0" : "无法启动 Hi0 服务",
+                title: currentLocale.hasPrefix("en") ? "Failed to Launch Hi0 Computer" : "无法启动 Hi0 Computer 服务",
                 detail: error.localizedDescription
             )
             return false
@@ -1208,7 +1208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if attemptsRemaining <= 0 {
                 self.logShell("hub readiness timed out")
                 self.showStartupErrorPage(
-                    title: self.currentLocale.hasPrefix("en") ? "Hi0 Startup Timed Out" : "Hi0 服务启动超时",
+                    title: self.currentLocale.hasPrefix("en") ? "Hi0 Computer Startup Timed Out" : "Hi0 Computer 服务启动超时",
                     detail: self.currentLocale.hasPrefix("en")
                         ? "Could not connect to local service at 127.0.0.1:\(self.hubPort). Check ~/Library/Logs/Hi0/hi0-hub.log and click Retry."
                         : "无法连接到本地服务 127.0.0.1:\(self.hubPort)。请检查 ~/Library/Logs/Hi0/hi0-hub.log 后点击重试。"

@@ -134,7 +134,7 @@ test('HTTP Space FS routes support Trash, binary rejection, and Linux installer 
     vm: {
       status: async () => ({
         runtime: 'apple-container',
-        vmName: 'hi0-space',
+        vmName: 'hi0-computer',
         image: 'hi0-runtime:v1',
         vmRunning: true,
         waylandReady: true,
@@ -143,7 +143,7 @@ test('HTTP Space FS routes support Trash, binary rejection, and Linux installer 
       }),
       ensureRunning: async () => ({
         runtime: 'apple-container',
-        vmName: 'hi0-space',
+        vmName: 'hi0-computer',
         image: 'hi0-runtime:v1',
         vmRunning: true,
         waylandReady: true,
@@ -157,7 +157,7 @@ test('HTTP Space FS routes support Trash, binary rejection, and Linux installer 
       installApp: async () => ({ ok: true }),
       reset: async () => ({
         runtime: 'apple-container',
-        vmName: 'hi0-space',
+        vmName: 'hi0-computer',
         image: 'hi0-runtime:v1',
         vmRunning: false,
         waylandReady: false,

@@ -36,7 +36,7 @@ export const CODE_MODE_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] 
   {
     name: 'hi0_search',
     description:
-      'Discover live Hi0 desktop state (open windows, installed apps, active /host project mounts, devPorts, controlState, recentSessions) AND search on-demand high-speed code recipes + hi0 SDK signatures. Call once at task start (optionally with query like "spreadsheet", "webpage", "pdf", "chart", "browser") and pass declare={action:"new_session", sessionTitle, turnTitle}.',
+      'Discover live Hi0 Computer state (open windows, installed apps, active /host project mounts, devPorts, controlState, recentSessions) AND search on-demand high-speed code recipes + hi0 SDK signatures. Call once at task start (optionally with query like "spreadsheet", "webpage", "pdf", "chart", "browser") and pass declare={action:"new_session", sessionTitle, turnTitle}.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -107,7 +107,7 @@ export const CODE_MODE_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] 
   {
     name: 'hi0_screenshot',
     description:
-      'Capture a visual screenshot of the Hi0 desktop or a specific window/region for visual verification. Prefer `hi0_execute(..., includeScreenshot=true)` at the end of a script — NEVER call hi0_screenshot after every small action.',
+      'Capture a visual screenshot of Hi0 Computer or a specific window/region for visual verification. Prefer `hi0_execute(..., includeScreenshot=true)` at the end of a script — NEVER call hi0_screenshot after every small action.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -143,7 +143,7 @@ export const CODE_MODE_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] 
 
 export const HI0_CODE_MODE_INSTRUCTIONS = [
   'Hi0 Efficiency Model — Code Mode (10-40x faster — every extra LLM round costs 10-30s):',
-  '1. Code First, Stage Second: use `hi0_execute` (Python or JavaScript with pre-imported `hi0` SDK) to generate spreadsheets (openpyxl), reports (markdown/docx/pdf), charts (matplotlib/Pillow/SVG), and interactive HTML pages in 1 turn, then call `hi0.app.launch(...)` to display them live on Hi0 desktop.',
+  '1. Code First, Stage Second: use `hi0_execute` (Python or JavaScript with pre-imported `hi0` SDK) to generate spreadsheets (openpyxl), reports (markdown/docx/pdf), charts (matplotlib/Pillow/SVG), and interactive HTML pages in 1 turn, then call `hi0.app.launch(...)` to display them live in Hi0 Computer.',
   '2. Keep Loops & Filtering in Code: NEVER do cell-by-cell or click-by-click LLM round-trips. Put `hi0.ui.observe()`, filtering, retries, and `for`/`if` GUI loops inside a single `hi0_execute` script so raw DOM/AT-SPI trees stay in the container.',
   '3. Progressive Discovery & Host Workspace Sync: call `hi0_search(query=..., workspacePath="<host project folder if known>")` once at start to mount the user IDE folder at `/host/<name>`, inspect windows/apps, and retrieve high-speed code recipes.',
   '4. Save & Publish ONLY Final Deliverables: write final files into `os.getcwd()` (which is `/host/<project>` when mounted, else `/workspace/out/`) AND call `hi0.deliver(path, "<clear human title in user language>")` — including files built inside GUI apps (save/export to disk first, then call `hi0.deliver`). NEVER publish debug screenshots, CSS/JS modules, or scratch files.',

@@ -175,7 +175,7 @@ const WAVE_FS_SRC = `
 `;
 
 function formatDisplayPath(raw: string): string {
-  if (!raw) return '~/Hi0Space';
+  if (!raw) return '~/Hi0-Computer';
   return raw.replace(/^\/Users\/[^/]+/, '~').replace(/^\/home\/[^/]+/, '~');
 }
 

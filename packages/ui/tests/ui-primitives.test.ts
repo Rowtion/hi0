@@ -72,7 +72,7 @@ test('Input, PasswordField, and Textarea render Field labels, descriptions, and 
   const inputHtml = renderToStaticMarkup(
     React.createElement(Input, {
       label: 'Workspace Name',
-      placeholder: 'hi0-space',
+      placeholder: 'hi0-computer',
       error: 'Name is required',
       required: true,
     }),

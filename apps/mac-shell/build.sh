@@ -139,7 +139,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>Hi0</string>
+  <string>Hi0 Computer</string>
+  <key>CFBundleDisplayName</key>
+  <string>Hi0 Computer</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

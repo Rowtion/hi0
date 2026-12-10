@@ -1,6 +1,6 @@
 # Float Surface
 
-**Quiet depth, in CSS.** A white-on-white surface effect extracted from Hi0 Space — contact shadows, broad diffuse shadows, and a barely visible edge.
+**Quiet depth, in CSS.** A white-on-white surface effect extracted from Hi0 Computer — contact shadows, broad diffuse shadows, and a barely visible edge.
 
 ![Float Surface preview](assets/preview.png)
 
@@ -109,7 +109,7 @@ Themes are explicit; this library does not read or modify your application's the
 ## Design notes
 
 - **Low:** close contact + diffuse 14px offset / 38px blur.
-- **Air:** the original Hi0 Space recipe: close contact + diffuse 28px offset / 76px blur.
+- **Air:** the original Hi0 Computer recipe: close contact + diffuse 28px offset / 76px blur.
 - **High:** a stronger 36px offset / 84px blur for emphasis.
 - White background and white card faces are intentional. Depth comes from shadows, not colored fills.
 - Allow room around cards. An ancestor with `overflow: hidden` clips the diffuse shadow.

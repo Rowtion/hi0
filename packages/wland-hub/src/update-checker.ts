@@ -278,7 +278,7 @@ export async function checkForHi0Update(options: {
         const mRes = await fetchFn(manifestUrl, {
           headers: {
             Accept: 'application/json',
-            'User-Agent': `Hi0-OS/${currentVersion}`,
+            'User-Agent': `Hi0-Computer/${currentVersion}`,
           },
           signal: controller.signal,
         });
@@ -313,7 +313,7 @@ export async function checkForHi0Update(options: {
       const res = await fetchFn(apiUrl, {
         headers: {
           Accept: 'application/vnd.github+json',
-          'User-Agent': `Hi0-OS/${currentVersion}`,
+          'User-Agent': `Hi0-Computer/${currentVersion}`,
         },
         signal: controller.signal,
       });

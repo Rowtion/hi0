@@ -596,7 +596,7 @@ export class MacAppUpdater {
     if (!this.canSelfUpdate()) {
       this.update({
         phase: 'error',
-        error: 'In-app self-update is only available from an installed Hi0 desktop app.',
+        error: 'In-app self-update is only available from an installed Hi0 Computer app.',
       });
       return this.getSnapshot();
     }

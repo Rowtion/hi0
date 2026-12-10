@@ -3367,7 +3367,7 @@ def _download_artifact(url: str, dst_path: str, expected_sha256: str | None = No
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or not parsed.netloc:
         raise ValueError(f"Artifact URL must use HTTPS: {url}")
-    req = urllib.request.Request(url, headers={"User-Agent": "hi0-space-installer/2.2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "hi0-computer-installer/2.2"})
     h = hashlib.sha256()
     tmp_path = f"{dst_path}.part.{os.getpid()}"
     try:

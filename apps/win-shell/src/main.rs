@@ -36,8 +36,8 @@ use crate::win32::{
     SingleInstanceGuard,
 };
 
-const WINDOW_TITLE: &str = "Hi0 Space";
-const SINGLE_INSTANCE_MUTEX: &str = "Local\\Hi0SpaceSingleInstanceMutex";
+const WINDOW_TITLE: &str = "Hi0 Computer";
+const SINGLE_INSTANCE_MUTEX: &str = "Local\\Hi0ComputerSingleInstanceMutex";
 const WEBVIEW2_DOWNLOAD_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../resources/tray-icon.png");
 
@@ -456,14 +456,14 @@ fn main() {
             log_shell(&format!("failed to initialize WebView2: {err}"));
             let (title, msg) = if initial_locale.starts_with("zh") {
                 (
-                    "Hi0 Space 需要 Microsoft Edge WebView2",
+                    "Hi0 Computer 需要 Microsoft Edge WebView2",
                     format!(
                         "未能初始化 Microsoft Edge WebView2 运行时：\n{err}\n\n是否立即打开微软官方页面下载安装 WebView2？"
                     ),
                 )
             } else {
                 (
-                    "Hi0 Space Requires Microsoft Edge WebView2",
+                    "Hi0 Computer Requires Microsoft Edge WebView2",
                     format!(
                         "Failed to initialize Microsoft Edge WebView2 Runtime:\n{err}\n\nOpen Microsoft's official WebView2 download page now?"
                     ),

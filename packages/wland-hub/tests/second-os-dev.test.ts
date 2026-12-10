@@ -123,7 +123,7 @@ test('Portless HTTP proxy, alias routing, and host local TCP forward work end-to
       async status() {
         return {
           runtime: 'apple-container',
-          vmName: 'hi0-space',
+          vmName: 'hi0-computer',
           image: 'hi0-runtime:v1',
           vmRunning: true,
           waylandReady: true,

@@ -285,7 +285,7 @@ test('hi0 uninstall previews without --yes and executes cleanup when --yes is pa
         return { ok: true, stdout: 'container CLI version 1.7.1', stderr: '' };
       }
       if (file === 'container' && args[0] === 'list') {
-        return { ok: true, stdout: 'ID IMAGE STATE\nhi0-space hi0-runtime:v1 stopped\n', stderr: '' };
+        return { ok: true, stdout: 'ID IMAGE STATE\nhi0-computer hi0-runtime:v1 stopped\n', stderr: '' };
       }
       if (file === 'container' && args[0] === 'image' && args[1] === 'ls') {
         return { ok: true, stdout: 'NAME TAG DIGEST\nhi0-runtime v1 sha256:123\n', stderr: '' };
@@ -311,7 +311,7 @@ test('hi0 uninstall previews without --yes and executes cleanup when --yes is pa
     assert.equal(previewJson.ok, true);
     assert.equal(previewJson.dryRun, true);
     assert.equal(previewJson.requiresConfirmation, true);
-    assert.deepEqual(previewJson.plan.containers, ['hi0-space']);
+    assert.deepEqual(previewJson.plan.containers, ['hi0-computer']);
     assert.equal(existsSync(join(home, '.agents', 'skills', 'hi0-computer', 'SKILL.md')), true);
 
     const execRes = await runCli(['uninstall', '--yes', '--json'], {

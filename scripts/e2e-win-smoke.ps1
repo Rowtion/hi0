@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  End-to-end Windows installer & runtime smoke test for Hi0 Space.
+  End-to-end Windows installer & runtime smoke test for Hi0 Computer.
   Verifies:
     1. Silent NSIS per-user installation (/S) + installed layout + HKCU registry metadata
     2. Launching installed Hi0.exe -> bundled node.exe Hub readiness -> /api/status, /, /api/system/bootstrap
@@ -29,7 +29,7 @@ if (-not $SetupExe) {
 Write-Host "E2E Smoke Test using installer: $SetupExe"
 
 $InstallDir = Join-Path $env:ProgramFiles 'Hi0'
-$RegKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space'
+$RegKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer'
 $Hi0Exe = Join-Path $InstallDir 'Hi0.exe'
 $UninstallExe = Join-Path $InstallDir 'Uninstall.exe'
 $BundledNode = Join-Path $InstallDir 'runtime\node.exe'
@@ -61,7 +61,7 @@ foreach ($required in @($Hi0Exe, $UninstallExe, $BundledNode, $BundledCli, $Bund
   }
 }
 $reg = Get-ItemProperty -Path $RegKey -ErrorAction Stop
-if ($reg.DisplayName -ne 'Hi0 Space') {
+if ($reg.DisplayName -ne 'Hi0 Computer') {
   throw "Unexpected Uninstall DisplayName: $($reg.DisplayName)"
 }
 Write-Host "  OK: Installed to $InstallDir (version $($reg.DisplayVersion))"

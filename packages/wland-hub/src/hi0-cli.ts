@@ -351,19 +351,19 @@ async function checkVmRuntime(
       };
     }
     const list = await execFn('wsl.exe', ['-l', '-q'], 5_000);
-    const hasDistro = list.ok && /hi0-space/i.test(list.stdout.replace(/\0/g, ''));
+    const hasDistro = list.ok && /(?:hi0-computer|hi0computer)/i.test(list.stdout.replace(/\0/g, ''));
     return hasDistro
       ? {
           id: 'vm-runtime',
           label: 'VM Runtime (WSL 2)',
           status: 'pass',
-          detail: 'WSL 2 ready, hi0-space distro imported',
+          detail: 'WSL 2 ready, Hi0Computer distro imported',
         }
       : {
           id: 'vm-runtime',
           label: 'VM Runtime (WSL 2)',
           status: 'warn',
-          detail: 'WSL 2 available, hi0-space distro not imported yet',
+          detail: 'WSL 2 available, Hi0Computer distro not imported yet',
           advice: 'Launch Hi0 Computer once to import the Linux runtime distro.',
         };
   }

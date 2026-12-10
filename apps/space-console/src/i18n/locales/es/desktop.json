@@ -174,7 +174,7 @@
   "stage.agentStrip.managing": "Agente activo",
   "stage.agentStrip.switchWindowAria": "Cambiar ventana observada",
   "stage.agentStrip.executingFallback": "Ejecutando…",
-  "stage.canvasAria": "Escritorio de Hi0",
+  "stage.canvasAria": "Escritorio de Hi0 Computer",
   "stage.status.waking": "Iniciando sistema…",
   "stage.status.spaceConflict": "La carpeta de espacio no está vacía",
   "stage.status.needContainerCli": "Se requiere el motor Apple container",

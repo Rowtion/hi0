@@ -3325,7 +3325,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         ? await options.vm.status()
         : {
             runtime: defaultRuntime,
-            vmName: 'hi0-space',
+            vmName: 'hi0-computer',
             image: 'hi0-runtime:v1',
             guestArch: getDefaultGuestArch(),
             vmRunning: false,
@@ -4803,7 +4803,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             result: {
               protocolVersion: clientVersion,
               capabilities: { tools: {}, resources: {}, prompts: {} },
-              serverInfo: { name: 'hi0-runtime', version: '0.1.8' },
+              serverInfo: { name: 'hi0-computer', version: '0.1.8' },
               instructions:
                 mcpToolMode === 'legacy'
                   ? `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Private home: ${osUsers.containerHomePath(resolvedUser)}; shared dir: /workspace/global.${resourceSummary}${devEnvNote} ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec. Resources: hi0://space/overview, hi0://store/catalog, hi0://apps/<appId>/guide. For login/2FA, call human_takeover (Hi0 never stores passwords). ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`
@@ -5904,7 +5904,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       if (demoMode || !appUpdater.canSelfUpdate()) {
         sendJson(res, 400, {
           ok: false,
-          error: 'In-app self-update is only supported in an installed Hi0 desktop app',
+          error: 'In-app self-update is only supported in an installed Hi0 Computer app',
         });
         return;
       }
@@ -5937,7 +5937,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       if (demoMode || !appUpdater.canSelfUpdate()) {
         sendJson(res, 400, {
           ok: false,
-          error: 'In-app self-update is only supported in an installed Hi0 desktop app',
+          error: 'In-app self-update is only supported in an installed Hi0 Computer app',
         });
         return;
       }

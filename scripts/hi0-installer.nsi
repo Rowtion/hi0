@@ -1,4 +1,4 @@
-; Hi0 Space — Native Windows x64 Installer (Admin Setup + Silent Sandbox Prep, Zero Plugin DLLs)
+; Hi0 Computer — Native Windows x64 Installer (Admin Setup + Silent Sandbox Prep, Zero Plugin DLLs)
 Unicode True
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
@@ -10,10 +10,10 @@ Unicode True
   !define PRODUCT_ARCH "x64"
 !endif
 
-Name "Hi0 Space ${PRODUCT_VERSION}"
+Name "Hi0 Computer ${PRODUCT_VERSION}"
 OutFile "${OUT_FILE}"
 InstallDir "$PROGRAMFILES64\Hi0"
-InstallDirRegKey HKLM "Software\Hi0Space" "InstallDir"
+InstallDirRegKey HKLM "Software\Hi0Computer" "InstallDir"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 
@@ -22,7 +22,7 @@ SetCompressor /SOLID lzma
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION "LaunchHi0NonElevated"
-!define MUI_FINISHPAGE_RUN_TEXT "Launch Hi0 Space"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch Hi0 Computer"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -48,7 +48,7 @@ Function LaunchHi0NonElevated
   Exec 'explorer.exe "$INSTDIR\Hi0.exe"'
 FunctionEnd
 
-Section "Hi0 Space" SecMain
+Section "Hi0 Computer" SecMain
   ; 1. Stop any running Hi0.exe / bundled node.exe silently using our own GUI-subsystem binary
   ;    (no nsExec.dll / no third-party NSIS plugin DLLs -> zero Windows Smart App Control blocks)
   SetOutPath "$TEMP"
@@ -58,11 +58,11 @@ Section "Hi0 Space" SecMain
 
   ; 2. Clean up any legacy per-user install (v0.1.0-alpha.1 / early alpha.2) to prevent duplicates
   SetShellVarContext current
-  Delete "$DESKTOP\Hi0 Space.lnk"
-  RMDir /r "$SMPROGRAMS\Hi0 Space"
+  Delete "$DESKTOP\Hi0 Computer.lnk"
+  RMDir /r "$SMPROGRAMS\Hi0 Computer"
   RMDir /r "$LOCALAPPDATA\Programs\Hi0"
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space"
-  DeleteRegKey HKCU "Software\Hi0Space"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer"
+  DeleteRegKey HKCU "Software\Hi0Computer"
 
   ; 3. Install cleanly into Program Files (all users, read-only runtime dir)
   SetShellVarContext all
@@ -80,24 +80,24 @@ Section "Hi0 Space" SecMain
   skip_sandbox:
 
   ; 5. Write native 64-bit HKLM installation & Add/Remove Programs metadata
-  WriteRegStr HKLM "Software\Hi0Space" "InstallDir" "$INSTDIR"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space" "DisplayName" "Hi0 Space"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space" "DisplayVersion" "${PRODUCT_VERSION}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space" "Publisher" "Hi0"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space" "DisplayIcon" "$INSTDIR\Hi0.exe"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space" "NoModify" 1
-  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space" "NoRepair" 1
+  WriteRegStr HKLM "Software\Hi0Computer" "InstallDir" "$INSTDIR"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer" "DisplayName" "Hi0 Computer"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer" "DisplayVersion" "${PRODUCT_VERSION}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer" "Publisher" "Hi0"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer" "DisplayIcon" "$INSTDIR\Hi0.exe"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer" "NoModify" 1
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer" "NoRepair" 1
 
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
-  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space" "EstimatedSize" "$0"
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer" "EstimatedSize" "$0"
 
   ; 6. Start Menu & Desktop shortcuts
-  CreateDirectory "$SMPROGRAMS\Hi0 Space"
-  CreateShortcut "$SMPROGRAMS\Hi0 Space\Hi0 Space.lnk" "$INSTDIR\Hi0.exe" "" "$INSTDIR\Hi0.exe" 0
-  CreateShortcut "$SMPROGRAMS\Hi0 Space\Uninstall Hi0 Space.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\Uninstall.exe" 0
-  CreateShortcut "$DESKTOP\Hi0 Space.lnk" "$INSTDIR\Hi0.exe" "" "$INSTDIR\Hi0.exe" 0
+  CreateDirectory "$SMPROGRAMS\Hi0 Computer"
+  CreateShortcut "$SMPROGRAMS\Hi0 Computer\Hi0 Computer.lnk" "$INSTDIR\Hi0.exe" "" "$INSTDIR\Hi0.exe" 0
+  CreateShortcut "$SMPROGRAMS\Hi0 Computer\Uninstall Hi0 Computer.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\Uninstall.exe" 0
+  CreateShortcut "$DESKTOP\Hi0 Computer.lnk" "$INSTDIR\Hi0.exe" "" "$INSTDIR\Hi0.exe" 0
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 SectionEnd
@@ -111,10 +111,10 @@ Section "Uninstall"
   after_stop:
 
   SetShellVarContext all
-  Delete "$DESKTOP\Hi0 Space.lnk"
-  Delete "$SMPROGRAMS\Hi0 Space\Hi0 Space.lnk"
-  Delete "$SMPROGRAMS\Hi0 Space\Uninstall Hi0 Space.lnk"
-  RMDir "$SMPROGRAMS\Hi0 Space"
+  Delete "$DESKTOP\Hi0 Computer.lnk"
+  Delete "$SMPROGRAMS\Hi0 Computer\Hi0 Computer.lnk"
+  Delete "$SMPROGRAMS\Hi0 Computer\Uninstall Hi0 Computer.lnk"
+  RMDir "$SMPROGRAMS\Hi0 Computer"
 
   RMDir /r "$INSTDIR\runtime"
   Delete "$INSTDIR\Hi0.exe"
@@ -122,6 +122,6 @@ Section "Uninstall"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 
-  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space"
-  DeleteRegKey HKLM "Software\Hi0Space"
+  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer"
+  DeleteRegKey HKLM "Software\Hi0Computer"
 SectionEnd

@@ -5,7 +5,7 @@ import { forwardRef, type CSSProperties, type HTMLAttributes } from 'react';
 export type SurfaceElevation = 'low' | 'air' | 'high';
 export type SurfaceTheme = 'light' | 'dark';
 export interface FloatingSurfaceProps extends HTMLAttributes<HTMLDivElement> {
-  /** Contact + diffuse shadow. Default: air, the original Hi0 Space surface. */
+  /** Contact + diffuse shadow. Default: air, the original Hi0 Computer surface. */
   elevation?: SurfaceElevation;
   /** Omit to inherit the nearest data-float-theme container; defaults to light. */
   theme?: SurfaceTheme;

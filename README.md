@@ -182,7 +182,7 @@ Dragging `Hi0.app` to the macOS Trash removes the app bundle only — it cannot 
   ```
 - **Manual macOS cleanup** (if you already deleted `Hi0.app`):
   ```bash
-  container stop hi0-space; container delete hi0-space
+  container stop hi0-computer; container delete hi0-computer
   container image delete hi0-runtime:v1
   rm -rf ~/Library/Application\ Support/Hi0 ~/Library/Caches/Hi0 ~/Library/Logs/Hi0 \
          ~/Library/Caches/app.hi0.space ~/Library/WebKit/app.hi0.space \

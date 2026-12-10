@@ -106,7 +106,7 @@ pub fn default_install_dir() -> PathBuf {
     #[cfg(windows)]
     {
         let (code, out) = run_ps_hidden(
-            "$p = (Get-ItemProperty -Path 'HKLM:\\Software\\Hi0Space' -Name 'InstallDir' -ErrorAction SilentlyContinue).InstallDir; if ($p) { Write-Output $p }",
+            "$p = (Get-ItemProperty -Path 'HKLM:\\Software\\Hi0Computer' -Name 'InstallDir' -ErrorAction SilentlyContinue).InstallDir; if ($p) { Write-Output $p }",
         );
         if code == 0 {
             let trimmed = out.trim();
@@ -152,11 +152,11 @@ $ErrorActionPreference = 'SilentlyContinue'
 $legacyDir = Join-Path $env:LOCALAPPDATA 'Programs\Hi0'
 if (Test-Path $legacyDir) { Remove-Item -Recurse -Force $legacyDir }
 $userDesktop = [Environment]::GetFolderPath('Desktop')
-Remove-Item -Force (Join-Path $userDesktop 'Hi0 Space.lnk')
-$userStart = Join-Path ([Environment]::GetFolderPath('Programs')) 'Hi0 Space'
+Remove-Item -Force (Join-Path $userDesktop 'Hi0 Computer.lnk')
+$userStart = Join-Path ([Environment]::GetFolderPath('Programs')) 'Hi0 Computer'
 if (Test-Path $userStart) { Remove-Item -Recurse -Force $userStart }
-Remove-Item -Recurse -Force 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space'
-Remove-Item -Recurse -Force 'HKCU:\Software\Hi0Space'
+Remove-Item -Recurse -Force 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer'
+Remove-Item -Recurse -Force 'HKCU:\Software\Hi0Computer'
 "#;
         let _ = run_ps_hidden(script);
     }
@@ -203,12 +203,12 @@ $ver = '{ver_str}'
 $hi0Exe = Join-Path $instDir 'Hi0.exe'
 $uninstExe = Join-Path $instDir 'Uninstall.exe'
 
-New-Item -Path 'HKLM:\Software\Hi0Space' -Force | Out-Null
-Set-ItemProperty -Path 'HKLM:\Software\Hi0Space' -Name 'InstallDir' -Value $instDir
+New-Item -Path 'HKLM:\Software\Hi0Computer' -Force | Out-Null
+Set-ItemProperty -Path 'HKLM:\Software\Hi0Computer' -Name 'InstallDir' -Value $instDir
 
-$uninstKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space'
+$uninstKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer'
 New-Item -Path $uninstKey -Force | Out-Null
-Set-ItemProperty -Path $uninstKey -Name 'DisplayName' -Value 'Hi0 Space'
+Set-ItemProperty -Path $uninstKey -Name 'DisplayName' -Value 'Hi0 Computer'
 Set-ItemProperty -Path $uninstKey -Name 'DisplayVersion' -Value $ver
 Set-ItemProperty -Path $uninstKey -Name 'Publisher' -Value 'Hi0'
 Set-ItemProperty -Path $uninstKey -Name 'DisplayIcon' -Value $hi0Exe
@@ -219,16 +219,16 @@ Set-ItemProperty -Path $uninstKey -Name 'NoRepair' -Value 1 -Type DWord
 Set-ItemProperty -Path $uninstKey -Name 'EstimatedSize' -Value {size_kb} -Type DWord
 
 $ws = New-Object -ComObject WScript.Shell
-$commonStart = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Hi0 Space'
+$commonStart = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Hi0 Computer'
 New-Item -ItemType Directory -Path $commonStart -Force | Out-Null
 
-$scApp = $ws.CreateShortcut((Join-Path $commonStart 'Hi0 Space.lnk'))
+$scApp = $ws.CreateShortcut((Join-Path $commonStart 'Hi0 Computer.lnk'))
 $scApp.TargetPath = $hi0Exe
 $scApp.WorkingDirectory = $instDir
 $scApp.IconLocation = ($hi0Exe + ',0')
 $scApp.Save()
 
-$scUn = $ws.CreateShortcut((Join-Path $commonStart 'Uninstall Hi0 Space.lnk'))
+$scUn = $ws.CreateShortcut((Join-Path $commonStart 'Uninstall Hi0 Computer.lnk'))
 $scUn.TargetPath = $uninstExe
 $scUn.Arguments = '--uninstall'
 $scUn.IconLocation = ($uninstExe + ',0')
@@ -236,7 +236,7 @@ $scUn.Save()
 
 if ({desktop_flag}) {{
   $commonDesktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
-  $scDesk = $ws.CreateShortcut((Join-Path $commonDesktop 'Hi0 Space.lnk'))
+  $scDesk = $ws.CreateShortcut((Join-Path $commonDesktop 'Hi0 Computer.lnk'))
   $scDesk.TargetPath = $hi0Exe
   $scDesk.WorkingDirectory = $instDir
   $scDesk.IconLocation = ($hi0Exe + ',0')
@@ -345,24 +345,27 @@ $ErrorActionPreference = 'SilentlyContinue'
 $instDir = '{dir_str}'
 
 $commonDesktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
-Remove-Item -Force (Join-Path $commonDesktop 'Hi0 Space.lnk')
-$commonStart = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Hi0 Space'
+Remove-Item -Force (Join-Path $commonDesktop 'Hi0 Computer.lnk')
+$commonStart = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Hi0 Computer'
 if (Test-Path $commonStart) {{ Remove-Item -Recurse -Force $commonStart }}
 
 $userDesktop = [Environment]::GetFolderPath('Desktop')
-Remove-Item -Force (Join-Path $userDesktop 'Hi0 Space.lnk')
-$userStart = Join-Path ([Environment]::GetFolderPath('Programs')) 'Hi0 Space'
+Remove-Item -Force (Join-Path $userDesktop 'Hi0 Computer.lnk')
+$userStart = Join-Path ([Environment]::GetFolderPath('Programs')) 'Hi0 Computer'
 if (Test-Path $userStart) {{ Remove-Item -Recurse -Force $userStart }}
 
-Remove-Item -Recurse -Force 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space'
-Remove-Item -Recurse -Force 'HKLM:\Software\Hi0Space'
-Remove-Item -Recurse -Force 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Space'
-Remove-Item -Recurse -Force 'HKCU:\Software\Hi0Space'
+Remove-Item -Recurse -Force 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer'
+Remove-Item -Recurse -Force 'HKLM:\Software\Hi0Computer'
+Remove-Item -Recurse -Force 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hi0Computer'
+Remove-Item -Recurse -Force 'HKCU:\Software\Hi0Computer'
 
 if ({purge_flag}) {{
+  wsl.exe --terminate Hi0Computer 2>$null
+  wsl.exe --unregister Hi0Computer 2>$null
   $appData = Join-Path $env:LOCALAPPDATA 'Hi0'
   Remove-Item -Recurse -Force (Join-Path $appData 'webview2')
   Remove-Item -Recurse -Force (Join-Path $appData 'logs')
+  Remove-Item -Recurse -Force (Join-Path $appData 'wsl')
 }}
 
 if (Test-Path $instDir) {{

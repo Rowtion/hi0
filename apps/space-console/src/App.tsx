@@ -344,7 +344,7 @@ export function App() {
   });
   const onboardingAutoSkipCheckedRef = useRef(false);
 
-  // If opened from an external browser or IDE side-pane (fresh localStorage) while Hi0 Space
+  // If opened from an external browser or IDE side-pane (fresh localStorage) while Hi0 Computer
   // is already initialized and running, skip onboarding automatically instead of re-prompting.
   useEffect(() => {
     if (demoMode || embedMode || !osOnboardingOpen || onboardingAutoSkipCheckedRef.current) return;

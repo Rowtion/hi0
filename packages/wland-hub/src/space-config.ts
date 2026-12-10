@@ -111,8 +111,8 @@ export function defaultVisibleSpaceDir(): string {
   const home = homedir();
   const candidates = [
     join(home, 'Hi0'),
-    join(home, 'Hi0-Space'),
-    ...Array.from({ length: 18 }, (_, i) => join(home, `Hi0-Space-${i + 2}`)),
+    join(home, 'Hi0-Computer'),
+    ...Array.from({ length: 18 }, (_, i) => join(home, `Hi0-Computer-${i + 2}`)),
   ];
   for (const candidate of candidates) {
     const resolved = resolve(candidate);
@@ -128,7 +128,7 @@ export function defaultVisibleSpaceDir(): string {
       continue;
     }
   }
-  return join(home, `Hi0-Space-${Date.now()}`);
+  return join(home, `Hi0-Computer-${Date.now()}`);
 }
 
 export function expandUserPath(rawPath: string): string {

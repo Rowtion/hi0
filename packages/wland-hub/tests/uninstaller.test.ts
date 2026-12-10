@@ -55,7 +55,7 @@ test('getWorkspaceProtectionReason guards home dir, system dirs, symlinks, and s
     writeFileSync(join(pkgRepo, 'package.json'), '{"name":"demo"}\n', 'utf8');
     assert.match(getWorkspaceProtectionReason(pkgRepo, home, 'darwin') ?? '', /package\.json/);
 
-    const safeWorkspace = join(home, 'Hi0-Space');
+    const safeWorkspace = join(home, 'Hi0-Computer');
     mkdirSync(safeWorkspace, { recursive: true });
     assert.equal(getWorkspaceProtectionReason(safeWorkspace, home, 'darwin'), null);
 
@@ -109,7 +109,7 @@ test('inspectUninstallPlan and executeUninstall cleanly remove macOS runtime, MC
     const baseDataDir = join(home, 'Library', 'Application Support', 'Hi0');
     const logsDir = join(home, 'Library', 'Logs', 'Hi0');
     const cacheDir = join(home, 'Library', 'Caches', 'Hi0');
-    const workspaceDir = join(home, 'Hi0-Space');
+    const workspaceDir = join(home, 'Hi0-Computer');
     const skillDir = join(home, '.agents', 'skills', 'hi0-computer');
     const bundlePath = join(home, 'Applications', 'Hi0.app');
 
@@ -143,7 +143,7 @@ test('inspectUninstallPlan and executeUninstall cleanly remove macOS runtime, MC
         return { ok: true, stdout: 'container CLI version 1.7.1', stderr: '' };
       }
       if (file === 'container' && args[0] === 'list') {
-        return { ok: true, stdout: 'ID IMAGE STATE\nhi0-space hi0-runtime:v1 running\n', stderr: '' };
+        return { ok: true, stdout: 'ID IMAGE STATE\nhi0-computer hi0-runtime:v1 running\n', stderr: '' };
       }
       if (file === 'container' && args[0] === 'image' && args[1] === 'ls') {
         return { ok: true, stdout: 'NAME TAG DIGEST\nhi0-runtime v1 sha256:abc\n', stderr: '' };
@@ -161,7 +161,7 @@ test('inspectUninstallPlan and executeUninstall cleanly remove macOS runtime, MC
     });
 
     assert.equal(plan.runtimeKind, 'apple-container');
-    assert.deepEqual(plan.containers, ['hi0-space']);
+    assert.deepEqual(plan.containers, ['hi0-computer']);
     assert.deepEqual(plan.images, ['hi0-runtime:v1']);
     assert.equal(plan.connectedMcpClients.length, 1);
     assert.equal(plan.connectedMcpClients[0]?.id, 'codex');
@@ -221,8 +221,8 @@ test('inspectUninstallPlan and executeUninstall cleanly remove macOS runtime, MC
 
     assert.equal(realRes.ok, true);
     assert.equal(realRes.willQuit, true);
-    assert.ok(calls.some((c) => c.file === 'container' && c.args.join(' ') === 'stop hi0-space'));
-    assert.ok(calls.some((c) => c.file === 'container' && c.args.join(' ') === 'delete hi0-space'));
+    assert.ok(calls.some((c) => c.file === 'container' && c.args.join(' ') === 'stop hi0-computer'));
+    assert.ok(calls.some((c) => c.file === 'container' && c.args.join(' ') === 'delete hi0-computer'));
     assert.ok(calls.some((c) => c.file === 'container' && c.args.join(' ') === 'image delete hi0-runtime:v1'));
     assert.ok(calls.some((c) => c.file === 'container' && c.args.join(' ') === 'system stop'));
 
@@ -256,14 +256,14 @@ test('executeUninstall supports WSL 2 on Windows and Docker on Linux', async () 
         baseDataDir: join(home, 'AppData', 'Local', 'Hi0'),
         execFn: async (file, args) => {
           winCalls.push(`${file} ${args.join(' ')}`);
-          if (args[0] === '-l') return { ok: true, stdout: 'Ubuntu\r\nhi0-space\r\n', stderr: '' };
+          if (args[0] === '-l') return { ok: true, stdout: 'Ubuntu\r\nHi0Computer\r\n', stderr: '' };
           return { ok: true, stdout: '', stderr: '' };
         },
       },
     );
     assert.equal(winRes.ok, true);
-    assert.ok(winCalls.includes('wsl.exe --terminate hi0-space'));
-    assert.ok(winCalls.includes('wsl.exe --unregister hi0-space'));
+    assert.ok(winCalls.includes('wsl.exe --terminate Hi0Computer'));
+    assert.ok(winCalls.includes('wsl.exe --unregister Hi0Computer'));
 
     const linuxCalls: string[] = [];
     const linuxRes = await executeUninstall(
@@ -275,14 +275,14 @@ test('executeUninstall supports WSL 2 on Windows and Docker on Linux', async () 
         baseDataDir: join(home, '.local', 'share', 'hi0'),
         execFn: async (file, args) => {
           linuxCalls.push(`${file} ${args.join(' ')}`);
-          if (args[0] === 'ps') return { ok: true, stdout: 'hi0-space\thi0-runtime:v1\n', stderr: '' };
+          if (args[0] === 'ps') return { ok: true, stdout: 'hi0-computer\thi0-runtime:v1\n', stderr: '' };
           if (args[0] === 'images') return { ok: true, stdout: 'hi0-runtime:v1\n', stderr: '' };
           return { ok: true, stdout: '', stderr: '' };
         },
       },
     );
     assert.equal(linuxRes.ok, true);
-    assert.ok(linuxCalls.includes('docker rm -f hi0-space'));
+    assert.ok(linuxCalls.includes('docker rm -f hi0-computer'));
     assert.ok(linuxCalls.includes('docker rmi -f hi0-runtime:v1'));
   } finally {
     rmSync(home, { recursive: true, force: true });

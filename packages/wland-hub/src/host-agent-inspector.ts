@@ -115,7 +115,7 @@ function extractFirstHeadingOrLine(text: string): string {
 
 function detectHi0Related(name: string, source: string | undefined, content: string): boolean {
   const lowerName = name.toLowerCase();
-  if (lowerName === 'hi0' || lowerName.startsWith('hi0-') || lowerName.includes('hi0-space')) {
+  if (lowerName === 'hi0' || lowerName.startsWith('hi0-') || lowerName.includes('hi0-computer')) {
     return true;
   }
   if (source && source.toLowerCase().includes('hi0')) {
@@ -125,7 +125,9 @@ function detectHi0Related(name: string, source: string | undefined, content: str
   if (
     sample.includes('hi0://') ||
     sample.includes('hi0-runtime') ||
-    sample.includes('hi0 space') ||
+    sample.includes('hi0-computer') ||
+    sample.includes('hi0 computer') ||
+    sample.includes('hi0_execute') ||
     sample.includes('hi0-app')
   ) {
     return true;
@@ -286,7 +288,7 @@ function readJsonMcpServers(
         byName.set(name, {
           name,
           transport,
-          isHi0: lower === 'hi0' || lower === 'hi0-runtime',
+          isHi0: lower === 'hi0' || lower === 'hi0-computer' || lower === 'hi0-runtime',
         });
       }
     }
@@ -319,7 +321,7 @@ function readDshCordisMcpServers(homeDir: string): InspectedMcpServerSummary[] {
             byName.set(currentName, {
               name: currentName,
               transport: 'unknown',
-              isHi0: lower === 'hi0' || lower === 'hi0-runtime',
+              isHi0: lower === 'hi0' || lower === 'hi0-computer' || lower === 'hi0-runtime',
             });
           }
           continue;
@@ -358,7 +360,7 @@ function readTomlMcpServers(configPath: string): InspectedMcpServerSummary[] {
           byName.set(name, {
             name,
             transport: 'unknown',
-            isHi0: lower === 'hi0' || lower === 'hi0-runtime',
+            isHi0: lower === 'hi0' || lower === 'hi0-computer' || lower === 'hi0-runtime',
           });
         }
         continue;

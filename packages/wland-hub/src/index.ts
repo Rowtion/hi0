@@ -236,7 +236,7 @@ export class InputArbiter {
       } else {
         const hint =
           this.state === 'HUMAN_TAKEOVER' && !this.locked
-            ? 'Human is briefly interacting with the Hi0 desktop; control automatically returns to AGENT_CONTROL once they switch windows or go idle for a few seconds.'
+            ? 'Human is briefly interacting with Hi0 Computer; control automatically returns to AGENT_CONTROL once they switch windows or go idle for a few seconds.'
             : 'Ask the user to hand control back to Agent in Hi0 (click the handback check button on the Dynamic Island or POST /api/control/handback) to enter AGENT_CONTROL.';
         return this.deny(
           'HUMAN_IN_CONTROL',

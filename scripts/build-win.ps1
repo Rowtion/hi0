@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-  Build self-contained Hi0 Windows desktop app (Hi0.exe + embedded Node.js + wland-hub + space-console)
+  Build self-contained Hi0 Computer Windows app (Hi0.exe + embedded Node.js + wland-hub + space-console)
   and package both portable ZIP and NSIS Setup installer.
 
 .PARAMETER Arch

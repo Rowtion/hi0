@@ -88,7 +88,7 @@ export const MCP_RESOURCE_TEMPLATES: readonly McpResourceTemplateDescriptor[] = 
 
 export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
   {
-    name: 'hi0-desktop-workflow',
+    name: 'hi0-computer-workflow',
     description:
       'Core 4-tier Computer Use routing (Shell -> CDP -> AT-SPI -> Vision) and human handoff rules for Hi0.',
   },
@@ -298,16 +298,16 @@ export function getMcpPrompt(
   const topic = typeof args.topic === 'string' && args.topic.trim() ? args.topic.trim() : '';
 
   switch (name) {
-    case 'hi0-desktop-workflow':
+    case 'hi0-computer-workflow':
       return {
-        description: 'Hi0 4-tier Computer Use routing and non-blocking workflow patterns.',
+        description: 'Hi0 Computer 4-tier Computer Use routing and non-blocking workflow patterns.',
         messages: [
           {
             role: 'user',
             content: {
               type: 'text',
               text: [
-                '# Hi0 Desktop Workflow',
+                '# Hi0 Computer Workflow',
                 '',
                 '1. **Prefer Shell & Files (`shell_exec`, `workspace_files`)** for code, data, and downloads — these keep running cleanly even during casual human desktop touches.',
                 '2. **Tiered GUI Routing**: Use `ui_observe` + `ui_act` (T1 CDP / T2 AT-SPI2) first; reserve `ui_pointer` and `ui_screenshot` for visual canvases or visual QA.',

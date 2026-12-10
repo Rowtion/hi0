@@ -599,7 +599,7 @@ export class OsUserManager {
 
   checkToolAccess(user: OsUser, tool: string, input?: Record<string, unknown>): { allowed: boolean; reason?: string } {
     if (!user.enabled) {
-      return { allowed: false, reason: `用户「${user.displayName}」已在 Hi0 OS 中停用` };
+      return { allowed: false, reason: `用户「${user.displayName}」已在 Hi0 Computer 中停用` };
     }
     if (user.role === 'admin') {
       return { allowed: true };

@@ -169,7 +169,7 @@ test('inspectHostAgentClient scans external agent skills/rules/MCP read-only, cl
     mkdirSync(join(tmp, '.cursor', 'skills', 'hi0-canvas'), { recursive: true });
     writeFileSync(
       join(tmp, '.cursor', 'skills', 'hi0-canvas', 'SKILL.md'),
-      '---\nname: hi0-canvas\ndescription: Draw in Hi0 Space\n---\nUse app_launch and ui_observe with human_takeover.\n',
+      '---\nname: hi0-canvas\ndescription: Draw in Hi0 Computer\n---\nUse app_launch and ui_observe with human_takeover.\n',
     );
     mkdirSync(join(tmp, '.cursor', 'skills', 'react-helper'), { recursive: true });
     writeFileSync(

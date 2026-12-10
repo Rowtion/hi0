@@ -114,7 +114,7 @@ export interface UninstallerDeps {
   }) => void;
 }
 
-const DEFAULT_VM_NAME = 'hi0-space';
+const DEFAULT_VM_NAME = 'hi0-computer';
 const DEFAULT_IMAGE_NAME = 'hi0-runtime:v1';
 const REPO_SENTINEL_FILES = ['.git', 'package.json', 'Cargo.toml', 'pyproject.toml', 'go.mod'] as const;
 
@@ -329,7 +329,7 @@ function parseAppleContainerIds(listStdout: string, vmName: string): string[] {
     const image = cols[1] ?? '';
     if (
       id.toLowerCase() === targetLower ||
-      id.toLowerCase() === 'hi0-space' ||
+      id.toLowerCase() === 'hi0-computer' ||
       /hi0-runtime/i.test(image)
     ) {
       ids.add(id);
@@ -360,7 +360,7 @@ function parseDockerContainerIds(stdout: string, vmName: string): string[] {
     const [name, image] = trimmed.split('\t');
     if (
       name === vmName ||
-      name === 'hi0-space' ||
+      name === 'hi0-computer' ||
       (image && /hi0-runtime/i.test(image))
     ) {
       ids.add(name);
@@ -468,7 +468,10 @@ export async function inspectUninstallPlan(deps: UninstallerDeps = {}): Promise<
         .map((s) => s.trim())
         .filter(Boolean);
       containers = distros.filter(
-        (d) => d.toLowerCase() === vmName.toLowerCase() || d.toLowerCase() === 'hi0-space',
+        (d) =>
+          d.toLowerCase() === vmName.toLowerCase() ||
+          d.toLowerCase() === 'hi0-computer' ||
+          d.toLowerCase() === 'hi0computer',
       );
     }
   } else {

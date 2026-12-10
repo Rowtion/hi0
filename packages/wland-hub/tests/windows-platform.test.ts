@@ -90,8 +90,8 @@ test('isDirectoryEmpty ignores Windows Explorer metadata files (desktop.ini, Thu
 });
 
 test('decodeWslOutput decodes UTF-16LE with BOM, UTF-16LE without BOM, and UTF-8 cleanly', () => {
-  const withBom = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Hi0Space\r\nUbuntu\r\n', 'utf16le')]);
-  assert.equal(decodeWslOutput(withBom), 'Hi0Space\nUbuntu\n');
+  const withBom = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Hi0Computer\r\nUbuntu\r\n', 'utf16le')]);
+  assert.equal(decodeWslOutput(withBom), 'Hi0Computer\nUbuntu\n');
 
   const noBom = Buffer.from('Default Version: 2\r\n', 'utf16le');
   assert.equal(decodeWslOutput(noBom), 'Default Version: 2\n');
@@ -102,8 +102,8 @@ test('decodeWslOutput decodes UTF-16LE with BOM, UTF-16LE without BOM, and UTF-8
   const cjkPureNoBom = Buffer.from('请重启计算机以完成安装', 'utf16le');
   assert.equal(decodeWslOutput(cjkPureNoBom), '请重启计算机以完成安装');
 
-  const utf8 = Buffer.from('\uFEFFHi0Space\r\n', 'utf8');
-  assert.equal(decodeWslOutput(utf8), 'Hi0Space\n');
+  const utf8 = Buffer.from('\uFEFFHi0Computer\r\n', 'utf8');
+  assert.equal(decodeWslOutput(utf8), 'Hi0Computer\n');
 });
 
 test('Windows file manager & external URL helpers block unsafe scripts and use explorer / rundll32', async () => {
@@ -183,10 +183,10 @@ test('WslVmDriver inspects distros, handles reboot diagnostics, imports rootfs, 
           return { stdout: 'Default Version: 2\n', stderr: '' };
         }
         if (args[0] === '--list' && args[1] === '--quiet') {
-          return { stdout: 'Ubuntu\nHi0Space\n', stderr: '' };
+          return { stdout: 'Ubuntu\nHi0Computer\n', stderr: '' };
         }
         if (args[0] === '--list' && args[1] === '--running') {
-          return { stdout: 'Hi0Space\n', stderr: '' };
+          return { stdout: 'Hi0Computer\n', stderr: '' };
         }
         return { stdout: '', stderr: '' };
       },
@@ -194,15 +194,15 @@ test('WslVmDriver inspects distros, handles reboot diagnostics, imports rootfs, 
 
     assert.equal(driver.runtime, 'wsl2');
     assert.equal(driver.imageFormat, 'wsl-rootfs');
-    assert.equal(driver.distroName, 'Hi0Space');
-    assert.equal(toWslDistroName('hi0-space'), 'Hi0Space');
+    assert.equal(driver.distroName, 'Hi0Computer');
+    assert.equal(toWslDistroName('hi0-computer'), 'Hi0Computer');
     assert.equal(await driver.checkContainerCli(), true);
     assert.equal(await driver.hasImage(), true);
     assert.equal(await driver.isVmRunning(), true);
 
     const entryArgs = driver.buildEntrypointCommandArgs();
     assert.equal(entryArgs[0], '-d');
-    assert.equal(entryArgs[1], 'Hi0Space');
+    assert.equal(entryArgs[1], 'Hi0Computer');
     assert.ok(entryArgs.includes('HI0_WSL_MODE=1'));
     assert.ok(entryArgs.some((a) => a.startsWith('HI0_GPU=')));
     assert.ok(entryArgs.some((a) => a.startsWith('HI0_CHROMIUM_GPU=')));
@@ -224,7 +224,7 @@ test('WslVmDriver inspects distros, handles reboot diagnostics, imports rootfs, 
     assert.equal(pySpec.command, 'wsl.exe');
     assert.deepEqual(pySpec.args, [
       '-d',
-      'Hi0Space',
+      'Hi0Computer',
       '-u',
       'root',
       '--cd',
@@ -239,7 +239,7 @@ test('WslVmDriver inspects distros, handles reboot diagnostics, imports rootfs, 
       wslCalls.some(
         (call) =>
           call[0] === '--import' &&
-          call[1] === 'Hi0Space' &&
+          call[1] === 'Hi0Computer' &&
           call[call.length - 2] === '--version' &&
           call[call.length - 1] === '2',
       ),

@@ -530,7 +530,7 @@ test('Batch 1 (#0 + #6): unlocked temporary takeover allows non-GUI tools while 
     async status() {
       return {
         runtime: 'apple-container',
-        vmName: 'hi0-space',
+        vmName: 'hi0-computer',
         image: 'hi0-runtime:v1',
         vmRunning: true,
         waylandReady: true,
@@ -870,7 +870,7 @@ test('Batch 3 Hi0 Store API: catalog, install desktop app, and space manifest ex
     async status() {
       return {
         runtime: 'apple-container',
-        vmName: 'hi0-space',
+        vmName: 'hi0-computer',
         image: 'hi0-runtime:v1',
         vmRunning: true,
         waylandReady: true,
@@ -983,7 +983,7 @@ test('Batch 3 Hi0 Store API: catalog, install desktop app, and space manifest ex
         jsonrpc: '2.0',
         id: 3,
         method: 'prompts/get',
-        params: { name: 'hi0-desktop-workflow' },
+        params: { name: 'hi0-computer-workflow' },
       }),
     });
     const promptJson = (await promptRes.json()) as {

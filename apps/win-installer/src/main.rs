@@ -249,11 +249,11 @@ fn main() {
             // Graceful fallback if WebView2 Runtime is missing on an older Windows 10 PC
             let prompt = if strings.locale.starts_with("zh") {
                 format!(
-                    "是否立即将 Hi0 Space 安装到以下目录？\n{}",
+                    "是否立即将 Hi0 Computer 安装到以下目录？\n{}",
                     initial_dir_str
                 )
             } else {
-                format!("Install Hi0 Space to the following folder now?\n{}", initial_dir_str)
+                format!("Install Hi0 Computer to the following folder now?\n{}", initial_dir_str)
             };
             if !uninstall_mode && show_yes_no_dialog(strings.corner_install, &prompt) {
                 let _ = run_install_pipeline(&initial_dir, true, false, &strings, |_, _| {});
