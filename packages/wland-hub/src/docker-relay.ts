@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { homedir } from 'node:os';
-import { dirname, join, posix } from 'node:path';
+import { dirname, join, posix, win32 } from 'node:path';
 import type { HarnessRootEntry } from './hostfs-relay.js';
 import type { LinkedHostFolder } from './space-config.js';
 import type { GuestExecSpec } from './vm-driver.js';
@@ -91,6 +91,12 @@ export function detectHostDockerSocket(
  * the corresponding host filesystem path so `docker run -v` / `docker compose` bind mounts
  * work seamlessly against the host Docker daemon.
  */
+function joinHostSubpath(base: string, rel: string): string {
+  if (!rel) return base;
+  const isWin = /^[a-zA-Z]:[\\/]/.test(base) || base.startsWith('\\\\') || base.includes('\\');
+  return isWin ? win32.join(base, ...rel.split('/')) : posix.join(base, ...rel.split('/'));
+}
+
 export function translateContainerPathToHost(
   containerPath: string,
   ctx: DockerPathMappingContext,
@@ -101,7 +107,7 @@ export function translateContainerPathToHost(
 
   if (normalized === '/workspace' || normalized.startsWith('/workspace/')) {
     const rel = normalized === '/workspace' ? '' : normalized.slice('/workspace/'.length);
-    return rel ? join(ctx.workspaceDir, ...rel.split('/')) : ctx.workspaceDir;
+    return joinHostSubpath(ctx.workspaceDir, rel);
   }
 
   if (normalized.startsWith('/projects/')) {
@@ -111,7 +117,7 @@ export function translateContainerPathToHost(
     const subRel = slashIdx === -1 ? '' : rest.slice(slashIdx + 1);
     const folder = ctx.linkedFolders.find((f) => f.mountName === mountName);
     if (folder?.hostPath) {
-      return subRel ? join(folder.hostPath, ...subRel.split('/')) : folder.hostPath;
+      return joinHostSubpath(folder.hostPath, subRel);
     }
   }
 
@@ -122,7 +128,7 @@ export function translateContainerPathToHost(
     const subRel = slashIdx === -1 ? '' : rest.slice(slashIdx + 1);
     const root = ctx.harnessRoots.find((r) => r.mountName === mountName);
     if (root?.hostPath) {
-      return subRel ? join(root.hostPath, ...subRel.split('/')) : root.hostPath;
+      return joinHostSubpath(root.hostPath, subRel);
     }
   }
 

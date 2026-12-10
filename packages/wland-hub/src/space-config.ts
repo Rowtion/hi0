@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import {
   getDefaultBaseDataDir,
   isPathEqualOrInside,
@@ -253,7 +253,7 @@ export function isSensitiveHostRoot(
       '/private',
       '/Volumes',
       normHome,
-      join(home, 'Library'),
+      posix.join(home, 'Library'),
     ].map((p) => normalizeComparablePath(p, platform)),
   );
   if (forbiddenExact.has(normalized)) return true;
@@ -265,21 +265,21 @@ export function isSensitiveHostRoot(
     '/private/var/db',
     '/private/var/root',
     '/private/var/vm',
-    join(home, 'Library'),
-    join(home, '.ssh'),
-    join(home, '.gnupg'),
-    join(home, '.aws'),
-    join(home, '.kube'),
-    join(home, '.config'),
-    join(home, '.docker'),
-    join(home, '.claude'),
-    join(home, '.codex'),
-    join(home, '.cursor'),
-    join(home, '.gemini'),
-    join(home, '.npmrc'),
-    join(home, '.netrc'),
-    join(home, '.pypirc'),
-    join(home, '.git-credentials'),
+    posix.join(home, 'Library'),
+    posix.join(home, '.ssh'),
+    posix.join(home, '.gnupg'),
+    posix.join(home, '.aws'),
+    posix.join(home, '.kube'),
+    posix.join(home, '.config'),
+    posix.join(home, '.docker'),
+    posix.join(home, '.claude'),
+    posix.join(home, '.codex'),
+    posix.join(home, '.cursor'),
+    posix.join(home, '.gemini'),
+    posix.join(home, '.npmrc'),
+    posix.join(home, '.netrc'),
+    posix.join(home, '.pypirc'),
+    posix.join(home, '.git-credentials'),
   ];
   return forbiddenPrefixes.some((prefix) => isPathEqualOrInside(resolvedPath, prefix, platform));
 }
@@ -346,9 +346,9 @@ function resolveInsideRoot(root: string, rel: string, originalRef: string): stri
     throw new Error(`Path escapes Space directory: ${originalRef}`);
   }
   if (existsSync(resolvedRoot)) {
-    const realRoot = realpathSync(resolvedRoot);
+    const realRoot = realpathCanonical(resolvedRoot);
     if (existsSync(full)) {
-      const realFull = realpathSync(full);
+      const realFull = realpathCanonical(full);
       if (!isPathEqualOrInside(realFull, realRoot)) {
         throw new Error(`Path symlink escapes Space directory: ${originalRef}`);
       }
@@ -373,7 +373,7 @@ function resolveInsideRoot(root: string, rel: string, originalRef: string): stri
       ancestor = dirname(ancestor);
     }
     if (existsSync(ancestor)) {
-      const realAncestor = realpathSync(ancestor);
+      const realAncestor = realpathCanonical(ancestor);
       if (!isPathEqualOrInside(realAncestor, realRoot)) {
         throw new Error(`Path symlink escapes Space directory: ${originalRef}`);
       }
@@ -417,8 +417,8 @@ export function resolveHostPathMapping(
 ): ResolvedHostPathMatch {
   const expanded = expandUserPath(rawHostPath);
   const resolved = resolve(expanded);
-  const candidate = existsSync(resolved) ? realpathSync(resolved) : resolved;
-  const realSpace = existsSync(spaceDir) ? realpathSync(spaceDir) : resolve(spaceDir);
+  const candidate = existsSync(resolved) ? realpathCanonical(resolved) : resolved;
+  const realSpace = existsSync(spaceDir) ? realpathCanonical(spaceDir) : resolve(spaceDir);
 
   if (normalizeComparablePath(candidate) === normalizeComparablePath(realSpace)) {
     return {
@@ -444,7 +444,7 @@ export function resolveHostPathMapping(
   const sorted = [...linkedFolders].sort((a, b) => b.hostPath.length - a.hostPath.length);
   for (const folder of sorted) {
     const realLinked = existsSync(folder.hostPath)
-      ? realpathSync(folder.hostPath)
+      ? realpathCanonical(folder.hostPath)
       : resolve(folder.hostPath);
     if (normalizeComparablePath(candidate) === normalizeComparablePath(realLinked)) {
       return {
@@ -492,7 +492,7 @@ export function validateAndPrepareSpaceDir(
     if (!st.isDirectory()) {
       throw new Error('Selected path exists and is not a directory');
     }
-    const realPath = realpathSync(resolved);
+    const realPath = realpathCanonical(resolved);
     if (isSensitiveHostRoot(realPath)) {
       throw new Error('SPACE_DIR_FORBIDDEN: Cannot use a system or home root directory as a Hi0 workspace');
     }
@@ -672,7 +672,7 @@ export class SpaceConfigManager {
     }
 
     const existing = prev.linkedFolders.find((f) => {
-      const realExisting = existsSync(f.hostPath) ? realpathSync(f.hostPath) : resolve(f.hostPath);
+      const realExisting = existsSync(f.hostPath) ? realpathCanonical(f.hostPath) : resolve(f.hostPath);
       return realExisting === checked.hostPath;
     });
     if (existing) {

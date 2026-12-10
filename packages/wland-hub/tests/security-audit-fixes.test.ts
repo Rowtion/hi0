@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -427,10 +427,11 @@ test('P0-5/P0-6/P0-7/P0-8/P1-4/P2: APFS case blacklist, HostFS symlink+rename & 
     // P0-6: Tar archive containing a symlink is rejected BEFORE extraction
     const tarStage = join(dir, 'tar-stage');
     mkdirSync(tarStage, { recursive: true });
-    symlinkSync(outside, join(tarStage, 'escape-link'));
+    symlinkSync(outside, join(tarStage, 'escape-link'), 'dir');
     mkdirSync(join(spaceRoot, 'downloads'), { recursive: true });
     const evilTar = join(spaceRoot, 'downloads', 'evil.tar');
-    execFileSync('tar', ['-cf', evilTar, '-C', tarStage, 'escape-link']);
+    execFileSync('tar', ['-cf', 'evil.tar', 'escape-link'], { cwd: tarStage });
+    renameSync(join(tarStage, 'evil.tar'), evilTar);
     await assert.rejects(
       () => extractSpaceArchive(spaceRoot, 'downloads/evil.tar'),
       /符号链接|硬链接/,

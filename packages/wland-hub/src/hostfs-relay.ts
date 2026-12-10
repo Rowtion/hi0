@@ -188,7 +188,7 @@ export function validateHarnessRootPath(
   if (!existsSync(resolved)) return null;
   let real: string;
   try {
-    real = realpathSync(resolved);
+    real = realpathCanonical(resolved);
     if (!statSync(real).isDirectory()) return null;
   } catch {
     return null;
@@ -636,7 +636,7 @@ export class HostFsRelayManager {
       return { errno: 'EACCES' };
     }
     try {
-      const realParent = realpathSync(dirname(hostPath));
+      const realParent = realpathCanonical(dirname(hostPath));
       if (!isPathEqualOrInside(realParent, parent.root.hostPath)) {
         return { errno: 'EACCES' };
       }
@@ -1036,13 +1036,15 @@ export class HostFsRelayManager {
             return { ok: false, errno: 'EACCES' };
           }
           const relLink = relative(dirname(child.hostPath), targetHost).split(sep).join('/');
-          symlinkSync(relLink || '.', child.hostPath);
+          const isDirTarget = existsSync(targetHost) && statSync(targetHost).isDirectory();
+          symlinkSync(relLink || '.', child.hostPath, isDirTarget ? 'dir' : 'file');
         } else {
           const targetHost = resolve(dirname(child.hostPath), target);
           if (!isPathEqualOrInside(targetHost, child.root.hostPath)) {
             return { ok: false, errno: 'EACCES' };
           }
-          symlinkSync(target, child.hostPath);
+          const isDirTarget = existsSync(targetHost) && statSync(targetHost).isDirectory();
+          symlinkSync(target, child.hostPath, isDirTarget ? 'dir' : 'file');
         }
         const st = lstatSync(child.hostPath);
         const ino = this.getOrCreateInode(child.root, child.relPath);

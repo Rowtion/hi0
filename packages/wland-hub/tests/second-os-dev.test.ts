@@ -315,7 +315,15 @@ test('Docker path translator and HTTP stream rewriter translate /workspace and /
   });
 });
 
-test('HostDockerRelayManager relays real Unix socket requests through hi0_docker_proxy.py with bind rewrite', async () => {
+test(
+  'HostDockerRelayManager relays real Unix socket requests through hi0_docker_proxy.py with bind rewrite',
+  {
+    skip:
+      process.platform === 'win32'
+        ? 'hi0_docker_proxy.py runs inside Linux guest over AF_UNIX'
+        : false,
+  },
+  async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'hi0-docker-relay-'));
   const hostSockPath = join(tmp, 'host-docker.sock');
   const guestSockPath = join(tmp, 'guest-docker.sock');

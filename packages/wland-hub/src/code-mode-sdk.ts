@@ -38,9 +38,16 @@ def _rpc(method, params=None):
     _NEXT_ID += 1
     req_id = f"py_{os.getpid()}_{_NEXT_ID}"
     payload = json.dumps({"id": req_id, "method": method, "params": params or {}}, ensure_ascii=False) + "\n"
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    if _SOCK_PATH.startswith("tcp://"):
+        _hp = _SOCK_PATH[len("tcp://"):]
+        _h, _p = _hp.rsplit(":", 1)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        _addr = (_h, int(_p))
+    else:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        _addr = _SOCK_PATH
     try:
-        sock.connect(_SOCK_PATH)
+        sock.connect(_addr)
         sock.sendall(payload.encode("utf-8"))
         chunks = []
         while True:
@@ -272,7 +279,12 @@ function rpc(method, params = {}) {
       return;
     }
     const id = 'js_' + process.pid + '_' + (++nextId);
-    const sock = net.createConnection(SOCK_PATH);
+    const sock = SOCK_PATH.startsWith('tcp://')
+      ? (() => {
+          const u = new URL(SOCK_PATH);
+          return net.createConnection({ host: u.hostname, port: Number(u.port) });
+        })()
+      : net.createConnection(SOCK_PATH);
     let buf = '';
     let settled = false;
 
@@ -414,22 +426,25 @@ shutdown_ev = threading.Event()
 
 
 def emit(prefix, obj):
-    line = prefix + json.dumps(obj, ensure_ascii=False) + "\n"
+    data = (prefix + json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8", errors="replace")
     with out_lock:
-        sys.stdout.write(line)
-        sys.stdout.flush()
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
 
 
 def read_init():
-    line = sys.stdin.readline()
-    if not line:
+    raw = sys.stdin.buffer.readline()
+    if not raw:
         sys.exit(2)
-    return json.loads(line)
+    return json.loads(raw.decode("utf-8", errors="replace"))
 
 
 def stdin_pump(proc_holder):
-    for line in sys.stdin:
-        line = line.strip()
+    while True:
+        raw = sys.stdin.buffer.readline()
+        if not raw:
+            break
+        line = raw.decode("utf-8", errors="replace").strip()
         if not line:
             continue
         try:
@@ -494,13 +509,8 @@ def handle_rpc_conn(conn):
             pass
 
 
-def rpc_server(sock_path):
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+def rpc_server(srv):
     try:
-        srv.bind(sock_path)
-        os.chmod(sock_path, 0o600)
-        srv.listen(32)
-        srv.settimeout(0.25)
         while not shutdown_ev.is_set():
             try:
                 conn, _ = srv.accept()
@@ -538,7 +548,10 @@ def main():
     js_sdk = str(init.get("jsSdk") or "")
 
     run_dir = tempfile.mkdtemp(prefix="hi0-cm-")
-    os.chmod(run_dir, 0o700)
+    try:
+        os.chmod(run_dir, 0o700)
+    except OSError:
+        pass
     sock_path = os.path.join(run_dir, "rpc.sock")
     proc_holder = {"proc": None}
 
@@ -548,19 +561,30 @@ def main():
         with open(os.path.join(run_dir, "hi0.mjs"), "w", encoding="utf-8") as f:
             f.write(js_sdk)
 
-        t_rpc = threading.Thread(target=rpc_server, args=(sock_path,), daemon=True)
+        if hasattr(socket, "AF_UNIX"):
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            try:
+                os.chmod(sock_path, 0o600)
+            except OSError:
+                pass
+            rpc_endpoint = sock_path
+        else:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.bind(("127.0.0.1", 0))
+            rpc_endpoint = f"tcp://127.0.0.1:{srv.getsockname()[1]}"
+        srv.listen(32)
+        srv.settimeout(0.25)
+
+        t_rpc = threading.Thread(target=rpc_server, args=(srv,), daemon=True)
         t_rpc.start()
         t_in = threading.Thread(target=stdin_pump, args=(proc_holder,), daemon=True)
         t_in.start()
 
-        # Wait briefly for socket bind
-        for _ in range(40):
-            if os.path.exists(sock_path):
-                break
-            threading.Event().wait(0.01)
-
         env = os.environ.copy()
-        env["HI0_RPC_SOCK"] = sock_path
+        env["HI0_RPC_SOCK"] = rpc_endpoint
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
         user_apps = env.setdefault("HI0_USER_APPS_DIR", "/opt/hi0-apps/user")
         py_user_base = env.setdefault("PYTHONUSERBASE", os.path.join(user_apps, "python"))
         npm_prefix = env.setdefault("NPM_CONFIG_PREFIX", os.path.join(user_apps, "npm-global"))
@@ -580,23 +604,23 @@ def main():
             os.path.join(npm_prefix, "bin"),
             os.path.join(bun_install, "bin"),
         ]
-        cur_path_parts = [p for p in env.get("PATH", "").split(":") if p]
+        cur_path_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
         merged_path = [p for p in extra_bins if p not in cur_path_parts] + cur_path_parts
-        env["PATH"] = ":".join(merged_path)
+        env["PATH"] = os.pathsep.join(merged_path)
 
         import glob as _glob
         py_site_dirs = sorted(_glob.glob(os.path.join(py_user_base, "lib", "python*", "site-packages")))
         pp_parts = [run_dir] + [d for d in py_site_dirs if os.path.isdir(d)]
         prev_pp = env.get("PYTHONPATH", "")
         if prev_pp:
-            pp_parts.extend([p for p in prev_pp.split(":") if p and p not in pp_parts])
-        env["PYTHONPATH"] = ":".join(pp_parts)
+            pp_parts.extend([p for p in prev_pp.split(os.pathsep) if p and p not in pp_parts])
+        env["PYTHONPATH"] = os.pathsep.join(pp_parts)
 
         npm_mods = os.path.join(npm_prefix, "lib", "node_modules")
         if os.path.isdir(npm_mods):
             prev_np = env.get("NODE_PATH", "")
-            np_parts = [npm_mods] + ([p for p in prev_np.split(":") if p and p != npm_mods] if prev_np else [])
-            env["NODE_PATH"] = ":".join(np_parts)
+            np_parts = [npm_mods] + ([p for p in prev_np.split(os.pathsep) if p and p != npm_mods] if prev_np else [])
+            env["NODE_PATH"] = os.pathsep.join(np_parts)
 
         # Ensure matplotlib renders CJK labels cleanly out-of-the-box (Debian NotoSansCJK .ttc indexes as Noto Sans CJK JP)
         mpl_rc_path = os.path.join(run_dir, "matplotlibrc")
@@ -650,7 +674,7 @@ def main():
             )
             with open(entry_path, "w", encoding="utf-8") as f:
                 f.write(wrapper)
-            cmd = ["python3", "-u", entry_path, user_path]
+            cmd = [sys.executable, "-u", entry_path, user_path]
 
         proc = subprocess.Popen(
             cmd,

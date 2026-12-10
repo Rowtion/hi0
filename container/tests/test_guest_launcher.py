@@ -425,7 +425,8 @@ Exec={py_bin}
 
     def test_relaunch_with_args_forwards_to_running_chromium_and_gtk_apps(self) -> None:
         running_chromium = mock.MagicMock()
-        running_chromium.pid = 7001
+        running_chromium = mock.MagicMock()
+        running_chromium.pid = os.getpid()
         running_chromium.poll.return_value = None
         guest_launcher.PROCESSES["chromium"] = running_chromium
 
@@ -458,7 +459,7 @@ Exec={py_bin}
         fake_cdp.call.assert_any_call("Page.navigate", {"url": "file:///workspace/out/report.html"}, "tab-99")
 
         running_nautilus = mock.MagicMock()
-        running_nautilus.pid = 7002
+        running_nautilus.pid = os.getpid()
         running_nautilus.poll.return_value = None
         guest_launcher.PROCESSES["nautilus"] = running_nautilus
 
