@@ -5,6 +5,7 @@ import {
   Copy,
   Layers,
   LoaderCircle,
+  PlugZap,
   Plus,
   RefreshCw,
   RotateCw,
@@ -16,8 +17,6 @@ import { useI18n } from '../i18n';
 import { ArcAlert, ArcBadge, ArcButton, ArcSwitch } from '../ui/arc';
 import {
   BUILTIN_AGENT_META,
-  getAgentConnectHint,
-  getAgentOpenTip,
   isBuiltinClientId,
   type BuiltinClientId,
   type HostMcpClientStatus,
@@ -154,7 +153,7 @@ export function McpSettingsSection({
   settingsOpen,
   onChanged,
 }: McpSettingsSectionProps) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const [hostClients, setHostClients] = useState<HostMcpClientStatus[]>([]);
   const [osUsers, setOsUsers] = useState<OsUser[]>([]);
   const [loading, setLoading] = useState(false);
@@ -169,9 +168,6 @@ export function McpSettingsSection({
   const [inspectLoadingId, setInspectLoadingId] = useState<BuiltinClientId | null>(null);
   const [inspectTab, setInspectTab] = useState<'all' | 'mcp'>('all');
 
-  const [copiedPromptIds, setCopiedPromptIds] = useState<Record<string, boolean>>({});
-  const [openedClientIds, setOpenedClientIds] = useState<Record<string, boolean>>({});
-  const [openingClientId, setOpeningClientId] = useState<string | null>(null);
   const [revealedToken, setRevealedToken] = useState<{ userId: string; token: string } | null>(
     null,
   );
@@ -239,40 +235,6 @@ export function McpSettingsSection({
     }
   }, [selection, inspectHostClient]);
 
-  // While viewing an unconnected built-in client in 3-step connect flow, poll quietly for live handshake
-  useEffect(() => {
-    if (!settingsOpen || selection?.kind !== 'builtin') return;
-    const c = hostClients.find((item) => item.id === selection.clientId);
-    const u = c ? osUsers.find((user) => user.id === c.userId) : undefined;
-    if (c?.connected && u?.lastSeenAt) return;
-    const timer = window.setInterval(() => {
-      void loadHostClientsAndUsers();
-    }, 2200);
-    return () => window.clearInterval(timer);
-  }, [settingsOpen, selection, hostClients, osUsers, loadHostClientsAndUsers]);
-
-  async function handleCopyTestPrompt(clientId: string) {
-    try {
-      await navigator.clipboard?.writeText(t('onboarding.agents.testPrompt'));
-    } catch {
-      // Ignore clipboard failures
-    }
-    setCopiedPromptIds((prev) => ({ ...prev, [clientId]: true }));
-  }
-
-  async function handleOpenHostClient(clientId: BuiltinClientId) {
-    setOpeningClientId(clientId);
-    setError(null);
-    try {
-      await fetch(`/api/mcp/clients/${encodeURIComponent(clientId)}/open`, { method: 'POST' });
-      setOpenedClientIds((prev) => ({ ...prev, [clientId]: true }));
-    } catch {
-      setError(t('settings.mcp.serviceUnavailable'));
-    } finally {
-      setOpeningClientId(null);
-    }
-  }
-
   async function handleHostClientToggle(client: HostMcpClientStatus) {
     setBusyClientId(client.id);
     setError(null);
@@ -297,6 +259,9 @@ export function McpSettingsSection({
       }
       if (Array.isArray(data.clients)) setHostClients(data.clients);
       if (Array.isArray(data.users)) setOsUsers(data.users);
+      if (isBuiltinClientId(client.id)) {
+        void inspectHostClient(client.id);
+      }
       onChanged?.();
     } catch {
       setError(t('settings.mcp.serviceUnavailable'));
@@ -445,18 +410,15 @@ export function McpSettingsSection({
     [osUsers, builtinUserIds, hostClients.length],
   );
 
-  // Partition built-in clients cleanly: ONLY fully registered + live-handshaked in Connected;
-  // anything half-configured or not yet handshaked stays in Detected (Not Connected).
+  // Partition built-in clients cleanly: any connected client (MCP config written) appears in Connected.
   const { registeredBuiltins, detectedUnconnected, undetectedBuiltins } = useMemo(() => {
     const reg: HostMcpClientStatus[] = [];
     const det: HostMcpClientStatus[] = [];
     const other: HostMcpClientStatus[] = [];
     for (const c of hostClients) {
-      const user = osUserById.get(c.userId);
-      const isFullyConnected = Boolean(user && c.connected && user.lastSeenAt);
-      if (isFullyConnected) {
+      if (c.connected) {
         reg.push(c);
-      } else if (c.detected || c.connected) {
+      } else if (c.detected) {
         det.push(c);
       } else {
         other.push(c);
@@ -664,8 +626,8 @@ export function McpSettingsSection({
               customName={user.displayName}
               customColor={user.color}
               size="lg"
-              connected={Boolean(user.enabled && user.lastSeenAt)}
-              awaiting={Boolean(user.enabled && !user.lastSeenAt)}
+              connected={Boolean(user.enabled)}
+              awaiting={false}
               disabled={!user.enabled}
             />
             <div className="hi0-ai-detail-hero__text">
@@ -690,21 +652,16 @@ export function McpSettingsSection({
   }
 
   // ==================== Drill-Down: Built-in Agent Detail ====================
-  // Unconnected built-ins show the exact same 3-step connection flow as Onboarding.
-  // Once fully connected (registered user + live handshake), show connected settings & skills.
   if (selection?.kind === 'builtin') {
     const client = clientById.get(selection.clientId);
     const meta = BUILTIN_AGENT_META[selection.clientId];
     const user = client ? osUserById.get(client.userId) : undefined;
     const busy = client ? busyClientId === client.id : false;
-    const configRegistered = Boolean(client?.connected && user);
-    const liveConnected = Boolean(configRegistered && user?.lastSeenAt);
+    const isConnected = Boolean(client?.connected);
+    const isEnabled = !user || user.enabled;
     const report = inspectReports[selection.clientId];
     const inspecting = inspectLoadingId === selection.clientId;
     const filteredSkills = report ? report.skills : [];
-    const copiedOnce = Boolean(copiedPromptIds[selection.clientId]);
-    const openedOnce = Boolean(openedClientIds[selection.clientId]);
-    const isOpening = openingClientId === selection.clientId;
 
     return (
       <div className="hi0-pref-stack">
@@ -726,7 +683,7 @@ export function McpSettingsSection({
             disabled={inspecting}
             onClick={() => {
               void loadHostClientsAndUsers();
-              if (liveConnected) void inspectHostClient(selection.clientId);
+              void inspectHostClient(selection.clientId);
             }}
           >
             <RefreshCw
@@ -745,162 +702,102 @@ export function McpSettingsSection({
             <AgentOrb
               clientId={selection.clientId}
               size="lg"
-              connected={liveConnected}
-              disabled={Boolean(liveConnected && user && !user.enabled)}
+              connected={isConnected && isEnabled}
+              disabled={isConnected && !isEnabled}
             />
             <div className="hi0-ai-detail-hero__text">
               <div className="hi0-ai-detail-hero__title">{client?.name ?? meta.name}</div>
               <div className="hi0-ai-detail-hero__badges">
-                <ArcBadge size="sm" tone={liveConnected ? 'success' : 'neutral'}>
-                  {liveConnected
-                    ? t('settings.mcp.status.connected')
+                <ArcBadge size="sm" tone={isConnected && isEnabled ? 'success' : 'neutral'}>
+                  {isConnected
+                    ? !isEnabled
+                      ? t('settings.mcp.statusDisabled')
+                      : t('settings.mcp.status.connected')
                     : client?.detected
                       ? t('settings.mcp.status.notConnected')
                       : t('settings.mcp.status.notInstalled')}
                 </ArcBadge>
-                {liveConnected && client ? (
+                {isConnected && client ? (
                   <ArcBadge size="sm" tone="neutral">
                     {client.transport.toUpperCase()}
                   </ArcBadge>
                 ) : null}
-                {liveConnected && user && user.actionCount > 0 ? (
+                {isConnected && user && user.actionCount > 0 ? (
                   <ArcBadge size="sm" tone="neutral">
                     {t('settings.mcp.actionCount', { count: user.actionCount })}
                   </ArcBadge>
                 ) : null}
               </div>
             </div>
-            {liveConnected && client ? (
+            {client ? (
               <div className="hi0-ai-detail-hero__cta">
-                <ArcButton
-                  size="sm"
-                  variant="secondary"
-                  loading={busy}
-                  onClick={() => void handleHostClientToggle(client)}
-                >
-                  <Unplug size={13} aria-hidden="true" />
-                  <span>{t('settings.mcp.disconnectButton')}</span>
-                </ArcButton>
+                {isConnected ? (
+                  <ArcButton
+                    size="sm"
+                    variant="secondary"
+                    loading={busy}
+                    onClick={() => void handleHostClientToggle(client)}
+                  >
+                    <Unplug size={13} aria-hidden="true" />
+                    <span>{t('settings.mcp.disconnectButton')}</span>
+                  </ArcButton>
+                ) : (
+                  <ArcButton
+                    size="sm"
+                    variant="primary"
+                    loading={busy}
+                    onClick={() => void handleHostClientToggle(client)}
+                  >
+                    <PlugZap size={13} aria-hidden="true" />
+                    <span>{t('settings.mcp.oneClickConnect')}</span>
+                  </ArcButton>
+                )}
               </div>
             ) : null}
           </div>
         </div>
 
-        {!liveConnected ? (
-          <div className="hi0-macset__group" style={{ padding: '14px 16px' }}>
-            <div className="hi0-ob-flow-steps">
-              <button
-                type="button"
-                className="hi0-ob-flow-step"
-                data-done={configRegistered}
-                disabled={configRegistered || busy || !client}
-                title={client ? client.configPath : t('onboarding.agents.stepWrite')}
-                onClick={() => {
-                  if (client) void handleHostClientToggle({ ...client, connected: false });
-                }}
-              >
-                <span className="hi0-ob-flow-left">
-                  <span className="hi0-ob-flow-num">{configRegistered ? '✓' : '1'}</span>
-                  <span className="hi0-ob-flow-label">
-                    {busy
-                      ? t('onboarding.agents.stepWriting')
-                      : configRegistered
-                        ? t('onboarding.agents.stepWritten')
-                        : t('onboarding.agents.stepWrite')}
-                  </span>
-                </span>
-                <span className="hi0-ob-flow-arrow">{configRegistered ? '' : '→'}</span>
-              </button>
+        {isConnected && user ? renderUserAccessCard(user, false) : null}
 
-              <button
-                type="button"
-                className="hi0-ob-flow-step"
-                data-done={copiedOnce}
-                disabled={!configRegistered || busy}
-                title={t('onboarding.agents.testPrompt')}
-                onClick={() => void handleCopyTestPrompt(selection.clientId)}
-              >
-                <span className="hi0-ob-flow-left">
-                  <span className="hi0-ob-flow-num">{copiedOnce ? '✓' : '2'}</span>
-                  <span className="hi0-ob-flow-label">
-                    {copiedOnce
-                      ? t('onboarding.agents.copiedPrompt')
-                      : t('onboarding.agents.copyPrompt')}
-                  </span>
-                </span>
-                <span className="hi0-ob-flow-arrow">⎘</span>
-              </button>
-
-              <button
-                type="button"
-                className="hi0-ob-flow-step"
-                data-done={false}
-                disabled={!configRegistered || isOpening}
-                title={getAgentOpenTip(selection.clientId, locale)}
-                onClick={() => void handleOpenHostClient(selection.clientId)}
-              >
-                <span className="hi0-ob-flow-left">
-                  <span className="hi0-ob-flow-num">3</span>
-                  <span className="hi0-ob-flow-label">
-                    {isOpening
-                      ? t('onboarding.agents.stepOpening')
-                      : openedOnce
-                        ? t('onboarding.agents.stepWaiting', { name: client?.name ?? meta.name })
-                        : t('onboarding.agents.stepOpen', { name: client?.name ?? meta.name })}
-                  </span>
-                </span>
-                <span className="hi0-ob-flow-arrow">↗</span>
-              </button>
-            </div>
-            <div style={{ marginTop: 10, fontSize: 12, color: 'var(--hi0-ink-muted)' }}>
-              {configRegistered
-                ? getAgentConnectHint(selection.clientId, locale)
-                : t('onboarding.agents.writeHint')}
-            </div>
+        {/* Installed Skills & MCP Services (no "Hi0 Related" tab, no sparkle icon) */}
+        <div>
+          <div className="hi0-macset__section-label">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <Layers size={12} aria-hidden="true" />
+              <span>{t('settings.mcp.skillsSectionTitle')}</span>
+            </span>
           </div>
-        ) : (
-          <>
-            {user ? renderUserAccessCard(user, false) : null}
-
-            {/* Installed Skills & MCP Services (no "Hi0 Related" tab, no sparkle icon) */}
-            <div>
-              <div className="hi0-macset__section-label">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Layers size={12} aria-hidden="true" />
-                  <span>{t('settings.mcp.skillsSectionTitle')}</span>
-                </span>
+          <div className="hi0-macset__group">
+            <div className="hi0-ai-skills-bar">
+              <div
+                className="hi0-ai-pill-tabs"
+                role="tablist"
+                aria-label={t('settings.mcp.skillsFilterAria')}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={inspectTab === 'all'}
+                  className="hi0-ai-pill-tab"
+                  data-active={inspectTab === 'all'}
+                  onClick={() => setInspectTab('all')}
+                >
+                  {t('settings.mcp.tabAllSkills')}{' '}
+                  {report ? `(${report.counts.totalSkills})` : ''}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={inspectTab === 'mcp'}
+                  className="hi0-ai-pill-tab"
+                  data-active={inspectTab === 'mcp'}
+                  onClick={() => setInspectTab('mcp')}
+                >
+                  {t('settings.mcp.tabMcpServers')}{' '}
+                  {report ? `(${report.counts.mcpServers})` : ''}
+                </button>
               </div>
-              <div className="hi0-macset__group">
-                <div className="hi0-ai-skills-bar">
-                  <div
-                    className="hi0-ai-pill-tabs"
-                    role="tablist"
-                    aria-label={t('settings.mcp.skillsFilterAria')}
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={inspectTab === 'all'}
-                      className="hi0-ai-pill-tab"
-                      data-active={inspectTab === 'all'}
-                      onClick={() => setInspectTab('all')}
-                    >
-                      {t('settings.mcp.tabAllSkills')}{' '}
-                      {report ? `(${report.counts.totalSkills})` : ''}
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={inspectTab === 'mcp'}
-                      className="hi0-ai-pill-tab"
-                      data-active={inspectTab === 'mcp'}
-                      onClick={() => setInspectTab('mcp')}
-                    >
-                      {t('settings.mcp.tabMcpServers')}{' '}
-                      {report ? `(${report.counts.mcpServers})` : ''}
-                    </button>
-                  </div>
-                </div>
+            </div>
 
             {inspecting && !report ? (
               <div className="hi0-macset__empty">
@@ -966,8 +863,6 @@ export function McpSettingsSection({
             )}
           </div>
         </div>
-          </>
-        )}
       </div>
     );
   }
@@ -999,7 +894,7 @@ export function McpSettingsSection({
             <div className="hi0-ai-grid">
               {registeredBuiltins.map((client) => {
                 const user = osUserById.get(client.userId);
-                const liveConnected = Boolean(client.connected && user?.lastSeenAt);
+                const isEnabled = !user || user.enabled;
                 const subText =
                   user && !user.enabled
                     ? t('settings.mcp.statusDisabled')
@@ -1009,16 +904,16 @@ export function McpSettingsSection({
                     key={client.id}
                     type="button"
                     className="hi0-ai-tile"
-                    data-connected={liveConnected}
+                    data-connected={isEnabled}
                     onClick={() => setSelection({ kind: 'builtin', clientId: client.id })}
                   >
                     <AgentOrb
                       clientId={client.id}
-                      connected={liveConnected}
-                      disabled={Boolean(user && !user.enabled)}
+                      connected={isEnabled}
+                      disabled={!isEnabled}
                     />
                     <span className="hi0-ai-tile__name">{client.name}</span>
-                    <span className="hi0-ai-tile__meta" data-live={liveConnected}>
+                    <span className="hi0-ai-tile__meta" data-live={isEnabled}>
                       {subText}
                     </span>
                   </button>
@@ -1026,24 +921,24 @@ export function McpSettingsSection({
               })}
 
               {customRegisteredUsers.map((user) => {
-                const live = Boolean(user.enabled && user.lastSeenAt);
+                const isEnabled = Boolean(user.enabled);
                 return (
                   <button
                     key={user.id}
                     type="button"
                     className="hi0-ai-tile"
-                    data-connected={live}
+                    data-connected={isEnabled}
                     onClick={() => setSelection({ kind: 'custom-user', userId: user.id })}
                   >
                     <AgentOrb
                       clientId={isBuiltinClientId(user.id) ? user.id : undefined}
                       customName={user.displayName}
                       customColor={user.color}
-                      connected={live}
+                      connected={isEnabled}
                       disabled={!user.enabled}
                     />
                     <span className="hi0-ai-tile__name">{user.displayName}</span>
-                    <span className="hi0-ai-tile__meta" data-live={live}>
+                    <span className="hi0-ai-tile__meta" data-live={isEnabled}>
                       {user.enabled ? t('settings.mcp.status.connected') : t('settings.mcp.statusDisabled')}
                     </span>
                   </button>

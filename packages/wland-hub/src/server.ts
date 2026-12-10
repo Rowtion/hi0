@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { cpus as osCpus, tmpdir as osTmpdir, totalmem as osTotalmem, userInfo as osUserInfo } from 'node:os';
+import { cpus as osCpus, homedir as osHomedir, tmpdir as osTmpdir, totalmem as osTotalmem, userInfo as osUserInfo } from 'node:os';
 import { basename, dirname, extname, join, normalize, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -104,6 +104,7 @@ import {
   isHostMcpClientId,
   type HostMcpClientId,
 } from './host-mcp.js';
+import { installHi0Skill, resolveBundledSkillSourceDir } from './hi0-cli.js';
 import {
   getDefaultBaseDataDir,
   getDefaultGuestArch,
@@ -4191,9 +4192,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     if (req.method === 'GET' && url.pathname === '/api/mcp/clients') {
       const clients = getHostMcpRegistry().listClients();
-      // Auto-prune orphaned mcp-host user records whose config was already removed before any live handshake
+      // Keep OsUser records synchronized with live host MCP config state
       for (const c of clients) {
-        if (!c.connected) {
+        if (c.connected) {
+          if (!osUsers.get(c.userId)) {
+            osUsers.resolveOrCreate(c.userId, 'mcp-host');
+          }
+        } else {
           const u = osUsers.get(c.userId);
           if (u && u.role === 'agent' && u.source === 'mcp-host' && !u.lastSeenAt && u.actionCount === 0) {
             osUsers.remove(u.id);
@@ -4231,10 +4236,24 @@ export async function createHubServer(options: HubServerOptions = {}) {
         const registry = getHostMcpRegistry();
         const installed = registry.install(clientId as HostMcpClientId);
         const user = osUsers.resolveOrCreate(clientId, 'mcp-host');
+        let skillsInstalled: string[] = [];
+        try {
+          const skillRes = installHi0Skill({
+            sourceDir: resolveBundledSkillSourceDir(),
+            homeDir: options.hostHomeDir ?? osHomedir(),
+            includeClaude: clientId === 'claude-code',
+          });
+          skillsInstalled = skillRes
+            .filter((s) => s.status === 'installed')
+            .map((s) => s.targetDir);
+        } catch {
+          // Non-fatal if skill target cannot be written
+        }
         sendJson(res, 200, {
           ok: true,
           client: installed.client,
           user,
+          skillsInstalled,
           clients: registry.listClients(),
           users: osUsers.list(),
         });

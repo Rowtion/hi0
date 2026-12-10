@@ -85,6 +85,9 @@ if [[ "${HI0_BUNDLE_RUNTIME:-0}" == "1" ]]; then
   rm -rf "$DEPLOY_TMP"
   trap - EXIT
   cp -R "$ROOT_DIR/apps/space-console/dist" "$RUNTIME_DIR/apps/space-console/dist"
+  if [[ -d "$ROOT_DIR/skills" ]]; then
+    cp -R "$ROOT_DIR/skills" "$RUNTIME_DIR/skills"
+  fi
 
   # 1. Strip any pnpm deploy symlinks escaping the app bundle (required for strict macOS codesign/notarization)
   # 2. Break any pnpm store/workspace hardlinks so subsequent repo builds or branch switches never mutate Hi0.app

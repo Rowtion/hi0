@@ -19,6 +19,7 @@ import {
   runInit,
   type ExecResult,
 } from '../src/hi0-cli.js';
+import { createHubServer } from '../src/server.js';
 
 function makeTempHome(prefix = 'hi0-cli-test-'): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -330,6 +331,59 @@ test('hi0 uninstall previews without --yes and executes cleanup when --yes is pa
     assert.equal(existsSync(baseDataDir), false);
     assert.equal(readFileSync(join(home, '.codex', 'config.toml'), 'utf8').includes('[mcp_servers.hi0]'), false);
   } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('Hub 1-click MCP install registers OsUser + installs skill, and GET /api/mcp/clients syncs CLI-configured clients', async () => {
+  const home = makeTempHome();
+  const baseDataDir = join(home, 'data');
+  mkdirSync(baseDataDir, { recursive: true });
+  mkdirSync(join(home, '.cursor'), { recursive: true });
+  mkdirSync(join(home, '.codex'), { recursive: true });
+
+  // Pre-configure codex via CLI before Hub starts (simulates `hi0 init`)
+  runInit({ clients: ['codex'], noSkill: true }, { homeDir: home, hubUrl: 'http://127.0.0.1:17700' });
+
+  const hub = await createHubServer({
+    port: 0,
+    host: '127.0.0.1',
+    baseDataDir,
+    hostHomeDir: home,
+  });
+
+  try {
+    // 1. GET /api/mcp/clients auto-syncs the pre-configured codex OsUser
+    const listRes = await fetch(`${hub.url}/api/mcp/clients`);
+    assert.equal(listRes.status, 200);
+    const listJson = (await listRes.json()) as {
+      ok: boolean;
+      clients: Array<{ id: string; userId: string; connected: boolean }>;
+      users: Array<{ id: string; enabled: boolean }>;
+    };
+    assert.equal(listJson.ok, true);
+    assert.ok(listJson.clients.some((c) => c.id === 'codex' && c.connected));
+    assert.ok(listJson.users.some((u) => u.id === 'codex' && u.enabled));
+
+    // 2. POST /api/mcp/clients/cursor/install writes .cursor/mcp.json, creates cursor OsUser, and installs SKILL.md
+    const instRes = await fetch(`${hub.url}/api/mcp/clients/cursor/install`, { method: 'POST' });
+    assert.equal(instRes.status, 200);
+    const instJson = (await instRes.json()) as {
+      ok: boolean;
+      client: { id: string; connected: boolean };
+      user: { id: string; enabled: boolean };
+      skillsInstalled: string[];
+      users: Array<{ id: string }>;
+    };
+    assert.equal(instJson.ok, true);
+    assert.equal(instJson.client.connected, true);
+    assert.equal(instJson.user.id, 'cursor');
+    assert.ok(instJson.users.some((u) => u.id === 'cursor'));
+    assert.equal(existsSync(join(home, '.cursor', 'mcp.json')), true);
+    assert.equal(existsSync(join(home, '.agents', 'skills', 'hi0-computer', 'SKILL.md')), true);
+    assert.ok(instJson.skillsInstalled.length >= 1);
+  } finally {
+    await hub.close();
     rmSync(home, { recursive: true, force: true });
   }
 });

@@ -5,7 +5,6 @@ import { Hi0Wordmark } from './Hi0BootLogo';
 import { useI18n } from '../i18n';
 import {
   BUILTIN_AGENT_META,
-  getAgentConnectHint,
   isBuiltinClientId,
   type BuiltinClientId,
   type HostMcpClientStatus,
@@ -114,7 +113,7 @@ export function DynamicIslandConnectView({
   onClose,
   onAgentChanged,
 }: DynamicIslandConnectViewProps) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const reducedMotion = useReducedMotion() ?? false;
 
   const [localClients, setLocalClients] = useState<HostMcpClientStatus[]>(clients);
@@ -176,7 +175,7 @@ export function DynamicIslandConnectView({
     setBusyId(client.id);
     setFocusedClientId(client.id);
     setHintTone('idle');
-    setHintText(client.connected ? '' : t('drawer.connect.connecting', { name: client.name }));
+    setHintText('');
     try {
       const res = client.connected
         ? await fetch(`/api/mcp/clients/${encodeURIComponent(client.id)}`, { method: 'DELETE' })
@@ -197,13 +196,6 @@ export function DynamicIslandConnectView({
         setLocalClients((prev) =>
           prev.map((c) => (c.id === client.id ? { ...c, connected: !client.connected } : c)),
         );
-      }
-      if (!client.connected) {
-        setHintTone('ok');
-        setHintText(`${client.name} · ${getAgentConnectHint(client.id, locale)}`);
-      } else {
-        setHintTone('idle');
-        setHintText('');
       }
       onAgentChanged?.();
     } catch {
@@ -261,8 +253,6 @@ export function DynamicIslandConnectView({
       );
       setCustomSnippet(snippet);
       setCustomName('');
-      setHintTone('ok');
-      setHintText(`${created.displayName} · ${t('settings.mcp.status.connected')}`);
       onAgentChanged?.();
     } catch {
       setCustomError(t('drawer.connect.error'));
@@ -505,9 +495,11 @@ export function DynamicIslandConnectView({
         </div>
       </div>
 
-      <p className="hi0-di-connect__hint" data-tone={hintTone}>
-        {hintText}
-      </p>
+      {hintTone === 'error' && hintText ? (
+        <p className="hi0-di-connect__hint" data-tone="error">
+          {hintText}
+        </p>
+      ) : null}
 
       <div className="hi0-di-connect__foot">
         <span />
