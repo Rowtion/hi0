@@ -505,5 +505,19 @@
   "appsManager.action.unpin": "Dock から固定解除",
   "appsManager.action.focus": "切替",
   "appsManager.empty.running": "現在実行中のアプリはありません",
-  "appsManager.empty.added": "追加アプリはまだありません。外部 Agent が入れたアプリはここに自動表示されます。"
+  "appsManager.empty.added": "追加アプリはまだありません。外部 Agent が入れたアプリはここに自動表示されます。",
+  "settings.network.section": "ネットワーク出口",
+  "settings.network.egressLabel": "外部アクセス",
+  "settings.network.modeAll": "許可",
+  "settings.network.modeAllowlist": "許可リスト",
+  "settings.network.modeNone": "オフライン",
+  "settings.network.badgeAll": "接続許可",
+  "settings.network.badgeAllowlist": "{{count}} 件許可",
+  "settings.network.badgeOffline": "オフライン分離",
+  "settings.network.lockedPreview": "プレビューでは固定",
+  "settings.network.domainPlaceholder": "github.com, pypi.org, *.npmjs.org",
+  "settings.network.allowedDomainsAria": "許可するドメイン",
+  "settings.network.addDomain": "追加",
+  "settings.network.removeDomainAria": "{{domain}} を削除",
+  "settings.network.applyError": "ネットワークポリシーの適用に失敗しました"
 }

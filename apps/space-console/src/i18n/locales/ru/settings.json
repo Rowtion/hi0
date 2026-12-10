@@ -505,5 +505,19 @@
   "appsManager.action.unpin": "Открепить из Dock",
   "appsManager.action.focus": "Перейти",
   "appsManager.empty.running": "Сейчас нет запущенных приложений",
-  "appsManager.empty.added": "Дополнительных приложений пока нет. Приложения, установленные внешними агентами, появятся здесь автоматически."
+  "appsManager.empty.added": "Дополнительных приложений пока нет. Приложения, установленные внешними агентами, появятся здесь автоматически.",
+  "settings.network.section": "Исходящая сеть",
+  "settings.network.egressLabel": "Доступ наружу",
+  "settings.network.modeAll": "Открыт",
+  "settings.network.modeAllowlist": "Белый список",
+  "settings.network.modeNone": "Офлайн",
+  "settings.network.badgeAll": "Интернет открыт",
+  "settings.network.badgeAllowlist": "Разрешено: {{count}}",
+  "settings.network.badgeOffline": "Изолирован офлайн",
+  "settings.network.lockedPreview": "Заблокировано в превью",
+  "settings.network.domainPlaceholder": "github.com, pypi.org, *.npmjs.org",
+  "settings.network.allowedDomainsAria": "Разрешённые домены",
+  "settings.network.addDomain": "Добавить",
+  "settings.network.removeDomainAria": "Удалить {{domain}}",
+  "settings.network.applyError": "Не удалось применить сетевую политику"
 }

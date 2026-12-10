@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { verifyReleaseManifestSignature } from './update-signature.js';
 
 const require = createRequire(import.meta.url);
 const pkg = require('../package.json') as { version?: string };
@@ -107,6 +108,7 @@ export interface UpdateCheckResult {
   sha256?: string | null;
   sizeBytes?: number | null;
   canSelfUpdate?: boolean;
+  signatureVerified?: boolean;
   publishedAt: string | null;
   notes: string | null;
   checkedAt: number;
@@ -127,6 +129,8 @@ export interface Hi0ReleaseManifest {
   publishedAt?: string;
   notes?: string;
   platforms?: Record<string, Hi0ReleasePlatformArtifact>;
+  signatureAlg?: string;
+  signature?: string;
 }
 
 interface GithubReleaseAsset {
@@ -245,16 +249,27 @@ export async function checkForHi0Update(options: {
   fetchImpl?: typeof fetch;
   platform?: NodeJS.Platform;
   arch?: string;
+  /** Optional Ed25519 public key (base64 raw/SPKI or PEM). Defaults to HI0_UPDATE_PUBLIC_KEY env when set. */
+  publicKey?: string | null;
+  /** Reject unsigned manifests when a publicKey is configured (default: false until signed manifests are universal). */
+  requireSignature?: boolean;
 } = {}): Promise<UpdateCheckResult> {
   const currentVersion = (options.currentVersion ?? CURRENT_HI0_VERSION).trim().replace(/^v/i, '');
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
+  const configuredPublicKey =
+    options.publicKey !== undefined
+      ? (options.publicKey?.trim() || null)
+      : (process.env.HI0_UPDATE_PUBLIC_KEY?.trim() || null);
+  const requireSignature = Boolean(options.requireSignature);
   const now = Date.now();
   if (
     !options.force &&
     !options.manifestUrl &&
     !options.apiUrl &&
     !options.fetchImpl &&
+    !options.publicKey &&
+    !options.requireSignature &&
     cachedResult &&
     cachedResult.ok &&
     cachedResult.currentVersion === currentVersion &&
@@ -285,15 +300,47 @@ export async function checkForHi0Update(options: {
         if (mRes.ok) {
           const mJson = (await mRes.json()) as unknown;
           if (mJson && typeof mJson === 'object' && !Array.isArray(mJson)) {
+            const manifestObj = mJson as Hi0ReleaseManifest;
+            let signatureVerified = false;
+            if (configuredPublicKey) {
+              const hasSig = typeof manifestObj.signature === 'string' && manifestObj.signature.trim().length > 0;
+              if (hasSig || requireSignature) {
+                const verification = verifyReleaseManifestSignature(
+                  manifestObj as unknown as Record<string, unknown>,
+                  configuredPublicKey,
+                );
+                if (!verification.valid) {
+                  return {
+                    ok: false,
+                    currentVersion,
+                    latestVersion: null,
+                    updateAvailable: false,
+                    prerelease: false,
+                    releaseName: null,
+                    releaseUrl: DEFAULT_RELEASES_PAGE_URL,
+                    downloadUrl: DEFAULT_RELEASES_PAGE_URL,
+                    sha256: null,
+                    sizeBytes: null,
+                    signatureVerified: false,
+                    publishedAt: null,
+                    notes: null,
+                    checkedAt: now,
+                    error: `Release manifest signature rejected: ${verification.reason || 'verification failed'}`,
+                  };
+                }
+                signatureVerified = true;
+              }
+            }
             const parsed = parseManifestUpdateResult(
-              mJson as Hi0ReleaseManifest,
+              manifestObj,
               currentVersion,
               now,
               platform,
               arch,
             );
             if (parsed) {
-              if (!options.manifestUrl && !options.apiUrl && !options.fetchImpl) {
+              parsed.signatureVerified = signatureVerified;
+              if (!options.manifestUrl && !options.apiUrl && !options.fetchImpl && !options.publicKey) {
                 cachedResult = parsed;
               }
               return parsed;

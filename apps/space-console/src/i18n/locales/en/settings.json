@@ -505,5 +505,19 @@
   "appsManager.action.unpin": "Unpin from Dock",
   "appsManager.action.focus": "Focus",
   "appsManager.empty.running": "No apps are currently running",
-  "appsManager.empty.added": "No extra apps yet. Apps installed by your external agents appear here automatically."
+  "appsManager.empty.added": "No extra apps yet. Apps installed by your external agents appear here automatically.",
+  "settings.network.section": "Network Egress",
+  "settings.network.egressLabel": "Outbound Access",
+  "settings.network.modeAll": "Open",
+  "settings.network.modeAllowlist": "Allowlist",
+  "settings.network.modeNone": "Offline",
+  "settings.network.badgeAll": "Internet Open",
+  "settings.network.badgeAllowlist": "{{count}} Allowed",
+  "settings.network.badgeOffline": "Offline Isolated",
+  "settings.network.lockedPreview": "Locked in Preview",
+  "settings.network.domainPlaceholder": "github.com, pypi.org, *.npmjs.org",
+  "settings.network.allowedDomainsAria": "Allowed outbound domains",
+  "settings.network.addDomain": "Add",
+  "settings.network.removeDomainAria": "Remove {{domain}}",
+  "settings.network.applyError": "Failed to apply network policy"
 }

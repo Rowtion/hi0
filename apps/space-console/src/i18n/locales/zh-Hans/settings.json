@@ -505,5 +505,19 @@
   "appsManager.action.unpin": "从程序坞取消固定",
   "appsManager.action.focus": "切换",
   "appsManager.empty.running": "当前没有运行中的应用",
-  "appsManager.empty.added": "暂无额外安装的应用；外部 Agent 安装的软件会自动出现在这里"
+  "appsManager.empty.added": "暂无额外安装的应用；外部 Agent 安装的软件会自动出现在这里",
+  "settings.network.section": "网络出口",
+  "settings.network.egressLabel": "出站策略",
+  "settings.network.modeAll": "自由联网",
+  "settings.network.modeAllowlist": "白名单",
+  "settings.network.modeNone": "完全离线",
+  "settings.network.badgeAll": "联网开启",
+  "settings.network.badgeAllowlist": "仅 {{count}} 个域名",
+  "settings.network.badgeOffline": "离线隔离",
+  "settings.network.lockedPreview": "预览已锁定",
+  "settings.network.domainPlaceholder": "github.com, pypi.org, *.npmjs.org",
+  "settings.network.allowedDomainsAria": "允许访问的域名",
+  "settings.network.addDomain": "添加",
+  "settings.network.removeDomainAria": "移除 {{domain}}",
+  "settings.network.applyError": "应用网络策略失败"
 }

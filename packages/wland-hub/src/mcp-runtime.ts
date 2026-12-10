@@ -29,6 +29,11 @@ import {
   redactSecretText,
   type RedactRect,
 } from './redaction.js';
+import {
+  formatCompactObserveSnapshot,
+  formatCompactWindows,
+  resolveCompactWindowRef,
+} from './compact-snapshot.js';
 
 export interface RuntimeHighlightPayload {
   x: number;
@@ -315,6 +320,12 @@ const RAW_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
         includeOffscreen: {
           type: 'boolean',
           description: 'When false, omits nodes outside the visible viewport.',
+        },
+        format: {
+          type: 'string',
+          enum: ['json', 'compact'],
+          description:
+            'Output encoding: "json" returns structured nodes[] (default); "compact" returns a dense line-oriented @e text snapshot that cuts token usage by ~60%.',
         },
       },
     },
@@ -1086,6 +1097,88 @@ const PAGE_SUMMARY_EXPRESSION = `() => ({
   height: window.innerHeight,
 })`;
 
+/**
+ * Event-driven post-action rAF micro-wait + summary in ONE CDP round-trip.
+ * Replaces blind 150ms sleeps: waits 2 animation frames (typically 16-32ms) or, for combobox fills,
+ * up to 180ms until autocomplete [role="option"] items become visible, then returns page summary.
+ */
+const CDP_POST_ACTION_SETTLE_EXPRESSION = `(isComboboxFill) => new Promise((resolve) => {
+  const maxMs = isComboboxFill ? 180 : 60;
+  let frames = 0;
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    resolve({
+      url: location.href,
+      title: document.title || '',
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+  };
+  const timer = setTimeout(finish, maxMs);
+  const check = () => {
+    if (done) return;
+    frames += 1;
+    if (frames >= 2) {
+      if (!isComboboxFill) {
+        clearTimeout(timer);
+        finish();
+        return;
+      }
+      const active = document.activeElement;
+      const ids = ((active && (active.getAttribute('aria-controls') || active.getAttribute('aria-owns'))) || '')
+        .split(/\\s+/)
+        .filter(Boolean);
+      const roots = ids.length ? ids.map((id) => document.getElementById(id)).filter(Boolean) : [document];
+      const hasOption = roots.some((root) =>
+        Array.from(root.querySelectorAll('[role="option"]')).some((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
+        }),
+      );
+      if (hasOption) {
+        clearTimeout(timer);
+        finish();
+        return;
+      }
+    }
+    requestAnimationFrame(check);
+  };
+  requestAnimationFrame(check);
+})`;
+
+/**
+ * Event-driven post-navigate readiness micro-wait + summary in ONE CDP round-trip.
+ * Resolves as soon as document.readyState leaves 'loading' + 1 paint frame (capped at maxMs).
+ */
+const CDP_NAVIGATE_SETTLE_EXPRESSION = `(maxMs) => new Promise((resolve) => {
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    resolve({
+      url: location.href,
+      title: document.title || '',
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+  };
+  const timer = setTimeout(finish, Math.max(40, Math.min(400, Number(maxMs) || 250)));
+  const onReady = () => {
+    requestAnimationFrame(() => {
+      clearTimeout(timer);
+      finish();
+    });
+  };
+  if (document.readyState !== 'loading') {
+    onReady();
+  } else {
+    document.addEventListener('DOMContentLoaded', onReady, { once: true });
+    window.addEventListener('load', onReady, { once: true });
+  }
+})`;
+
 const KEY_CODE_MAP: Record<string, { code: string; key: string; keyCode: number }> = {
   Enter: { code: 'Enter', key: 'Enter', keyCode: 13 },
   Return: { code: 'Enter', key: 'Enter', keyCode: 13 },
@@ -1759,6 +1852,53 @@ export function createMcpRuntime(options: {
   const { arbiter, vm, shadow } = options;
   const snapshots = new Map<string, SnapshotRecord>();
   const sensitiveDesktopRectsByWindow = new Map<string, { epoch: number; rects: RedactRect[] }>();
+  let atspiAppsCache: { commitSeq: number; fetchedAt: number; apps: AtspiAppInfo[] } | null = null;
+  const ATSPI_APPS_CACHE_TTL_MS = 500;
+
+  function invalidateAtspiAppsCache(): void {
+    atspiAppsCache = null;
+  }
+
+  async function getCachedAtspiApps(): Promise<AtspiAppInfo[]> {
+    if (!vm?.atspiApps) return [];
+    const curSeq = shadow && typeof shadow.getCommitSeq === 'function' ? shadow.getCommitSeq() : -1;
+    const now = Date.now();
+    if (
+      atspiAppsCache &&
+      curSeq >= 0 &&
+      atspiAppsCache.commitSeq === curSeq &&
+      now - atspiAppsCache.fetchedAt < ATSPI_APPS_CACHE_TTL_MS
+    ) {
+      return atspiAppsCache.apps;
+    }
+    const apps = await vm.atspiApps().catch(() => []);
+    if (curSeq >= 0) {
+      atspiAppsCache = { commitSeq: curSeq, fetchedAt: Date.now(), apps };
+    }
+    return apps;
+  }
+
+  async function waitCdpNavigateSummary(
+    targetId: string | undefined,
+    cdpPort: number | undefined,
+    maxWaitMs = 250,
+  ): Promise<{ targetId?: string | null; value: { url: string; title: string } }> {
+    try {
+      return await evalPage<{ url: string; title: string }>(
+        `(${CDP_NAVIGATE_SETTLE_EXPRESSION})(${Math.round(maxWaitMs)})`,
+        targetId,
+        cdpPort,
+      );
+    } catch {
+      // Context may have reset right as navigation committed; brief fallback and retry summary.
+      await new Promise((r) => setTimeout(r, 90));
+      return await evalPage<{ url: string; title: string }>(
+        `(${PAGE_SUMMARY_EXPRESSION})()`,
+        targetId,
+        cdpPort,
+      );
+    }
+  }
 
   function collectShadowSensitiveRects(
     scope: 'desktop' | 'window',
@@ -2019,10 +2159,16 @@ export function createMcpRuntime(options: {
   function findMatchingWindow(query: { windowId?: string; app?: string }) {
     if (!shadow) return undefined;
     if (query.windowId) {
+      if (typeof shadow.windows === 'function') {
+        const byShortRef = resolveCompactWindowRef(query.windowId, shadow.windows());
+        if (byShortRef) return byShortRef;
+      }
       return shadow.findWindow({ windowId: query.windowId });
     }
     if (query.app && typeof shadow.windows === 'function') {
       const list = shadow.windows();
+      const byShortRef = resolveCompactWindowRef(query.app, list);
+      if (byShortRef) return byShortRef;
       const storeApp = matchStoreAppForRoute(query.app);
       const needles: string[] = [];
       const pushNeedle = (val?: string) => {
@@ -2825,7 +2971,7 @@ export function createMcpRuntime(options: {
         const [st, targets, atspiApps, devPorts] = await Promise.all([
           vm.status(),
           vm.cdpTargets ? vm.cdpTargets().catch(() => []) : Promise.resolve([]),
-          vm.atspiApps ? vm.atspiApps().catch(() => []) : Promise.resolve([]),
+          getCachedAtspiApps(),
           options.listDevPorts ? options.listDevPorts().catch(() => []) : Promise.resolve([]),
         ]);
         if (shadow) {
@@ -2965,6 +3111,7 @@ export function createMcpRuntime(options: {
 
       if (tool === 'app_launch') {
         if (!vm) return makeFail('INTERNAL_ERROR', 'VM controller not configured');
+        invalidateAtspiAppsCache();
         const app = String(input.app ?? '').trim();
         if (!app) {
           return makeFail('ACTION_BLOCKED', 'app id is required');
@@ -3115,7 +3262,8 @@ export function createMcpRuntime(options: {
             };
           });
           const targets = vm?.cdpTargets ? await vm.cdpTargets(reqCdpPort).catch(() => []) : [];
-          return makeOk({ windows, targets });
+          const windowsText = formatCompactWindows(windows).text;
+          return makeOk({ windows, windowsText, targets });
         }
 
         if (action === 'navigate') {
@@ -3147,11 +3295,10 @@ export function createMcpRuntime(options: {
             );
           }
           invalidateCdpSnapshots(nav.targetId ?? targetId, effectivePort);
-          await new Promise((r) => setTimeout(r, 250));
-          const summary = await evalPage<{ url: string; title: string }>(
-            `(${PAGE_SUMMARY_EXPRESSION})()`,
+          const summary = await waitCdpNavigateSummary(
             nav.targetId ?? targetId,
             effectivePort,
+            250,
           );
           return makeOk(
             {
@@ -3165,6 +3312,7 @@ export function createMcpRuntime(options: {
         }
 
         if (action === 'close' && targetId) {
+          invalidateAtspiAppsCache();
           const cdp = await requireCdp();
           const cdpRoute = resolveCdpRoute(app, undefined, reqCdpPort);
           const effectivePort = reqCdpPort ?? cdpRoute.cdpPort;
@@ -3185,6 +3333,7 @@ export function createMcpRuntime(options: {
             action === 'bounds')
         ) {
           await shadow.ensureConnected();
+          if (action === 'close') invalidateAtspiAppsCache();
           const reqLayout =
             input.layout === 'maximize' ||
             input.layout === 'left' ||
@@ -3260,6 +3409,7 @@ export function createMcpRuntime(options: {
         const reqQuery = typeof input.query === 'string' ? input.query.trim() : undefined;
         const reqIncludeOffscreen =
           typeof input.includeOffscreen === 'boolean' ? input.includeOffscreen : undefined;
+        const reqFormat = input.format === 'compact' ? 'compact' : 'json';
 
         for (const [key, rec] of snapshots.entries()) {
           if (rec.epoch !== currentEpoch) snapshots.delete(key);
@@ -3404,9 +3554,43 @@ export function createMcpRuntime(options: {
           });
           latestSnapByScope.set(atspiScopeKey, snapId);
 
-          const filteredAtspiNodes = filterObservedNodes(nodes, reqQuery, reqIncludeOffscreen).map(
-            compactObservedNode,
-          );
+          const filteredAtspiRaw = filterObservedNodes(nodes, reqQuery, reqIncludeOffscreen);
+          const atspiWindowTitle = res.windowTitle || matchedWin?.title || '';
+          if (reqFormat === 'compact') {
+            const snapshotText = formatCompactObserveSnapshot(
+              {
+                snapshotId: snapId,
+                channel: 'atspi',
+                coordinateSpace: 'desktop',
+                appName: res.appName,
+                windowId: matchedWin?.key ?? null,
+                title: atspiWindowTitle,
+                totalNodes: nodes.length,
+                query: reqQuery,
+              },
+              filteredAtspiRaw.map((n) => ({
+                ...n,
+                actions: filterAtspiActions(n.actions),
+              })),
+            );
+            return makeOk({
+              channel: 'atspi',
+              coordinateSpace: 'desktop',
+              bboxAnchor: 'center',
+              windowOrigin: { x: winOriginX, y: winOriginY },
+              snapshotId: snapId,
+              appName: res.appName,
+              windowTitle: atspiWindowTitle,
+              windowId: matchedWin?.key ?? null,
+              totalNodes: nodes.length,
+              matchedNodes: filteredAtspiRaw.length,
+              ...(reqQuery ? { query: reqQuery } : {}),
+              format: 'compact',
+              snapshotText,
+            });
+          }
+
+          const filteredAtspiNodes = filteredAtspiRaw.map(compactObservedNode);
 
           return makeOk({
             channel: 'atspi',
@@ -3415,7 +3599,7 @@ export function createMcpRuntime(options: {
             windowOrigin: { x: winOriginX, y: winOriginY },
             snapshotId: snapId,
             appName: res.appName,
-            windowTitle: res.windowTitle || matchedWin?.title || '',
+            windowTitle: atspiWindowTitle,
             windowId: matchedWin?.key ?? null,
             totalNodes: nodes.length,
             ...(reqQuery ? { query: reqQuery } : {}),
@@ -3561,13 +3745,43 @@ export function createMcpRuntime(options: {
         const effectiveTitle =
           evaluated.value.title || matchedWin?.title || evaluated.value.url || '';
 
-        const filteredCdpNodes = filterObservedNodes(nodes, reqQuery, reqIncludeOffscreen).map(
-          compactObservedNode,
-        );
-
+        const filteredCdpRaw = filterObservedNodes(nodes, reqQuery, reqIncludeOffscreen);
         const safeTextSample = evaluated.value.textSample
           ? redactSecretText(evaluated.value.textSample)
           : undefined;
+        if (reqFormat === 'compact') {
+          const snapshotText = formatCompactObserveSnapshot(
+            {
+              snapshotId: snapId,
+              channel: 'cdp',
+              coordinateSpace: 'viewport',
+              title: effectiveTitle,
+              url: evaluated.value.url,
+              totalNodes: nodes.length,
+              query: reqQuery,
+            },
+            filteredCdpRaw,
+          );
+          return makeOk({
+            channel: 'cdp',
+            coordinateSpace: 'viewport',
+            bboxAnchor: 'center',
+            targetId: resolvedTargetId ?? null,
+            ...(effectiveCdpPort !== undefined ? { cdpPort: effectiveCdpPort } : {}),
+            snapshotId: snapId,
+            url: evaluated.value.url,
+            title: effectiveTitle,
+            viewport: evaluated.value.viewport,
+            totalNodes: nodes.length,
+            matchedNodes: filteredCdpRaw.length,
+            ...(reqQuery ? { query: reqQuery } : {}),
+            format: 'compact',
+            snapshotText,
+          });
+        }
+
+        const filteredCdpNodes = filteredCdpRaw.map(compactObservedNode);
+
         return makeOk({
           channel: 'cdp',
           coordinateSpace: 'viewport',
@@ -3778,11 +3992,10 @@ export function createMcpRuntime(options: {
             );
           }
           invalidateCdpSnapshots(nav.targetId ?? targetId, cdpPort);
-          await new Promise((r) => setTimeout(r, 250));
-          const after = await evalPage<{ url: string; title: string }>(
-            `(${PAGE_SUMMARY_EXPRESSION})()`,
+          const after = await waitCdpNavigateSummary(
             nav.targetId ?? targetId,
             cdpPort,
+            250,
           );
           return makeOk(
             {
@@ -4332,9 +4545,13 @@ export function createMcpRuntime(options: {
 
         let delta: ToolDelta = { settled: true };
         if (input.returnDelta !== false) {
-          await new Promise((r) => setTimeout(r, 150));
+          const isComboboxFill =
+            action === 'fill' &&
+            (resolvedNode?.role === 'combobox' ||
+              resolvedNode?.role === 'searchbox' ||
+              resolvedNode?.tag === 'input');
           const after = await evalPage<{ url: string; title: string }>(
-            `(${PAGE_SUMMARY_EXPRESSION})()`,
+            `(${CDP_POST_ACTION_SETTLE_EXPRESSION})(${JSON.stringify(isComboboxFill)})`,
             targetId,
             cdpPort,
           ).catch(() => null);

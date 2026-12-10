@@ -7,7 +7,7 @@ import {
   type Key,
   type WindowRef,
 } from 'wland/headless';
-import { cropRgbaImage, encodeJPEG, type CropRegion } from './image-codec.js';
+import { cropRgbaImage, encodeJPEG, encodeJPEGAsync, type CropRegion } from './image-codec.js';
 
 const KEY_ALIASES: Record<string, string> = {
   ctrl: 'ControlLeft',
@@ -388,6 +388,19 @@ export class ShadowCompositor {
   private windowChangeWaiters = new Set<() => void>();
   private previewCache: { seq: number; at: number; png: Buffer } | null = null;
   private windowPreviewCache = new Map<string, { seq: number; at: number; png: Buffer }>();
+  private encodedShotCache = new Map<
+    string,
+    {
+      seq: number;
+      data: Buffer;
+      mimeType: 'image/jpeg' | 'image/png';
+      width: number;
+      height: number;
+      fullWidth: number;
+      fullHeight: number;
+      croppedRegion?: CropRegion;
+    }
+  >();
   private stripOrder: string[] = [];
   private knownFloating = new Set<string>();
   private activeFocusKey: string | null = null;
@@ -487,6 +500,7 @@ export class ShadowCompositor {
     this.viewport = { width: w, height: h };
     this.previewCache = null;
     this.windowPreviewCache.clear();
+    this.encodedShotCache.clear();
     if (this.headless && this.synced) {
       try {
         this.headless.setOutput(w, h);
@@ -689,6 +703,7 @@ export class ShadowCompositor {
     this.synced = false;
     this.previewCache = null;
     this.windowPreviewCache.clear();
+    this.encodedShotCache.clear();
     if (this.headless) {
       try {
         this.headless.dispose();
@@ -1557,6 +1572,29 @@ export class ShadowCompositor {
     const hl = await this.ensureConnected();
     hl.tick();
     const scale = opts?.scale ?? 1;
+    const format = opts?.format === 'png' ? 'png' : 'jpeg';
+    const quality =
+      typeof opts?.quality === 'number' && Number.isFinite(opts.quality)
+        ? Math.max(40, Math.min(95, Math.round(opts.quality)))
+        : 82;
+    const regionKey = opts?.region
+      ? `${Math.round(opts.region.x)},${Math.round(opts.region.y)},${Math.round(opts.region.width)},${Math.round(opts.region.height)}`
+      : '';
+    const cacheKey = `${windowRef ? String(windowRef) : 'desktop'}:${scale}:${format}:${quality}:${regionKey}`;
+    const cached = this.encodedShotCache.get(cacheKey);
+    if (cached && cached.seq === this.commitSeq && this.commitSeq > 0) {
+      return {
+        data: cached.data,
+        mimeType: cached.mimeType,
+        width: cached.width,
+        height: cached.height,
+        fullWidth: cached.fullWidth,
+        fullHeight: cached.fullHeight,
+        ...(cached.croppedRegion ? { croppedRegion: cached.croppedRegion } : {}),
+      };
+    }
+
+    const seqAtCapture = this.commitSeq;
     const raw = hl.screenshot(windowRef ? { window: windowRef, scale } : { scale });
     const fullWidth = raw.width;
     const fullHeight = raw.height;
@@ -1567,10 +1605,28 @@ export class ShadowCompositor {
       targetImg = cropped.image;
       croppedRegion = cropped.applied;
     }
-    const format = opts?.format === 'png' ? 'png' : 'jpeg';
+    const storeCache = (res: {
+      data: Buffer;
+      mimeType: 'image/jpeg' | 'image/png';
+      width: number;
+      height: number;
+      fullWidth: number;
+      fullHeight: number;
+      croppedRegion?: CropRegion;
+    }) => {
+      if (seqAtCapture > 0 && seqAtCapture === this.commitSeq) {
+        if (this.encodedShotCache.size >= 4) {
+          const oldestKey = this.encodedShotCache.keys().next().value;
+          if (oldestKey !== undefined) this.encodedShotCache.delete(oldestKey);
+        }
+        this.encodedShotCache.set(cacheKey, { seq: seqAtCapture, ...res });
+      }
+      return res;
+    };
+
     if (format === 'png') {
       const bytes = await encodePNG(targetImg);
-      return {
+      return storeCache({
         data: Buffer.from(bytes),
         mimeType: 'image/png',
         width: targetImg.width,
@@ -1578,14 +1634,10 @@ export class ShadowCompositor {
         fullWidth,
         fullHeight,
         ...(croppedRegion ? { croppedRegion } : {}),
-      };
+      });
     }
-    const quality =
-      typeof opts?.quality === 'number' && Number.isFinite(opts.quality)
-        ? Math.max(40, Math.min(95, Math.round(opts.quality)))
-        : 82;
-    const jpeg = encodeJPEG(targetImg, quality);
-    return {
+    const jpeg = await encodeJPEGAsync(targetImg, quality);
+    return storeCache({
       data: jpeg,
       mimeType: 'image/jpeg',
       width: targetImg.width,
@@ -1593,7 +1645,7 @@ export class ShadowCompositor {
       fullWidth,
       fullHeight,
       ...(croppedRegion ? { croppedRegion } : {}),
-    };
+    });
   }
 
   async getPreviewPng(): Promise<Buffer | null> {

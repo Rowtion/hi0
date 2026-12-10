@@ -13,15 +13,20 @@ export const CODE_MODE_STDOUT_PREFIX = '__HI0_STDOUT__';
 export const CODE_MODE_STDERR_PREFIX = '__HI0_STDERR__';
 export const CODE_MODE_RESULT_PREFIX = '__HI0_RESULT__';
 export const CODE_MODE_EXIT_PREFIX = '__HI0_EXIT__';
+export const CODE_MODE_READY_PREFIX = '__HI0_READY__';
 
 export const HI0_PYTHON_SDK_SOURCE = String.raw`
 import json
 import os
 import socket
+import threading
 import time
 
 _SOCK_PATH = os.environ.get("HI0_RPC_SOCK", "")
 _NEXT_ID = 0
+_RPC_LOCK = threading.Lock()
+_RPC_SOCK = None
+_RPC_BUF = bytearray()
 
 
 class Hi0RpcError(RuntimeError):
@@ -31,39 +36,66 @@ class Hi0RpcError(RuntimeError):
         self.data = data
 
 
-def _rpc(method, params=None):
-    global _NEXT_ID
-    if not _SOCK_PATH:
-        raise Hi0RpcError("HI0_RPC_SOCK not configured")
-    _NEXT_ID += 1
-    req_id = f"py_{os.getpid()}_{_NEXT_ID}"
-    payload = json.dumps({"id": req_id, "method": method, "params": params or {}}, ensure_ascii=False) + "\n"
+def _open_rpc_sock():
     if _SOCK_PATH.startswith("tcp://"):
         _hp = _SOCK_PATH[len("tcp://"):]
         _h, _p = _hp.rsplit(":", 1)
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        _addr = (_h, int(_p))
-    else:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        _addr = _SOCK_PATH
-    try:
-        sock.connect(_addr)
-        sock.sendall(payload.encode("utf-8"))
-        chunks = []
-        while True:
-            buf = sock.recv(65536)
-            if not buf:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        s.connect((_h, int(_p)))
+        return s
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(_SOCK_PATH)
+    return s
+
+
+def _reset_rpc_sock():
+    global _RPC_SOCK
+    if _RPC_SOCK is not None:
+        try:
+            _RPC_SOCK.close()
+        except Exception:
+            pass
+        _RPC_SOCK = None
+    _RPC_BUF.clear()
+
+
+def _rpc(method, params=None):
+    global _NEXT_ID, _RPC_SOCK
+    if not _SOCK_PATH:
+        raise Hi0RpcError("HI0_RPC_SOCK not configured")
+    with _RPC_LOCK:
+        _NEXT_ID += 1
+        req_id = f"py_{os.getpid()}_{_NEXT_ID}"
+        payload = (json.dumps({"id": req_id, "method": method, "params": params or {}}, ensure_ascii=False) + "\n").encode("utf-8")
+        raw_line = None
+        for attempt in range(2):
+            if _RPC_SOCK is None:
+                _RPC_SOCK = _open_rpc_sock()
+                _RPC_BUF.clear()
+            try:
+                _RPC_SOCK.sendall(payload)
+                while True:
+                    nl = _RPC_BUF.find(b"\n")
+                    if nl != -1:
+                        raw_line = bytes(_RPC_BUF[:nl]).decode("utf-8", errors="replace").strip()
+                        del _RPC_BUF[: nl + 1]
+                        break
+                    buf = _RPC_SOCK.recv(65536)
+                    if not buf:
+                        raise ConnectionError("RPC socket closed")
+                    _RPC_BUF.extend(buf)
                 break
-            chunks.append(buf)
-            if b"\n" in buf:
-                break
-    finally:
-        sock.close()
-    raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
-    if not raw:
+            except Exception:
+                _reset_rpc_sock()
+                if attempt == 1:
+                    raise
+    if not raw_line:
         raise Hi0RpcError(f"Empty RPC response for {method}")
-    first_line = raw.splitlines()[0]
-    resp = json.loads(first_line)
+    resp = json.loads(raw_line)
     if not resp.get("ok"):
         err = resp.get("error") or {}
         msg = err.get("message") if isinstance(err, dict) else str(err or "RPC failed")
@@ -104,7 +136,7 @@ class _AppNamespace:
 
 
 class _UiNamespace:
-    def observe(self, app=None, query=None, channel=None, max_nodes=80, **extra):
+    def observe(self, app=None, query=None, channel=None, max_nodes=80, fmt=None, **extra):
         params = {"maxNodes": max_nodes, **extra}
         if app is not None:
             params["app"] = app
@@ -112,7 +144,13 @@ class _UiNamespace:
             params["query"] = query
         if channel is not None:
             params["channel"] = channel
+        if fmt is not None:
+            params["format"] = fmt
         return _rpc("ui_observe", params)
+
+    def snapshot(self, app=None, query=None, channel=None, max_nodes=80, **extra):
+        """Compact line-oriented @e accessibility/DOM snapshot (~60% fewer tokens than JSON)."""
+        return self.observe(app=app, query=query, channel=channel, max_nodes=max_nodes, fmt="compact", **extra)
 
     def act(self, action, ref=None, query=None, x=None, y=None, text=None, key=None, app=None, steps=None, **extra):
         params = {"action": action, **extra}
@@ -179,6 +217,24 @@ class _UiNamespace:
                 params["query"] = target
         if app is not None:
             params["app"] = app
+        return _rpc("ui_act", params)
+
+    def click_text(self, query, app=None, window_id=None, **extra):
+        """Locate and click a semantic control by visible label/name text in one call."""
+        params = {"action": "click", "query": str(query), **extra}
+        if app is not None:
+            params["app"] = app
+        if window_id is not None:
+            params["windowId"] = window_id
+        return _rpc("ui_act", params)
+
+    def fill_label(self, query, text, app=None, window_id=None, **extra):
+        """Locate and fill an input/combobox by visible label/placeholder text in one call."""
+        params = {"action": "fill", "query": str(query), "text": str(text), **extra}
+        if app is not None:
+            params["app"] = app
+        if window_id is not None:
+            params["windowId"] = window_id
         return _rpc("ui_act", params)
 
     def type(self, text, clear=False, submit=False, app=None, **extra):
@@ -264,13 +320,106 @@ def deliver(path, title):
 def result(value):
     """Set the concise structured return payload for hi0_execute."""
     return _rpc("__hi0_result__", {"value": value})
+
+
+def out_path(filename):
+    """Resolve a writable output file path (/host/<project> when mounted, else /workspace/out) and ensure parent dirs exist."""
+    rel = str(filename or "").strip().lstrip("/")
+    if not rel:
+        raise ValueError("filename is required")
+    cwd = os.getcwd()
+    if cwd.startswith("/host/"):
+        base = cwd
+    elif os.path.isdir("/workspace"):
+        base = "/workspace/out"
+    else:
+        base = cwd
+    full = os.path.normpath(os.path.join(base, rel))
+    base_norm = os.path.normpath(base)
+    if full != base_norm and not full.startswith(base_norm + os.sep):
+        raise ValueError(f"Output path escapes base directory: {filename}")
+    os.makedirs(os.path.dirname(full) or base_norm, exist_ok=True)
+    return full
 `;
 
 export const HI0_JS_SDK_SOURCE = String.raw`
+import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
 
 const SOCK_PATH = process.env.HI0_RPC_SOCK || '';
 let nextId = 0;
+let sharedSock = null;
+let sharedBuf = '';
+const pending = new Map();
+
+function rejectAllPending(err) {
+  for (const [, entry] of pending) {
+    entry.reject(err);
+  }
+  pending.clear();
+}
+
+function getSharedSocket() {
+  if (sharedSock && !sharedSock.destroyed) {
+    sharedSock.ref();
+    return sharedSock;
+  }
+  sharedBuf = '';
+  const sock = SOCK_PATH.startsWith('tcp://')
+    ? (() => {
+        const u = new URL(SOCK_PATH);
+        const s = net.createConnection({ host: u.hostname, port: Number(u.port) });
+        s.setNoDelay(true);
+        return s;
+      })()
+    : net.createConnection(SOCK_PATH);
+
+  sock.on('data', (chunk) => {
+    sharedBuf += chunk.toString('utf8');
+    let nl = sharedBuf.indexOf('\n');
+    while (nl !== -1) {
+      const line = sharedBuf.slice(0, nl).trim();
+      sharedBuf = sharedBuf.slice(nl + 1);
+      if (line) {
+        try {
+          const resp = JSON.parse(line);
+          const entry = pending.get(resp.id);
+          if (entry) {
+            pending.delete(resp.id);
+            if (pending.size === 0) sock.unref();
+            if (!resp.ok) {
+              const msg = resp.error?.message || String(resp.error || 'RPC failed');
+              const e = new Error(msg);
+              e.code = resp.error?.code;
+              entry.reject(e);
+            } else {
+              entry.resolve(resp.data);
+            }
+          }
+        } catch {
+          // Ignore malformed frame
+        }
+      }
+      nl = sharedBuf.indexOf('\n');
+    }
+  });
+
+  sock.on('error', (err) => {
+    if (sharedSock === sock) sharedSock = null;
+    rejectAllPending(err);
+  });
+
+  sock.on('close', () => {
+    if (sharedSock === sock) sharedSock = null;
+    if (pending.size > 0) {
+      rejectAllPending(new Error('RPC socket closed before response'));
+    }
+  });
+
+  sharedSock = sock;
+  return sock;
+}
 
 function rpc(method, params = {}) {
   return new Promise((resolve, reject) => {
@@ -279,53 +428,15 @@ function rpc(method, params = {}) {
       return;
     }
     const id = 'js_' + process.pid + '_' + (++nextId);
-    const sock = SOCK_PATH.startsWith('tcp://')
-      ? (() => {
-          const u = new URL(SOCK_PATH);
-          return net.createConnection({ host: u.hostname, port: Number(u.port) });
-        })()
-      : net.createConnection(SOCK_PATH);
-    let buf = '';
-    let settled = false;
-
-    const fail = (err) => {
-      if (settled) return;
-      settled = true;
-      try { sock.destroy(); } catch {}
-      reject(err);
-    };
-
-    sock.on('connect', () => {
+    const sock = getSharedSocket();
+    pending.set(id, { resolve, reject });
+    try {
       sock.write(JSON.stringify({ id, method, params }) + '\n');
-    });
-
-    sock.on('data', (chunk) => {
-      buf += chunk.toString('utf8');
-      const nl = buf.indexOf('\n');
-      if (nl !== -1) {
-        const line = buf.slice(0, nl).trim();
-        settled = true;
-        try { sock.end(); } catch {}
-        try {
-          const resp = JSON.parse(line);
-          if (!resp.ok) {
-            const msg = resp.error?.message || String(resp.error || 'RPC failed');
-            const e = new Error(msg);
-            e.code = resp.error?.code;
-            reject(e);
-          } else {
-            resolve(resp.data);
-          }
-        } catch (err) {
-          reject(err);
-        }
-      }
-    });
-
-    sock.on('error', fail);
-    sock.on('end', () => {
-      if (!settled) fail(new Error('RPC socket closed before response for ' + method));
-    });
+    } catch (err) {
+      pending.delete(id);
+      if (pending.size === 0) sock.unref();
+      reject(err);
+    }
   });
 }
 
@@ -341,6 +452,8 @@ const hi0 = {
   },
   ui: {
     observe: (opts = {}) => rpc('ui_observe', typeof opts === 'string' ? { app: opts } : opts),
+    snapshot: (opts = {}) =>
+      rpc('ui_observe', { ...(typeof opts === 'string' ? { app: opts } : opts), format: 'compact' }),
     act: async (action, opts = {}) => {
       if (action === 'batch' && Array.isArray(opts.steps) && opts.steps.length > 12) {
         const steps = opts.steps;
@@ -369,6 +482,8 @@ const hi0 = {
         : {};
       return rpc('ui_act', { action: 'fill', ...base, text, ...opts });
     },
+    clickText: (query, opts = {}) => rpc('ui_act', { action: 'click', query: String(query), ...opts }),
+    fillLabel: (query, text, opts = {}) => rpc('ui_act', { action: 'fill', query: String(query), text: String(text), ...opts }),
     type: (text, opts = {}) => rpc('ui_type', { text, ...opts }),
     pointer: (action, opts = {}) => rpc('ui_pointer', { action, ...opts }),
     wait: async (ms = 500, opts = {}) => {
@@ -392,6 +507,23 @@ const hi0 = {
   phase: (title) => rpc('__hi0_phase__', { title: String(title) }),
   deliver: (path, title) => rpc('__hi0_deliver__', { path: String(path), title: String(title) }),
   result: (value) => rpc('__hi0_result__', { value }),
+  outPath: (filename) => {
+    const rel = String(filename || '').trim().replace(/^\/+/, '');
+    if (!rel) throw new Error('filename is required');
+    const cwd = process.cwd();
+    const base = cwd.startsWith('/host/')
+      ? cwd
+      : fs.existsSync('/workspace')
+        ? '/workspace/out'
+        : cwd;
+    const baseNorm = path.resolve(base);
+    const full = path.resolve(baseNorm, rel);
+    if (full !== baseNorm && !full.startsWith(baseNorm + path.sep)) {
+      throw new Error('Output path escapes base directory: ' + filename);
+    }
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    return full;
+  },
 };
 
 export default hi0;
@@ -422,6 +554,7 @@ EXIT_PREFIX = "${CODE_MODE_EXIT_PREFIX}"
 out_lock = threading.Lock()
 pending_lock = threading.Lock()
 pending = {}
+active_conns = set()
 shutdown_ev = threading.Event()
 
 
@@ -490,13 +623,14 @@ def stdin_pump(proc_holder):
         if not req_id:
             continue
         with pending_lock:
-            conn = pending.pop(req_id, None)
-        if conn is not None:
+            entry = pending.pop(req_id, None)
+        if entry is not None:
+            conn, conn_lock = entry
             try:
-                conn.sendall((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
+                data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
+                with conn_lock:
+                    conn.sendall(data)
             except Exception:
-                pass
-            finally:
                 try:
                     conn.close()
                 except Exception:
@@ -504,28 +638,36 @@ def stdin_pump(proc_holder):
 
 
 def handle_rpc_conn(conn):
+    conn_lock = threading.Lock()
+    with pending_lock:
+        active_conns.add(conn)
+    buf = bytearray()
     try:
-        chunks = []
-        while True:
-            buf = conn.recv(65536)
-            if not buf:
+        while not shutdown_ev.is_set():
+            chunk = conn.recv(65536)
+            if not chunk:
                 break
-            chunks.append(buf)
-            if b"\n" in buf:
-                break
-        raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
-        if not raw:
-            conn.close()
-            return
-        req = json.loads(raw.splitlines()[0])
-        req_id = req.get("id")
-        if not req_id:
-            conn.close()
-            return
-        with pending_lock:
-            pending[req_id] = conn
-        emit(RPC_PREFIX, req)
+            buf.extend(chunk)
+            while True:
+                nl = buf.find(b"\n")
+                if nl == -1:
+                    break
+                raw = bytes(buf[:nl]).decode("utf-8", errors="replace").strip()
+                del buf[: nl + 1]
+                if not raw:
+                    continue
+                req = json.loads(raw)
+                req_id = req.get("id")
+                if not req_id:
+                    continue
+                with pending_lock:
+                    pending[req_id] = (conn, conn_lock)
+                emit(RPC_PREFIX, req)
     except Exception:
+        pass
+    finally:
+        with pending_lock:
+            active_conns.discard(conn)
         try:
             conn.close()
         except Exception:
@@ -731,13 +873,430 @@ def main():
             except Exception:
                 pass
         with pending_lock:
-            for c in pending.values():
+            for c in list(active_conns):
                 try:
                     c.close()
                 except Exception:
                     pass
+            active_conns.clear()
             pending.clear()
         shutil.rmtree(run_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
+`;
+
+/**
+ * Stateless persistent guest dispatcher (`shelluser` bare stdlib Python).
+ * Keeps the container exec/wsl stdio channel open across hi0_execute calls to eliminate
+ * 200-600ms shell spawn + supervisor startup latency, while ALWAYS spawning a brand-new
+ * isolated OS child process per run (zero state pollution, zero fork deadlock risk).
+ */
+export const CODE_MODE_DISPATCHER_PY = String.raw`
+import glob
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+
+RPC_PREFIX = "${CODE_MODE_RPC_PREFIX}"
+STDOUT_PREFIX = "${CODE_MODE_STDOUT_PREFIX}"
+STDERR_PREFIX = "${CODE_MODE_STDERR_PREFIX}"
+EXIT_PREFIX = "${CODE_MODE_EXIT_PREFIX}"
+READY_PREFIX = "${CODE_MODE_READY_PREFIX}"
+
+out_lock = threading.Lock()
+runs_lock = threading.Lock()
+runs = {}
+global_shutdown = threading.Event()
+
+
+def emit(prefix, obj):
+    data = (prefix + json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8", errors="replace")
+    with out_lock:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+
+
+_stdin_buf = bytearray()
+
+
+def _read_stdin_line():
+    while True:
+        nl = _stdin_buf.find(b"\n")
+        if nl != -1:
+            raw = bytes(_stdin_buf[: nl + 1])
+            del _stdin_buf[: nl + 1]
+            return raw
+        try:
+            chunk = os.read(0, 65536)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            if _stdin_buf:
+                raw = bytes(_stdin_buf)
+                _stdin_buf.clear()
+                return raw
+            return b""
+        _stdin_buf.extend(chunk)
+
+
+def _kill_proc(proc):
+    if proc is None:
+        return
+    try:
+        if os.name != "nt":
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        else:
+            proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _build_base_env(tpl_dir):
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+    user_apps = env.setdefault("HI0_USER_APPS_DIR", "/opt/hi0-apps/user")
+    py_user_base = env.setdefault("PYTHONUSERBASE", os.path.join(user_apps, "python"))
+    npm_prefix = env.setdefault("NPM_CONFIG_PREFIX", os.path.join(user_apps, "npm-global"))
+    bun_install = env.setdefault("BUN_INSTALL", os.path.join(user_apps, "bun"))
+    env.setdefault("PIPX_HOME", os.path.join(user_apps, "pipx"))
+    env.setdefault("PIPX_BIN_DIR", os.path.join(user_apps, "bin"))
+    env.setdefault("UV_TOOL_DIR", os.path.join(user_apps, "uv", "tools"))
+    env.setdefault("UV_TOOL_BIN_DIR", os.path.join(user_apps, "bin"))
+    env.setdefault("UV_CACHE_DIR", os.path.join(user_apps, "uv", "cache"))
+    env.setdefault("PIP_USER", "1")
+    env.setdefault("PIP_BREAK_SYSTEM_PACKAGES", "1")
+    env.setdefault("R_LIBS_USER", os.path.join(user_apps, "R", "library"))
+
+    extra_bins = [
+        os.path.join(user_apps, "bin"),
+        os.path.join(py_user_base, "bin"),
+        os.path.join(npm_prefix, "bin"),
+        os.path.join(bun_install, "bin"),
+    ]
+    cur_path_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+    env["PATH"] = os.pathsep.join([p for p in extra_bins if p not in cur_path_parts] + cur_path_parts)
+
+    py_site_dirs = sorted(glob.glob(os.path.join(py_user_base, "lib", "python*", "site-packages")))
+    pp_parts = [tpl_dir] + [d for d in py_site_dirs if os.path.isdir(d)]
+    prev_pp = env.get("PYTHONPATH", "")
+    if prev_pp:
+        pp_parts.extend([p for p in prev_pp.split(os.pathsep) if p and p not in pp_parts])
+    env["PYTHONPATH"] = os.pathsep.join(pp_parts)
+
+    npm_mods = os.path.join(npm_prefix, "lib", "node_modules")
+    if os.path.isdir(npm_mods):
+        prev_np = env.get("NODE_PATH", "")
+        np_parts = [npm_mods] + ([p for p in prev_np.split(os.pathsep) if p and p != npm_mods] if prev_np else [])
+        env["NODE_PATH"] = os.pathsep.join(np_parts)
+
+    mpl_rc_path = os.path.join(tpl_dir, "matplotlibrc")
+    if os.path.isfile(mpl_rc_path):
+        env.setdefault("MATPLOTLIBRC", mpl_rc_path)
+    return env
+
+
+def _run_job(run_id, lang, code, cwd, tpl_dir, base_env):
+    run_dir = tempfile.mkdtemp(prefix="hi0-cm-")
+    try:
+        os.chmod(run_dir, 0o700)
+    except OSError:
+        pass
+    sock_path = os.path.join(run_dir, "rpc.sock")
+    run_shutdown = threading.Event()
+    pending_lock = threading.Lock()
+    state = {
+        "proc": None,
+        "shutdown": run_shutdown,
+        "pending_lock": pending_lock,
+        "pending": {},
+        "conns": set(),
+        "aborted": False,
+    }
+    with runs_lock:
+        runs[run_id] = state
+
+    def handle_rpc_conn(conn):
+        conn_lock = threading.Lock()
+        with pending_lock:
+            state["conns"].add(conn)
+        buf = bytearray()
+        try:
+            while not run_shutdown.is_set() and not global_shutdown.is_set():
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl == -1:
+                        break
+                    raw = bytes(buf[:nl]).decode("utf-8", errors="replace").strip()
+                    del buf[: nl + 1]
+                    if not raw:
+                        continue
+                    req = json.loads(raw)
+                    req_id = req.get("id")
+                    if not req_id:
+                        continue
+                    with pending_lock:
+                        state["pending"][req_id] = (conn, conn_lock)
+                    req["runId"] = run_id
+                    emit(RPC_PREFIX, req)
+        except Exception:
+            pass
+        finally:
+            with pending_lock:
+                state["conns"].discard(conn)
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def rpc_server(srv):
+        try:
+            while not run_shutdown.is_set() and not global_shutdown.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                threading.Thread(target=handle_rpc_conn, args=(conn,), daemon=True).start()
+        finally:
+            try:
+                srv.close()
+            except Exception:
+                pass
+
+    def stream_pipe(pipe, prefix):
+        try:
+            fd = pipe.fileno()
+            while True:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                text = chunk.decode("utf-8", errors="replace")
+                if text:
+                    emit(prefix, {"runId": run_id, "chunk": text})
+        except Exception:
+            pass
+
+    exit_code = -1
+    try:
+        if os.name != "nt" and hasattr(socket, "AF_UNIX"):
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            try:
+                os.chmod(sock_path, 0o600)
+            except OSError:
+                pass
+            rpc_endpoint = sock_path
+        else:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.bind(("127.0.0.1", 0))
+            rpc_endpoint = f"tcp://127.0.0.1:{srv.getsockname()[1]}"
+        srv.listen(32)
+        srv.settimeout(0.25)
+        threading.Thread(target=rpc_server, args=(srv,), daemon=True).start()
+
+        env = base_env.copy()
+        env["HI0_RPC_SOCK"] = rpc_endpoint
+
+        if cwd.startswith("/host/") and not os.path.isdir(cwd):
+            for _ in range(10):
+                if os.path.isdir(cwd):
+                    break
+                threading.Event().wait(0.08)
+        work_cwd = cwd if os.path.isdir(cwd) else "/workspace" if os.path.isdir("/workspace") else run_dir
+
+        if lang in ("js", "javascript", "node", "ts", "typescript"):
+            js_dst = os.path.join(run_dir, "hi0.mjs")
+            js_src = os.path.join(tpl_dir, "hi0.mjs")
+            try:
+                os.symlink(js_src, js_dst)
+            except OSError:
+                shutil.copyfile(js_src, js_dst)
+            entry_path = os.path.join(run_dir, "script.mjs")
+            stripped = code.strip()
+            if stripped.startswith("export default "):
+                stripped = stripped[len("export default "):].strip()
+            is_fn_expr = stripped.startswith("async (") or stripped.startswith("async(") or stripped.startswith("async function")
+            body = f"const __fn = ({stripped});\nconst __res = await __fn();" if is_fn_expr else f"const __res = await (async () => {{\n{code}\n}})();"
+            wrapper = (
+                "import hi0 from './hi0.mjs';\n"
+                "globalThis.hi0 = hi0;\n"
+                + body + "\n"
+                "if (__res !== undefined) { await hi0.result(__res); }\n"
+            )
+            with open(entry_path, "w", encoding="utf-8") as f:
+                f.write(wrapper)
+            cmd = ["node", entry_path]
+        else:
+            user_path = os.path.join(run_dir, "user_script.py")
+            with open(user_path, "w", encoding="utf-8") as f:
+                f.write(code)
+            cmd = [sys.executable, "-u", os.path.join(tpl_dir, "run_py.py"), user_path]
+
+        if state["aborted"]:
+            return
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=work_cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=(os.name != "nt"),
+        )
+        state["proc"] = proc
+        if state["aborted"]:
+            _kill_proc(proc)
+
+        t_out = threading.Thread(target=stream_pipe, args=(proc.stdout, STDOUT_PREFIX), daemon=True)
+        t_err = threading.Thread(target=stream_pipe, args=(proc.stderr, STDERR_PREFIX), daemon=True)
+        t_out.start()
+        t_err.start()
+
+        exit_code = proc.wait()
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+    except Exception as exc:
+        emit(STDERR_PREFIX, {"runId": run_id, "chunk": f"{exc}\n"})
+        exit_code = 1
+    finally:
+        run_shutdown.set()
+        proc = state.get("proc")
+        if proc is not None and proc.poll() is None:
+            _kill_proc(proc)
+        with pending_lock:
+            for c in list(state["conns"]):
+                try:
+                    c.close()
+                except Exception:
+                    pass
+            state["conns"].clear()
+            state["pending"].clear()
+        with runs_lock:
+            runs.pop(run_id, None)
+        shutil.rmtree(run_dir, ignore_errors=True)
+        emit(EXIT_PREFIX, {"runId": run_id, "exitCode": exit_code})
+
+
+def main():
+    raw_init = _read_stdin_line()
+    if not raw_init:
+        return
+    init = json.loads(raw_init.decode("utf-8", errors="replace"))
+    if init.get("type") == "shutdown":
+        return
+
+    tpl_dir = tempfile.mkdtemp(prefix="hi0-cm-tpl-")
+    try:
+        os.chmod(tpl_dir, 0o700)
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(tpl_dir, "hi0.py"), "w", encoding="utf-8") as f:
+            f.write(str(init.get("pySdk") or ""))
+        with open(os.path.join(tpl_dir, "hi0.mjs"), "w", encoding="utf-8") as f:
+            f.write(str(init.get("jsSdk") or ""))
+        with open(os.path.join(tpl_dir, "run_py.py"), "w", encoding="utf-8") as f:
+            f.write(
+                "import hi0, sys\n"
+                "with open(sys.argv[1], 'r', encoding='utf-8') as _f:\n"
+                "    _src = _f.read()\n"
+                "_ns = {'__name__': '__main__', '__file__': sys.argv[1], 'hi0': hi0}\n"
+                "exec(compile(_src, sys.argv[1], 'exec'), _ns)\n"
+            )
+        try:
+            with open(os.path.join(tpl_dir, "matplotlibrc"), "w", encoding="utf-8") as f:
+                f.write("font.sans-serif: Noto Sans CJK JP, Noto Sans CJK SC, WenQuanYi Zen Hei, DejaVu Sans\naxes.unicode_minus: False\n")
+        except OSError:
+            pass
+
+        base_env = _build_base_env(tpl_dir)
+        emit(READY_PREFIX, {"ok": True})
+
+        while True:
+            raw = _read_stdin_line()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except Exception:
+                continue
+            mtype = msg.get("type")
+            if mtype == "shutdown":
+                break
+            if mtype == "run":
+                run_id = str(msg.get("runId") or "")
+                if not run_id:
+                    continue
+                lang = str(msg.get("language") or "python").lower()
+                code = str(msg.get("code") or "")
+                cwd = str(msg.get("cwd") or "/workspace")
+                threading.Thread(
+                    target=_run_job,
+                    args=(run_id, lang, code, cwd, tpl_dir, base_env),
+                    daemon=True,
+                ).start()
+            elif mtype == "abort":
+                run_id = str(msg.get("runId") or "")
+                with runs_lock:
+                    st = runs.get(run_id)
+                if st is not None:
+                    st["aborted"] = True
+                    st["shutdown"].set()
+                    _kill_proc(st.get("proc"))
+            elif mtype == "rpc_reply":
+                run_id = str(msg.get("runId") or "")
+                req_id = msg.get("id")
+                if not run_id or not req_id:
+                    continue
+                with runs_lock:
+                    st = runs.get(run_id)
+                if st is None:
+                    continue
+                with st["pending_lock"]:
+                    entry = st["pending"].pop(req_id, None)
+                if entry is not None:
+                    conn, conn_lock = entry
+                    reply_obj = {k: v for k, v in msg.items() if k not in ("type", "runId")}
+                    try:
+                        data = (json.dumps(reply_obj, ensure_ascii=False) + "\n").encode("utf-8")
+                        with conn_lock:
+                            conn.sendall(data)
+                    except Exception:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+    finally:
+        global_shutdown.set()
+        with runs_lock:
+            active = list(runs.values())
+        for st in active:
+            st["aborted"] = True
+            st["shutdown"].set()
+            _kill_proc(st.get("proc"))
+        shutil.rmtree(tpl_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
@@ -751,10 +1310,14 @@ hi0 SDK (pre-imported in hi0_execute for both Python and JavaScript):
   hi0.result(value)                                    # Return concise structured summary (JS can also just \`return value\`)
   hi0.app.list()                                       # Live windows[{windowId, appId, title, ...}], installed apps, harnessRoots, devPorts
   hi0.app.launch(app, args?, layout?, bounds?)         # Launch app/URL/file ("maximize"|"left"|"right"|"center")
-  hi0.app.window(action, app?, windowId?, layout?)     # focus|close|minimize|maximize|bounds|navigate|list
-  hi0.ui.observe(app?, query?, channel?, maxNodes?)    # Accessibility/DOM tree (filter inside script — never dump raw tree to LLM!)
+  hi0.app.window(action, app?, windowId?, layout?)     # focus|close|minimize|maximize|bounds|navigate|list (accepts @w1 short refs!)
+  hi0.ui.snapshot(app?, query?, channel?, max_nodes?)  # Compact line-oriented @e text snapshot (~60% fewer tokens; preferred for LLM inspection!)
+  hi0.ui.observe(app?, query?, channel?, maxNodes?)    # Structured JSON accessibility/DOM tree (filter inside script — never dump raw tree to LLM!)
   hi0.ui.click(target_or_ref, x?, y?, app?)            # Click a valid @e ref (from ui.observe) or logical coords (x, y) — never pass raw text labels
+  hi0.ui.click_text(query, app?, window_id?)           # Locate and click a semantic control by visible label/text in one call (JS: clickText)
   hi0.ui.fill(target_or_ref, text, app?)               # Fill input field
+  hi0.ui.fill_label(query, text, app?, window_id?)     # Locate and fill an input/combobox by visible label in one call (JS: fillLabel)
+  hi0.out_path(filename)                               # Writable output path (/host/<project> when mounted, else /workspace/out); creates parent dirs (JS: outPath)
   hi0.ui.act("batch", app?, steps=[...])               # Auto-chunks ANY number of steps! Each step: {"action":"click","x":100,"y":200} | {"action":"dblclick",...} | {"action":"type","text":"..."} | {"action":"press","key":"Return"|"Ctrl+z"|"Tab"} | {"action":"wait","ms":150}
   hi0.ui.act("press", key="Ctrl+s", app?)              # Send key/shortcut ("Return", "Tab", "Escape", "Ctrl+c", "Ctrl+v", "Ctrl+z", "Ctrl+s")
   hi0.ui.type(text, clear?, submit?, app?)             # Type UTF-8 text into focused control

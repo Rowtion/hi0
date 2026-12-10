@@ -505,5 +505,19 @@
   "appsManager.action.unpin": "Détacher du Dock",
   "appsManager.action.focus": "Afficher",
   "appsManager.empty.running": "Aucune app en cours d’exécution",
-  "appsManager.empty.added": "Aucune app supplémentaire. Les apps installées par vos agents apparaissent ici automatiquement."
+  "appsManager.empty.added": "Aucune app supplémentaire. Les apps installées par vos agents apparaissent ici automatiquement.",
+  "settings.network.section": "Sortie réseau",
+  "settings.network.egressLabel": "Accès sortant",
+  "settings.network.modeAll": "Ouvert",
+  "settings.network.modeAllowlist": "Liste blanche",
+  "settings.network.modeNone": "Hors ligne",
+  "settings.network.badgeAll": "Internet ouvert",
+  "settings.network.badgeAllowlist": "{{count}} autorisés",
+  "settings.network.badgeOffline": "Isolé hors ligne",
+  "settings.network.lockedPreview": "Verrouillé en aperçu",
+  "settings.network.domainPlaceholder": "github.com, pypi.org, *.npmjs.org",
+  "settings.network.allowedDomainsAria": "Domaines autorisés",
+  "settings.network.addDomain": "Ajouter",
+  "settings.network.removeDomainAria": "Supprimer {{domain}}",
+  "settings.network.applyError": "Impossible d’appliquer la politique réseau"
 }

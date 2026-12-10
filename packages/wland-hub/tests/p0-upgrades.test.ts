@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import {
+  formatCompactObserveSnapshot,
+  formatCompactWindows,
+  parseCompactWindowRef,
+  resolveCompactWindowRef,
+} from '../src/compact-snapshot.js';
+import { runCli } from '../src/hi0-cli.js';
+import {
+  normalizeAllowedDomains,
+  normalizeNetworkEgressMode,
+  normalizeNetworkEgressPolicy,
+  sanitizeAllowedDomain,
+  type NetworkEgressApplyStatus,
+  type NetworkEgressPolicy,
+} from '../src/network-egress.js';
+import { createHubServer } from '../src/server.js';
+import { checkForHi0Update, clearUpdateCheckCache } from '../src/update-checker.js';
+import {
+  canonicalizeReleaseManifest,
+  generateUpdateSigningKeyPair,
+  signReleaseManifest,
+  verifyReleaseManifestSignature,
+} from '../src/update-signature.js';
+
+function makeTmpDir(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+test('P0-4: hi0 skills list and get print version-matched discovery stub and full SDK reference', async () => {
+  const listed = await runCli(['skills', 'list', '--json']);
+  assert.equal(listed.exitCode, 0);
+  const parsed = JSON.parse(listed.stdout) as { ok: boolean; skills: Array<{ name: string }> };
+  assert.equal(parsed.ok, true);
+  assert.ok(parsed.skills.some((s) => s.name === 'hi0-computer'));
+  assert.ok(parsed.skills.some((s) => s.name === 'sdk-and-recipes'));
+
+  const stub = await runCli(['skills', 'get', 'hi0-computer']);
+  assert.equal(stub.exitCode, 0);
+  assert.match(stub.stdout, /npx skills add Rowtion\/hi0-computer/);
+  assert.match(stub.stdout, /hi0\.ui\.snapshot/);
+
+  const full = await runCli(['skills', 'get', 'hi0-computer', '--full']);
+  assert.equal(full.exitCode, 0);
+  assert.ok(full.stdout.length > stub.stdout.length + 500);
+  assert.match(full.stdout, /# Hi0 Computer SDK & Recipes Reference/);
+
+  const unknown = await runCli(['skills', 'get', 'nonexistent']);
+  assert.equal(unknown.exitCode, 1);
+  assert.match(unknown.stderr, /Unknown skill/);
+});
+
+test('P0-2: compact window and observe snapshots drastically cut size and resolve @w refs', () => {
+  const windows = [
+    { windowId: 'c1:s1', appId: 'chromium', title: 'Example Domain', x: 0, y: 0, width: 1280, height: 800, focused: true },
+    { windowId: 'c2:s2', appId: 'vscode', title: 'hi0-computer', x: 0, y: 0, width: 640, height: 800, focused: false },
+  ];
+  const winFormatted = formatCompactWindows(windows);
+  assert.equal(winFormatted.refs.length, 2);
+  assert.equal(winFormatted.refs[0]?.ref, '@w1');
+  assert.equal(winFormatted.refs[1]?.ref, '@w2');
+  assert.match(winFormatted.text, /^window @w1 \[chromium\] "Example Domain" focused=true 1280x800@0,0/m);
+  assert.match(winFormatted.text, /^window @w2 \[vscode\] "hi0-computer" 640x800@0,0/m);
+
+  assert.equal(parseCompactWindowRef('@w1'), 0);
+  assert.equal(parseCompactWindowRef('@W2'), 1);
+  assert.equal(parseCompactWindowRef('@w0'), null);
+  assert.equal(resolveCompactWindowRef('@w2', windows)?.windowId, 'c2:s2');
+  assert.equal(resolveCompactWindowRef('@w9', windows), undefined);
+
+  const nodes = Array.from({ length: 24 }, (_, idx) => ({
+    ref: `@e1s1n${idx + 1}`,
+    role: idx === 0 ? 'textbox' : 'button',
+    tag: idx === 0 ? 'input' : 'button',
+    name: idx === 0 ? 'Password' : `Action Button ${idx + 1}`,
+    text: idx === 0 ? '' : `Action Button ${idx + 1}`,
+    inputType: idx === 0 ? 'password' : undefined,
+    redacted: idx === 0 ? true : undefined,
+    inViewport: true,
+    x: 100 + idx * 10,
+    y: 200 + idx * 8,
+    width: 120,
+    height: 36,
+  }));
+
+  const jsonPayload = JSON.stringify({
+    channel: 'cdp',
+    coordinateSpace: 'viewport',
+    snapshotId: 's1',
+    title: 'Login',
+    url: 'https://example.com/login',
+    totalNodes: nodes.length,
+    nodes,
+  });
+  const compactText = formatCompactObserveSnapshot(
+    {
+      snapshotId: 's1',
+      channel: 'cdp',
+      coordinateSpace: 'viewport',
+      title: 'Login',
+      url: 'https://example.com/login',
+      totalNodes: nodes.length,
+    },
+    nodes,
+  );
+
+  assert.match(compactText, /^# snapshot s1 channel=cdp space=viewport title="Login"/);
+  assert.match(compactText, /@e1s1n1 textbox:password "Password" \[redacted\] @\(100,200 120x36\)/);
+  assert.ok(
+    compactText.length < jsonPayload.length * 0.6,
+    `Expected compact snapshot (${compactText.length} chars) to be <60% of JSON (${jsonPayload.length} chars)`,
+  );
+});
+
+test('P0-3: network egress sanitization rejects injection, localhost, and private IPs', () => {
+  assert.equal(normalizeNetworkEgressMode('standard'), 'all');
+  assert.equal(normalizeNetworkEgressMode('offline'), 'none');
+  assert.equal(normalizeNetworkEgressMode('allowlist'), 'allowlist');
+  assert.equal(normalizeNetworkEgressMode('garbage', 'none'), 'none');
+
+  assert.equal(sanitizeAllowedDomain('https://api.github.com:443/repos?foo=bar'), 'api.github.com');
+  assert.equal(sanitizeAllowedDomain('*.NPMJS.org.'), '*.npmjs.org');
+  assert.equal(sanitizeAllowedDomain('localhost'), null);
+  assert.equal(sanitizeAllowedDomain('192.168.1.1'), null);
+  assert.equal(sanitizeAllowedDomain('127.0.0.1'), null);
+  assert.equal(sanitizeAllowedDomain('github.com; rm -rf /'), null);
+
+  const normalized = normalizeAllowedDomains(
+    'https://github.com/Rowtion, PYPI.ORG; *.npmjs.org\nlocalhost 10.0.0.1 github.com',
+  );
+  assert.deepEqual(normalized, ['github.com', 'pypi.org', '*.npmjs.org']);
+
+  const policy = normalizeNetworkEgressPolicy({ mode: 'allowlist', allowedDomains: ['example.com'] });
+  assert.deepEqual(policy, { mode: 'allowlist', allowedDomains: ['example.com'] });
+});
+
+test('P0-3: Hub preferences API hot-applies 3-state network egress, persists policy, and locks in demoMode', async () => {
+  const baseDir = makeTmpDir('hi0-egress-hub-');
+  const spaceDir = join(baseDir, 'space');
+  const appliedPolicies: NetworkEgressPolicy[] = [];
+
+  const mockVm = {
+    async ensureReady() {
+      return { running: true, vmName: 'test-vm', displayPort: 48080, launcherPort: 48081 };
+    },
+    async status() {
+      return { running: true, vmName: 'test-vm', displayPort: 48080, launcherPort: 48081, apps: [] };
+    },
+    async reset() {
+      return { running: true, vmName: 'test-vm', displayPort: 48080, launcherPort: 48081 };
+    },
+    async listApps() {
+      return [];
+    },
+    async launchApp() {
+      return { ok: true };
+    },
+    async execShell() {
+      return { ok: true, exitCode: 0, stdout: '', stderr: '', timedOut: false };
+    },
+    async applyNetworkEgressPolicy(policy: NetworkEgressPolicy): Promise<NetworkEgressApplyStatus> {
+      appliedPolicies.push(policy);
+      return {
+        ok: true,
+        firewallActive: true,
+        mode: policy.mode,
+        allowedDomains: policy.allowedDomains,
+        resolvedIpCount: policy.mode === 'allowlist' ? policy.allowedDomains.length * 2 : 0,
+        appliedAt: Date.now(),
+      };
+    },
+  };
+
+  const hub = await createHubServer({
+    port: 0,
+    baseDataDir: baseDir,
+    workspaceDir: spaceDir,
+    vm: mockVm,
+  });
+
+  try {
+    const baseUrl = hub.url;
+
+    const putRes = await fetch(`${baseUrl}/api/system/preferences`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        network: {
+          mode: 'allowlist',
+          allowedDomains: ['https://api.github.com/v1', 'pypi.org', '192.168.1.10'],
+        },
+      }),
+    });
+    assert.equal(putRes.status, 200);
+    const putJson = (await putRes.json()) as {
+      ok: boolean;
+      preferences: { network: { mode: string; allowedDomains: string[] } };
+      egressStatus: NetworkEgressApplyStatus;
+    };
+    assert.equal(putJson.ok, true);
+    assert.equal(putJson.preferences.network.mode, 'allowlist');
+    assert.deepEqual(putJson.preferences.network.allowedDomains, ['api.github.com', 'pypi.org']);
+    assert.equal(putJson.egressStatus.firewallActive, true);
+    assert.equal(appliedPolicies.length, 1);
+    assert.deepEqual(appliedPolicies[0], { mode: 'allowlist', allowedDomains: ['api.github.com', 'pypi.org'] });
+
+    // Switch to offline (`none`)
+    const offRes = await fetch(`${baseUrl}/api/system/preferences`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ network: { mode: 'none' } }),
+    });
+    assert.equal(offRes.status, 200);
+    const offJson = (await offRes.json()) as {
+      preferences: { network: { mode: string; allowedDomains: string[] } };
+    };
+    assert.equal(offJson.preferences.network.mode, 'none');
+    assert.equal(appliedPolicies.length, 2);
+    assert.equal(appliedPolicies[1]?.mode, 'none');
+
+    // Verify demoMode blocks network egress mutation
+    const demoHub = await createHubServer({
+      port: 0,
+      baseDataDir: join(baseDir, 'demo'),
+      workspaceDir: join(baseDir, 'demo-space'),
+      demoMode: true,
+    });
+    try {
+      const locked = await fetch(`${demoHub.url}/api/system/preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ network: { mode: 'none' } }),
+      });
+      assert.equal(locked.status, 403);
+    } finally {
+      await demoHub.close();
+    }
+  } finally {
+    await hub.close();
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('P0-1: Ed25519 manifest signing, CLI keygen/sign, and fail-closed verification in checkForHi0Update', async () => {
+  const dir = makeTmpDir('hi0-update-sig-');
+  try {
+    const keyPath = join(dir, 'release.key');
+    const keygen = await runCli(['update', 'keygen', '--private-key', keyPath, '--json']);
+    assert.equal(keygen.exitCode, 0);
+    assert.equal(existsSync(keyPath), true);
+    const keyInfo = JSON.parse(keygen.stdout) as { ok: boolean; publicKeyBase64: string };
+    assert.equal(keyInfo.ok, true);
+    assert.ok(keyInfo.publicKeyBase64.length >= 40);
+
+    const manifestPath = join(dir, 'latest.json');
+    const baseManifest = {
+      version: '0.3.0',
+      releaseName: 'Hi0 Computer v0.3.0',
+      releaseUrl: 'https://github.com/Rowtion/hi0-computer/releases/tag/v0.3.0',
+      notes: 'Signed release',
+      platforms: {
+        'darwin-arm64': {
+          url: 'https://dl.hi0.app/Hi0-0.3.0.dmg',
+          sha256: 'a'.repeat(64),
+          sizeBytes: 45_000_000,
+        },
+        'win32-x64': {
+          url: 'https://dl.hi0.app/releases/v0.3.0/Hi0-0.3.0-win-x64-setup.exe',
+          sha256: 'b'.repeat(64),
+          sizeBytes: 45_000_000,
+        },
+      },
+    };
+    writeFileSync(manifestPath, JSON.stringify(baseManifest, null, 2), 'utf8');
+
+    const signedCli = await runCli(['update', 'sign', manifestPath, '--private-key', keyPath, '--json']);
+    assert.equal(signedCli.exitCode, 0);
+    const signedManifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+
+    // Canonicalization is key-order independent
+    const reordered = {
+      signature: signedManifest.signature,
+      signatureAlg: signedManifest.signatureAlg,
+      platforms: baseManifest.platforms,
+      notes: baseManifest.notes,
+      version: baseManifest.version,
+      releaseUrl: baseManifest.releaseUrl,
+      releaseName: baseManifest.releaseName,
+    };
+    assert.equal(canonicalizeReleaseManifest(signedManifest), canonicalizeReleaseManifest(reordered));
+    assert.equal(verifyReleaseManifestSignature(reordered, keyInfo.publicKeyBase64).valid, true);
+
+    // Valid signed manifest succeeds with signatureVerified=true
+    clearUpdateCheckCache();
+    const okRes = await checkForHi0Update({
+      currentVersion: '0.2.0',
+      force: true,
+      platform: 'darwin',
+      arch: 'arm64',
+      publicKey: keyInfo.publicKeyBase64,
+      requireSignature: true,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify(signedManifest), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as unknown as typeof fetch,
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.updateAvailable, true);
+    assert.equal(okRes.latestVersion, '0.3.0');
+    assert.equal(okRes.signatureVerified, true);
+
+    // Tampered SHA-256 fails closed and does NOT fall through
+    const tampered = {
+      ...signedManifest,
+      platforms: {
+        ...baseManifest.platforms,
+        'darwin-arm64': {
+          ...baseManifest.platforms['darwin-arm64'],
+          sha256: 'f'.repeat(64),
+        },
+      },
+    };
+    let fetchCalls = 0;
+    const tamperedRes = await checkForHi0Update({
+      currentVersion: '0.2.0',
+      force: true,
+      platform: 'darwin',
+      arch: 'arm64',
+      publicKey: keyInfo.publicKeyBase64,
+      requireSignature: true,
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        return new Response(JSON.stringify(tampered), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as unknown as typeof fetch,
+    });
+    assert.equal(tamperedRes.ok, false);
+    assert.equal(tamperedRes.updateAvailable, false);
+    assert.equal(tamperedRes.signatureVerified, false);
+    assert.match(tamperedRes.error ?? '', /signature rejected/i);
+    assert.equal(fetchCalls, 1, 'Tampered manifest must fail closed without falling back to unsigned API');
+
+    // Unsigned manifest rejected when requireSignature=true
+    const unsignedRes = await checkForHi0Update({
+      currentVersion: '0.2.0',
+      force: true,
+      platform: 'darwin',
+      arch: 'arm64',
+      publicKey: keyInfo.publicKeyBase64,
+      requireSignature: true,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify(baseManifest), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as unknown as typeof fetch,
+    });
+    assert.equal(unsignedRes.ok, false);
+    assert.match(unsignedRes.error ?? '', /missing Ed25519 signature/i);
+
+    // Wrong key rejects signature
+    const otherKey = generateUpdateSigningKeyPair();
+    const otherSigned = signReleaseManifest(baseManifest, otherKey.privateKeyPem);
+    assert.equal(verifyReleaseManifestSignature(otherSigned, keyInfo.publicKeyBase64).valid, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

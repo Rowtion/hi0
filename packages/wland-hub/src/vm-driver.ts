@@ -18,6 +18,12 @@ import {
 } from './space-config.js';
 import { ensureAppleContainerKernelFromMirror } from './apple-container-installer.js';
 import { HI0_HOSTFS_FUSE_BOOTSTRAP_PY } from './hostfs-fuse-bootstrap.js';
+import {
+  HI0_EGRESS_FIREWALL_APPLY_PY,
+  normalizeNetworkEgressPolicy,
+  type NetworkEgressApplyStatus,
+  type NetworkEgressPolicy,
+} from './network-egress.js';
 
 const LIBREOFFICE_DEFAULTS_XCD = [
   '<?xml version="1.0" encoding="UTF-8"?>',
@@ -1288,6 +1294,67 @@ export abstract class BaseHttpGuestVmDriver {
     }
   }
 
+  async applyNetworkEgressPolicy(policy: NetworkEgressPolicy): Promise<NetworkEgressApplyStatus> {
+    const normalized = normalizeNetworkEgressPolicy(policy);
+    if (this.localMode) {
+      return {
+        ok: true,
+        firewallActive: false,
+        mode: normalized.mode,
+        allowedDomains: normalized.allowedDomains,
+        appliedAt: Date.now(),
+      };
+    }
+    const running = await this.isVmRunning().catch(() => false);
+    if (!running) {
+      return {
+        ok: true,
+        firewallActive: false,
+        mode: normalized.mode,
+        allowedDomains: normalized.allowedDomains,
+        appliedAt: Date.now(),
+      };
+    }
+    try {
+      const spec = this.buildGuestPythonSpawnSpec(
+        ['-c', HI0_EGRESS_FIREWALL_APPLY_PY, JSON.stringify(normalized)],
+        { cwd: '/workspace', user: 'root', interactive: false },
+      );
+      const { stdout } = await execFileAsync(spec.command, spec.args, {
+        env: spec.env,
+        timeout: 15_000,
+        maxBuffer: 1024 * 1024,
+      });
+      const lastLine = stdout
+        .trim()
+        .split(/\r?\n/)
+        .filter((l) => l.trim().startsWith('{'))
+        .pop();
+      const parsed = lastLine ? (JSON.parse(lastLine) as Record<string, unknown>) : {};
+      return {
+        ok: Boolean(parsed.ok ?? parsed.firewallActive),
+        firewallActive: Boolean(parsed.firewallActive),
+        mode: normalized.mode,
+        allowedDomains: normalized.allowedDomains,
+        ...(typeof parsed.resolvedIpCount === 'number' ? { resolvedIpCount: parsed.resolvedIpCount } : {}),
+        ...(Array.isArray(parsed.blockedCidrs)
+          ? { blockedCidrs: parsed.blockedCidrs.filter((c): c is string => typeof c === 'string') }
+          : {}),
+        ...(typeof parsed.error === 'string' && parsed.error ? { error: parsed.error } : {}),
+        appliedAt: Date.now(),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        firewallActive: false,
+        mode: normalized.mode,
+        allowedDomains: normalized.allowedDomains,
+        error: err instanceof Error ? err.message : String(err),
+        appliedAt: Date.now(),
+      };
+    }
+  }
+
   async setTheme(theme: 'light' | 'dark'): Promise<Record<string, unknown>> {
     try {
       const res = await fetch(`http://127.0.0.1:${this.launcherPort}/theme`, {
@@ -1576,6 +1643,8 @@ export class AppleContainerVmDriver extends BaseHttpGuestVmDriver {
       `HI0_HOST_UID=${hostUid}`,
       '-e',
       `HI0_HOST_GID=${hostGid}`,
+      '-e',
+      `HI0_CHROMIUM_LODPI=${(process.env.HI0_CHROMIUM_LODPI || '1').trim() || '1'}`,
       '--mount',
       `type=virtiofs,source=${this.workspaceDir},target=/workspace`,
       '--mount',

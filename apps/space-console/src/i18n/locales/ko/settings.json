@@ -505,5 +505,19 @@
   "appsManager.action.unpin": "Dock 고정 해제",
   "appsManager.action.focus": "전환",
   "appsManager.empty.running": "현재 실행 중인 앱이 없습니다",
-  "appsManager.empty.added": "추가 설치된 앱이 없습니다. 외부 Agent가 설치한 앱이 여기에 자동으로 표시됩니다."
+  "appsManager.empty.added": "추가 설치된 앱이 없습니다. 외부 Agent가 설치한 앱이 여기에 자동으로 표시됩니다.",
+  "settings.network.section": "네트워크 송신",
+  "settings.network.egressLabel": "외부 접근",
+  "settings.network.modeAll": "허용",
+  "settings.network.modeAllowlist": "허용 목록",
+  "settings.network.modeNone": "오프라인",
+  "settings.network.badgeAll": "인터넷 허용",
+  "settings.network.badgeAllowlist": "{{count}}개 허용",
+  "settings.network.badgeOffline": "오프라인 격리",
+  "settings.network.lockedPreview": "미리보기에서 잠김",
+  "settings.network.domainPlaceholder": "github.com, pypi.org, *.npmjs.org",
+  "settings.network.allowedDomainsAria": "허용할 도메인",
+  "settings.network.addDomain": "추가",
+  "settings.network.removeDomainAria": "{{domain}} 제거",
+  "settings.network.applyError": "네트워크 정책을 적용하지 못했습니다"
 }

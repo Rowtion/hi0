@@ -77,10 +77,18 @@ import {
 } from '@hi0/protocol';
 import { WebSocket, WebSocketServer } from 'ws';
 import { describeControlContext, InputArbiter } from './index.js';
-import { executeCodeModeScript, isAllowedCodeModeRpcMethod } from './code-mode-bridge.js';
+import { CodeModeDispatcher, isAllowedCodeModeRpcMethod } from './code-mode-bridge.js';
 import { CODE_MODE_MCP_TOOL_DEFINITIONS, HI0_CODE_MODE_INSTRUCTIONS } from './code-mode-mcp.js';
 import { searchCodeModeRecipes } from './code-mode-recipes.js';
 import { HI0_SDK_QUICK_REFERENCE } from './code-mode-sdk.js';
+import { formatCompactWindows, type CompactWindowEntry } from './compact-snapshot.js';
+import {
+  normalizeAllowedDomains,
+  normalizeNetworkEgressMode,
+  type NetworkEgressApplyStatus,
+  type NetworkEgressMode,
+  type NetworkEgressPolicy,
+} from './network-egress.js';
 import {
   checkForHi0Update,
   CURRENT_HI0_VERSION,
@@ -259,6 +267,7 @@ export type VmController = McpVmController & {
     error?: string;
   }>;
   setResourceQuota?: (quota: { cpus?: number; memoryGb?: number }) => void;
+  applyNetworkEgressPolicy?: (policy: NetworkEgressPolicy) => Promise<NetworkEgressApplyStatus>;
   cpus?: number;
   memory?: string;
   vmName?: string;
@@ -741,6 +750,20 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const activeMcpToolDefinitions =
     mcpToolMode === 'legacy' ? MCP_TOOL_DEFINITIONS : CODE_MODE_MCP_TOOL_DEFINITIONS;
   const activeCodeModeAborts = new Set<AbortController>();
+  const resolveCodeModeSpawnSpec = () =>
+    options.codeModeSpawnSpec ??
+    (options.vm?.buildCodeModeSpawnSpec
+      ? (runnerPyCode: string, cwd: string) => options.vm!.buildCodeModeSpawnSpec!(runnerPyCode, cwd)
+      : null);
+  let codeModeDispatcher: CodeModeDispatcher | null = null;
+  const getOrCreateCodeModeDispatcher = (): CodeModeDispatcher | null => {
+    const buildSpec = resolveCodeModeSpawnSpec();
+    if (!buildSpec) return null;
+    if (!codeModeDispatcher) {
+      codeModeDispatcher = new CodeModeDispatcher(buildSpec);
+    }
+    return codeModeDispatcher;
+  };
   const abortActiveCodeModeRuns = (): void => {
     for (const ctrl of activeCodeModeAborts) {
       try {
@@ -1113,7 +1136,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
       memoryGb: number;
     };
     network: {
-      mode: 'standard' | 'offline';
+      mode: NetworkEgressMode;
+      allowedDomains: string[];
       followHostProxy: boolean;
       cnMirror: boolean;
     };
@@ -1141,7 +1165,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
     if (!value || typeof value !== 'object') return fallback;
     const raw = value as Record<string, unknown>;
     return {
-      mode: raw.mode === 'offline' ? 'offline' : raw.mode === 'standard' ? 'standard' : fallback.mode,
+      mode: normalizeNetworkEgressMode(raw.mode, fallback.mode),
+      allowedDomains:
+        raw.allowedDomains !== undefined
+          ? normalizeAllowedDomains(raw.allowedDomains)
+          : [...fallback.allowedDomains],
       followHostProxy: typeof raw.followHostProxy === 'boolean' ? raw.followHostProxy : fallback.followHostProxy,
       cnMirror: typeof raw.cnMirror === 'boolean' ? raw.cnMirror : fallback.cnMirror,
     };
@@ -1166,7 +1194,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
       language: 'en',
       resourceQuota: { cpuCores: defaultCpu, memoryGb: defaultMem },
       network: {
-        mode: 'standard',
+        mode: 'all',
+        allowedDomains: [],
         followHostProxy: false,
         cnMirror: false,
       },
@@ -1194,10 +1223,57 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
   let systemPreferences = loadSystemPreferences();
   let appliedQuota = { ...systemPreferences.resourceQuota };
+  let lastEgressStatus: NetworkEgressApplyStatus = {
+    ok: true,
+    firewallActive: false,
+    mode: systemPreferences.network.mode,
+    allowedDomains: [...systemPreferences.network.allowedDomains],
+  };
   options.vm?.setResourceQuota?.({
     cpus: systemPreferences.resourceQuota.cpuCores,
     memoryGb: systemPreferences.resourceQuota.memoryGb,
   });
+
+  function syncWorkspaceEgressPolicyFile(policy: NetworkEgressPolicy): void {
+    if (!currentSpaceState.initialized) return;
+    const dir = currentSpaceState.spaceDir || options.workspaceDir || '';
+    if (!dir) return;
+    try {
+      const hi0MetaDir = join(dir, '.hi0');
+      mkdirSync(hi0MetaDir, { recursive: true });
+      writeFileSync(
+        join(hi0MetaDir, 'egress-policy.json'),
+        `${JSON.stringify({ mode: policy.mode, allowedDomains: policy.allowedDomains, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+        'utf8',
+      );
+    } catch {
+      // Non-fatal in read-only test workspaces
+    }
+  }
+
+  async function applyAndRecordEgressPolicy(policy: NetworkEgressPolicy): Promise<NetworkEgressApplyStatus> {
+    syncWorkspaceEgressPolicyFile(policy);
+    if (!options.vm?.applyNetworkEgressPolicy) {
+      lastEgressStatus = {
+        ok: true,
+        firewallActive: false,
+        mode: policy.mode,
+        allowedDomains: [...policy.allowedDomains],
+        appliedAt: Date.now(),
+      };
+      return lastEgressStatus;
+    }
+    const status = await options.vm.applyNetworkEgressPolicy(policy).catch((err) => ({
+      ok: false,
+      firewallActive: false,
+      mode: policy.mode,
+      allowedDomains: [...policy.allowedDomains],
+      error: err instanceof Error ? err.message : String(err),
+      appliedAt: Date.now(),
+    }));
+    lastEgressStatus = status;
+    return status;
+  }
 
   function isQuotaRestartRequired(): boolean {
     return (
@@ -1225,6 +1301,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
   function syncWorkspaceLocaleFileForCanvas(): void {
     syncWorkspaceLocaleFile(systemPreferences.language);
+  syncWorkspaceEgressPolicyFile({
+    mode: systemPreferences.network.mode,
+    allowedDomains: systemPreferences.network.allowedDomains,
+  });
   }
 
   function saveSystemPreferences(next: SystemPreferences): void {
@@ -1246,6 +1326,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
   }
 
   syncWorkspaceLocaleFile(systemPreferences.language);
+  syncWorkspaceEgressPolicyFile({
+    mode: systemPreferences.network.mode,
+    allowedDomains: systemPreferences.network.allowedDomains,
+  });
 
   function getHostMcpRegistry(): HostMcpRegistry {
     const hubBase = `http://${host}:${actualPort ?? port}`;
@@ -2599,6 +2683,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
           const recentDeliverables = listOutputsWithOwners(currentSpaceState.spaceDir || options.workspaceDir)
             .slice(0, 6)
             .map((o) => ({ path: o.path, title: o.title || o.name }));
+          const rawWindows = Array.isArray(appListData.windows)
+            ? (appListData.windows as CompactWindowEntry[])
+            : [];
+          const windowsText = formatCompactWindows(rawWindows).text;
           const snap = arbiter.getSnapshot();
           result = {
             ok: true,
@@ -2607,6 +2695,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
             data: {
               ...appListData,
               apps: compactApps,
+              windowsText,
+              networkEgress: {
+                mode: systemPreferences.network.mode,
+                allowedDomains: systemPreferences.network.allowedDomains,
+              },
               vmReady: appListRes.ok,
               ...(!appListRes.ok && appListRes.error?.message ? { vmNote: appListRes.error.message } : {}),
               mode: 'code_mode',
@@ -2660,12 +2753,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
             typeof effectiveInput.timeoutMs === 'number' && Number.isFinite(effectiveInput.timeoutMs)
               ? Math.max(500, Math.min(110_000, Math.round(effectiveInput.timeoutMs)))
               : 60_000;
-          const buildSpawnSpec =
-            options.codeModeSpawnSpec ??
-            (options.vm?.buildCodeModeSpawnSpec
-              ? (runnerPyCode: string, cwd: string) =>
-                  options.vm!.buildCodeModeSpawnSpec!(runnerPyCode, cwd)
-              : null);
+          const dispatcher = getOrCreateCodeModeDispatcher();
 
           if (!code.trim()) {
             const snap = arbiter.getSnapshot();
@@ -2676,7 +2764,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
               error: { code: 'ACTION_BLOCKED', message: 'hi0_execute requires non-empty `code`.' },
               disposition: { delivery: 'not_delivered', retry: 'safe' },
             };
-          } else if (!buildSpawnSpec) {
+          } else if (!dispatcher) {
             const snap = arbiter.getSnapshot();
             result = {
               ok: false,
@@ -2693,12 +2781,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
             activeCodeModeAborts.add(abortCtrl);
             try {
               const wsRootLive = currentSpaceState.spaceDir || options.workspaceDir;
-              const execRes = await executeCodeModeScript({
+              const execRes = await dispatcher.execute({
                 language,
                 code,
                 cwd: execCwd,
                 timeoutMs,
-                buildSpawnSpec,
                 signal: abortCtrl.signal,
                 onOutputChunk: appendOutput,
                 onRpcCall: async (rpcReq) => {
@@ -2890,6 +2977,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
                 return 'INTERNAL_ERROR';
               };
 
+              const liveShadowWins = shadow?.windows() ?? [];
+              const liveWindowsText =
+                liveShadowWins.length > 0
+                  ? formatCompactWindows(liveShadowWins as unknown as CompactWindowEntry[]).text
+                  : undefined;
+
               result = {
                 ok: execRes.ok,
                 epoch: snap.epoch,
@@ -2905,6 +2998,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
                   elapsedMs: execRes.elapsedMs,
                   rpcCount: execRes.rpcCount,
                   deliveredOutputs: execRes.deliveredOutputs,
+                  ...(liveWindowsText ? { windowsText: liveWindowsText } : {}),
                   ...screenshotPayload,
                 },
                 ...(execRes.ok
@@ -3418,12 +3512,19 @@ export async function createHubServer(options: HubServerOptions = {}) {
   traceRecorderRef = traceRecorder;
 
   const healGuestRelaysAfterVmRestart = () => {
+    codeModeDispatcher?.reset();
     if (demoMode) return;
     if (hostFsRelay.getActiveRoots().length > 0) {
       void hostFsRelay.ensureStarted().catch(() => false);
     }
     if (dockerRelay.isEnabled()) {
       void dockerRelay.ensureStarted().catch(() => false);
+    }
+    if (systemPreferences.network.mode !== 'all') {
+      void applyAndRecordEgressPolicy({
+        mode: systemPreferences.network.mode,
+        allowedDomains: systemPreferences.network.allowedDomains,
+      });
     }
   };
 
@@ -5764,6 +5865,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
         seedSpaceDirectory(currentSpaceState.spaceDir);
         syncWorkspaceLocaleFile(systemPreferences.language);
+  syncWorkspaceEgressPolicyFile({
+    mode: systemPreferences.network.mode,
+    allowedDomains: systemPreferences.network.allowedDomains,
+  });
         osUsers.setWorkspaceDir(currentSpaceState.spaceDir);
         mcpRuntime = buildMcpRuntime(currentSpaceState.spaceDir);
 
@@ -6334,6 +6439,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         persisted: Boolean(preferencesStorePath && existsSync(preferencesStorePath)),
         preferences: systemPreferences,
         appliedQuota,
+        egressStatus: lastEgressStatus,
         restartRequired: isQuotaRestartRequired(),
         limits: {
           maxCpuCores: hostCpuCores,
@@ -6361,16 +6467,21 @@ export async function createHubServer(options: HubServerOptions = {}) {
           ? Math.max(2, Math.min(maxMem, Math.round(quotaIn.memoryGb)))
           : systemPreferences.resourceQuota.memoryGb;
 
+      const nextNetwork = normalizeNetworkPrefs(body.network, systemPreferences.network);
+      const networkChanged =
+        nextNetwork.mode !== systemPreferences.network.mode ||
+        nextNetwork.allowedDomains.join(',') !== systemPreferences.network.allowedDomains.join(',');
+
       if (
         demoMode &&
         (nextCpu !== systemPreferences.resourceQuota.cpuCores ||
-          nextMem !== systemPreferences.resourceQuota.memoryGb)
+          nextMem !== systemPreferences.resourceQuota.memoryGb ||
+          networkChanged)
       ) {
         sendDemoModeLocked(res);
         return;
       }
 
-      const nextNetwork = normalizeNetworkPrefs(body.network, systemPreferences.network);
       const nextScenes = normalizeScenes(body.scenes, systemPreferences.scenes);
 
       saveSystemPreferences({
@@ -6379,10 +6490,19 @@ export async function createHubServer(options: HubServerOptions = {}) {
         network: nextNetwork,
         scenes: nextScenes,
       });
+
+      const egressStatus = networkChanged
+        ? await applyAndRecordEgressPolicy({
+            mode: nextNetwork.mode,
+            allowedDomains: nextNetwork.allowedDomains,
+          })
+        : lastEgressStatus;
+
       sendJson(res, 200, {
         ok: true,
         preferences: systemPreferences,
         appliedQuota,
+        egressStatus,
         restartRequired: isQuotaRestartRequired(),
         limits: {
           maxCpuCores: hostCpuCores,
@@ -7846,6 +7966,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     async close() {
       demoDirector?.stop();
       abortActiveCodeModeRuns();
+      codeModeDispatcher?.close();
       clearExternalAgentIdleTimer();
       resolveHandbackWaiters({ handedBack: false, cancelled: true, clipboardCleared: false });
       cancelAllPendingFolderLinkRequests('Hub server closing', false);

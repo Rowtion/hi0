@@ -551,6 +551,6 @@ exec su -s /bin/sh guiuser -c '
 
     rm -f /var/lib/hi0-browser-profile/SingletonLock /var/lib/hi0-browser-profile/SingletonSocket /var/lib/hi0-browser-profile/SingletonCookie
 
-    exec env HI0_GUEST_LAUNCHER_PORT="${HI0_LAUNCHER_PORT:-48081}" HI0_LAUNCHER_URL="http://127.0.0.1:${HI0_LAUNCHER_PORT:-48081}" HI0_GPU="${HI0_GPU:-auto}" HI0_CHROMIUM_GPU="${HI0_CHROMIUM_GPU:-1}" python3 /usr/local/lib/hi0/guest_launcher.py
+    exec env HI0_GUEST_LAUNCHER_PORT="${HI0_LAUNCHER_PORT:-48081}" HI0_LAUNCHER_URL="http://127.0.0.1:${HI0_LAUNCHER_PORT:-48081}" HI0_GPU="${HI0_GPU:-auto}" HI0_CHROMIUM_GPU="${HI0_CHROMIUM_GPU:-1}" HI0_CHROMIUM_LODPI="${HI0_CHROMIUM_LODPI:-auto}" python3 /usr/local/lib/hi0/guest_launcher.py
   '\''
 '

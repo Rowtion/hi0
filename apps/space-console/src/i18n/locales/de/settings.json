@@ -505,5 +505,19 @@
   "appsManager.action.unpin": "Vom Dock lösen",
   "appsManager.action.focus": "Wechseln",
   "appsManager.empty.running": "Derzeit laufen keine Apps",
-  "appsManager.empty.added": "Noch keine zusätzlichen Apps. Von externen Agents installierte Apps erscheinen hier automatisch."
+  "appsManager.empty.added": "Noch keine zusätzlichen Apps. Von externen Agents installierte Apps erscheinen hier automatisch.",
+  "settings.network.section": "Ausgehendes Netzwerk",
+  "settings.network.egressLabel": "Ausgangsrichtlinie",
+  "settings.network.modeAll": "Offen",
+  "settings.network.modeAllowlist": "Positivliste",
+  "settings.network.modeNone": "Offline",
+  "settings.network.badgeAll": "Internet offen",
+  "settings.network.badgeAllowlist": "{{count}} erlaubt",
+  "settings.network.badgeOffline": "Offline isoliert",
+  "settings.network.lockedPreview": "In Vorschau gesperrt",
+  "settings.network.domainPlaceholder": "github.com, pypi.org, *.npmjs.org",
+  "settings.network.allowedDomainsAria": "Erlaubte Domains",
+  "settings.network.addDomain": "Hinzufügen",
+  "settings.network.removeDomainAria": "{{domain}} entfernen",
+  "settings.network.applyError": "Netzwerkrichtlinie konnte nicht angewendet werden"
 }

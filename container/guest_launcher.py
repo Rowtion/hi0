@@ -558,24 +558,32 @@ def save_apps_manifest(manifest: dict) -> None:
 
 
 def read_firewall_status() -> dict:
-    """Read /run/hi0-firewall.json written by hi0-firewall.sh."""
+    """Read /run/hi0-firewall.json written by hi0-firewall.sh or live egress policy applier."""
     if not os.path.isfile(FIREWALL_STATUS_PATH):
-        return {"firewallActive": False, "blockedCidrs": []}
+        return {"firewallActive": False, "egressMode": "all", "allowedDomains": [], "blockedCidrs": []}
     try:
         with open(FIREWALL_STATUS_PATH, "r", encoding="utf-8") as f:
             raw = json.load(f)
         if not isinstance(raw, dict):
-            return {"firewallActive": False, "blockedCidrs": []}
+            return {"firewallActive": False, "egressMode": "all", "allowedDomains": [], "blockedCidrs": []}
         cidrs = [str(c) for c in (raw.get("blockedCidrs") or []) if isinstance(c, str) and c]
+        mode = str(raw.get("egressMode") or "all").strip().lower()
+        if mode not in ("all", "allowlist", "none"):
+            mode = "all"
+        allowed = [str(d) for d in (raw.get("allowedDomains") or []) if isinstance(d, str) and d]
         out: dict = {
             "firewallActive": bool(raw.get("firewallActive")),
+            "egressMode": mode,
+            "allowedDomains": allowed,
             "blockedCidrs": cidrs,
         }
+        if isinstance(raw.get("resolvedIpCount"), int):
+            out["resolvedIpCount"] = raw["resolvedIpCount"]
         if isinstance(raw.get("error"), str) and raw["error"]:
             out["firewallError"] = raw["error"]
         return out
     except Exception as err:
-        return {"firewallActive": False, "blockedCidrs": [], "firewallError": str(err)}
+        return {"firewallActive": False, "egressMode": "all", "allowedDomains": [], "blockedCidrs": [], "firewallError": str(err)}
 
 
 def _is_truthy(val: str | None) -> bool:
@@ -1838,6 +1846,7 @@ def _chromium_base_cmd(
         [
             "--ozone-platform=wayland",
             "--enable-features=VerticalTabs,VerticalTabsLaunch",
+            "--disable-features=CalculateNativeWinOcclusion,Translate,OptimizationHints",
             *gpu_flags,
             "--num-raster-threads=4",
             "--disable-smooth-scrolling",
@@ -1845,6 +1854,9 @@ def _chromium_base_cmd(
             "--disk-cache-size=134217728",
             "--media-cache-size=33554432",
             "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-domain-reliability",
+            "--disable-breakpad",
             "--disable-pings",
             "--media-router=0",
             f"--user-data-dir={PROFILE_DIR}",
@@ -1852,10 +1864,11 @@ def _chromium_base_cmd(
             "--no-default-browser-check",
             "--hide-crash-restore-bubble",
             "--disable-session-crashed-bubble",
-            "--force-renderer-accessibility",
             "--window-size=1100,720",
         ]
     )
+    if (os.environ.get("HI0_CHROMIUM_A11Y") or "").strip().lower() in ("1", "true", "on"):
+        cmd.append("--force-renderer-accessibility")
     extra_list = [str(a) for a in (extra or []) if isinstance(a, str)]
     if app_url:
         cmd.append(f"--app={app_url}")
@@ -1984,11 +1997,17 @@ def build_app_cmd(app: str, args: list[str] | None = None, entry: dict | None = 
 
 
 def _chromium_wayland_display() -> str:
-    return (
-        WAYLAND_LODPI_DISPLAY
-        if (os.environ.get("HI0_CHROMIUM_LODPI") == "1" and os.path.exists(WAYLAND_LODPI_SOCKET))
-        else "wayland-0"
-    )
+    if not os.path.exists(WAYLAND_LODPI_SOCKET):
+        return "wayland-0"
+    mode = (os.environ.get("HI0_CHROMIUM_LODPI") or "auto").strip().lower()
+    if mode in ("1", "true", "on", "lodpi"):
+        return WAYLAND_LODPI_DISPLAY
+    if mode in ("0", "false", "off", "hidpi"):
+        return "wayland-0"
+    # Auto mode: use 1x lodpi when Chromium runs without GPU (4x less CPU rasterization & VM bandwidth),
+    # and keep crisp 2x HiDPI when hardware GPU acceleration (e.g. WSL 2 /dev/dxg) is active.
+    gpu = read_gpu_status()
+    return "wayland-0" if gpu.get("chromiumGpu") else WAYLAND_LODPI_DISPLAY
 
 
 def _terminate_stale_chromium() -> None:

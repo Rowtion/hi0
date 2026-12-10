@@ -85,6 +85,7 @@ export class DockerVmDriver extends BaseHttpGuestVmDriver {
     if (typeof process.getgid === 'function') {
       args.push('-e', `HI0_HOST_GID=${process.getgid()}`);
     }
+    args.push('-e', `HI0_CHROMIUM_LODPI=${(process.env.HI0_CHROMIUM_LODPI || 'auto').trim() || 'auto'}`);
 
     for (const folder of this.linkedFolders) {
       if (!folder.hostPath || !folder.mountName || !existsSync(folder.hostPath)) continue;

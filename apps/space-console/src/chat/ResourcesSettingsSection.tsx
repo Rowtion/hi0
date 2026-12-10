@@ -1,8 +1,20 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { X } from 'lucide-react';
 import { ArcBadge, ArcButton } from '../ui/arc';
 import { useI18n, type LocaleId } from '../i18n';
 import type { RuntimeGpuInfo, RuntimeResourcesInfo } from './SettingsModal';
 import './settings-macos.css';
+
+type NetworkEgressMode = 'all' | 'allowlist' | 'none';
+
+interface NetworkEgressStatus {
+  ok?: boolean;
+  firewallActive?: boolean;
+  mode?: NetworkEgressMode;
+  allowedDomains?: string[];
+  resolvedIpCount?: number;
+  error?: string;
+}
 
 interface PreferencesResponse {
   ok?: boolean;
@@ -12,7 +24,14 @@ interface PreferencesResponse {
       cpuCores: number;
       memoryGb: number;
     };
+    network?: {
+      mode?: NetworkEgressMode | 'standard' | 'offline';
+      allowedDomains?: string[];
+      followHostProxy?: boolean;
+      cnMirror?: boolean;
+    };
   };
+  egressStatus?: NetworkEgressStatus;
   limits?: {
     maxCpuCores: number;
     maxMemoryGb: number;
@@ -20,6 +39,12 @@ interface PreferencesResponse {
     hostMemoryGb: number;
   };
   restartRequired?: boolean;
+}
+
+function normalizeClientEgressMode(raw: string | undefined): NetworkEgressMode {
+  if (raw === 'allowlist') return 'allowlist';
+  if (raw === 'none' || raw === 'offline') return 'none';
+  return 'all';
 }
 
 export interface ResourcesSettingsSectionProps {
@@ -42,6 +67,11 @@ export function ResourcesSettingsSection({
   const { t, locale } = useI18n();
   const [quotaCpu, setQuotaCpu] = useState(4);
   const [quotaMemGb, setQuotaMemGb] = useState(4);
+  const [egressMode, setEgressMode] = useState<NetworkEgressMode>('all');
+  const [allowedDomains, setAllowedDomains] = useState<string[]>([]);
+  const [domainDraft, setDomainDraft] = useState('');
+  const [egressError, setEgressError] = useState<string | null>(null);
+  const [savingNetwork, setSavingNetwork] = useState(false);
   const [limits, setLimits] = useState({
     maxCpuCores: 8,
     maxMemoryGb: 16,
@@ -59,6 +89,13 @@ export function ResourcesSettingsSection({
       if (data.ok && data.preferences) {
         setQuotaCpu(data.preferences.resourceQuota.cpuCores);
         setQuotaMemGb(data.preferences.resourceQuota.memoryGb);
+        setEgressMode(normalizeClientEgressMode(data.preferences.network?.mode));
+        setAllowedDomains(
+          Array.isArray(data.preferences.network?.allowedDomains)
+            ? data.preferences.network.allowedDomains
+            : [],
+        );
+        setEgressError(data.egressStatus?.error ?? null);
         setRestartRequired(Boolean(data.restartRequired));
       }
       if (data.limits) setLimits(data.limits);
@@ -96,6 +133,63 @@ export function ResourcesSettingsSection({
     } finally {
       setSavingPrefs(false);
     }
+  };
+
+  const saveNetworkPolicy = async (next: { mode?: NetworkEgressMode; allowedDomains?: string[] }) => {
+    if (demoMode || savingNetwork) return;
+    const targetMode = next.mode ?? egressMode;
+    const targetDomains = next.allowedDomains ?? allowedDomains;
+    setEgressMode(targetMode);
+    setAllowedDomains(targetDomains);
+    setEgressError(null);
+    setSavingNetwork(true);
+    try {
+      const res = await fetch('/api/system/preferences', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          language: locale,
+          network: {
+            mode: targetMode,
+            allowedDomains: targetDomains,
+          },
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as PreferencesResponse;
+      if (data.ok && data.preferences?.network) {
+        setEgressMode(normalizeClientEgressMode(data.preferences.network.mode));
+        setAllowedDomains(
+          Array.isArray(data.preferences.network.allowedDomains)
+            ? data.preferences.network.allowedDomains
+            : [],
+        );
+        setEgressError(data.egressStatus?.error ?? null);
+      } else {
+        setEgressError(t('settings.network.applyError'));
+      }
+    } catch {
+      setEgressError(t('settings.network.applyError'));
+    } finally {
+      setSavingNetwork(false);
+    }
+  };
+
+  const handleAddDomains = () => {
+    if (demoMode || savingNetwork) return;
+    const rawTokens = domainDraft
+      .split(/[\s,;]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (rawTokens.length === 0) return;
+    const merged = Array.from(new Set([...allowedDomains, ...rawTokens]));
+    setDomainDraft('');
+    void saveNetworkPolicy({ mode: 'allowlist', allowedDomains: merged });
+  };
+
+  const handleRemoveDomain = (domain: string) => {
+    if (demoMode || savingNetwork) return;
+    const next = allowedDomains.filter((d) => d !== domain);
+    void saveNetworkPolicy({ mode: 'allowlist', allowedDomains: next });
   };
 
   const memUsedMb = resources ? Math.max(0, resources.memoryTotalMb - resources.memoryAvailableMb) : 0;
@@ -310,6 +404,150 @@ export function ResourcesSettingsSection({
               </div>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div>
+        <div
+          className="hi0-macset__section-label"
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+        >
+          <span>{t('settings.network.section')}</span>
+          <ArcBadge
+            size="sm"
+            tone={
+              demoMode
+                ? 'neutral'
+                : egressMode === 'none'
+                  ? 'warning'
+                  : egressMode === 'allowlist'
+                    ? 'info'
+                    : 'success'
+            }
+          >
+            {demoMode
+              ? t('settings.network.lockedPreview')
+              : egressMode === 'none'
+                ? t('settings.network.badgeOffline')
+                : egressMode === 'allowlist'
+                  ? t('settings.network.badgeAllowlist', { count: allowedDomains.length })
+                  : t('settings.network.badgeAll')}
+          </ArcBadge>
+        </div>
+
+        <div className="hi0-macset__group">
+          <div className="hi0-macset__row">
+            <span className="hi0-macset__row-title">{t('settings.network.egressLabel')}</span>
+            <div
+              className="hi0-macset__seg"
+              role="radiogroup"
+              aria-label={t('settings.network.egressLabel')}
+            >
+              {(['all', 'allowlist', 'none'] as const).map((mode) => {
+                const labelKey =
+                  mode === 'all'
+                    ? 'settings.network.modeAll'
+                    : mode === 'allowlist'
+                      ? 'settings.network.modeAllowlist'
+                      : 'settings.network.modeNone';
+                const activeMode = egressMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={activeMode}
+                    className="hi0-macset__seg-btn"
+                    data-active={activeMode}
+                    disabled={demoMode || savingNetwork}
+                    onClick={() => {
+                      if (!demoMode && !savingNetwork && mode !== egressMode) {
+                        void saveNetworkPolicy({ mode });
+                      }
+                    }}
+                  >
+                    {t(labelKey)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {egressMode === 'allowlist' ? (
+            <div className="hi0-macset__row hi0-macset__row--col">
+              <div className="hi0-macset__toolbar" style={{ width: '100%' }}>
+                <input
+                  type="text"
+                  className="hi0-macset__inline-input"
+                  value={domainDraft}
+                  disabled={demoMode || savingNetwork}
+                  placeholder={t('settings.network.domainPlaceholder')}
+                  aria-label={t('settings.network.allowedDomainsAria')}
+                  onChange={(ev) => setDomainDraft(ev.currentTarget.value)}
+                  onKeyDown={(ev) => {
+                    if (ev.key === 'Enter') {
+                      ev.preventDefault();
+                      handleAddDomains();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="hi0-macset__pill-btn"
+                  disabled={demoMode || savingNetwork || !domainDraft.trim()}
+                  onClick={handleAddDomains}
+                >
+                  {t('settings.network.addDomain')}
+                </button>
+              </div>
+              {allowedDomains.length > 0 ? (
+                <div className="hi0-mcp-caps__chips" style={{ marginTop: 8 }}>
+                  {allowedDomains.map((domain) => (
+                    <span
+                      key={domain}
+                      className="hi0-mcp-caps__chip hi0-macset__mono"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                    >
+                      <span>{domain}</span>
+                      {!demoMode ? (
+                        <button
+                          type="button"
+                          aria-label={t('settings.network.removeDomainAria', { domain })}
+                          disabled={savingNetwork}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            padding: 0,
+                            border: 'none',
+                            background: 'transparent',
+                            color: 'inherit',
+                            cursor: 'pointer',
+                            opacity: 0.7,
+                          }}
+                          onClick={() => handleRemoveDomain(domain)}
+                        >
+                          <X size={11} aria-hidden="true" />
+                        </button>
+                      ) : null}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {egressError ? (
+            <div className="hi0-macset__row">
+              <span
+                className="hi0-macset__row-sub"
+                role="alert"
+                style={{ color: 'var(--hi0-danger)' }}
+              >
+                {egressError}
+              </span>
+            </div>
+          ) : null}
         </div>
       </div>
 

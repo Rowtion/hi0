@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
+  writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -28,6 +31,10 @@ import {
   type UninstallResult,
 } from './uninstaller.js';
 import { CURRENT_HI0_VERSION } from './update-checker.js';
+import {
+  generateUpdateSigningKeyPair,
+  signReleaseManifest,
+} from './update-signature.js';
 import { resolveVmRuntimeKind } from './vm-driver-factory.js';
 
 const execFileAsync = promisify(execFile);
@@ -916,6 +923,14 @@ export function formatHelpText(): string {
     '  hi0 status [--url <hubUrl>] [--json]',
     '      Show live Hub status and connected MCP clients.',
     '',
+    '  hi0 skills list [--json]',
+    '  hi0 skills get [hi0-computer|sdk-and-recipes] [--full]',
+    '      Inspect or print the version-matched bundled Agent Skill to stdout.',
+    '',
+    '  hi0 update keygen [--private-key <path>] [--json]',
+    '  hi0 update sign <manifest.json> --private-key <path> [--out <path>]',
+    '      Generate Ed25519 release signing keys or sign a latest.json update manifest.',
+    '',
     '  hi0 uninstall [--yes] [--all] [--dry-run] [--keep-runtime] [--keep-mcp] [--keep-data] [--remove-workspace] [--stop-engine] [--remove-app] [--json]',
     '      Cleanly remove Hi0 containers, runtime images, MCP configs, skills, and app caches.',
     '      Runs in preview mode unless --yes is passed.',
@@ -926,6 +941,7 @@ export function formatHelpText(): string {
 
 export interface ParsedCliArgs {
   command: string;
+  positionals: string[];
   url?: string;
   clients?: string[];
   json: boolean;
@@ -933,6 +949,7 @@ export interface ParsedCliArgs {
   strict: boolean;
   noSkill: boolean;
   skillOnly: boolean;
+  full: boolean;
   force: boolean;
   dryRun: boolean;
   yes: boolean;
@@ -943,16 +960,20 @@ export interface ParsedCliArgs {
   removeWorkspace: boolean;
   stopEngine: boolean;
   removeApp: boolean;
+  privateKey?: string;
+  outPath?: string;
 }
 
 export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   const result: ParsedCliArgs = {
     command: 'help',
+    positionals: [],
     json: false,
     verbose: false,
     strict: false,
     noSkill: false,
     skillOnly: false,
+    full: false,
     force: false,
     dryRun: false,
     yes: false,
@@ -968,9 +989,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let positionalSet = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (!positionalSet && !arg.startsWith('-')) {
-      result.command = arg.toLowerCase();
-      positionalSet = true;
+    if (!arg.startsWith('-')) {
+      if (!positionalSet) {
+        result.command = arg.toLowerCase();
+        positionalSet = true;
+      } else {
+        result.positionals.push(arg);
+      }
       continue;
     }
     if (arg === '--help' || arg === '-h') {
@@ -999,6 +1024,26 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
     if (arg === '--skill-only') {
       result.skillOnly = true;
+      continue;
+    }
+    if (arg === '--full') {
+      result.full = true;
+      continue;
+    }
+    if (arg === '--private-key' && argv[i + 1]) {
+      result.privateKey = argv[++i];
+      continue;
+    }
+    if (arg.startsWith('--private-key=')) {
+      result.privateKey = arg.slice('--private-key='.length);
+      continue;
+    }
+    if (arg === '--out' && argv[i + 1]) {
+      result.outPath = argv[++i];
+      continue;
+    }
+    if (arg.startsWith('--out=')) {
+      result.outPath = arg.slice('--out='.length);
       continue;
     }
     if (arg === '--force') {
@@ -1110,6 +1155,118 @@ export async function runCli(
       const message = err instanceof Error ? err.message : String(err);
       return { exitCode: 1, stdout: '', stderr: `${message}\n` };
     }
+  }
+
+  if (parsed.command === 'skills' || parsed.command === 'skill') {
+    const sub = (parsed.positionals[0] ?? 'list').toLowerCase();
+    const skillDir = mergedDeps.skillSourceDir ?? resolveBundledSkillSourceDir();
+    if (!skillDir || !existsSync(join(skillDir, 'SKILL.md'))) {
+      return { exitCode: 1, stdout: '', stderr: 'Bundled skills/hi0-computer/SKILL.md not found\n' };
+    }
+    const refPath = join(skillDir, 'references', 'sdk-and-recipes.md');
+    const available = [
+      {
+        name: 'hi0-computer',
+        version: CURRENT_HI0_VERSION,
+        path: join(skillDir, 'SKILL.md'),
+        hasReferences: existsSync(refPath),
+      },
+      ...(existsSync(refPath)
+        ? [{ name: 'sdk-and-recipes', version: CURRENT_HI0_VERSION, path: refPath, hasReferences: false }]
+        : []),
+    ];
+    if (sub === 'list') {
+      if (parsed.json) {
+        return { exitCode: 0, stdout: `${JSON.stringify({ ok: true, version: CURRENT_HI0_VERSION, skills: available }, null, 2)}\n`, stderr: '' };
+      }
+      const lines = [
+        `Hi0 Computer Bundled Skills (v${CURRENT_HI0_VERSION}):`,
+        '  hi0-computer      Discovery stub for Code Mode MCP (pass --full to include SDK & recipes)',
+        ...(existsSync(refPath) ? ['  sdk-and-recipes   Full hi0 Python/JS SDK & recipe reference'] : []),
+        '',
+        'Install via skills.sh: npx skills add Rowtion/hi0-computer',
+      ];
+      return { exitCode: 0, stdout: `${lines.join('\n')}\n`, stderr: '' };
+    }
+    if (sub === 'get') {
+      const target = (parsed.positionals[1] ?? 'hi0-computer').toLowerCase();
+      if (target === 'sdk-and-recipes' || target === 'sdk' || target === 'recipes') {
+        if (!existsSync(refPath)) {
+          return { exitCode: 1, stdout: '', stderr: 'Bundled references/sdk-and-recipes.md not found\n' };
+        }
+        return { exitCode: 0, stdout: `${readFileSync(refPath, 'utf8').trimEnd()}\n`, stderr: '' };
+      }
+      if (target === 'hi0-computer' || target === 'core' || target === 'default') {
+        const parts = [readFileSync(join(skillDir, 'SKILL.md'), 'utf8').trimEnd()];
+        if (parsed.full && existsSync(refPath)) {
+          parts.push(readFileSync(refPath, 'utf8').trimEnd());
+        }
+        return { exitCode: 0, stdout: `${parts.join('\n\n---\n\n')}\n`, stderr: '' };
+      }
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `Unknown skill: ${target}. Available: ${available.map((s) => s.name).join(', ')}\n`,
+      };
+    }
+    return {
+      exitCode: 1,
+      stdout: '',
+      stderr: `Unknown skills subcommand: ${sub}. Use "hi0 skills list" or "hi0 skills get [hi0-computer] [--full]".\n`,
+    };
+  }
+
+  if (parsed.command === 'update') {
+    const sub = (parsed.positionals[0] ?? '').toLowerCase();
+    if (sub === 'keygen') {
+      const kp = generateUpdateSigningKeyPair();
+      if (parsed.privateKey) {
+        const keyPath = resolve(parsed.privateKey);
+        mkdirSync(dirname(keyPath), { recursive: true });
+        writeFileSync(keyPath, kp.privateKeyPem, { encoding: 'utf8', mode: 0o600 });
+        try {
+          chmodSync(keyPath, 0o600);
+        } catch {
+          // Windows does not enforce POSIX chmod
+        }
+        const out = parsed.json
+          ? `${JSON.stringify({ ok: true, privateKeyPath: keyPath, publicKeyBase64: kp.publicKeyBase64 }, null, 2)}\n`
+          : `Private key written to ${keyPath} (mode 0600)\nPublic key (HI0_UPDATE_PUBLIC_KEY): ${kp.publicKeyBase64}\n`;
+        return { exitCode: 0, stdout: out, stderr: '' };
+      }
+      const out = parsed.json
+        ? `${JSON.stringify({ ok: true, publicKeyBase64: kp.publicKeyBase64, privateKeyPem: kp.privateKeyPem }, null, 2)}\n`
+        : `Public key (HI0_UPDATE_PUBLIC_KEY): ${kp.publicKeyBase64}\n\n${kp.privateKeyPem}`;
+      return { exitCode: 0, stdout: out, stderr: '' };
+    }
+    if (sub === 'sign') {
+      const manifestArg = parsed.positionals[1];
+      if (!manifestArg) {
+        return { exitCode: 1, stdout: '', stderr: 'Missing manifest path: hi0 update sign <manifest.json> --private-key <path>\n' };
+      }
+      if (!parsed.privateKey) {
+        return { exitCode: 1, stdout: '', stderr: 'Missing --private-key <path>\n' };
+      }
+      try {
+        const manifestPath = resolve(manifestArg);
+        const keyPem = readFileSync(resolve(parsed.privateKey), 'utf8');
+        const rawManifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+        const signed = signReleaseManifest(rawManifest, keyPem);
+        const outFile = resolve(parsed.outPath ?? manifestPath);
+        writeFileSync(outFile, `${JSON.stringify(signed, null, 2)}\n`, 'utf8');
+        const out = parsed.json
+          ? `${JSON.stringify({ ok: true, path: outFile, signatureAlg: signed.signatureAlg, signature: signed.signature }, null, 2)}\n`
+          : `Signed ${outFile} (ed25519)\n`;
+        return { exitCode: 0, stdout: out, stderr: '' };
+      } catch (err) {
+        return { exitCode: 1, stdout: '', stderr: `${err instanceof Error ? err.message : String(err)}\n` };
+      }
+    }
+    return {
+      exitCode: 1,
+      stdout: '',
+      stderr: `Unknown update subcommand: ${sub || '(none)'}. Use "hi0 update keygen" or "hi0 update sign".\n`,
+    };
   }
 
   if (parsed.command === 'uninstall' || parsed.command === 'clean') {

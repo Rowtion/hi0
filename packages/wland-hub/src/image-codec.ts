@@ -1,3 +1,7 @@
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
+
 /**
  * Zero-dependency pure-TypeScript Baseline JPEG encoder + RGBA region cropper
  * for fast, compact LLM visual screenshots (typically 75-90% smaller than PNG
@@ -498,4 +502,145 @@ export function encodeJPEG(image: RgbaBufferImage, quality = 82): Buffer {
   // EOI
   writeWord(0xffd9);
   return Buffer.from(buf.subarray(0, pos));
+}
+
+interface JpegWorkerReply {
+  id: number;
+  ok: boolean;
+  buffer?: ArrayBuffer;
+  error?: string;
+}
+
+let jpegWorker: Worker | null = null;
+let jpegWorkerSeq = 0;
+let jpegWorkerIdleTimer: ReturnType<typeof setTimeout> | null = null;
+const jpegWorkerPending = new Map<
+  number,
+  { resolve: (buf: Buffer) => void; reject: (err: Error) => void }
+>();
+
+function resolveJpegWorkerUrl(): URL | null {
+  try {
+    const sibling = new URL('./jpeg-worker.js', import.meta.url);
+    if (existsSync(fileURLToPath(sibling))) {
+      return sibling;
+    }
+    const compiled = new URL('../dist/jpeg-worker.js', import.meta.url);
+    if (existsSync(fileURLToPath(compiled))) {
+      return compiled;
+    }
+  } catch {
+    // Ignore non-file URLs
+  }
+  return null;
+}
+
+function teardownJpegWorker(err?: Error): void {
+  if (jpegWorkerIdleTimer) {
+    clearTimeout(jpegWorkerIdleTimer);
+    jpegWorkerIdleTimer = null;
+  }
+  const w = jpegWorker;
+  jpegWorker = null;
+  if (w) {
+    void w.terminate().catch(() => null);
+  }
+  if (err) {
+    for (const entry of jpegWorkerPending.values()) {
+      entry.reject(err);
+    }
+    jpegWorkerPending.clear();
+  }
+}
+
+function scheduleJpegWorkerIdle(): void {
+  if (jpegWorkerIdleTimer) {
+    clearTimeout(jpegWorkerIdleTimer);
+    jpegWorkerIdleTimer = null;
+  }
+  if (!jpegWorker || jpegWorkerPending.size > 0) return;
+  jpegWorker.unref();
+  jpegWorkerIdleTimer = setTimeout(() => {
+    if (jpegWorkerPending.size === 0) {
+      teardownJpegWorker();
+    }
+  }, 30_000);
+  jpegWorkerIdleTimer.unref();
+}
+
+export function shutdownJpegWorker(): void {
+  teardownJpegWorker(new Error('JPEG worker shut down'));
+}
+
+/**
+ * Off-main-thread JPEG encoding via a lazily-spawned Node `worker_threads` worker so
+ * 30-80ms RGBA->JPEG compression never stalls the 120 FPS Wayland DisplayMux event loop.
+ * Transparently falls back to synchronous `encodeJPEG` if the compiled worker script is unavailable.
+ */
+export async function encodeJPEGAsync(image: RgbaBufferImage, quality = 82): Promise<Buffer> {
+  // Very small crops (< 64x64) finish in < 1ms synchronously; skip thread hop overhead.
+  if (image.width * image.height < 4096) {
+    return encodeJPEG(image, quality);
+  }
+  const workerUrl = resolveJpegWorkerUrl();
+  if (!workerUrl) {
+    return encodeJPEG(image, quality);
+  }
+  try {
+    if (!jpegWorker) {
+      const w = new Worker(workerUrl);
+      w.on('message', (msg: JpegWorkerReply) => {
+        const entry = jpegWorkerPending.get(msg.id);
+        if (!entry) return;
+        jpegWorkerPending.delete(msg.id);
+        scheduleJpegWorkerIdle();
+        if (msg.ok && msg.buffer) {
+          entry.resolve(Buffer.from(msg.buffer));
+        } else {
+          entry.reject(new Error(msg.error || 'JPEG worker failed'));
+        }
+      });
+      w.on('error', (err) => {
+        if (jpegWorker === w) {
+          teardownJpegWorker(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+      w.on('exit', (code) => {
+        if (jpegWorker === w) {
+          teardownJpegWorker(new Error(`JPEG worker exited (code ${code})`));
+        }
+      });
+      jpegWorker = w;
+    }
+    if (jpegWorkerIdleTimer) {
+      clearTimeout(jpegWorkerIdleTimer);
+      jpegWorkerIdleTimer = null;
+    }
+    jpegWorker.ref();
+
+    const id = ++jpegWorkerSeq;
+    const copy = new Uint8Array(image.data.byteLength);
+    copy.set(image.data);
+    return await new Promise<Buffer>((resolve, reject) => {
+      jpegWorkerPending.set(id, { resolve, reject });
+      try {
+        jpegWorker!.postMessage(
+          {
+            id,
+            width: image.width,
+            height: image.height,
+            quality,
+            buffer: copy.buffer,
+          },
+          [copy.buffer],
+        );
+      } catch (err) {
+        jpegWorkerPending.delete(id);
+        scheduleJpegWorkerIdle();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  } catch {
+    return encodeJPEG(image, quality);
+  }
 }

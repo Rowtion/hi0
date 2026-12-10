@@ -225,7 +225,7 @@ Exec={py_bin}
         self.assertEqual(recovered, {"installedPackages": [], "installedDebs": []})
 
     def test_chromium_tuning_preserved_and_builtin_launch_flags(self) -> None:
-        # Default HiDPI wayland-0 unless HI0_CHROMIUM_LODPI=1 and lodpi socket exists
+        # Missing lodpi socket always falls back to wayland-0
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("HI0_CHROMIUM_LODPI", None)
             self.assertEqual(guest_launcher._chromium_wayland_display(), "wayland-0")
@@ -233,15 +233,36 @@ Exec={py_bin}
         lodpi_sock = os.path.join(self.runtime_dir, "wayland-0-lodpi")
         with open(lodpi_sock, "w", encoding="utf-8") as f:
             f.write("")
-        with mock.patch.dict(os.environ, {"HI0_CHROMIUM_LODPI": "1"}):
-            self.assertEqual(guest_launcher._chromium_wayland_display(), "wayland-0-lodpi")
 
-        cmd = guest_launcher.build_app_cmd("chromium", ["https://www.notion.so"])
-        self.assertIn("--ozone-platform=wayland", cmd)
-        self.assertIn("--num-raster-threads=4", cmd)
-        self.assertIn("--disable-smooth-scrolling", cmd)
-        self.assertIn(f"--disk-cache-dir={self.cache_dir}", cmd)
-        self.assertIn("https://www.notion.so", cmd)
+        # Auto mode: uses 1x lodpi under software rendering (no GPU), crisp 2x when GPU is active
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HI0_CHROMIUM_LODPI", None)
+            with mock.patch.object(guest_launcher, "read_gpu_status", return_value={"chromiumGpu": False}):
+                self.assertEqual(guest_launcher._chromium_wayland_display(), "wayland-0-lodpi")
+            with mock.patch.object(guest_launcher, "read_gpu_status", return_value={"chromiumGpu": True}):
+                self.assertEqual(guest_launcher._chromium_wayland_display(), "wayland-0")
+
+        with mock.patch.dict(os.environ, {"HI0_CHROMIUM_LODPI": "0"}):
+            with mock.patch.object(guest_launcher, "read_gpu_status", return_value={"chromiumGpu": False}):
+                self.assertEqual(guest_launcher._chromium_wayland_display(), "wayland-0")
+        with mock.patch.dict(os.environ, {"HI0_CHROMIUM_LODPI": "1"}):
+            with mock.patch.object(guest_launcher, "read_gpu_status", return_value={"chromiumGpu": True}):
+                self.assertEqual(guest_launcher._chromium_wayland_display(), "wayland-0-lodpi")
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HI0_CHROMIUM_A11Y", None)
+            cmd = guest_launcher.build_app_cmd("chromium", ["https://www.notion.so"])
+            self.assertIn("--ozone-platform=wayland", cmd)
+            self.assertIn("--num-raster-threads=4", cmd)
+            self.assertIn("--disable-smooth-scrolling", cmd)
+            self.assertIn("--disable-component-update", cmd)
+            self.assertNotIn("--force-renderer-accessibility", cmd)
+            self.assertIn(f"--disk-cache-dir={self.cache_dir}", cmd)
+            self.assertIn("https://www.notion.so", cmd)
+
+        with mock.patch.dict(os.environ, {"HI0_CHROMIUM_A11Y": "1"}):
+            cmd_a11y = guest_launcher.build_app_cmd("chromium", ["https://www.notion.so"])
+            self.assertIn("--force-renderer-accessibility", cmd_a11y)
 
         # All GTK4 builtin system apps must resolve cleanly to executable commands
         self.assertEqual(guest_launcher.build_app_cmd("nautilus"), ["nautilus", "/workspace"])

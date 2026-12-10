@@ -505,5 +505,19 @@
   "appsManager.action.unpin": "Rimuovi dal Dock",
   "appsManager.action.focus": "Mostra",
   "appsManager.empty.running": "Nessuna app in esecuzione",
-  "appsManager.empty.added": "Nessuna app aggiuntiva. Le app installate dagli agenti esterni appariranno qui automaticamente."
+  "appsManager.empty.added": "Nessuna app aggiuntiva. Le app installate dagli agenti esterni appariranno qui automaticamente.",
+  "settings.network.section": "Rete in uscita",
+  "settings.network.egressLabel": "Accesso esterno",
+  "settings.network.modeAll": "Aperto",
+  "settings.network.modeAllowlist": "Whitelist",
+  "settings.network.modeNone": "Offline",
+  "settings.network.badgeAll": "Internet aperto",
+  "settings.network.badgeAllowlist": "{{count}} consentiti",
+  "settings.network.badgeOffline": "Isolato offline",
+  "settings.network.lockedPreview": "Bloccato in anteprima",
+  "settings.network.domainPlaceholder": "github.com, pypi.org, *.npmjs.org",
+  "settings.network.allowedDomainsAria": "Domini consentiti",
+  "settings.network.addDomain": "Aggiungi",
+  "settings.network.removeDomainAria": "Rimuovi {{domain}}",
+  "settings.network.applyError": "Impossibile applicare la policy di rete"
 }
