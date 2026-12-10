@@ -181,6 +181,18 @@ export function SpaceQuickLookOverlay({
   }, [activeMeta, canStepPrev, canStepNext, currentIdx, browsableList, onClose, onSelectPath]);
 
   const fileUrl = activeMeta ? buildQuickLookFileUrl(activeMeta.rel, activeMeta.mtimeMs) : '';
+  const previewUrl = activeMeta
+    ? (() => {
+        const encodedPath = activeMeta.rel
+          .replace(/^\/+/, '')
+          .split('/')
+          .filter((seg) => seg.length > 0)
+          .map((seg) => encodeURIComponent(seg))
+          .join('/');
+        const qs = activeMeta.mtimeMs ? `?t=${activeMeta.mtimeMs}` : '';
+        return `/api/space/preview/${encodedPath}${qs}`;
+      })()
+    : '';
   const downloadUrl = activeMeta
     ? buildQuickLookFileUrl(activeMeta.rel, activeMeta.mtimeMs, true)
     : '';
@@ -295,9 +307,13 @@ export function SpaceQuickLookOverlay({
                   </span>
                 </header>
                 <iframe
-                  src={fileUrl}
+                  src={activeMeta.kind === 'html' ? previewUrl : fileUrl}
                   title={activeMeta.name}
-                  sandbox={activeMeta.kind === 'html' ? 'allow-scripts' : undefined}
+                  sandbox={
+                    activeMeta.kind === 'html'
+                      ? 'allow-scripts allow-popups allow-popups-to-escape-sandbox'
+                      : undefined
+                  }
                   className="hi0-ql-iframe"
                 />
               </motion.div>
@@ -450,16 +466,15 @@ export function SpaceQuickLookOverlay({
                   <span>{copiedPath ? (isZh ? '已复制' : 'Copied') : isZh ? '复制路径' : 'Copy path'}</span>
                 </button>
                 {activeMeta.kind === 'html' ? (
-                  <a
-                    href={fileUrl}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button
+                    type="button"
                     className="hi0-ql-tool-btn"
-                    style={{ textDecoration: 'none' }}
+                    data-tone="primary"
+                    onClick={() => void openInFinder(activeMeta.rel, 'open')}
                   >
                     <ExternalLink size={13} aria-hidden="true" />
-                    <span>{isZh ? '新标签打开' : 'Open tab'}</span>
-                  </a>
+                    <span>{isZh ? '在浏览器中打开' : 'Open in Browser'}</span>
+                  </button>
                 ) : null}
               </>
             )}

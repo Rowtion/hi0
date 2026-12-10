@@ -105,12 +105,12 @@ export async function selectSpaceDir(spaceDir: string): Promise<SpaceSelectRespo
   return data;
 }
 
-export async function openInFinder(relPath?: string): Promise<boolean> {
+export async function openInFinder(relPath?: string, mode: 'reveal' | 'open' = 'reveal'): Promise<boolean> {
   try {
     const res = await fetch('/api/space/open-finder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(relPath ? { path: relPath, mode: 'reveal' } : { mode: 'reveal' }),
+      body: JSON.stringify(relPath ? { path: relPath, mode } : { mode }),
     });
     if (!res.ok) return false;
     const data = (await res.json().catch(() => ({ ok: false }))) as { ok?: boolean };

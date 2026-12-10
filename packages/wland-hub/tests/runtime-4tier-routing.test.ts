@@ -898,8 +898,8 @@ test('server autoYieldOnAgentTask automatically yields back to unlocked Idle aft
   }
 });
 
-test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-task LLM thinking pauses', () => {
-  // Mid-task probes & non-delivering runs must keep AGENT_CONTROL for 3 full minutes
+test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL briefly mid-task and yields promptly after outputs', () => {
+  // Discovery probes hold AGENT_CONTROL for 90s while the model composes its script
   assert.equal(
     computeExternalAgentIdleYieldMs({
       tool: 'hi0_search',
@@ -908,7 +908,7 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
       deliveredOutputsCount: 0,
       callSucceeded: true,
     }),
-    180_000,
+    90_000,
   );
   assert.equal(
     computeExternalAgentIdleYieldMs({
@@ -918,7 +918,7 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
       deliveredOutputsCount: 0,
       callSucceeded: true,
     }),
-    180_000,
+    90_000,
   );
   assert.equal(
     computeExternalAgentIdleYieldMs({
@@ -928,7 +928,19 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
       deliveredOutputsCount: 0,
       callSucceeded: true,
     }),
-    180_000,
+    15_000,
+  );
+  // Trailing verification calls on a turn that already delivered outputs yield promptly (8s)
+  assert.equal(
+    computeExternalAgentIdleYieldMs({
+      tool: 'hi0_execute',
+      demoMode: false,
+      hasUnfinishedPlan: false,
+      deliveredOutputsCount: 0,
+      callSucceeded: true,
+      turnHasOutputs: true,
+    }),
+    8_000,
   );
   // Failed execution (even if partial output delivered) keeps full 3m window for retry
   assert.equal(
@@ -952,7 +964,7 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
     }),
     180_000,
   );
-  // Successful delivery with no unfinished plan yields promptly after a 15s verification window
+  // Successful delivery with no unfinished plan yields promptly in 8s
   assert.equal(
     computeExternalAgentIdleYieldMs({
       tool: 'hi0_execute',
@@ -961,10 +973,8 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
       deliveredOutputsCount: 1,
       callSucceeded: true,
     }),
-    15_000,
+    8_000,
   );
-  // Demo mode also holds AGENT_CONTROL during mid-task thinking pauses (never flickers back to Idle at 3s)
-  // and yields cleanly after final output delivery (or immediately when host calls /api/desktop/release)
   assert.equal(
     computeExternalAgentIdleYieldMs({
       tool: 'hi0_search',
@@ -973,7 +983,7 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
       deliveredOutputsCount: 0,
       callSucceeded: true,
     }),
-    180_000,
+    90_000,
   );
   assert.equal(
     computeExternalAgentIdleYieldMs({
@@ -983,7 +993,7 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
       deliveredOutputsCount: 0,
       callSucceeded: true,
     }),
-    180_000,
+    15_000,
   );
   assert.equal(
     computeExternalAgentIdleYieldMs({
@@ -993,7 +1003,7 @@ test('computeExternalAgentIdleYieldMs holds AGENT_CONTROL through extended mid-t
       deliveredOutputsCount: 1,
       callSucceeded: true,
     }),
-    15_000,
+    8_000,
   );
 });
 

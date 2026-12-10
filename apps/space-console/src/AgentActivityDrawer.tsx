@@ -396,7 +396,27 @@ export function AgentActivityDrawer({
   );
 
   const isBlocked = Boolean(blockedNotice && controlState === 'HUMAN_TAKEOVER');
-  const isAgentMode = controlState === 'AGENT_CONTROL';
+  const [recentlyRunning, setRecentlyRunning] = useState(false);
+  const prevRunningRef = useRef(false);
+  useEffect(() => {
+    const isRunning = Boolean(runningEntry);
+    if (isRunning) {
+      prevRunningRef.current = true;
+      setRecentlyRunning(false);
+      return;
+    }
+    if (!prevRunningRef.current) {
+      return;
+    }
+    prevRunningRef.current = false;
+    setRecentlyRunning(true);
+    const timer = window.setTimeout(() => {
+      setRecentlyRunning(false);
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [runningEntry]);
+
+  const isVisuallyWorking = Boolean(runningEntry) || recentlyRunning;
   const isLockedMode =
     (controlState === 'HUMAN_TAKEOVER' && controlLocked) || controlState === 'AWAITING_HUMAN';
   const isTemporaryHuman = controlState === 'HUMAN_TAKEOVER' && !controlLocked;
@@ -421,7 +441,7 @@ export function AgentActivityDrawer({
       ? 'blocked'
       : isLockedMode
         ? 'locked'
-        : runningEntry || isAgentMode
+        : isVisuallyWorking
           ? 'working'
           : isUnconnectedSystem
             ? 'unconnected'
@@ -544,7 +564,7 @@ export function AgentActivityDrawer({
       ? 'alert'
       : isLockedMode
         ? 'locked'
-        : runningEntry || isAgentMode
+        : isVisuallyWorking
           ? 'compact'
           : isUnconnectedSystem
             ? 'unconnected'
@@ -745,14 +765,14 @@ export function AgentActivityDrawer({
                   {isLockedMode ? (
                     <span className="hi0-di-status-dot" data-tone="amber" aria-hidden="true" />
                   ) : (
-                    <span className="hi0-di-pill-avatar" data-working={Boolean(runningEntry || isAgentMode)}>
+                    <span className="hi0-di-pill-avatar" data-working={isVisuallyWorking}>
                       <AgentPillIcon userId={pillUser.id} color={pillUser.color} size={13} />
                     </span>
                   )}
                   <MorphingLabel text={compactTitle} className="hi0-di-pill-title" title={compactTitle} />
                 </span>
                 <span className="hi0-di-pill-right">
-                  {runningEntry || isAgentMode ? (
+                  {isVisuallyWorking ? (
                     <PixelStatusMatrix
                       variant={resolvePixelVariantForPhase(activePhaseKind)}
                       color="var(--hi0-accent, #60a5fa)"

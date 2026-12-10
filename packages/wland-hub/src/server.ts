@@ -330,22 +330,27 @@ export interface ExternalAgentIdleYieldContext {
   hasUnfinishedPlan: boolean;
   deliveredOutputsCount: number;
   callSucceeded: boolean;
+  turnHasOutputs?: boolean;
 }
 
 /**
  * Computes the idle grace period before external MCP `AGENT_CONTROL` smoothly yields back
  * to unlocked Idle.
  *
- * External LLMs (especially reasoning / Code Mode models) routinely spend 20-120s thinking
- * and writing scripts between `hi0_search` -> `hi0_execute` -> verification turns. Holding
- * control for 3 minutes mid-task prevents jarring takeover dropouts while still yielding
- * promptly after final task delivery (15s) or abandoned sessions (3m).
+ * Holds control briefly after discovery/exec calls while an LLM writes its next step, and
+ * settles promptly (8s) once final outputs have been delivered on the active turn.
  */
 export function computeExternalAgentIdleYieldMs(ctx: ExternalAgentIdleYieldContext): number {
-  if (ctx.callSucceeded && ctx.deliveredOutputsCount > 0 && !ctx.hasUnfinishedPlan) {
-    return 15_000;
+  if (!ctx.callSucceeded || ctx.hasUnfinishedPlan) {
+    return 180_000;
   }
-  return 180_000;
+  if (ctx.deliveredOutputsCount > 0 || ctx.turnHasOutputs) {
+    return 8_000;
+  }
+  if (ctx.tool === 'hi0_search' || ctx.tool === 'app_list' || ctx.tool === 'ui_observe') {
+    return 90_000;
+  }
+  return 15_000;
 }
 
 const MAX_WALLPAPER_BYTES = 35 * 1024 * 1024;
@@ -2811,15 +2816,15 @@ export async function createHubServer(options: HubServerOptions = {}) {
           !demoDirectorActive &&
           arbiter.getSnapshot().state === 'AGENT_CONTROL'
         ) {
-          const hasUnfinishedPlan = Boolean(
-            traceRecorderRef
-              ?.getLiveHierarchies()
-              .some(
-                (h) =>
-                  h.turnStatus === 'running' &&
-                  h.plan &&
-                  h.plan.steps.some((s) => s.status === 'active' || s.status === 'pending'),
-              ),
+          const liveHierarchies = traceRecorderRef?.getLiveHierarchies() ?? [];
+          const hasUnfinishedPlan = liveHierarchies.some(
+            (h) =>
+              h.turnStatus === 'running' &&
+              h.plan &&
+              h.plan.steps.some((s) => s.status === 'active' || s.status === 'pending'),
+          );
+          const turnHasOutputs = Boolean(
+            liveHierarchies[0]?.phases.some((p) => p.outputs.length > 0),
           );
           const deliveredOutputsCount =
             codeModeDeliveredCount +
@@ -2830,11 +2835,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
             hasUnfinishedPlan,
             deliveredOutputsCount,
             callSucceeded: Boolean(result?.ok),
+            turnHasOutputs,
           });
           const idleDelayMs =
             configuredExternalAgentIdleYieldMs !== undefined
-              ? Boolean(result?.ok) && deliveredOutputsCount > 0 && !hasUnfinishedPlan
-                ? Math.min(configuredExternalAgentIdleYieldMs, 15_000)
+              ? Boolean(result?.ok) && (deliveredOutputsCount > 0 || turnHasOutputs) && !hasUnfinishedPlan
+                ? Math.min(configuredExternalAgentIdleYieldMs, 8_000)
                 : configuredExternalAgentIdleYieldMs
               : defaultDelayMs;
           scheduleExternalAgentIdleYield(idleDelayMs);
@@ -6923,7 +6929,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         const cspHeader = wantDownload
           ? undefined
           : isInteractiveHtml
-            ? 'sandbox allow-scripts'
+            ? 'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox'
             : isStaticMarkup
               ? "default-src 'none'; sandbox"
               : isPdf
@@ -6946,6 +6952,100 @@ export async function createHubServer(options: HubServerOptions = {}) {
             !wantDownload && url.searchParams.has('t')
               ? 'private, max-age=300'
               : 'no-store',
+        });
+        createReadStream(target).pipe(res);
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname.startsWith('/api/space/preview/')) {
+      const rawPreviewPath = url.pathname.slice('/api/space/preview/'.length);
+      let rel = '';
+      try {
+        rel = rawPreviewPath
+          .split('/')
+          .map((seg) => decodeURIComponent(seg))
+          .join('/');
+      } catch {
+        sendJson(res, 400, { ok: false, error: 'Malformed preview path' });
+        return;
+      }
+      if (!rel.trim()) {
+        sendJson(res, 400, { ok: false, error: 'Preview path is required' });
+        return;
+      }
+      try {
+        const target = resolveSafeSpacePath(
+          currentSpaceState.spaceDir,
+          rel,
+          getEffectiveSpaceRoots(),
+        );
+        if (!existsSync(target) || !statSync(target).isFile()) {
+          sendJson(res, 404, { ok: false, error: 'File not found' });
+          return;
+        }
+        const st = statSync(target);
+        const contentType = lookupMimeType(target);
+        const fileExt = extname(target).toLowerCase();
+        const isInteractiveHtml =
+          fileExt === '.html' ||
+          fileExt === '.htm' ||
+          fileExt === '.xhtml' ||
+          fileExt === '.mhtml' ||
+          fileExt === '.mht' ||
+          contentType.startsWith('text/html') ||
+          contentType.startsWith('application/xhtml+xml');
+        const isStaticMarkup =
+          fileExt === '.svg' ||
+          fileExt === '.svgz' ||
+          fileExt === '.xml' ||
+          fileExt === '.xsl' ||
+          fileExt === '.xslt' ||
+          contentType.startsWith('image/svg+xml') ||
+          contentType.startsWith('application/xml') ||
+          contentType.startsWith('text/xml');
+        const isPdf = fileExt === '.pdf' || contentType.startsWith('application/pdf');
+        const pdfFrameAncestors = frameAncestorsHeader ?? "frame-ancestors 'self'";
+        const cspHeader = isInteractiveHtml
+          ? 'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox'
+          : isStaticMarkup
+            ? "default-src 'none'; sandbox"
+            : isPdf
+              ? `default-src 'none'; object-src 'self'; script-src 'none'; base-uri 'none'; form-action 'none'; ${pdfFrameAncestors}`
+              : undefined;
+        const canInjectLinkHelper =
+          (fileExt === '.html' || fileExt === '.htm' || contentType.startsWith('text/html')) &&
+          st.size <= 15 * 1024 * 1024;
+        if (canInjectLinkHelper) {
+          const linkScript =
+            "<script>(function(){if(window.__hi0PreviewLinks)return;window.__hi0PreviewLinks=true;document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;var raw=(a.getAttribute('href')||'').trim();if(!raw||raw.charAt(0)==='#')return;try{var base=new URL(window.location.href);var u=new URL(raw,base);if((u.protocol==='http:'||u.protocol==='https:')&&u.host!==base.host){e.preventDefault();window.open(u.href,'_blank','noopener,noreferrer');}}catch(_){}},true);})();</script>";
+          let html = readFileSync(target, 'utf8');
+          if (/<\/body>/i.test(html)) {
+            html = html.replace(/<\/body>/i, `${linkScript}</body>`);
+          } else if (/<head[^>]*>/i.test(html)) {
+            html = html.replace(/<head[^>]*>/i, (m) => `${m}${linkScript}`);
+          } else {
+            html = `${linkScript}${html}`;
+          }
+          const body = Buffer.from(html, 'utf8');
+          res.writeHead(200, {
+            'Content-Type': contentType,
+            'Content-Length': body.length,
+            'X-Content-Type-Options': 'nosniff',
+            ...(cspHeader ? { 'Content-Security-Policy': cspHeader } : {}),
+            'Cache-Control': 'no-store',
+          });
+          res.end(body);
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Content-Length': st.size,
+          'X-Content-Type-Options': 'nosniff',
+          ...(cspHeader ? { 'Content-Security-Policy': cspHeader } : {}),
+          'Cache-Control': 'no-store',
         });
         createReadStream(target).pipe(res);
       } catch (err) {

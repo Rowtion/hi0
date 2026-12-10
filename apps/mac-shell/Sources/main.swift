@@ -578,7 +578,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Allow subframes (e.g. sandboxed QuickLook HTML/PDF previews inside Space)
         if let targetFrame = navigationAction.targetFrame, !targetFrame.isMainFrame {
             let scheme = url.scheme?.lowercased() ?? ""
-            if scheme == "http" || scheme == "https" || scheme == "about" || scheme == "blob" {
+            if scheme == "http" || scheme == "https" {
+                let host = url.host?.lowercased() ?? ""
+                let isLocalHub = (host == "127.0.0.1" || host == "localhost")
+                if navigationAction.navigationType == .linkActivated && !isLocalHub {
+                    NSWorkspace.shared.open(url)
+                    decisionHandler(.cancel)
+                    return
+                }
+                decisionHandler(.allow)
+            } else if scheme == "about" || scheme == "blob" {
                 decisionHandler(.allow)
             } else {
                 decisionHandler(.cancel)

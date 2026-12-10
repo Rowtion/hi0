@@ -13,7 +13,8 @@ For exact `hi0` Python/JS SDK signatures, window layouts, and batch patterns, re
 
 1. **Orient once (`hi0_search`)**
    - Call `hi0_search` at task start to inspect open windows, installed apps, mounted `/host/<project>` roots, active `devPorts`, and control state.
-   - Pass a topic `query` (e.g. `"spreadsheet"`, `"webpage"`, `"pdf"`, `"chart"`, `"browser"`) to fetch matching recipes, `workspacePath` when working in a known host project directory, and `declare: { action: "new_session" | "new_turn", sessionTitle, turnTitle }` in the user's language.
+   - Pass a topic `query` (e.g. `"spreadsheet"`, `"webpage"`, `"pdf"`, `"chart"`, `"browser"`) to fetch matching recipes and `declare: { action: "new_session" | "new_turn", sessionTitle, turnTitle }` in the user's language.
+   - Only pass `workspacePath` when the user task explicitly works on files inside a host project directory; omit it for standalone web research, reports, charts, HTML digests, or deliverables in the Hi0 Space.
    - *Done when* you know the target mount/output path, relevant running windows, and applicable recipe.
 
 2. **Code first, stage second (`hi0_execute`)**

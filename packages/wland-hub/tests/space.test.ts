@@ -195,7 +195,38 @@ test(
       const symlinkEscapeRes = await fetch(`${hub.url}/api/space/file?path=out/leak.txt`);
       assert.equal(symlinkEscapeRes.status, 403);
 
-      // 4. POST /api/space/open-finder opens dir or reveals file, rejects escape
+      // 3b. GET /api/space/preview/* serves HTML with sandbox popups (no allow-same-origin),
+      // injects external link helper, serves relative assets, and blocks encoded traversal
+      mkdirSync(join(chosenSpace, 'out', 'digest', 'assets'), { recursive: true });
+      writeFileSync(
+        join(chosenSpace, 'out', 'digest', 'index.html'),
+        '<html><body><h1>Digest</h1><a href="https://example.com/item">Ext</a><a href="detail.html">Local</a></body></html>',
+        'utf8',
+      );
+      writeFileSync(join(chosenSpace, 'out', 'digest', 'assets', 'app.css'), 'body{color:red}', 'utf8');
+      const previewHtmlRes = await fetch(`${hub.url}/api/space/preview/out/digest/index.html`);
+      assert.equal(previewHtmlRes.status, 200);
+      assert.equal(previewHtmlRes.headers.get('cache-control'), 'no-store');
+      assert.equal(previewHtmlRes.headers.get('x-content-type-options'), 'nosniff');
+      const previewCsp = previewHtmlRes.headers.get('content-security-policy') ?? '';
+      assert.match(previewCsp, /sandbox/i);
+      assert.match(previewCsp, /allow-scripts/i);
+      assert.match(previewCsp, /allow-popups/i);
+      assert.match(previewCsp, /allow-popups-to-escape-sandbox/i);
+      assert.doesNotMatch(previewCsp, /allow-same-origin/i);
+      const previewHtmlBody = await previewHtmlRes.text();
+      assert.match(previewHtmlBody, /__hi0PreviewLinks/);
+      assert.match(previewHtmlBody, /https:\/\/example\.com\/item/);
+
+      const previewCssRes = await fetch(`${hub.url}/api/space/preview/out/digest/assets/app.css`);
+      assert.equal(previewCssRes.status, 200);
+      assert.match(previewCssRes.headers.get('content-type') ?? '', /^text\/css/);
+      assert.equal(await previewCssRes.text(), 'body{color:red}');
+
+      const previewEscapeRes = await fetch(`${hub.url}/api/space/preview/%2e%2e%2foutside-secret.txt`);
+      assert.equal(previewEscapeRes.status, 403);
+
+      // 4. POST /api/space/open-finder opens dir, reveals or directly opens safe files, rejects escape
       const openDirRes = await fetch(`${hub.url}/api/space/open-finder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -208,6 +239,14 @@ test(
         body: JSON.stringify({ path: 'out/note.txt' }),
       });
       assert.equal(openFileRes.status, 200);
+      const openDirectHtmlRes = await fetch(`${hub.url}/api/space/open-finder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: 'out/digest/index.html', mode: 'open' }),
+      });
+      assert.equal(openDirectHtmlRes.status, 200);
+      const openDirectJson = (await openDirectHtmlRes.json()) as { mode?: string };
+      assert.equal(openDirectJson.mode, 'open');
       const openBadRes = await fetch(`${hub.url}/api/space/open-finder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -218,6 +257,7 @@ test(
       assert.deepEqual(finderCalls, [
         [realChosenSpace],
         ['-R', join(realChosenSpace, 'out', 'note.txt')],
+        [join(realChosenSpace, 'out', 'digest', 'index.html')],
       ]);
     } finally {
       await hub.close();

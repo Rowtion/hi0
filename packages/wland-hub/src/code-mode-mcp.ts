@@ -52,7 +52,7 @@ export const CODE_MODE_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] 
         workspacePath: {
           type: 'string',
           description:
-            'Optional absolute path to the user host project folder (e.g. from your IDE workspace). Hi0 mounts it at /host/<name> and sets default hi0_execute cwd there so deliverables save directly into the user folder.',
+            'Optional absolute host project folder path. Pass ONLY when the user task explicitly works on files inside that host folder (otherwise omit so Hi0 runs in its isolated Space without prompting for host folder access).',
         },
         declare: CODE_MODE_DECLARE_SCHEMA,
       },
@@ -87,7 +87,7 @@ export const CODE_MODE_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] 
         workspacePath: {
           type: 'string',
           description:
-            'Optional absolute host project folder path to auto-mount at /host/<name> before executing if not already mounted.',
+            'Optional absolute host project folder path to auto-mount at /host/<name>. Omit for standalone tasks in the isolated Hi0 Space.',
         },
         timeoutMs: {
           type: 'number',
@@ -145,7 +145,7 @@ export const HI0_CODE_MODE_INSTRUCTIONS = [
   'Hi0 Efficiency Model — Code Mode (10-40x faster — every extra LLM round costs 10-30s):',
   '1. Code First, Stage Second: use `hi0_execute` (Python or JavaScript with pre-imported `hi0` SDK) to generate spreadsheets (openpyxl), reports (markdown/docx/pdf), charts (matplotlib/Pillow/SVG), and interactive HTML pages in 1 turn, then call `hi0.app.launch(...)` to display them live in Hi0 Computer.',
   '2. Keep Loops & Filtering in Code: NEVER do cell-by-cell or click-by-click LLM round-trips. Put `hi0.ui.observe()`, filtering, retries, and `for`/`if` GUI loops inside a single `hi0_execute` script so raw DOM/AT-SPI trees stay in the container.',
-  '3. Progressive Discovery & Host Workspace Sync: call `hi0_search(query=..., workspacePath="<host project folder if known>")` once at start to mount the user IDE folder at `/host/<name>`, inspect windows/apps, and retrieve high-speed code recipes.',
+  '3. Progressive Discovery & Optional Host Workspace: call `hi0_search(query=...)` once at start to inspect windows/apps and retrieve high-speed code recipes. Only pass `workspacePath` when the task explicitly operates on files in the user’s host project folder; omit it for standalone web research, reports, charts, HTML digests, or deliverables in the Hi0 Space.',
   '4. Save & Publish ONLY Final Deliverables: write final files into `os.getcwd()` (which is `/host/<project>` when mounted, else `/workspace/out/`) AND call `hi0.deliver(path, "<clear human title in user language>")` — including files built inside GUI apps (save/export to disk first, then call `hi0.deliver`). NEVER publish debug screenshots, CSS/JS modules, or scratch files.',
   '5. Milestones & Visual Checks: call `hi0.phase("<short milestone>")` at major transitions so Hi0 Dynamic Island records crisp real phases. Pass `includeScreenshot=true` on your final `hi0_execute` instead of separate screenshot loops.',
 ].join(' ');
