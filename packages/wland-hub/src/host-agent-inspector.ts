@@ -279,6 +279,7 @@ function readJsonMcpServers(
           obj.type === 'remote' ||
           obj.type === 'streamableHttp' ||
           obj.transport === 'http' ||
+          obj.transport === 'streamable-http' ||
           obj.transport === 'sse'
             ? 'http'
             : typeof obj.command === 'string' || Array.isArray(obj.command)

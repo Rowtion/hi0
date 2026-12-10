@@ -214,6 +214,8 @@ test('HostMcpRegistry supports expanded international & domestic agents (Windsur
     assert.equal(opencode.mcp.hi0.url, 'http://127.0.0.1:17700/mcp?user=opencode');
 
     const openclaw = JSON.parse(readFileSync(join(tmp, '.openclaw', 'openclaw.json'), 'utf8'));
+    assert.equal(openclaw.mcp.servers.hi0.transport, 'streamable-http');
+    assert.equal(openclaw.mcp.servers.hi0.type, undefined);
     assert.equal(openclaw.mcp.servers.hi0.url, 'http://127.0.0.1:17700/mcp?user=openclaw');
 
     const workbuddy = JSON.parse(readFileSync(join(tmp, '.workbuddy', 'mcp.json'), 'utf8'));

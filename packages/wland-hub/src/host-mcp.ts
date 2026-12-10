@@ -598,9 +598,13 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
       '/usr/local/bin/openclaw',
       ...winCliPaths(home, 'openclaw'),
     ],
-    buildJsonEntry: ({ endpoint }) => ({ type: 'http', url: endpoint }),
+    buildJsonEntry: ({ endpoint }) => ({ transport: 'streamable-http', url: endpoint }),
     buildManualCommand: ({ endpoint }) =>
-      JSON.stringify({ mcp: { servers: { [SERVER_KEY]: { type: 'http', url: endpoint } } } }, null, 2),
+      JSON.stringify(
+        { mcp: { servers: { [SERVER_KEY]: { transport: 'streamable-http', url: endpoint } } } },
+        null,
+        2,
+      ),
   },
   {
     id: 'gemini-cli',
