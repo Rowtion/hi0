@@ -77,7 +77,7 @@ hi0.result({"windowCount": len(info["windows"]), "ok": True})
       ['__hi0_phase__', 'app_list', '__hi0_deliver__'],
     );
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -108,7 +108,7 @@ return { apps: apps.count, files: files.items.length };
     assert.deepEqual(res.result, { apps: 3, files: 2 });
     assert.equal(res.rpcCount, 3);
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -167,7 +167,7 @@ time.sleep(15)
     assert.equal(abortRes.aborted, true);
     assert.equal(abortRes.error?.code, 'HUMAN_IN_CONTROL');
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -319,7 +319,7 @@ hi0.result({"seedLen": len(str(seed.get("content", "")))})
     assert.equal(abortedJson.error?.code, 'HUMAN_IN_CONTROL');
   } finally {
     await hub.close();
-    rmSync(wsDir, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -338,7 +338,7 @@ test('Hub supports mcpToolMode: "legacy" exposing all 12 classic primitive tools
     assert.equal(body.tools.length, 12);
   } finally {
     await hub.close();
-    rmSync(wsDir, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -476,6 +476,6 @@ hi0.result({"localWait": w1.get("local"), "chunks": b.get("chunks"), "executed":
       await hub.close();
     }
   } finally {
-    rmSync(wsDir, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

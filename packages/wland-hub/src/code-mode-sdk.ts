@@ -432,8 +432,31 @@ def emit(prefix, obj):
         sys.stdout.buffer.flush()
 
 
+_stdin_buf = bytearray()
+
+
+def _read_stdin_line():
+    while True:
+        nl = _stdin_buf.find(b"\n")
+        if nl != -1:
+            raw = bytes(_stdin_buf[: nl + 1])
+            del _stdin_buf[: nl + 1]
+            return raw
+        try:
+            chunk = os.read(0, 65536)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            if _stdin_buf:
+                raw = bytes(_stdin_buf)
+                _stdin_buf.clear()
+                return raw
+            return b""
+        _stdin_buf.extend(chunk)
+
+
 def read_init():
-    raw = sys.stdin.buffer.readline()
+    raw = _read_stdin_line()
     if not raw:
         sys.exit(2)
     return json.loads(raw.decode("utf-8", errors="replace"))
@@ -441,7 +464,7 @@ def read_init():
 
 def stdin_pump(proc_holder):
     while True:
-        raw = sys.stdin.buffer.readline()
+        raw = _read_stdin_line()
         if not raw:
             break
         line = raw.decode("utf-8", errors="replace").strip()
@@ -528,11 +551,12 @@ def rpc_server(srv):
 
 def stream_pipe(pipe, prefix):
     try:
+        fd = pipe.fileno()
         while True:
-            chunk = pipe.read(4096)
+            chunk = os.read(fd, 4096)
             if not chunk:
                 break
-            text = chunk.decode("utf-8", errors="replace") if isinstance(chunk, bytes) else chunk
+            text = chunk.decode("utf-8", errors="replace")
             if text:
                 emit(prefix, {"chunk": text})
     except Exception:
@@ -541,6 +565,8 @@ def stream_pipe(pipe, prefix):
 
 def main():
     init = read_init()
+    if init.get("type") == "abort":
+        return
     lang = str(init.get("language") or "python").lower()
     code = str(init.get("code") or "")
     cwd = str(init.get("cwd") or "/workspace")
@@ -561,7 +587,7 @@ def main():
         with open(os.path.join(run_dir, "hi0.mjs"), "w", encoding="utf-8") as f:
             f.write(js_sdk)
 
-        if hasattr(socket, "AF_UNIX"):
+        if os.name != "nt" and hasattr(socket, "AF_UNIX"):
             srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             srv.bind(sock_path)
             try:
@@ -680,9 +706,10 @@ def main():
             cmd,
             cwd=work_cwd,
             env=env,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            start_new_session=True,
+            start_new_session=(os.name != "nt"),
         )
         proc_holder["proc"] = proc
 
@@ -697,6 +724,12 @@ def main():
         emit(EXIT_PREFIX, {"exitCode": exit_code})
     finally:
         shutdown_ev.set()
+        proc = proc_holder.get("proc")
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
         with pending_lock:
             for c in pending.values():
                 try:

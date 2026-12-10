@@ -70,10 +70,10 @@ export function detectHostDockerSocket(
   }
 
   const candidates: Array<{ provider: DetectedHostDocker['provider']; path: string }> = [
-    { provider: 'orbstack', path: join(home, '.orbstack', 'run', 'docker.sock') },
-    { provider: 'docker-desktop', path: join(home, '.docker', 'run', 'docker.sock') },
-    { provider: 'colima', path: join(home, '.colima', 'default', 'docker.sock') },
-    { provider: 'rancher-desktop', path: join(home, '.rd', 'docker.sock') },
+    { provider: 'orbstack', path: posix.join(home, '.orbstack', 'run', 'docker.sock') },
+    { provider: 'docker-desktop', path: posix.join(home, '.docker', 'run', 'docker.sock') },
+    { provider: 'colima', path: posix.join(home, '.colima', 'default', 'docker.sock') },
+    { provider: 'rancher-desktop', path: posix.join(home, '.rd', 'docker.sock') },
     { provider: 'docker', path: '/var/run/docker.sock' },
   ];
 

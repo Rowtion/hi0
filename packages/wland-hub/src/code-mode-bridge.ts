@@ -71,11 +71,22 @@ function killChildHard(child: ChildProcess): void {
   } catch {
     // Ignore broken pipe
   }
-  try {
-    child.kill('SIGTERM');
-  } catch {
-    // Ignore
-  }
+  setTimeout(() => {
+    try {
+      if (child.exitCode === null && child.signalCode === null) {
+        if (process.platform === 'win32' && child.pid) {
+          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true,
+          }).unref();
+        } else {
+          child.kill('SIGTERM');
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }, 150).unref();
   setTimeout(() => {
     try {
       // Note: `child.kill('SIGTERM')` immediately sets `child.killed = true`, so check exitCode/signalCode instead!
@@ -85,7 +96,7 @@ function killChildHard(child: ChildProcess): void {
     } catch {
       // Ignore
     }
-  }, 500).unref();
+  }, 650).unref();
 }
 
 /**

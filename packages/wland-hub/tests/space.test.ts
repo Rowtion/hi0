@@ -253,7 +253,8 @@ test(
         body: JSON.stringify({ path: '../outside-secret.txt' }),
       });
       assert.equal(openBadRes.status, 403);
-      const realChosenSpace = realpathSync(chosenSpace);
+      const realChosenSpace =
+        typeof realpathSync.native === 'function' ? realpathSync.native(chosenSpace) : realpathSync(chosenSpace);
       assert.deepEqual(finderCalls, [
         [realChosenSpace],
         ['-R', join(realChosenSpace, 'out', 'note.txt')],
