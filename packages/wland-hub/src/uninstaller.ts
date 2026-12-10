@@ -1,0 +1,908 @@
+import { execFile, spawn } from 'node:child_process';
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { EXPECTED_BUNDLE_IDENTIFIER } from './app-updater.js';
+import { HostMcpRegistry, type HostMcpClientId } from './host-mcp.js';
+import {
+  buildHostToolEnv,
+  getDefaultBaseDataDir,
+  isPathEqualOrInside,
+  isWindowsDriveRoot,
+  normalizeComparablePath,
+  type VmRuntimeKind,
+} from './platform.js';
+import { resolveVmRuntimeKind } from './vm-driver-factory.js';
+
+const execFileAsync = promisify(execFile);
+
+export interface UninstallExecResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  error?: string;
+}
+
+export interface UninstallPathEntry {
+  path: string;
+  exists: boolean;
+  bytes: number;
+}
+
+export interface UninstallPlan {
+  platform: NodeJS.Platform;
+  runtimeKind: VmRuntimeKind;
+  vmName: string;
+  imageName: string;
+  containers: string[];
+  images: string[];
+  connectedMcpClients: Array<{
+    id: HostMcpClientId;
+    name: string;
+    configPath: string;
+  }>;
+  installedSkillDirs: string[];
+  appDataPaths: UninstallPathEntry[];
+  workspaceDir: string | null;
+  workspaceExists: boolean;
+  workspaceBytes: number;
+  workspaceProtectedReason: string | null;
+  appBundlePath: string | null;
+  appleContainerInstalled: boolean;
+  appleContainerUninstallCommand: string | null;
+  estimatedAppDataBytes: number;
+}
+
+export interface UninstallOptions {
+  /** Stop and delete Hi0 container(s) and hi0-runtime OCI images / WSL distro (default: true). */
+  removeRuntime?: boolean;
+  /** Remove `hi0` MCP entries from connected AI clients and delete installed hi0-computer skills (default: true). */
+  removeMcpAndSkills?: boolean;
+  /** Delete Hi0 application data, caches, WebKit state, and preferences (default: true). */
+  removeAppData?: boolean;
+  /** Delete user's Space workspace folder (default: false — protects user deliverables). */
+  removeWorkspace?: boolean;
+  /** Stop Apple `container` background daemon (`container system stop`) (default: false). */
+  stopContainerEngine?: boolean;
+  /** Move verified macOS Hi0.app bundle to Trash and quit shell (default: false). */
+  removeAppBundle?: boolean;
+  /** Report planned operations without modifying anything (default: false). */
+  dryRun?: boolean;
+}
+
+export interface UninstallStepResult {
+  id: string;
+  status: 'removed' | 'skipped' | 'dry_run' | 'error';
+  detail: string;
+}
+
+export interface UninstallResult {
+  ok: boolean;
+  dryRun: boolean;
+  willQuit: boolean;
+  steps: UninstallStepResult[];
+  errors: string[];
+  appleContainerUninstallCommand: string | null;
+}
+
+export interface UninstallerDeps {
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  baseDataDir?: string;
+  workspaceDir?: string | null;
+  vmName?: string;
+  imageName?: string;
+  hubUrl?: string;
+  stdioCommand?: string;
+  stdioScriptPath?: string;
+  appBundlePath?: string | null;
+  shellPid?: number | null;
+  execFn?: (file: string, args: string[], timeoutMs?: number) => Promise<UninstallExecResult>;
+  spawnDetachedCleanupFn?: (args: {
+    shellPid: number | null;
+    appBundlePath: string | null;
+    baseDataDir: string | null;
+  }) => void;
+}
+
+const DEFAULT_VM_NAME = 'hi0-space';
+const DEFAULT_IMAGE_NAME = 'hi0-runtime:v1';
+const REPO_SENTINEL_FILES = ['.git', 'package.json', 'Cargo.toml', 'pyproject.toml', 'go.mod'] as const;
+
+function makeDefaultExecFn(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): (file: string, args: string[], timeoutMs?: number) => Promise<UninstallExecResult> {
+  const toolEnv = buildHostToolEnv(env, platform);
+  return (file, args, timeoutMs = 15_000) =>
+    execFileAsync(file, args, { timeout: timeoutMs, env: toolEnv, windowsHide: true })
+      .then(({ stdout, stderr }) => ({
+        ok: true,
+        stdout: String(stdout ?? '').trim(),
+        stderr: String(stderr ?? '').trim(),
+      }))
+      .catch((err: unknown) => {
+        const e = err as { stdout?: string; stderr?: string; message?: string; code?: string };
+        return {
+          ok: false,
+          stdout: String(e?.stdout ?? '').trim(),
+          stderr: String(e?.stderr ?? '').trim(),
+          error: e?.code === 'ENOENT' ? `${file} not found` : (e?.message ?? String(err)),
+        };
+      });
+}
+
+function lstatSafe(p: string): ReturnType<typeof lstatSync> | null {
+  try {
+    return lstatSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function computeDirBytesBounded(targetPath: string, maxEntries = 4000): number {
+  const st = lstatSafe(targetPath);
+  if (!st || st.isSymbolicLink()) return 0;
+  if (st.isFile()) return Number(st.size);
+  if (!st.isDirectory()) return 0;
+
+  let total = 0;
+  let seen = 0;
+  const stack = [targetPath];
+  while (stack.length > 0 && seen < maxEntries) {
+    const dir = stack.pop()!;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      seen += 1;
+      if (seen > maxEntries) break;
+      if (entry.isSymbolicLink()) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        const fst = lstatSafe(full);
+        if (fst) total += Number(fst.size);
+      }
+    }
+  }
+  return total;
+}
+
+/**
+ * Guardrail preventing accidental deletion of home directories, filesystem roots,
+ * symlinks, or source repositories (crucial on macOS case-insensitive APFS where
+ * `$HOME/Hi0` aliases `$HOME/hi0`).
+ */
+export function getWorkspaceProtectionReason(
+  workspaceDir: string | null | undefined,
+  homeDir: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  if (!workspaceDir || !workspaceDir.trim()) return 'No workspace directory configured';
+  const absTarget = resolve(workspaceDir);
+  const absHome = resolve(homeDir);
+  const normTarget = normalizeComparablePath(absTarget, platform);
+  const normHome = normalizeComparablePath(absHome, platform);
+
+  if (normTarget === '/' || isWindowsDriveRoot(absTarget)) {
+    return 'Refusing to delete a filesystem root';
+  }
+  if (normTarget === normHome || isPathEqualOrInside(absHome, absTarget, platform)) {
+    return 'Refusing to delete your home directory or a parent of it';
+  }
+  const forbiddenExact = new Set(
+    [
+      join(absHome, 'Desktop'),
+      join(absHome, 'Documents'),
+      join(absHome, 'Downloads'),
+      join(absHome, 'Library'),
+      '/Applications',
+      '/Users',
+      '/tmp',
+    ].map((p) => normalizeComparablePath(p, platform)),
+  );
+  if (forbiddenExact.has(normTarget)) {
+    return 'Refusing to delete a protected system or user directory';
+  }
+
+  const st = lstatSafe(absTarget);
+  if (st?.isSymbolicLink()) {
+    return 'Refusing to delete a symlinked workspace path';
+  }
+  if (st?.isDirectory()) {
+    for (const sentinel of REPO_SENTINEL_FILES) {
+      if (existsSync(join(absTarget, sentinel))) {
+        return `Workspace contains source-repository marker (${sentinel}); delete manually if intended`;
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveRemovableMacAppBundle(
+  candidatePath: string | null | undefined,
+  homeDir: string,
+  platform: NodeJS.Platform = process.platform,
+  options?: { searchSystemApplications?: boolean },
+): string | null {
+  if (platform !== 'darwin') return null;
+  if (candidatePath === null) return null;
+  const searchSystemApplications = options?.searchSystemApplications ?? true;
+  const candidates = candidatePath?.trim()
+    ? [candidatePath.trim()]
+    : [
+        ...(searchSystemApplications ? ['/Applications/Hi0.app'] : []),
+        join(homeDir, 'Applications', 'Hi0.app'),
+      ];
+
+  for (const raw of candidates) {
+    const abs = resolve(raw);
+    if (!abs.endsWith('.app')) continue;
+    if (abs.startsWith('/Volumes/') || abs.includes('/AppTranslocation/')) continue;
+    // Never trash a build artifact inside a source checkout (e.g. .../dist/Hi0.app)
+    const parentName = basename(dirname(abs)).toLowerCase();
+    if (parentName === 'dist' || parentName === 'build') continue;
+
+    const st = lstatSafe(abs);
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+    const plistPath = join(abs, 'Contents', 'Info.plist');
+    if (!existsSync(plistPath)) continue;
+    try {
+      const plist = readFileSync(plistPath, 'utf8');
+      if (plist.includes(EXPECTED_BUNDLE_IDENTIFIER)) {
+        return abs;
+      }
+    } catch {
+      // Ignore unreadable plist
+    }
+  }
+  return null;
+}
+
+export function resolveHostAppDataPaths(options: {
+  platform: NodeJS.Platform;
+  homeDir: string;
+  baseDataDir: string;
+  env?: NodeJS.ProcessEnv;
+}): string[] {
+  const { platform, homeDir, baseDataDir } = options;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (p: string) => {
+    const abs = resolve(p);
+    const key = normalizeComparablePath(abs, platform);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(abs);
+    }
+  };
+
+  push(baseDataDir);
+  if (platform === 'darwin') {
+    push(join(homeDir, 'Library', 'Logs', 'Hi0'));
+    push(join(homeDir, 'Library', 'Caches', 'Hi0'));
+    push(join(homeDir, 'Library', 'Caches', EXPECTED_BUNDLE_IDENTIFIER));
+    push(join(homeDir, 'Library', 'WebKit', EXPECTED_BUNDLE_IDENTIFIER));
+    push(join(homeDir, 'Library', 'HTTPStorages', EXPECTED_BUNDLE_IDENTIFIER));
+    push(join(homeDir, 'Library', 'Preferences', `${EXPECTED_BUNDLE_IDENTIFIER}.plist`));
+    push(join(homeDir, 'Library', 'Saved Application State', `${EXPECTED_BUNDLE_IDENTIFIER}.savedState`));
+  } else if (platform === 'linux') {
+    const xdgCache = options.env?.XDG_CACHE_HOME || join(homeDir, '.cache');
+    push(join(xdgCache, 'hi0'));
+  }
+  return out;
+}
+
+function resolveInstalledSkillDirs(homeDir: string): string[] {
+  const candidates = [
+    join(homeDir, '.agents', 'skills', 'hi0-computer'),
+    join(homeDir, '.claude', 'skills', 'hi0-computer'),
+  ];
+  return candidates.filter((dir) => {
+    const st = lstatSafe(dir);
+    return Boolean(st && !st.isSymbolicLink() && st.isDirectory());
+  });
+}
+
+function parseAppleContainerIds(listStdout: string, vmName: string): string[] {
+  const ids = new Set<string>();
+  const targetLower = vmName.toLowerCase();
+  for (const line of listStdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^ID\s+/i.test(trimmed)) continue;
+    const cols = trimmed.split(/\s+/);
+    const id = cols[0] ?? '';
+    const image = cols[1] ?? '';
+    if (
+      id.toLowerCase() === targetLower ||
+      id.toLowerCase() === 'hi0-space' ||
+      /hi0-runtime/i.test(image)
+    ) {
+      ids.add(id);
+    }
+  }
+  return Array.from(ids);
+}
+
+function parseAppleContainerImages(imageLsStdout: string): string[] {
+  const refs = new Set<string>();
+  for (const line of imageLsStdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^NAME\s+/i.test(trimmed)) continue;
+    const cols = trimmed.split(/\s+/);
+    const name = cols[0] ?? '';
+    const tag = cols[1] ?? '';
+    if (!/hi0-runtime/i.test(name)) continue;
+    refs.add(tag && tag !== '<none>' ? `${name}:${tag}` : name);
+  }
+  return Array.from(refs);
+}
+
+function parseDockerContainerIds(stdout: string, vmName: string): string[] {
+  const ids = new Set<string>();
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const [name, image] = trimmed.split('\t');
+    if (
+      name === vmName ||
+      name === 'hi0-space' ||
+      (image && /hi0-runtime/i.test(image))
+    ) {
+      ids.add(name);
+    }
+  }
+  return Array.from(ids);
+}
+
+function parseDockerImageRefs(stdout: string): string[] {
+  const refs = new Set<string>();
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || !/hi0-runtime/i.test(trimmed)) continue;
+    refs.add(trimmed);
+  }
+  return Array.from(refs);
+}
+
+function defaultSpawnDetachedMacCleanup(args: {
+  shellPid: number | null;
+  appBundlePath: string | null;
+  baseDataDir: string | null;
+}): void {
+  const scriptPath = join(tmpdir(), `hi0-uninstall-${process.pid}-${Date.now()}.sh`);
+  const script = [
+    '#!/bin/sh',
+    'SHELL_PID="$1"',
+    'APP_BUNDLE="$2"',
+    'DATA_DIR="$3"',
+    'SELF="$4"',
+    'sleep 0.7',
+    'if [ -n "$SHELL_PID" ] && [ "$SHELL_PID" -gt 1 ] 2>/dev/null; then',
+    '  kill -TERM "$SHELL_PID" 2>/dev/null || true',
+    '  for _ in 1 2 3 4 5 6 7 8 9 10; do',
+    '    kill -0 "$SHELL_PID" 2>/dev/null || break',
+    '    sleep 0.25',
+    '  done',
+    'fi',
+    'if [ -n "$DATA_DIR" ] && [ -d "$DATA_DIR" ] && [ ! -L "$DATA_DIR" ]; then',
+    '  rm -rf "$DATA_DIR" 2>/dev/null || true',
+    'fi',
+    'if [ -n "$APP_BUNDLE" ] && [ -d "$APP_BUNDLE" ] && [ ! -L "$APP_BUNDLE" ]; then',
+    '  /usr/bin/osascript -e \'on run argv\' -e \'tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)\' -e \'end run\' "$APP_BUNDLE" >/dev/null 2>&1 || mv "$APP_BUNDLE" "$HOME/.Trash/Hi0-$(date +%s).app" 2>/dev/null || true',
+    'fi',
+    'rm -f "$SELF" 2>/dev/null || true',
+    '',
+  ].join('\n');
+  writeFileSync(scriptPath, script, { mode: 0o700 });
+  const child = spawn(
+    '/bin/sh',
+    [
+      scriptPath,
+      args.shellPid ? String(args.shellPid) : '',
+      args.appBundlePath ?? '',
+      args.baseDataDir ?? '',
+      scriptPath,
+    ],
+    {
+      detached: true,
+      stdio: 'ignore',
+    },
+  );
+  child.unref();
+}
+
+export async function inspectUninstallPlan(deps: UninstallerDeps = {}): Promise<UninstallPlan> {
+  const platform = deps.platform ?? process.platform;
+  const homeDir = deps.homeDir ?? homedir();
+  const env = deps.env ?? process.env;
+  const runtimeKind = resolveVmRuntimeKind({ runtime: env.HI0_VM_RUNTIME, platform });
+  const vmName = deps.vmName ?? env.HI0_VM_NAME ?? DEFAULT_VM_NAME;
+  const imageName = deps.imageName ?? env.HI0_VM_IMAGE ?? DEFAULT_IMAGE_NAME;
+  const baseDataDir =
+    deps.baseDataDir ??
+    env.HI0_DATA_DIR ??
+    getDefaultBaseDataDir({ platform, homeDir });
+  const hubUrl = (deps.hubUrl ?? env.HI0_HUB_URL ?? 'http://127.0.0.1:17700').replace(/\/+$/, '');
+  const execFn = deps.execFn ?? makeDefaultExecFn(platform, env);
+
+  let containers: string[] = [];
+  let images: string[] = [];
+  let appleContainerInstalled = false;
+  let appleContainerUninstallCommand: string | null = null;
+
+  if (runtimeKind === 'apple-container') {
+    const ver = await execFn('container', ['--version'], 5_000);
+    appleContainerInstalled = ver.ok;
+    if (ver.ok) {
+      const [cRes, iRes] = await Promise.all([
+        execFn('container', ['list', '-a'], 6_000),
+        execFn('container', ['image', 'ls'], 6_000),
+      ]);
+      if (cRes.ok) containers = parseAppleContainerIds(cRes.stdout, vmName);
+      if (iRes.ok) images = parseAppleContainerImages(iRes.stdout);
+      appleContainerUninstallCommand = existsSync('/usr/local/bin/uninstall-container.sh')
+        ? 'sudo /usr/local/bin/uninstall-container.sh -d'
+        : 'brew uninstall --cask container';
+    }
+  } else if (runtimeKind === 'wsl2') {
+    const list = await execFn('wsl.exe', ['-l', '-q'], 6_000);
+    if (list.ok) {
+      const distros = list.stdout
+        .replace(/\0/g, '')
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      containers = distros.filter(
+        (d) => d.toLowerCase() === vmName.toLowerCase() || d.toLowerCase() === 'hi0-space',
+      );
+    }
+  } else {
+    const bin = runtimeKind === 'podman' ? 'podman' : 'docker';
+    const [cRes, iRes] = await Promise.all([
+      execFn(bin, ['ps', '-a', '--format', '{{.Names}}\t{{.Image}}'], 6_000),
+      execFn(bin, ['images', '--format', '{{.Repository}}:{{.Tag}}'], 6_000),
+    ]);
+    if (cRes.ok) containers = parseDockerContainerIds(cRes.stdout, vmName);
+    if (iRes.ok) images = parseDockerImageRefs(iRes.stdout);
+  }
+
+  const registry = new HostMcpRegistry({
+    homeDir,
+    hubUrl,
+    stdioCommand: deps.stdioCommand ?? process.execPath,
+    stdioScriptPath: deps.stdioScriptPath ?? '',
+  });
+  const connectedMcpClients = registry
+    .listClients()
+    .filter((c) => c.connected)
+    .map((c) => ({ id: c.id, name: c.name, configPath: c.configPath }));
+
+  const installedSkillDirs = resolveInstalledSkillDirs(homeDir);
+  const appDataPaths = resolveHostAppDataPaths({ platform, homeDir, baseDataDir, env }).map(
+    (p) => {
+      const st = lstatSafe(p);
+      const exists = Boolean(st && !st.isSymbolicLink());
+      return {
+        path: p,
+        exists,
+        bytes: exists ? computeDirBytesBounded(p) : 0,
+      };
+    },
+  );
+  const estimatedAppDataBytes = appDataPaths.reduce((sum, item) => sum + item.bytes, 0);
+
+  let configuredWorkspaceDir = deps.workspaceDir?.trim() || null;
+  if (deps.workspaceDir === undefined) {
+    const spaceConfigFile = join(baseDataDir, 'space.json');
+    if (existsSync(spaceConfigFile)) {
+      try {
+        const parsed = JSON.parse(readFileSync(spaceConfigFile, 'utf8')) as { spaceDir?: unknown };
+        if (typeof parsed.spaceDir === 'string' && parsed.spaceDir.trim()) {
+          configuredWorkspaceDir = parsed.spaceDir.trim();
+        }
+      } catch {
+        // Ignore unreadable space.json
+      }
+    }
+  }
+  const workspaceDir = configuredWorkspaceDir ? resolve(configuredWorkspaceDir) : null;
+  const workspaceSt = workspaceDir ? lstatSafe(workspaceDir) : null;
+  const workspaceExists = Boolean(workspaceSt && !workspaceSt.isSymbolicLink());
+  const workspaceProtectedReason = workspaceDir
+    ? getWorkspaceProtectionReason(workspaceDir, homeDir, platform)
+    : 'No workspace directory configured';
+  const workspaceBytes = workspaceExists && workspaceDir ? computeDirBytesBounded(workspaceDir) : 0;
+
+  const explicitBundleCandidate =
+    deps.appBundlePath !== undefined ? deps.appBundlePath : env.HI0_APP_BUNDLE_PATH;
+  const appBundlePath = resolveRemovableMacAppBundle(
+    explicitBundleCandidate,
+    homeDir,
+    platform,
+    { searchSystemApplications: deps.homeDir === undefined },
+  );
+
+  return {
+    platform,
+    runtimeKind,
+    vmName,
+    imageName,
+    containers,
+    images,
+    connectedMcpClients,
+    installedSkillDirs,
+    appDataPaths,
+    workspaceDir,
+    workspaceExists,
+    workspaceBytes,
+    workspaceProtectedReason,
+    appBundlePath,
+    appleContainerInstalled,
+    appleContainerUninstallCommand,
+    estimatedAppDataBytes,
+  };
+}
+
+export async function executeUninstall(
+  options: UninstallOptions = {},
+  deps: UninstallerDeps = {},
+): Promise<UninstallResult> {
+  const removeRuntime = options.removeRuntime ?? true;
+  const removeMcpAndSkills = options.removeMcpAndSkills ?? true;
+  const removeAppData = options.removeAppData ?? true;
+  const removeWorkspace = options.removeWorkspace ?? false;
+  const stopContainerEngine = options.stopContainerEngine ?? false;
+  const removeAppBundle = options.removeAppBundle ?? false;
+  const dryRun = Boolean(options.dryRun);
+
+  const platform = deps.platform ?? process.platform;
+  const homeDir = deps.homeDir ?? homedir();
+  const env = deps.env ?? process.env;
+  const hubUrl = (deps.hubUrl ?? env.HI0_HUB_URL ?? 'http://127.0.0.1:17700').replace(/\/+$/, '');
+  const execFn = deps.execFn ?? makeDefaultExecFn(platform, env);
+  const plan = await inspectUninstallPlan(deps);
+
+  const steps: UninstallStepResult[] = [];
+  const errors: string[] = [];
+
+  // 1. Containers & runtime images / WSL distro
+  if (removeRuntime) {
+    if (plan.runtimeKind === 'apple-container') {
+      if (plan.containers.length === 0) {
+        steps.push({ id: 'runtime-containers', status: 'skipped', detail: 'No Hi0 containers found' });
+      } else if (dryRun) {
+        steps.push({
+          id: 'runtime-containers',
+          status: 'dry_run',
+          detail: `Would stop & delete containers: ${plan.containers.join(', ')}`,
+        });
+      } else {
+        const containerErrors: string[] = [];
+        for (const id of plan.containers) {
+          await execFn('container', ['stop', id], 15_000);
+          const del = await execFn('container', ['delete', id], 15_000);
+          if (!del.ok) {
+            containerErrors.push(`Failed to delete container ${id}: ${del.error || del.stderr}`);
+          }
+        }
+        if (containerErrors.length > 0) errors.push(...containerErrors);
+        steps.push({
+          id: 'runtime-containers',
+          status: containerErrors.length > 0 ? 'error' : 'removed',
+          detail:
+            containerErrors.length > 0
+              ? `Container removal errors: ${containerErrors.join('; ')}`
+              : `Removed containers: ${plan.containers.join(', ')}`,
+        });
+      }
+
+      if (plan.images.length === 0) {
+        steps.push({ id: 'runtime-images', status: 'skipped', detail: 'No hi0-runtime images found' });
+      } else if (dryRun) {
+        steps.push({
+          id: 'runtime-images',
+          status: 'dry_run',
+          detail: `Would delete images: ${plan.images.join(', ')}`,
+        });
+      } else {
+        const imgErrors: string[] = [];
+        for (const ref of plan.images) {
+          const del = await execFn('container', ['image', 'delete', ref], 20_000);
+          if (!del.ok) {
+            imgErrors.push(`${ref}: ${del.error || del.stderr}`);
+          }
+        }
+        if (imgErrors.length > 0) errors.push(...imgErrors);
+        steps.push({
+          id: 'runtime-images',
+          status: imgErrors.length > 0 ? 'error' : 'removed',
+          detail:
+            imgErrors.length > 0
+              ? `Image removal had errors: ${imgErrors.join('; ')}`
+              : `Removed images: ${plan.images.join(', ')}`,
+        });
+      }
+    } else if (plan.runtimeKind === 'wsl2') {
+      if (plan.containers.length === 0) {
+        steps.push({ id: 'runtime-wsl', status: 'skipped', detail: 'No Hi0 WSL 2 distro found' });
+      } else if (dryRun) {
+        steps.push({
+          id: 'runtime-wsl',
+          status: 'dry_run',
+          detail: `Would unregister WSL 2 distro(s): ${plan.containers.join(', ')}`,
+        });
+      } else {
+        const wslErrors: string[] = [];
+        for (const distro of plan.containers) {
+          await execFn('wsl.exe', ['--terminate', distro], 15_000);
+          const unreg = await execFn('wsl.exe', ['--unregister', distro], 30_000);
+          if (!unreg.ok) wslErrors.push(`${distro}: ${unreg.error || unreg.stderr}`);
+        }
+        if (wslErrors.length > 0) errors.push(...wslErrors);
+        steps.push({
+          id: 'runtime-wsl',
+          status: wslErrors.length > 0 ? 'error' : 'removed',
+          detail:
+            wslErrors.length > 0
+              ? `WSL unregister failed: ${wslErrors.join('; ')}`
+              : `Unregistered WSL 2 distro(s): ${plan.containers.join(', ')}`,
+        });
+      }
+    } else {
+      const bin = plan.runtimeKind === 'podman' ? 'podman' : 'docker';
+      if (plan.containers.length === 0 && plan.images.length === 0) {
+        steps.push({ id: 'runtime-oci', status: 'skipped', detail: `No Hi0 ${bin} containers or images found` });
+      } else if (dryRun) {
+        steps.push({
+          id: 'runtime-oci',
+          status: 'dry_run',
+          detail: `Would remove ${bin} containers [${plan.containers.join(', ')}] and images [${plan.images.join(', ')}]`,
+        });
+      } else {
+        const ociErrors: string[] = [];
+        for (const id of plan.containers) {
+          const r = await execFn(bin, ['rm', '-f', id], 15_000);
+          if (!r.ok) ociErrors.push(`${id}: ${r.error || r.stderr}`);
+        }
+        for (const ref of plan.images) {
+          const r = await execFn(bin, ['rmi', '-f', ref], 20_000);
+          if (!r.ok) ociErrors.push(`${ref}: ${r.error || r.stderr}`);
+        }
+        if (ociErrors.length > 0) errors.push(...ociErrors);
+        steps.push({
+          id: 'runtime-oci',
+          status: ociErrors.length > 0 ? 'error' : 'removed',
+          detail:
+            ociErrors.length > 0
+              ? `OCI cleanup errors: ${ociErrors.join('; ')}`
+              : `Removed ${plan.containers.length} container(s) and ${plan.images.length} image(s)`,
+        });
+      }
+    }
+  }
+
+  // 1b. Optional: stop Apple container background engine
+  if (stopContainerEngine && plan.runtimeKind === 'apple-container' && plan.appleContainerInstalled) {
+    if (dryRun) {
+      steps.push({
+        id: 'container-engine',
+        status: 'dry_run',
+        detail: 'Would run `container system stop`',
+      });
+    } else {
+      const stopRes = await execFn('container', ['system', 'stop'], 15_000);
+      if (!stopRes.ok) {
+        errors.push(`Failed to stop Apple container services: ${stopRes.error || stopRes.stderr}`);
+      }
+      steps.push({
+        id: 'container-engine',
+        status: stopRes.ok ? 'removed' : 'error',
+        detail: stopRes.ok
+          ? 'Stopped Apple container background services'
+          : `Could not stop Apple container services: ${stopRes.error || stopRes.stderr}`,
+      });
+    }
+  }
+
+  // 2. Host MCP configs & Agent Skills
+  if (removeMcpAndSkills) {
+    if (plan.connectedMcpClients.length === 0) {
+      steps.push({ id: 'mcp-configs', status: 'skipped', detail: 'No connected MCP client entries found' });
+    } else if (dryRun) {
+      steps.push({
+        id: 'mcp-configs',
+        status: 'dry_run',
+        detail: `Would remove Hi0 MCP config from: ${plan.connectedMcpClients.map((c) => c.name).join(', ')}`,
+      });
+    } else {
+      const registry = new HostMcpRegistry({
+        homeDir,
+        hubUrl,
+        stdioCommand: deps.stdioCommand ?? process.execPath,
+        stdioScriptPath: deps.stdioScriptPath ?? '',
+      });
+      const mcpErrors: string[] = [];
+      for (const c of plan.connectedMcpClients) {
+        try {
+          registry.uninstall(c.id);
+        } catch (err) {
+          mcpErrors.push(`${c.name}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      if (mcpErrors.length > 0) errors.push(...mcpErrors);
+      steps.push({
+        id: 'mcp-configs',
+        status: mcpErrors.length > 0 ? 'error' : 'removed',
+        detail:
+          mcpErrors.length > 0
+            ? `MCP cleanup errors: ${mcpErrors.join('; ')}`
+            : `Removed Hi0 MCP config from ${plan.connectedMcpClients.length} client(s)`,
+      });
+    }
+
+    if (plan.installedSkillDirs.length === 0) {
+      steps.push({ id: 'agent-skills', status: 'skipped', detail: 'No installed hi0-computer skills found' });
+    } else if (dryRun) {
+      steps.push({
+        id: 'agent-skills',
+        status: 'dry_run',
+        detail: `Would delete skill directories: ${plan.installedSkillDirs.join(', ')}`,
+      });
+    } else {
+      const skillErrors: string[] = [];
+      for (const dir of plan.installedSkillDirs) {
+        const st = lstatSafe(dir);
+        if (!st || st.isSymbolicLink()) continue;
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch (err) {
+          skillErrors.push(`${dir}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      if (skillErrors.length > 0) errors.push(...skillErrors);
+      steps.push({
+        id: 'agent-skills',
+        status: skillErrors.length > 0 ? 'error' : 'removed',
+        detail:
+          skillErrors.length > 0
+            ? `Skill cleanup errors: ${skillErrors.join('; ')}`
+            : `Removed skill directories: ${plan.installedSkillDirs.join(', ')}`,
+      });
+    }
+  }
+
+  // 3. Optional Space Workspace (protected against repos / home / roots)
+  if (removeWorkspace && plan.workspaceDir) {
+    if (plan.workspaceProtectedReason) {
+      steps.push({
+        id: 'workspace',
+        status: 'skipped',
+        detail: `Protected: ${plan.workspaceProtectedReason}`,
+      });
+    } else if (!plan.workspaceExists) {
+      steps.push({ id: 'workspace', status: 'skipped', detail: 'Workspace folder does not exist' });
+    } else if (dryRun) {
+      steps.push({
+        id: 'workspace',
+        status: 'dry_run',
+        detail: `Would delete workspace folder: ${plan.workspaceDir}`,
+      });
+    } else {
+      try {
+        rmSync(plan.workspaceDir, { recursive: true, force: true });
+        steps.push({
+          id: 'workspace',
+          status: 'removed',
+          detail: `Deleted workspace folder: ${plan.workspaceDir}`,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        errors.push(`Workspace removal failed: ${msg}`);
+        steps.push({ id: 'workspace', status: 'error', detail: msg });
+      }
+    }
+  }
+
+  // 4. App data, caches & WebKit state
+  const existingDataPaths = plan.appDataPaths.filter((item) => item.exists).map((item) => item.path);
+  const deferBaseDataDir = removeAppBundle && Boolean(plan.appBundlePath);
+  const primaryDataDir = plan.appDataPaths[0]?.path ?? null;
+
+  if (removeAppData) {
+    if (existingDataPaths.length === 0) {
+      steps.push({ id: 'app-data', status: 'skipped', detail: 'No Hi0 app data or cache directories found' });
+    } else if (dryRun) {
+      steps.push({
+        id: 'app-data',
+        status: 'dry_run',
+        detail: `Would remove ${existingDataPaths.length} app data/cache path(s)`,
+      });
+    } else {
+      const dataErrors: string[] = [];
+      for (const p of existingDataPaths) {
+        if (deferBaseDataDir && primaryDataDir && p === primaryDataDir) {
+          continue; // Deferred to detached cleanup after Hub exits cleanly
+        }
+        const st = lstatSafe(p);
+        if (!st || st.isSymbolicLink()) continue;
+        try {
+          rmSync(p, { recursive: true, force: true });
+        } catch (err) {
+          dataErrors.push(`${p}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      if (dataErrors.length > 0) errors.push(...dataErrors);
+      steps.push({
+        id: 'app-data',
+        status: dataErrors.length > 0 ? 'error' : 'removed',
+        detail:
+          dataErrors.length > 0
+            ? `App data cleanup errors: ${dataErrors.join('; ')}`
+            : `Removed Hi0 app data and caches (${existingDataPaths.length} location(s))`,
+      });
+    }
+  }
+
+  // 5. Move macOS Hi0.app bundle to Trash and quit shell
+  let willQuit = false;
+  if (removeAppBundle) {
+    if (!plan.appBundlePath) {
+      steps.push({
+        id: 'app-bundle',
+        status: 'skipped',
+        detail:
+          platform === 'darwin'
+            ? 'No installed Hi0.app bundle found in /Applications'
+            : 'Remove the app using Windows Settings -> Installed Apps or delete the portable folder',
+      });
+    } else if (dryRun) {
+      steps.push({
+        id: 'app-bundle',
+        status: 'dry_run',
+        detail: `Would move ${plan.appBundlePath} to Trash and quit Hi0`,
+      });
+    } else {
+      const parsedPid =
+        deps.shellPid ??
+        (env.HI0_SHELL_PID && /^\d+$/.test(env.HI0_SHELL_PID.trim())
+          ? Number(env.HI0_SHELL_PID.trim())
+          : null);
+      const spawnCleanup = deps.spawnDetachedCleanupFn ?? defaultSpawnDetachedMacCleanup;
+      spawnCleanup({
+        shellPid: parsedPid,
+        appBundlePath: plan.appBundlePath,
+        baseDataDir: removeAppData ? primaryDataDir : null,
+      });
+      willQuit = true;
+      steps.push({
+        id: 'app-bundle',
+        status: 'removed',
+        detail: `Scheduled moving ${plan.appBundlePath} to Trash and exiting Hi0`,
+      });
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    dryRun,
+    willQuit,
+    steps,
+    errors,
+    appleContainerUninstallCommand: plan.appleContainerUninstallCommand,
+  };
+}

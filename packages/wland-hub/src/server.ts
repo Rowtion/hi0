@@ -195,6 +195,12 @@ import {
 } from './runtime-bootstrap.js';
 import { AppleContainerInstaller } from './apple-container-installer.js';
 import { MacAppUpdater } from './app-updater.js';
+import {
+  executeUninstall,
+  inspectUninstallPlan,
+  type UninstallerDeps,
+  type UninstallOptions,
+} from './uninstaller.js';
 import { AppIconStore, isValidAppIconId } from './app-icons.js';
 import { DeclaredOutputsStore } from './declared-outputs.js';
 import {
@@ -313,6 +319,8 @@ export interface HubServerOptions {
   mcpToolMode?: 'code' | 'legacy';
   /** Optional override for Code Mode runner spawn spec (used in isolated tests without a guest VM). */
   codeModeSpawnSpec?: (runnerPyCode: string, cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
+  /** Optional dependency overrides for clean uninstall inspection/execution (used in isolated tests). */
+  uninstallerDeps?: Partial<UninstallerDeps>;
 }
 
 export interface ExternalAgentIdleYieldContext {
@@ -1220,6 +1228,26 @@ export async function createHubServer(options: HubServerOptions = {}) {
       stdioCommand: process.execPath,
       stdioScriptPath: stdioScript,
     });
+  }
+
+  let uninstallInFlight = false;
+
+  function buildUninstallerDeps(): UninstallerDeps {
+    const hubBase = `http://${host}:${actualPort ?? port}`;
+    const hereDir = dirname(fileURLToPath(import.meta.url));
+    const stdioScript =
+      process.env.HI0_MCP_STDIO_PATH?.trim() || resolve(hereDir, '../../mcp-server/dist/stdio.js');
+    const currentWorkspace = currentSpaceState.spaceDir || options.workspaceDir || null;
+    return {
+      homeDir: options.hostHomeDir,
+      baseDataDir: options.baseDataDir,
+      workspaceDir: currentWorkspace,
+      vmName: options.vm?.vmName,
+      hubUrl: hubBase,
+      stdioCommand: process.execPath,
+      stdioScriptPath: stdioScript,
+      ...options.uninstallerDeps,
+    };
   }
   const MAX_OUTPUT_TAIL_CHARS = 16_000;
 
@@ -5921,6 +5949,86 @@ export async function createHubServer(options: HubServerOptions = {}) {
           ok: false,
           error: err instanceof Error ? err.message : String(err),
         });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/system/uninstall-plan') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      try {
+        const plan = await inspectUninstallPlan(buildUninstallerDeps());
+        sendJson(res, 200, { ok: true, plan });
+      } catch (err) {
+        sendJson(res, 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/system/uninstall') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      if (uninstallInFlight) {
+        sendJson(res, 409, { ok: false, error: 'Uninstall is already in progress' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (body.confirm !== true) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'Explicit confirm: true is required to uninstall Hi0 Computer',
+        });
+        return;
+      }
+      const uninstallOpts: UninstallOptions = {
+        removeRuntime: typeof body.removeRuntime === 'boolean' ? body.removeRuntime : true,
+        removeMcpAndSkills:
+          typeof body.removeMcpAndSkills === 'boolean' ? body.removeMcpAndSkills : true,
+        removeAppData: typeof body.removeAppData === 'boolean' ? body.removeAppData : true,
+        removeWorkspace: body.removeWorkspace === true,
+        stopContainerEngine: body.stopContainerEngine === true,
+        removeAppBundle: body.removeAppBundle === true,
+        dryRun: body.dryRun === true,
+      };
+      uninstallInFlight = true;
+      let willQuit = false;
+      try {
+        if (!uninstallOpts.dryRun) {
+          options.bootstrap?.setVmReconfiguring?.(true);
+          abortActiveCodeModeRuns();
+          if (uninstallOpts.removeRuntime) {
+            shadow?.disconnect();
+            await Promise.allSettled([
+              dockerRelay.stop(),
+              hostFsRelay.stop(),
+              devPortProxy.close(),
+            ]);
+          }
+        }
+        const result = await executeUninstall(uninstallOpts, buildUninstallerDeps());
+        willQuit = result.willQuit;
+        sendJson(res, result.ok ? 200 : 500, {
+          ok: result.ok,
+          result,
+          ...(result.errors.length > 0 ? { error: result.errors.join('; ') } : {}),
+        });
+      } catch (err) {
+        sendJson(res, 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        uninstallInFlight = false;
+        if (!willQuit && !uninstallOpts.dryRun) {
+          options.bootstrap?.setVmReconfiguring?.(false);
+        }
       }
       return;
     }

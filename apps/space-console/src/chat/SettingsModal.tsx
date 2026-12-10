@@ -33,6 +33,7 @@ import {
 import { useI18n, type LocaleId, type MessageKey } from '../i18n';
 import type { ThemePreference } from '../onboarding/Hi0Onboarding';
 import { WallpaperSettingsSection } from './WallpaperSettingsSection';
+import { UninstallSection } from './UninstallSection';
 import thirdPartyNoticesRaw from '../../../../THIRD_PARTY_NOTICES.md?raw';
 import './settings-macos.css';
 
@@ -829,6 +830,8 @@ export function SettingsModal({
                             </motion.div>
                           ) : null}
                         </AnimatePresence>
+
+                        <UninstallSection disabled={resetting} />
                       </div>
                     ) : null}
                   </>

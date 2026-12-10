@@ -170,6 +170,26 @@ pnpm mac:dmg                          # dist/Hi0-*.dmg
 pnpm typecheck && pnpm test && pnpm design:check
 ```
 
+## 彻底卸载
+
+在 macOS 上直接将 `Hi0.app` 拖入废纸篓只会移除应用本体，不会自动清理 Linux 运行镜像（`hi0-runtime:v1`）或宿主客户端中的 MCP 配置。如需零残留卸载：
+
+- **应用内一键卸载（推荐）：** 打开 **设置 → 通用 → 卸载 Hi0 Computer**，透明查看本机占用并勾选清理项（容器与镜像、MCP 配置与 Agent Skill、应用数据/日志/缓存、移至废纸篓并退出 `Hi0.app`，以及按需选择是否删除工作区或停止 Apple `container` 后台服务）。
+- **命令行卸载：**
+  ```bash
+  pnpm hi0 uninstall                    # 仅预览所有检测到的残留项（不删除任何文件）
+  pnpm hi0 uninstall --yes --all        # 清理容器/镜像、MCP/Skill、缓存，停止引擎并将 Hi0.app 移至废纸篓
+  ```
+- **手动清理（若你已直接删掉 `Hi0.app`）：**
+  ```bash
+  container stop hi0-space; container delete hi0-space
+  container image delete hi0-runtime:v1
+  rm -rf ~/Library/Application\ Support/Hi0 ~/Library/Caches/Hi0 ~/Library/Logs/Hi0 \
+         ~/Library/Caches/app.hi0.space ~/Library/WebKit/app.hi0.space \
+         ~/Library/Preferences/app.hi0.space.plist ~/.agents/skills/hi0-computer
+  ```
+  如果你也不再需要 Apple `container` CLI 本身，可先运行 `container system stop`，再按安装方式执行 `sudo /usr/local/bin/uninstall-container.sh -d`（官方 `.pkg`）或 `brew uninstall --cask container`。
+
 ## 开源协议
 
 基于 [Apache-2.0](LICENSE) 发布。第三方开源组件归属与声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -458,6 +458,8 @@ export function Hi0Onboarding({
 
   const [confirmed, setConfirmed] = useState(false);
   const [startingAction, setStartingAction] = useState(false);
+  const [exiting, setExiting] = useState(false);
+  const exitTimerRef = useRef<number | null>(null);
   const [bootstrap, setBootstrap] = useState<RuntimeBootstrapSnapshot | null>(null);
   const [appleInstaller, setAppleInstaller] = useState<AppleContainerInstallSnapshot | null>(null);
   const [engineBusy, setEngineBusy] = useState(false);
@@ -787,10 +789,42 @@ export function Hi0Onboarding({
       ? t('onboarding.os.appleOpened')
       : t('onboarding.os.appleDesc');
 
+  useEffect(() => {
+    if (!open) {
+      setExiting(false);
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+    }
+    return () => {
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+    };
+  }, [open]);
+
+  const handleEnterDesktop = useCallback(() => {
+    if (exiting) return;
+    setExiting(true);
+    const delayMs = reducedMotion ? 120 : 480;
+    exitTimerRef.current = window.setTimeout(() => {
+      exitTimerRef.current = null;
+      onComplete();
+    }, delayMs);
+  }, [exiting, onComplete, reducedMotion]);
+
   if (!open) return null;
 
   return (
-    <div className="hi0-os-ob" role="dialog" aria-modal="true" aria-label={headingText}>
+    <div
+      className="hi0-os-ob"
+      data-exiting={exiting ? 'true' : undefined}
+      role="dialog"
+      aria-modal="true"
+      aria-label={headingText}
+    >
       {/* Top Bar: Pure Brand Mark + 11-Locale W3C Autonym Picker */}
       <header className="hi0-os-ob__top">
         <div className="hi0-os-ob__mark" aria-label="Hi0 Computer">
@@ -1003,10 +1037,10 @@ export function Hi0Onboarding({
           type="button"
           className="hi0-os-ob__cta"
           data-hidden={confirmed && !isReady && !isError}
-          disabled={startingAction}
+          disabled={startingAction || exiting}
           onClick={() => {
             if (isReady) {
-              onComplete();
+              handleEnterDesktop();
             } else if (isError) {
               void triggerBootstrapStart();
             } else {

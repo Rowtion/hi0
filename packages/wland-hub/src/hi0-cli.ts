@@ -19,6 +19,14 @@ import {
   type HostMcpClientStatus,
 } from './host-mcp.js';
 import type { VmRuntimeKind } from './platform.js';
+import {
+  executeUninstall,
+  inspectUninstallPlan,
+  type UninstallerDeps,
+  type UninstallOptions,
+  type UninstallPlan,
+  type UninstallResult,
+} from './uninstaller.js';
 import { CURRENT_HI0_VERSION } from './update-checker.js';
 import { resolveVmRuntimeKind } from './vm-driver-factory.js';
 
@@ -95,6 +103,11 @@ export interface Hi0CliDeps {
   pathExists?: (p: string) => boolean;
   fetchFn?: typeof fetch;
   execFn?: (file: string, args: string[], timeoutMs?: number) => Promise<ExecResult>;
+  baseDataDir?: string;
+  workspaceDir?: string | null;
+  appBundlePath?: string | null;
+  shellPid?: number | null;
+  spawnDetachedCleanupFn?: UninstallerDeps['spawnDetachedCleanupFn'];
 }
 
 const DEFAULT_HUB_URL = 'http://127.0.0.1:17700';
@@ -791,6 +804,103 @@ export function formatInitReport(report: InitReport): string {
   return lines.join('\n');
 }
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
+}
+
+export function formatUninstallReport(
+  plan: UninstallPlan,
+  result: UninstallResult,
+  requiresConfirmation = false,
+): string {
+  const lines: string[] = [];
+  const modeLabel = result.dryRun
+    ? requiresConfirmation
+      ? 'preview (pass --yes to execute)'
+      : 'dry run'
+    : 'completed';
+  lines.push(`Hi0 Computer Uninstall — ${modeLabel} (${plan.platform}, runtime=${plan.runtimeKind})`);
+  lines.push('');
+
+  lines.push('  Detected footprints:');
+  lines.push(
+    `    • Containers / VM: ${plan.containers.length > 0 ? plan.containers.join(', ') : 'none'}`,
+  );
+  if (plan.runtimeKind !== 'wsl2') {
+    lines.push(
+      `    • Runtime images: ${plan.images.length > 0 ? plan.images.join(', ') : 'none'}`,
+    );
+  }
+  lines.push(
+    `    • MCP client entries: ${
+      plan.connectedMcpClients.length > 0
+        ? plan.connectedMcpClients.map((c) => c.name).join(', ')
+        : 'none'
+    }`,
+  );
+  lines.push(
+    `    • Installed skills: ${
+      plan.installedSkillDirs.length > 0 ? plan.installedSkillDirs.join(', ') : 'none'
+    }`,
+  );
+  const existingData = plan.appDataPaths.filter((p) => p.exists);
+  lines.push(
+    `    • App data & caches: ${existingData.length} location(s) (${formatBytes(plan.estimatedAppDataBytes)})`,
+  );
+  if (plan.workspaceDir) {
+    const wsMeta = plan.workspaceProtectedReason
+      ? `protected — ${plan.workspaceProtectedReason}`
+      : plan.workspaceExists
+        ? formatBytes(plan.workspaceBytes)
+        : 'not found';
+    lines.push(`    • Workspace: ${plan.workspaceDir} (${wsMeta})`);
+  }
+  if (plan.appBundlePath) {
+    lines.push(`    • Desktop app bundle: ${plan.appBundlePath}`);
+  }
+
+  lines.push('');
+  lines.push('  Actions:');
+  for (const step of result.steps) {
+    const icon =
+      step.status === 'error'
+        ? '✖'
+        : step.status === 'skipped'
+          ? '•'
+          : step.status === 'dry_run'
+            ? '◦'
+            : '✔';
+    lines.push(`    ${icon} [${step.id}] ${step.detail}`);
+  }
+
+  if (result.appleContainerUninstallCommand) {
+    lines.push('');
+    lines.push(
+      `  Optional: to also remove Apple's container CLI itself, run:\n    ${result.appleContainerUninstallCommand}`,
+    );
+  }
+
+  lines.push('');
+  if (requiresConfirmation) {
+    lines.push(
+      'No files were deleted. Re-run with `--yes` to clean up (add `--all` to also stop Apple container engine and trash Hi0.app).',
+    );
+  } else if (result.dryRun) {
+    lines.push('Dry run complete — no files were modified.');
+  } else if (!result.ok) {
+    lines.push(`Completed with ${result.errors.length} error(s).`);
+  } else {
+    lines.push('Hi0 Computer cleanup complete.');
+  }
+  return lines.join('\n');
+}
+
 export function formatHelpText(): string {
   return [
     `Hi0 Computer CLI v${CURRENT_HI0_VERSION}`,
@@ -805,6 +915,10 @@ export function formatHelpText(): string {
     '',
     '  hi0 status [--url <hubUrl>] [--json]',
     '      Show live Hub status and connected MCP clients.',
+    '',
+    '  hi0 uninstall [--yes] [--all] [--dry-run] [--keep-runtime] [--keep-mcp] [--keep-data] [--remove-workspace] [--stop-engine] [--remove-app] [--json]',
+    '      Cleanly remove Hi0 containers, runtime images, MCP configs, skills, and app caches.',
+    '      Runs in preview mode unless --yes is passed.',
     '',
     `Supported client IDs: ${HOST_MCP_CLIENT_IDS.join(', ')}`,
   ].join('\n');
@@ -821,6 +935,14 @@ export interface ParsedCliArgs {
   skillOnly: boolean;
   force: boolean;
   dryRun: boolean;
+  yes: boolean;
+  all: boolean;
+  keepRuntime: boolean;
+  keepMcp: boolean;
+  keepData: boolean;
+  removeWorkspace: boolean;
+  stopEngine: boolean;
+  removeApp: boolean;
 }
 
 export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
@@ -833,6 +955,14 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     skillOnly: false,
     force: false,
     dryRun: false,
+    yes: false,
+    all: false,
+    keepRuntime: false,
+    keepMcp: false,
+    keepData: false,
+    removeWorkspace: false,
+    stopEngine: false,
+    removeApp: false,
   };
 
   let positionalSet = false;
@@ -877,6 +1007,38 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
     if (arg === '--dry-run') {
       result.dryRun = true;
+      continue;
+    }
+    if (arg === '--yes' || arg === '-y') {
+      result.yes = true;
+      continue;
+    }
+    if (arg === '--all') {
+      result.all = true;
+      continue;
+    }
+    if (arg === '--keep-runtime') {
+      result.keepRuntime = true;
+      continue;
+    }
+    if (arg === '--keep-mcp') {
+      result.keepMcp = true;
+      continue;
+    }
+    if (arg === '--keep-data') {
+      result.keepData = true;
+      continue;
+    }
+    if (arg === '--remove-workspace') {
+      result.removeWorkspace = true;
+      continue;
+    }
+    if (arg === '--stop-engine') {
+      result.stopEngine = true;
+      continue;
+    }
+    if (arg === '--remove-app') {
+      result.removeApp = true;
       continue;
     }
     if (arg === '--url' && argv[i + 1]) {
@@ -948,6 +1110,40 @@ export async function runCli(
       const message = err instanceof Error ? err.message : String(err);
       return { exitCode: 1, stdout: '', stderr: `${message}\n` };
     }
+  }
+
+  if (parsed.command === 'uninstall' || parsed.command === 'clean') {
+    const requiresConfirmation = !parsed.dryRun && !parsed.yes;
+    const effectiveDryRun = parsed.dryRun || requiresConfirmation;
+    const uninstallerDeps: UninstallerDeps = {
+      platform: mergedDeps.platform,
+      homeDir: mergedDeps.homeDir,
+      env: mergedDeps.env,
+      baseDataDir: mergedDeps.baseDataDir,
+      workspaceDir: mergedDeps.workspaceDir,
+      hubUrl: mergedDeps.hubUrl,
+      stdioCommand: mergedDeps.stdioCommand,
+      stdioScriptPath: mergedDeps.stdioScriptPath ?? resolveStdioScriptPath(),
+      appBundlePath: mergedDeps.appBundlePath,
+      shellPid: mergedDeps.shellPid,
+      execFn: mergedDeps.execFn,
+      spawnDetachedCleanupFn: mergedDeps.spawnDetachedCleanupFn,
+    };
+    const uninstallOptions: UninstallOptions = {
+      removeRuntime: !parsed.keepRuntime,
+      removeMcpAndSkills: !parsed.keepMcp,
+      removeAppData: !parsed.keepData,
+      removeWorkspace: parsed.removeWorkspace,
+      stopContainerEngine: parsed.stopEngine || parsed.all,
+      removeAppBundle: parsed.removeApp || parsed.all,
+      dryRun: effectiveDryRun,
+    };
+    const plan = await inspectUninstallPlan(uninstallerDeps);
+    const result = await executeUninstall(uninstallOptions, uninstallerDeps);
+    const out = parsed.json
+      ? `${JSON.stringify({ ok: result.ok, dryRun: effectiveDryRun, requiresConfirmation, plan, result }, null, 2)}\n`
+      : `${formatUninstallReport(plan, result, requiresConfirmation)}\n`;
+    return { exitCode: result.ok ? 0 : 1, stdout: out, stderr: '' };
   }
 
   return {

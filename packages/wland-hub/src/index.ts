@@ -296,6 +296,7 @@ export * from './runtime-bootstrap.js';
 export * from './shadow-compositor.js';
 export * from './trace-phases.js';
 export * from './trace-recorder.js';
+export * from './uninstaller.js';
 export * from './vm-driver.js';
 export * from './vm-driver-factory.js';
 export * from './wsl-vm-driver.js';

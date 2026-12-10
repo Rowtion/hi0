@@ -170,6 +170,26 @@ Verify typecheck, unit tests, and design tokens:
 pnpm typecheck && pnpm test && pnpm design:check
 ```
 
+## Uninstall
+
+Dragging `Hi0.app` to the macOS Trash removes the app bundle only — it cannot automatically delete the Linux runtime image (`hi0-runtime:v1`) or host MCP entries. For a zero-residue uninstall:
+
+- **In-app (recommended):** Open **Settings → General → Uninstall Hi0 Computer** to inspect exact local footprints and choose which components to remove (containers & images, MCP configs & Agent Skill, app data/logs/caches, `Hi0.app`, and optionally your workspace folder or stopping the Apple `container` background service).
+- **From CLI:**
+  ```bash
+  pnpm hi0 uninstall                    # preview everything detected (dry run)
+  pnpm hi0 uninstall --yes --all        # remove runtime, MCP/skills, caches, stop engine & trash Hi0.app
+  ```
+- **Manual macOS cleanup** (if you already deleted `Hi0.app`):
+  ```bash
+  container stop hi0-space; container delete hi0-space
+  container image delete hi0-runtime:v1
+  rm -rf ~/Library/Application\ Support/Hi0 ~/Library/Caches/Hi0 ~/Library/Logs/Hi0 \
+         ~/Library/Caches/app.hi0.space ~/Library/WebKit/app.hi0.space \
+         ~/Library/Preferences/app.hi0.space.plist ~/.agents/skills/hi0-computer
+  ```
+  If you no longer need Apple `container` itself, stop and uninstall it with `container system stop` followed by `sudo /usr/local/bin/uninstall-container.sh -d` (official `.pkg`) or `brew uninstall --cask container`.
+
 ## License
 
 [Apache-2.0](LICENSE). Third-party attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

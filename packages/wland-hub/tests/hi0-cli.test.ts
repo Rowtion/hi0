@@ -270,3 +270,66 @@ test('parseCliArgs and help/version/unknown commands behave cleanly', async () =
   assert.equal(unknown.exitCode, 1);
   assert.match(unknown.stderr, /Unknown command: wat/);
 });
+
+test('hi0 uninstall previews without --yes and executes cleanup when --yes is passed', async () => {
+  const home = makeTempHome();
+  try {
+    mkdirSync(join(home, '.codex'), { recursive: true });
+    runInit({ clients: ['codex'] }, { homeDir: home, hubUrl: 'http://127.0.0.1:17700' });
+
+    const baseDataDir = join(home, 'Library', 'Application Support', 'Hi0');
+    mkdirSync(baseDataDir, { recursive: true });
+
+    const mockExec = async (file: string, args: string[]): Promise<ExecResult> => {
+      if (file === 'container' && args[0] === '--version') {
+        return { ok: true, stdout: 'container CLI version 1.7.1', stderr: '' };
+      }
+      if (file === 'container' && args[0] === 'list') {
+        return { ok: true, stdout: 'ID IMAGE STATE\nhi0-space hi0-runtime:v1 stopped\n', stderr: '' };
+      }
+      if (file === 'container' && args[0] === 'image' && args[1] === 'ls') {
+        return { ok: true, stdout: 'NAME TAG DIGEST\nhi0-runtime v1 sha256:123\n', stderr: '' };
+      }
+      return { ok: true, stdout: '', stderr: '' };
+    };
+
+    const preview = await runCli(['uninstall', '--json'], {
+      platform: 'darwin',
+      homeDir: home,
+      env: {},
+      baseDataDir,
+      appBundlePath: null,
+      execFn: mockExec,
+    });
+    assert.equal(preview.exitCode, 0);
+    const previewJson = JSON.parse(preview.stdout) as {
+      ok: boolean;
+      dryRun: boolean;
+      requiresConfirmation: boolean;
+      plan: { containers: string[]; images: string[] };
+    };
+    assert.equal(previewJson.ok, true);
+    assert.equal(previewJson.dryRun, true);
+    assert.equal(previewJson.requiresConfirmation, true);
+    assert.deepEqual(previewJson.plan.containers, ['hi0-space']);
+    assert.equal(existsSync(join(home, '.agents', 'skills', 'hi0-computer', 'SKILL.md')), true);
+
+    const execRes = await runCli(['uninstall', '--yes', '--json'], {
+      platform: 'darwin',
+      homeDir: home,
+      env: {},
+      baseDataDir,
+      appBundlePath: null,
+      execFn: mockExec,
+    });
+    assert.equal(execRes.exitCode, 0);
+    const execJson = JSON.parse(execRes.stdout) as { ok: boolean; dryRun: boolean };
+    assert.equal(execJson.ok, true);
+    assert.equal(execJson.dryRun, false);
+    assert.equal(existsSync(join(home, '.agents', 'skills', 'hi0-computer')), false);
+    assert.equal(existsSync(baseDataDir), false);
+    assert.equal(readFileSync(join(home, '.codex', 'config.toml'), 'utf8').includes('[mcp_servers.hi0]'), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

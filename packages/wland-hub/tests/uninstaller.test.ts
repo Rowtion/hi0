@@ -1,0 +1,369 @@
+import assert from 'node:assert/strict';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { EXPECTED_BUNDLE_IDENTIFIER } from '../src/app-updater.js';
+import { HostMcpRegistry } from '../src/host-mcp.js';
+import { createHubServer } from '../src/server.js';
+import {
+  executeUninstall,
+  getWorkspaceProtectionReason,
+  inspectUninstallPlan,
+  resolveRemovableMacAppBundle,
+  type UninstallExecResult,
+} from '../src/uninstaller.js';
+
+function makeTempDir(prefix = 'hi0-uninstall-test-'): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function createFakeAppBundle(bundlePath: string, bundleId: string): void {
+  mkdirSync(join(bundlePath, 'Contents'), { recursive: true });
+  writeFileSync(
+    join(bundlePath, 'Contents', 'Info.plist'),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key>
+  <string>${bundleId}</string>
+</dict></plist>`,
+    'utf8',
+  );
+}
+
+test('getWorkspaceProtectionReason guards home dir, system dirs, symlinks, and source repos', () => {
+  const home = makeTempDir();
+  try {
+    assert.ok(getWorkspaceProtectionReason('/', home, 'darwin'));
+    assert.ok(getWorkspaceProtectionReason(home, home, 'darwin'));
+    assert.ok(getWorkspaceProtectionReason(join(home, 'Desktop'), home, 'darwin'));
+
+    const gitRepo = join(home, 'Hi0');
+    mkdirSync(join(gitRepo, '.git'), { recursive: true });
+    assert.match(getWorkspaceProtectionReason(gitRepo, home, 'darwin') ?? '', /\.git/);
+
+    const pkgRepo = join(home, 'my-project');
+    mkdirSync(pkgRepo, { recursive: true });
+    writeFileSync(join(pkgRepo, 'package.json'), '{"name":"demo"}\n', 'utf8');
+    assert.match(getWorkspaceProtectionReason(pkgRepo, home, 'darwin') ?? '', /package\.json/);
+
+    const safeWorkspace = join(home, 'Hi0-Space');
+    mkdirSync(safeWorkspace, { recursive: true });
+    assert.equal(getWorkspaceProtectionReason(safeWorkspace, home, 'darwin'), null);
+
+    const linkedWorkspace = join(home, 'linked-space');
+    symlinkSync(safeWorkspace, linkedWorkspace);
+    assert.match(getWorkspaceProtectionReason(linkedWorkspace, home, 'darwin') ?? '', /symlink/i);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('resolveRemovableMacAppBundle validates bundle identifier and rejects build/volume paths', () => {
+  const home = makeTempDir();
+  try {
+    const validBundle = join(home, 'Applications', 'Hi0.app');
+    createFakeAppBundle(validBundle, EXPECTED_BUNDLE_IDENTIFIER);
+    assert.equal(
+      resolveRemovableMacAppBundle(validBundle, home, 'darwin', { searchSystemApplications: false }),
+      validBundle,
+    );
+    assert.equal(
+      resolveRemovableMacAppBundle(validBundle, home, 'linux', { searchSystemApplications: false }),
+      null,
+    );
+    assert.equal(
+      resolveRemovableMacAppBundle(null, home, 'darwin', { searchSystemApplications: false }),
+      null,
+    );
+
+    const wrongIdBundle = join(home, 'Applications', 'Other.app');
+    createFakeAppBundle(wrongIdBundle, 'com.example.other');
+    assert.equal(
+      resolveRemovableMacAppBundle(wrongIdBundle, home, 'darwin', { searchSystemApplications: false }),
+      null,
+    );
+
+    const distBundle = join(home, 'repo', 'dist', 'Hi0.app');
+    createFakeAppBundle(distBundle, EXPECTED_BUNDLE_IDENTIFIER);
+    assert.equal(
+      resolveRemovableMacAppBundle(distBundle, home, 'darwin', { searchSystemApplications: false }),
+      null,
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('inspectUninstallPlan and executeUninstall cleanly remove macOS runtime, MCP, skill, logs/caches and keep workspace by default', async () => {
+  const home = makeTempDir();
+  try {
+    const baseDataDir = join(home, 'Library', 'Application Support', 'Hi0');
+    const logsDir = join(home, 'Library', 'Logs', 'Hi0');
+    const cacheDir = join(home, 'Library', 'Caches', 'Hi0');
+    const workspaceDir = join(home, 'Hi0-Space');
+    const skillDir = join(home, '.agents', 'skills', 'hi0-computer');
+    const bundlePath = join(home, 'Applications', 'Hi0.app');
+
+    mkdirSync(baseDataDir, { recursive: true });
+    mkdirSync(logsDir, { recursive: true });
+    mkdirSync(cacheDir, { recursive: true });
+    mkdirSync(workspaceDir, { recursive: true });
+    mkdirSync(skillDir, { recursive: true });
+    createFakeAppBundle(bundlePath, EXPECTED_BUNDLE_IDENTIFIER);
+
+    writeFileSync(join(baseDataDir, 'space.json'), JSON.stringify({ spaceDir: workspaceDir }), 'utf8');
+    writeFileSync(join(logsDir, 'hi0-hub.log'), 'hello log\n', 'utf8');
+    writeFileSync(join(cacheDir, 'cache.bin'), '12345', 'utf8');
+    writeFileSync(join(workspaceDir, 'report.md'), '# Important User Output\n', 'utf8');
+    writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: hi0-computer\n---\n', 'utf8');
+
+    // Seed an installed Codex MCP config
+    mkdirSync(join(home, '.codex'), { recursive: true });
+    const registry = new HostMcpRegistry({
+      homeDir: home,
+      hubUrl: 'http://127.0.0.1:17700',
+      stdioCommand: process.execPath,
+      stdioScriptPath: '/tmp/stdio.js',
+    });
+    registry.install('codex');
+
+    const calls: Array<{ file: string; args: string[] }> = [];
+    const mockExec = async (file: string, args: string[]): Promise<UninstallExecResult> => {
+      calls.push({ file, args });
+      if (file === 'container' && args[0] === '--version') {
+        return { ok: true, stdout: 'container CLI version 1.7.1', stderr: '' };
+      }
+      if (file === 'container' && args[0] === 'list') {
+        return { ok: true, stdout: 'ID IMAGE STATE\nhi0-space hi0-runtime:v1 running\n', stderr: '' };
+      }
+      if (file === 'container' && args[0] === 'image' && args[1] === 'ls') {
+        return { ok: true, stdout: 'NAME TAG DIGEST\nhi0-runtime v1 sha256:abc\n', stderr: '' };
+      }
+      return { ok: true, stdout: '', stderr: '' };
+    };
+
+    const plan = await inspectUninstallPlan({
+      platform: 'darwin',
+      homeDir: home,
+      env: {},
+      baseDataDir,
+      appBundlePath: bundlePath,
+      execFn: mockExec,
+    });
+
+    assert.equal(plan.runtimeKind, 'apple-container');
+    assert.deepEqual(plan.containers, ['hi0-space']);
+    assert.deepEqual(plan.images, ['hi0-runtime:v1']);
+    assert.equal(plan.connectedMcpClients.length, 1);
+    assert.equal(plan.connectedMcpClients[0]?.id, 'codex');
+    assert.deepEqual(plan.installedSkillDirs, [skillDir]);
+    assert.equal(plan.workspaceDir, workspaceDir);
+    assert.equal(plan.workspaceProtectedReason, null);
+    assert.equal(plan.appBundlePath, bundlePath);
+    assert.equal(plan.appleContainerInstalled, true);
+    assert.ok(plan.estimatedAppDataBytes > 0);
+
+    // Dry run must NOT modify anything
+    calls.length = 0;
+    const dryRes = await executeUninstall(
+      { dryRun: true, removeAppBundle: true, stopContainerEngine: true, removeWorkspace: true },
+      {
+        platform: 'darwin',
+        homeDir: home,
+        env: {},
+        baseDataDir,
+        appBundlePath: bundlePath,
+        execFn: mockExec,
+      },
+    );
+    assert.equal(dryRes.ok, true);
+    assert.equal(dryRes.dryRun, true);
+    assert.equal(dryRes.willQuit, false);
+    assert.equal(existsSync(skillDir), true);
+    assert.equal(existsSync(logsDir), true);
+    assert.equal(existsSync(workspaceDir), true);
+
+    // Execute real uninstall (keeping workspace safe by default, scheduling app bundle trash)
+    calls.length = 0;
+    let detachedArgs: { shellPid: number | null; appBundlePath: string | null; baseDataDir: string | null } | null =
+      null;
+    const realRes = await executeUninstall(
+      {
+        removeRuntime: true,
+        removeMcpAndSkills: true,
+        removeAppData: true,
+        removeWorkspace: false,
+        stopContainerEngine: true,
+        removeAppBundle: true,
+      },
+      {
+        platform: 'darwin',
+        homeDir: home,
+        env: {},
+        baseDataDir,
+        appBundlePath: bundlePath,
+        shellPid: 4242,
+        execFn: mockExec,
+        spawnDetachedCleanupFn: (args) => {
+          detachedArgs = args;
+        },
+      },
+    );
+
+    assert.equal(realRes.ok, true);
+    assert.equal(realRes.willQuit, true);
+    assert.ok(calls.some((c) => c.file === 'container' && c.args.join(' ') === 'stop hi0-space'));
+    assert.ok(calls.some((c) => c.file === 'container' && c.args.join(' ') === 'delete hi0-space'));
+    assert.ok(calls.some((c) => c.file === 'container' && c.args.join(' ') === 'image delete hi0-runtime:v1'));
+    assert.ok(calls.some((c) => c.file === 'container' && c.args.join(' ') === 'system stop'));
+
+    // MCP entry, skill, logs & caches are gone; workspace is untouched; baseDataDir deferred to detached helper
+    const codexToml = readFileSync(join(home, '.codex', 'config.toml'), 'utf8');
+    assert.equal(codexToml.includes('[mcp_servers.hi0]'), false);
+    assert.equal(existsSync(skillDir), false);
+    assert.equal(existsSync(logsDir), false);
+    assert.equal(existsSync(cacheDir), false);
+    assert.equal(existsSync(join(workspaceDir, 'report.md')), true);
+    assert.deepEqual(detachedArgs, {
+      shellPid: 4242,
+      appBundlePath: bundlePath,
+      baseDataDir,
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('executeUninstall supports WSL 2 on Windows and Docker on Linux', async () => {
+  const home = makeTempDir();
+  try {
+    const winCalls: string[] = [];
+    const winRes = await executeUninstall(
+      { removeAppData: false, removeMcpAndSkills: false },
+      {
+        platform: 'win32',
+        homeDir: home,
+        env: {},
+        baseDataDir: join(home, 'AppData', 'Local', 'Hi0'),
+        execFn: async (file, args) => {
+          winCalls.push(`${file} ${args.join(' ')}`);
+          if (args[0] === '-l') return { ok: true, stdout: 'Ubuntu\r\nhi0-space\r\n', stderr: '' };
+          return { ok: true, stdout: '', stderr: '' };
+        },
+      },
+    );
+    assert.equal(winRes.ok, true);
+    assert.ok(winCalls.includes('wsl.exe --terminate hi0-space'));
+    assert.ok(winCalls.includes('wsl.exe --unregister hi0-space'));
+
+    const linuxCalls: string[] = [];
+    const linuxRes = await executeUninstall(
+      { removeAppData: false, removeMcpAndSkills: false },
+      {
+        platform: 'linux',
+        homeDir: home,
+        env: {},
+        baseDataDir: join(home, '.local', 'share', 'hi0'),
+        execFn: async (file, args) => {
+          linuxCalls.push(`${file} ${args.join(' ')}`);
+          if (args[0] === 'ps') return { ok: true, stdout: 'hi0-space\thi0-runtime:v1\n', stderr: '' };
+          if (args[0] === 'images') return { ok: true, stdout: 'hi0-runtime:v1\n', stderr: '' };
+          return { ok: true, stdout: '', stderr: '' };
+        },
+      },
+    );
+    assert.equal(linuxRes.ok, true);
+    assert.ok(linuxCalls.includes('docker rm -f hi0-space'));
+    assert.ok(linuxCalls.includes('docker rmi -f hi0-runtime:v1'));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('Hub uninstall endpoints enforce confirm flag, support dryRun, and lock in demoMode', async () => {
+  const home = makeTempDir();
+  const baseDataDir = join(home, 'data');
+  mkdirSync(baseDataDir, { recursive: true });
+
+  const mockExec = async (): Promise<UninstallExecResult> => ({
+    ok: true,
+    stdout: '',
+    stderr: '',
+  });
+
+  const hub = await createHubServer({
+    port: 0,
+    host: '127.0.0.1',
+    baseDataDir,
+    hostHomeDir: home,
+    uninstallerDeps: {
+      platform: 'darwin',
+      homeDir: home,
+      env: {},
+      appBundlePath: null,
+      execFn: mockExec,
+    },
+  });
+
+  const demoHub = await createHubServer({
+    port: 0,
+    host: '127.0.0.1',
+    demoMode: true,
+    baseDataDir,
+    hostHomeDir: home,
+    uninstallerDeps: {
+      platform: 'darwin',
+      homeDir: home,
+      env: {},
+      appBundlePath: null,
+      execFn: mockExec,
+    },
+  });
+
+  try {
+    const planRes = await fetch(`${hub.url}/api/system/uninstall-plan`);
+    assert.equal(planRes.status, 200);
+    const planJson = (await planRes.json()) as { ok: boolean; plan: { runtimeKind: string } };
+    assert.equal(planJson.ok, true);
+    assert.equal(planJson.plan.runtimeKind, 'apple-container');
+
+    const missingConfirm = await fetch(`${hub.url}/api/system/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dryRun: true }),
+    });
+    assert.equal(missingConfirm.status, 400);
+
+    const dryExec = await fetch(`${hub.url}/api/system/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirm: true, dryRun: true }),
+    });
+    assert.equal(dryExec.status, 200);
+    const dryJson = (await dryExec.json()) as { ok: boolean; result: { dryRun: boolean } };
+    assert.equal(dryJson.ok, true);
+    assert.equal(dryJson.result.dryRun, true);
+
+    const demoPlan = await fetch(`${demoHub.url}/api/system/uninstall-plan`);
+    assert.equal(demoPlan.status, 403);
+    const demoExec = await fetch(`${demoHub.url}/api/system/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirm: true, dryRun: true }),
+    });
+    assert.equal(demoExec.status, 403);
+  } finally {
+    await hub.close();
+    await demoHub.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});

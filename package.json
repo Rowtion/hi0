@@ -30,6 +30,7 @@
     "hi0": "node packages/wland-hub/dist/hi0-cli.js",
     "hi0:doctor": "node packages/wland-hub/dist/hi0-cli.js doctor",
     "hi0:init": "node packages/wland-hub/dist/hi0-cli.js init",
+    "hi0:uninstall": "node packages/wland-hub/dist/hi0-cli.js uninstall",
     "mac:build": "bash apps/mac-shell/build.sh",
     "mac:dmg": "bash scripts/build-dmg.sh",
     "win:build": "pwsh -File scripts/build-win.ps1 -Arch x64",

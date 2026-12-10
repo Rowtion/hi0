@@ -689,6 +689,8 @@ export function App() {
   const [hostMcpClients, setHostMcpClients] = useState<HostMcpClientStatus[]>([]);
   const [customAgentUsers, setCustomAgentUsers] = useState<IslandCustomAgentUser[]>([]);
   const [mcpClientsLoaded, setMcpClientsLoaded] = useState(false);
+  const [desktopRevealing, setDesktopRevealing] = useState(false);
+  const autoConnectPromptedRef = useRef(false);
 
   // Keep live host MCP client & custom agent connection state synced for the Dynamic Island
   useEffect(() => {
@@ -2233,6 +2235,36 @@ export function App() {
   const setupModalOpen = !demoMode && !embedMode && (osOnboardingOpen || onboardingDefaultDir !== null);
   const agentStageMode = agentActive && !setupModalOpen;
 
+  // On a brand-new desktop with zero connected agents, gently bloom the Dynamic Island
+  // Connect view once after onboarding dissolves so the user immediately sees how to connect.
+  useEffect(() => {
+    if (
+      demoMode ||
+      embedMode ||
+      setupModalOpen ||
+      !mcpClientsLoaded ||
+      connectedAgentCount > 0 ||
+      activityEntries.length > 0 ||
+      recentOutputs.length > 0 ||
+      autoConnectPromptedRef.current
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      autoConnectPromptedRef.current = true;
+      setActivityDrawerOpen(true);
+    }, 440);
+    return () => window.clearTimeout(timer);
+  }, [
+    demoMode,
+    embedMode,
+    setupModalOpen,
+    mcpClientsLoaded,
+    connectedAgentCount,
+    activityEntries.length,
+    recentOutputs.length,
+  ]);
+
   const activeAgentIdentity = useMemo(() => {
     if (!agentActive) return null;
     const label =
@@ -2283,6 +2315,7 @@ export function App() {
       data-agent-stage={agentStageMode}
       data-agent-working={agentWorking}
       data-fullscreen={Boolean(fullscreenWindow)}
+      data-revealing={desktopRevealing ? 'true' : undefined}
       style={
         activeAgentIdentity?.color
           ? ({ '--hi0-agent-accent': activeAgentIdentity.color } as React.CSSProperties)
@@ -3068,7 +3101,10 @@ export function App() {
               } catch {
                 // Ignore
               }
+              setDesktopRevealing(true);
+              window.setTimeout(() => setDesktopRevealing(false), 640);
               setOsOnboardingOpen(false);
+              setAgentRevision((r) => r + 1);
               void refreshStatus();
             }}
             onClose={() => {

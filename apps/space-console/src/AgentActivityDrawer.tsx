@@ -423,10 +423,10 @@ export function AgentActivityDrawer({
         ? 'locked'
         : runningEntry || isAgentMode
           ? 'working'
-          : isTemporaryHuman
-            ? 'human'
-            : isEmptyUnconnected
-              ? 'unconnected'
+          : isUnconnectedSystem
+            ? 'unconnected'
+            : isTemporaryHuman
+              ? 'human'
               : 'ready';
 
   // Collapse expanded Dynamic Island on outside click or Escape
@@ -521,7 +521,7 @@ export function AgentActivityDrawer({
   const reducedMotion = useReducedMotion() ?? false;
   const hasVisibleToasts = toasts.length > 0;
   const hideIslandShell =
-    islandState === 'ready' && !isEmptyUnconnected && entries.length === 0 && !agentStageActive && !open;
+    islandState === 'ready' && !isUnconnectedSystem && entries.length === 0 && !agentStageActive && !open;
 
   if (hideIslandShell && !hasVisibleToasts) {
     return null;
@@ -546,7 +546,7 @@ export function AgentActivityDrawer({
         ? 'locked'
         : runningEntry || isAgentMode
           ? 'compact'
-          : isEmptyUnconnected
+          : isUnconnectedSystem
             ? 'unconnected'
             : 'idle';
 
