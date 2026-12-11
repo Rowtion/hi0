@@ -18,6 +18,7 @@ import {
   HI0_MCP_PRESENT_RPC_TOOL_NAME,
   HI0_MCP_PRESENT_TOOL_NAME,
 } from '../src/mcp-present.js';
+import { parseGlb } from '../mcp-app-ui/glb-viewport.js';
 import { createHubServer } from '../src/server.js';
 
 function waitWsFailure(url: string, headers?: Record<string, string>): Promise<number | string> {
@@ -1018,4 +1019,201 @@ test('DevPortProxyManager.requestGuestJson falls back cleanly on legacy 501 CONN
   assert.equal(r2.ok, true);
   assert.equal(tunnelAttempts, 1);
   assert.equal(fallbackCalls, 2);
+});
+
+function buildTinyTestGlb(): Buffer {
+  // Single right triangle (3 vertices * 3 float32 = 36 bytes, 3 uint16 indices = 6 bytes -> padded to 44 bytes)
+  const bin = Buffer.alloc(44);
+  const verts = [0, 0, 0, 1, 0, 0, 0, 1, 0];
+  verts.forEach((v, i) => bin.writeFloatLE(v, i * 4));
+  bin.writeUInt16LE(0, 36);
+  bin.writeUInt16LE(1, 38);
+  bin.writeUInt16LE(2, 40);
+
+  const gltf = {
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0, translation: [0.5, 0, 0] }],
+    materials: [
+      {
+        pbrMetallicRoughness: {
+          baseColorFactor: [0.8, 0.2, 0.1, 1.0],
+          metallicFactor: 0.9,
+          roughnessFactor: 0.25,
+        },
+      },
+    ],
+    meshes: [
+      {
+        primitives: [{ attributes: { POSITION: 0 }, indices: 1, material: 0 }],
+      },
+    ],
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: 36 },
+      { buffer: 0, byteOffset: 36, byteLength: 6 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' },
+    ],
+  };
+
+  let jsonBuf = Buffer.from(JSON.stringify(gltf), 'utf8');
+  const pad = (4 - (jsonBuf.length % 4)) % 4;
+  if (pad > 0) jsonBuf = Buffer.concat([jsonBuf, Buffer.alloc(pad, 0x20)]);
+
+  const totalLen = 12 + 8 + jsonBuf.length + 8 + bin.length;
+  const out = Buffer.alloc(totalLen);
+  out.writeUInt32LE(0x46546c67, 0); // 'glTF'
+  out.writeUInt32LE(2, 4);
+  out.writeUInt32LE(totalLen, 8);
+  out.writeUInt32LE(jsonBuf.length, 12);
+  out.writeUInt32LE(0x4e4f534a, 16); // 'JSON'
+  jsonBuf.copy(out, 20);
+  const binChunkOff = 20 + jsonBuf.length;
+  out.writeUInt32LE(bin.length, binChunkOff);
+  out.writeUInt32LE(0x004e4942, binChunkOff + 4); // 'BIN\0'
+  bin.copy(out, binChunkOff + 8);
+  return out;
+}
+
+test('parseGlb decodes glTF 2.0 binary and hi0_present proxies live/offline 3D GLB models safely', async () => {
+  const glbBuf = buildTinyTestGlb();
+  const parsed = parseGlb(glbBuf.buffer.slice(glbBuf.byteOffset, glbBuf.byteOffset + glbBuf.byteLength));
+  assert.equal(parsed.triangles, 1);
+  assert.equal(parsed.primitives.length, 1);
+  assert.equal(parsed.primitives[0]?.material.metallic, 0.9);
+  assert.ok(parsed.radius > 0.4);
+
+  const wsDir = mkdtempSync(join(tmpdir(), 'hi0-mcp-glb-'));
+  mkdirSync(join(wsDir, 'out'), { recursive: true });
+  writeFileSync(join(wsDir, 'out', 'camera.glb'), glbBuf);
+
+  const glbB64 = glbBuf.toString('base64');
+  const backendServer = createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/health') {
+      const payload = JSON.stringify({ ok: true, engine: 'blender-5.1-mock' });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+      res.end(payload);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/model') {
+      const payload = JSON.stringify({ ok: true, modelBase64: glbB64 });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+      res.end(payload);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((r) => backendServer.listen(0, '127.0.0.1', () => r()));
+  const backendPort = (backendServer.address() as net.AddressInfo).port;
+
+  const devPortProxy = new DevPortProxyManager({
+    getLauncherPort: () => null,
+    getHubPort: () => 0,
+    openTunnel: async (guestPort) =>
+      new Promise((resolveTunnel, rejectTunnel) => {
+        const socket = net.createConnection({ host: '127.0.0.1', port: guestPort });
+        socket.once('connect', () => resolveTunnel({ socket, initialData: Buffer.alloc(0) }));
+        socket.once('error', rejectTunnel);
+      }),
+  });
+
+  const hub = await createHubServer({
+    port: 0,
+    workspaceDir: wsDir,
+    devPortProxy,
+    initialControlState: 'AGENT_CONTROL',
+  });
+
+  try {
+    await fetch(`${hub.url}/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'antigravity-glb', displayName: 'Antigravity GLB' }),
+    });
+    const initRes = await fetch(`${hub.url}/mcp?user=antigravity-glb`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          clientInfo: { name: 'antigravity' },
+          capabilities: { extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } },
+        },
+      }),
+    });
+    const sid = initRes.headers.get('mcp-session-id')!;
+
+    const presRes = await fetch(`${hub.url}/mcp?user=antigravity-glb`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: HI0_MCP_PRESENT_TOOL_NAME,
+          arguments: {
+            title: 'Blender GLB Test',
+            modelPath: '/workspace/out/camera.glb',
+            backend: { port: backendPort, modelPath: '/api/model' },
+          },
+        },
+      }),
+    });
+    const presBody = (await presRes.json()) as {
+      result: {
+        isError: boolean;
+        content: Array<{ text?: string }>;
+        structuredContent: { modelBase64?: string };
+        _meta?: { 'hi0/present'?: { token: string; modelPath?: string } };
+      };
+    };
+    assert.equal(presBody.result.isError, false);
+    assert.equal(presBody.result.structuredContent.modelBase64, glbB64);
+    assert.equal(JSON.stringify(presBody.result.content).includes(glbB64), false);
+    const token = presBody.result._meta?.['hi0/present']?.token;
+    assert.ok(token);
+    assert.equal(presBody.result._meta?.['hi0/present']?.modelPath, '/api/model');
+
+    // Direct HTTP proxy /api/mcp-app-proxy/model
+    const modelHttpRes = await fetch(`${hub.url}/api/mcp-app-proxy/model`, {
+      headers: { Origin: 'null', 'X-Hi0-Present-Token': token },
+    });
+    assert.equal(modelHttpRes.status, 200);
+    const modelHttpJson = (await modelHttpRes.json()) as { ok: boolean; data?: { modelBase64?: string } };
+    assert.equal(modelHttpJson.ok, true);
+    assert.equal(modelHttpJson.data?.modelBase64, glbB64);
+
+    // App-only hi0_present_rpc fallback with kind="model"
+    const modelRpcRes = await fetch(`${hub.url}/mcp?user=antigravity-glb`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: HI0_MCP_PRESENT_RPC_TOOL_NAME,
+          arguments: { presentToken: token, kind: 'model' },
+        },
+      }),
+    });
+    const modelRpcBody = (await modelRpcRes.json()) as {
+      result: { isError: boolean; structuredContent: { ok: boolean; data?: { modelBase64?: string } } };
+    };
+    assert.equal(modelRpcBody.result.isError, false);
+    assert.equal(modelRpcBody.result.structuredContent.data?.modelBase64, glbB64);
+  } finally {
+    await hub.close();
+    await new Promise<void>((r) => backendServer.close(() => r()));
+    rmSync(wsDir, { recursive: true, force: true });
+  }
 });

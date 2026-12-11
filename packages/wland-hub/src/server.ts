@@ -3797,7 +3797,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
     if (
       preUrl &&
       (preUrl.pathname === '/api/mcp-app-proxy/health' ||
-        preUrl.pathname === '/api/mcp-app-proxy/action')
+        preUrl.pathname === '/api/mcp-app-proxy/action' ||
+        preUrl.pathname === '/api/mcp-app-proxy/model')
     ) {
       await mcpPresent.handleHttpProxyRequest(req, res, preUrl.pathname);
       return;

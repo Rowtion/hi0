@@ -407,11 +407,92 @@ const presentHtml = `<!doctype html>
     background: var(--elev);
     max-height: 440px;
   }
+  .visual-wrap.mode-3d {
+    height: 360px;
+    min-height: 320px;
+    background: #0e1118;
+  }
+  [data-hi0-theme="light"] .visual-wrap.mode-3d {
+    background: #f1f4f9;
+  }
   .visual-img {
     display: block;
     max-width: 100%;
     max-height: 440px;
     object-fit: contain;
+  }
+  .visual-3d {
+    display: none;
+    width: 100%;
+    height: 100%;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+  }
+  .visual-3d:active { cursor: grabbing; }
+  .hud-group {
+    position: absolute;
+    display: none;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(15, 20, 30, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    backdrop-filter: blur(10px);
+    z-index: 6;
+  }
+  [data-hi0-theme="light"] .hud-group {
+    background: rgba(255, 255, 255, 0.84);
+    border-color: rgba(15, 23, 42, 0.12);
+  }
+  .hud-tl { left: 10px; top: 10px; }
+  .hud-bl { left: 10px; bottom: 10px; }
+  .hud-pill {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: rgba(241, 245, 249, 0.78);
+    font-family: var(--font);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 3px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+    line-height: 1.2;
+  }
+  [data-hi0-theme="light"] .hud-pill { color: rgba(15, 23, 42, 0.72); }
+  .hud-pill:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+  [data-hi0-theme="light"] .hud-pill:hover { background: rgba(15, 23, 42, 0.08); color: #0f172a; }
+  .hud-pill.active {
+    background: rgba(255, 255, 255, 0.92);
+    color: #0f172a;
+    font-weight: 600;
+  }
+  [data-hi0-theme="light"] .hud-pill.active {
+    background: #0f172a;
+    color: #f8fafc;
+  }
+  .hud-stats {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    display: none;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(15, 20, 30, 0.66);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: rgba(241, 245, 249, 0.78);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    backdrop-filter: blur(8px);
+    pointer-events: none;
+    z-index: 6;
+  }
+  [data-hi0-theme="light"] .hud-stats {
+    background: rgba(255, 255, 255, 0.8);
+    border-color: rgba(15, 23, 42, 0.1);
+    color: rgba(15, 23, 42, 0.72);
   }
   .visual-busy {
     position: absolute;
@@ -426,6 +507,7 @@ const presentHtml = `<!doctype html>
     color: #f8fafc;
     font-size: 11px;
     backdrop-filter: blur(8px);
+    z-index: 7;
   }
   .preview-note {
     display: none;
@@ -614,7 +696,19 @@ const presentHtml = `<!doctype html>
     </div>
   </div>
   <div id="visual-wrap" class="visual-wrap">
+    <canvas id="visual-3d" class="visual-3d"></canvas>
     <img id="visual-img" class="visual-img" alt="Preview" />
+    <div id="hud-view" class="hud-group hud-tl">
+      <button id="btn-view-3d" class="hud-pill active" type="button">3D</button>
+      <button id="btn-view-render" class="hud-pill" type="button">Render</button>
+    </div>
+    <div id="hud-shade" class="hud-group hud-bl">
+      <button id="btn-shade-studio" class="hud-pill active" type="button">Studio</button>
+      <button id="btn-shade-clay" class="hud-pill" type="button">Clay</button>
+      <button id="btn-shade-wire" class="hud-pill" type="button">Wire</button>
+      <button id="btn-spin" class="hud-pill" type="button">Spin</button>
+    </div>
+    <div id="hud-stats" class="hud-stats"></div>
     <div id="visual-busy" class="visual-busy">Updating</div>
   </div>
   <div id="preview-note" class="preview-note"></div>

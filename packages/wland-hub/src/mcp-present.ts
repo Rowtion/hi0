@@ -12,6 +12,7 @@ export const HI0_MCP_PRESENT_RPC_TOOL_NAME = 'hi0_present_rpc';
 const DEFAULT_PRESENT_GRANT_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_PRESENT_GRANTS = 128;
 const MAX_INLINE_IMAGE_BYTES = 480 * 1024; // Keeps CallToolResult safely under Antigravity's 1 MiB cap
+const MAX_INLINE_MODEL_BYTES = 320 * 1024; // Keeps optional offline GLB snapshot safely under 1 MiB cap
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -29,6 +30,7 @@ export interface PresentBackendGrant {
   targetPort: number;
   actionPath: string;
   healthPath: string;
+  modelPath?: string;
   expiresAt: number;
 }
 
@@ -39,6 +41,7 @@ export interface PresentBackendMeta {
   port: number;
   actionPath: string;
   healthPath: string;
+  modelPath?: string;
 }
 
 export class McpPresentGrantStore {
@@ -69,6 +72,7 @@ export class McpPresentGrantStore {
     targetPort: number;
     actionPath: string;
     healthPath: string;
+    modelPath?: string;
   }): PresentBackendGrant {
     const now = Date.now();
     this.pruneExpired(now);
@@ -94,6 +98,7 @@ export class McpPresentGrantStore {
       targetPort: params.targetPort,
       actionPath: params.actionPath,
       healthPath: params.healthPath,
+      ...(params.modelPath ? { modelPath: params.modelPath } : {}),
       expiresAt: now + this.ttlMs,
     };
     this.grantsByToken.set(token, grant);
@@ -144,6 +149,11 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
         description:
           'Optional workspace image path (e.g. "/workspace/out/render.png" or "out/chart.svg") embedded as an offline-safe preview snapshot.',
       },
+      modelPath: {
+        type: 'string',
+        description:
+          'Optional workspace glTF 2.0 binary (.glb) path (<= 320 KB) embedded for interactive host-GPU 3D orbit viewing even offline.',
+      },
       markdown: { type: 'string', description: 'Optional crisp Markdown summary or key findings.' },
       metrics: {
         type: 'array',
@@ -178,6 +188,7 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
           alias: { type: 'string', description: 'Registered DevPortProxy alias.' },
           actionPath: { type: 'string', description: 'POST path for control events (default "/api/action").' },
           healthPath: { type: 'string', description: 'GET path for liveness probe (default "/health").' },
+          modelPath: { type: 'string', description: 'Optional GET path returning JSON { modelBase64 } for live 3D GLB viewport loading.' },
         },
         additionalProperties: false,
       },
@@ -227,12 +238,12 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
 
 export const HI0_PRESENT_RPC_TOOL_DEFINITION = {
   name: HI0_MCP_PRESENT_RPC_TOOL_NAME,
-  description: 'Internal MCP App bridge: proxy Hybrid Hi0 App health/action requests using scoped presentToken.',
+  description: 'Internal MCP App bridge: proxy Hybrid Hi0 App health/model/action requests using scoped presentToken.',
   inputSchema: {
     type: 'object',
     properties: {
       presentToken: { type: 'string' },
-      kind: { type: 'string', enum: ['health', 'action'] },
+      kind: { type: 'string', enum: ['health', 'action', 'model'] },
       payload: { type: 'object' },
     },
     required: ['presentToken', 'kind'],
@@ -318,6 +329,33 @@ function loadPreviewImageSnapshot(
   }
 }
 
+function loadPreviewModelSnapshot(
+  workspaceDir: string | undefined,
+  rawModelPath: string,
+): { modelBase64?: string; modelNote?: string } {
+  const fullPath = resolveConfinedWorkspaceFile(workspaceDir, rawModelPath);
+  if (!fullPath) {
+    return { modelNote: `3D model file not found in workspace: ${rawModelPath}` };
+  }
+  const ext = extname(fullPath).toLowerCase();
+  if (ext !== '.glb') {
+    return { modelNote: `Unsupported 3D model format (expected .glb): ${ext || 'unknown'}` };
+  }
+  try {
+    const st = statSync(fullPath);
+    if (!st.isFile()) return { modelNote: '3D model target is not a file.' };
+    if (st.size > MAX_INLINE_MODEL_BYTES) {
+      return {
+        modelNote: `3D model (${(st.size / 1024).toFixed(0)} KB) exceeds offline inline cap (${Math.round(MAX_INLINE_MODEL_BYTES / 1024)} KB); serve via backend.modelPath for live streaming.`,
+      };
+    }
+    const bytes = readFileSync(fullPath);
+    return { modelBase64: bytes.toString('base64') };
+  } catch {
+    return { modelNote: 'Failed to read 3D model.' };
+  }
+}
+
 export interface McpPresentControllerDeps {
   devPortProxy: Pick<DevPortProxyManager, 'resolveGuestBackendPort' | 'requestGuestJson'>;
   grantStore: McpPresentGrantStore;
@@ -353,6 +391,10 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     const imageSnap =
       typeof args.imagePath === 'string' && args.imagePath.trim()
         ? loadPreviewImageSnapshot(workspaceDir, args.imagePath.trim())
+        : {};
+    const modelSnap =
+      typeof args.modelPath === 'string' && args.modelPath.trim()
+        ? loadPreviewModelSnapshot(workspaceDir, args.modelPath.trim())
         : {};
 
     const metrics = Array.isArray(args.metrics)
@@ -411,11 +453,16 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         alias?: unknown;
         actionPath?: unknown;
         healthPath?: unknown;
+        modelPath?: unknown;
       };
       const actionPath = sanitizeBackendPath(b.actionPath, '/api/action');
       const healthPath = sanitizeBackendPath(b.healthPath, '/health');
-      if (!actionPath || !healthPath) {
-        const err = { ok: false, error: 'Invalid backend actionPath or healthPath.' };
+      const modelPath =
+        b.modelPath !== undefined && b.modelPath !== null && b.modelPath !== ''
+          ? sanitizeBackendPath(b.modelPath, '')
+          : undefined;
+      if (!actionPath || !healthPath || modelPath === null) {
+        const err = { ok: false, error: 'Invalid backend actionPath, healthPath, or modelPath.' };
         return {
           isError: true,
           content: [{ type: 'text', text: JSON.stringify(err) }],
@@ -451,6 +498,7 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         targetPort: resolvedPort,
         actionPath,
         healthPath,
+        ...(modelPath ? { modelPath } : {}),
       });
       const httpUrl = deps.getHttpOrigin().replace(/\/+$/, '');
       presentMeta = {
@@ -460,6 +508,7 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         port: resolvedPort,
         actionPath,
         healthPath,
+        ...(modelPath ? { modelPath } : {}),
       };
       hasBackend = true;
       if (!openUrl) {
@@ -480,13 +529,16 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         ? 'hybrid_app'
         : 'preview';
 
+    const previewNote = [imageSnap.previewNote, modelSnap.modelNote].filter(Boolean).join(' · ') || undefined;
+
     const structuredContent: Record<string, unknown> = {
       ok: true,
       kind,
       title,
       ...(subtitle ? { subtitle } : {}),
       ...(imageSnap.previewDataUrl ? { previewDataUrl: imageSnap.previewDataUrl } : {}),
-      ...(imageSnap.previewNote ? { previewNote: imageSnap.previewNote } : {}),
+      ...(modelSnap.modelBase64 ? { modelBase64: modelSnap.modelBase64 } : {}),
+      ...(previewNote ? { previewNote } : {}),
       ...(markdown ? { markdown } : {}),
       ...(metrics && metrics.length > 0 ? { metrics } : {}),
       ...(files && files.length > 0 ? { files } : {}),
@@ -496,7 +548,7 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       hasBackend,
     };
 
-    // Model-visible summary MUST NEVER contain previewDataUrl bloat or scoped presentToken
+    // Model-visible summary MUST NEVER contain previewDataUrl/modelBase64 bloat or scoped presentToken
     const modelSummary = {
       ok: true,
       presented: true,
@@ -504,7 +556,8 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       title,
       ...(subtitle ? { subtitle } : {}),
       hasPreviewImage: Boolean(imageSnap.previewDataUrl),
-      ...(imageSnap.previewNote ? { previewNote: imageSnap.previewNote } : {}),
+      has3dModel: Boolean(modelSnap.modelBase64 || presentMeta?.modelPath),
+      ...(previewNote ? { previewNote } : {}),
       hasBackend,
       ...(files && files.length > 0 ? { files: files.map((f) => f.path) } : {}),
     };
@@ -519,18 +572,28 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
 
   const executeRpcForGrant = async (
     token: string | null | undefined,
-    kind: 'health' | 'action',
+    kind: 'health' | 'action' | 'model',
     payload?: Record<string, unknown>,
   ): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> => {
     const grant = deps.grantStore.validate(token);
     if (!grant) {
       return { ok: false, status: 403, error: 'INVALID_PRESENT_TOKEN: Scoped present token required.' };
     }
-    const targetPath = kind === 'health' ? grant.healthPath : grant.actionPath;
+    if (kind === 'model' && !grant.modelPath) {
+      return { ok: false, status: 404, error: 'No live 3D modelPath configured for this presentation.' };
+    }
+    const targetPath =
+      kind === 'health'
+        ? grant.healthPath
+        : kind === 'model'
+          ? grant.modelPath!
+          : grant.actionPath;
     const res = await deps.devPortProxy.requestGuestJson(grant.targetPort, {
-      method: kind === 'health' ? 'GET' : 'POST',
+      method: kind === 'action' ? 'POST' : 'GET',
       path: targetPath,
       ...(kind === 'action' ? { body: payload ?? {} } : {}),
+      timeoutMs: kind === 'action' ? 25_000 : 12_000,
+      maxResponseBytes: 4 * 1024 * 1024,
     });
     return {
       ok: res.ok,
@@ -547,9 +610,16 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     _meta: Record<string, unknown>;
   }> => {
     const token = typeof args.presentToken === 'string' ? args.presentToken : undefined;
-    const kind = args.kind === 'health' ? 'health' : args.kind === 'action' ? 'action' : null;
+    const kind =
+      args.kind === 'health'
+        ? 'health'
+        : args.kind === 'action'
+          ? 'action'
+          : args.kind === 'model'
+            ? 'model'
+            : null;
     if (!kind) {
-      const err = { ok: false, error: 'Invalid hi0_present_rpc kind (expected "health" or "action").' };
+      const err = { ok: false, error: 'Invalid hi0_present_rpc kind (expected "health", "action", or "model").' };
       return {
         isError: true,
         content: [{ type: 'text', text: JSON.stringify(err) }],
@@ -575,7 +645,11 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     res: ServerResponse,
     pathname: string,
   ): Promise<boolean> => {
-    if (pathname !== '/api/mcp-app-proxy/health' && pathname !== '/api/mcp-app-proxy/action') {
+    if (
+      pathname !== '/api/mcp-app-proxy/health' &&
+      pathname !== '/api/mcp-app-proxy/action' &&
+      pathname !== '/api/mcp-app-proxy/model'
+    ) {
       return false;
     }
 
@@ -607,6 +681,12 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
 
     if (pathname === '/api/mcp-app-proxy/health' && req.method === 'GET') {
       const r = await executeRpcForGrant(token, 'health');
+      writeCorsJson(r.status === 403 ? 403 : r.ok ? 200 : r.status, r);
+      return true;
+    }
+
+    if (pathname === '/api/mcp-app-proxy/model' && req.method === 'GET') {
+      const r = await executeRpcForGrant(token, 'model');
       writeCorsJson(r.status === 403 ? 403 : r.ok ? 200 : r.status, r);
       return true;
     }

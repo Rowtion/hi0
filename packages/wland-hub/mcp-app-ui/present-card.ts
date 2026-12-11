@@ -4,6 +4,7 @@ import {
   applyHostStyleVariables,
   type McpUiHostContext,
 } from '@modelcontextprotocol/ext-apps';
+import { GlbViewport, type ViewportShadingMode } from './glb-viewport.js';
 
 interface PresentMetric {
   label: string;
@@ -42,6 +43,7 @@ interface PresentBackendMeta {
   port?: number;
   actionPath?: string;
   healthPath?: string;
+  modelPath?: string;
 }
 
 interface PresentSnapshot {
@@ -50,6 +52,7 @@ interface PresentSnapshot {
   title?: string;
   subtitle?: string;
   previewDataUrl?: string;
+  modelBase64?: string;
   previewNote?: string;
   markdown?: string;
   metrics?: PresentMetric[];
@@ -65,6 +68,8 @@ interface BackendActionReply {
   imageBase64?: string;
   mimeType?: string;
   previewDataUrl?: string;
+  modelBase64?: string;
+  viewMode?: '3d' | 'render';
   subtitle?: string;
   markdown?: string;
   metrics?: PresentMetric[];
@@ -79,7 +84,17 @@ const elTitle = document.getElementById('card-title') as HTMLDivElement;
 const elSubtitle = document.getElementById('card-subtitle') as HTMLDivElement;
 const elBtnOpen = document.getElementById('btn-open') as HTMLButtonElement;
 const elVisualWrap = document.getElementById('visual-wrap') as HTMLDivElement;
+const elVisual3d = document.getElementById('visual-3d') as HTMLCanvasElement;
 const elVisualImg = document.getElementById('visual-img') as HTMLImageElement;
+const elHudView = document.getElementById('hud-view') as HTMLDivElement;
+const elBtnView3d = document.getElementById('btn-view-3d') as HTMLButtonElement;
+const elBtnViewRender = document.getElementById('btn-view-render') as HTMLButtonElement;
+const elHudShade = document.getElementById('hud-shade') as HTMLDivElement;
+const elBtnShadeStudio = document.getElementById('btn-shade-studio') as HTMLButtonElement;
+const elBtnShadeClay = document.getElementById('btn-shade-clay') as HTMLButtonElement;
+const elBtnShadeWire = document.getElementById('btn-shade-wire') as HTMLButtonElement;
+const elBtnSpin = document.getElementById('btn-spin') as HTMLButtonElement;
+const elHudStats = document.getElementById('hud-stats') as HTMLDivElement;
 const elVisualBusy = document.getElementById('visual-busy') as HTMLDivElement;
 const elPreviewNote = document.getElementById('preview-note') as HTMLDivElement;
 const elMetrics = document.getElementById('metrics-grid') as HTMLDivElement;
@@ -100,6 +115,12 @@ let controlValues: Record<string, unknown> = {};
 let controlsDomKey = '';
 let latestActionSeq = 0;
 let probeInFlight = false;
+let glbViewport: GlbViewport | null = null;
+let glbInitFailed = false;
+let has3dLoaded = false;
+let activeVisualMode: '3d' | 'render' = 'render';
+let lastModelTriangles = 0;
+let lastModelFps = 0;
 const debounceTimers = new Map<string, number>();
 
 interface ControlBinding {
@@ -108,11 +129,71 @@ interface ControlBinding {
 }
 const controlBindings = new Map<string, ControlBinding>();
 
+function formatTriCount(tris: number): string {
+  if (tris >= 1000) return `${(tris / 1000).toFixed(1)}k tris`;
+  return `${tris} tris`;
+}
+
+function updateHudStats(): void {
+  if (!has3dLoaded || activeVisualMode !== '3d') {
+    elHudStats.style.display = 'none';
+    return;
+  }
+  const parts: string[] = [];
+  if (lastModelFps > 0) parts.push(`${lastModelFps} FPS`);
+  if (lastModelTriangles > 0) parts.push(formatTriCount(lastModelTriangles));
+  elHudStats.textContent = parts.join(' · ');
+  elHudStats.style.display = parts.length > 0 ? 'block' : 'none';
+}
+
+function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const clean = b64.includes(',') ? b64.slice(b64.indexOf(',') + 1) : b64;
+  const bin = window.atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function ensureGlbViewport(): GlbViewport | null {
+  if (glbViewport) return glbViewport;
+  if (glbInitFailed) return null;
+  try {
+    glbViewport = new GlbViewport(elVisual3d, {
+      onStats: ({ fps, triangles }) => {
+        lastModelFps = fps;
+        lastModelTriangles = triangles;
+        updateHudStats();
+      },
+    });
+    return glbViewport;
+  } catch {
+    glbInitFailed = true;
+    return null;
+  }
+}
+
+function loadGlbBase64(b64: string, preserveCamera: boolean): boolean {
+  const vp = ensureGlbViewport();
+  if (!vp) return false;
+  try {
+    const buf = base64ToArrayBuffer(b64);
+    const stats = vp.loadGlb(buf, preserveCamera);
+    has3dLoaded = true;
+    lastModelTriangles = stats.triangles;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function applyHostContext(hostCtx: McpUiHostContext | undefined): void {
   if (!hostCtx) return;
   if (hostCtx.theme) {
     applyDocumentTheme(hostCtx.theme);
     document.documentElement.dataset.hi0Theme = hostCtx.theme === 'light' ? 'light' : 'dark';
+    glbViewport?.requestRender();
   }
   if (hostCtx.styles?.variables) {
     applyHostStyleVariables(hostCtx.styles.variables);
@@ -229,7 +310,7 @@ function renderSafeMarkdown(container: HTMLElement, md: string): void {
 }
 
 async function callBackendRpc(
-  kind: 'health' | 'action',
+  kind: 'health' | 'action' | 'model',
   payload?: Record<string, unknown>,
 ): Promise<{ ok: boolean; data?: BackendActionReply; error?: string }> {
   const token = backendMeta?.token;
@@ -237,15 +318,17 @@ async function callBackendRpc(
     return { ok: false, error: 'Backend offline' };
   }
 
-  // Primary path: direct Hub scoped HTTP proxy (fast, low-latency for sliders)
+  // Primary path: direct Hub scoped HTTP proxy (fast, low-latency for sliders & live GLB)
   if (backendMeta?.httpUrl) {
     try {
       const endpoint =
         kind === 'health'
           ? `${backendMeta.httpUrl}/api/mcp-app-proxy/health`
-          : `${backendMeta.httpUrl}/api/mcp-app-proxy/action`;
+          : kind === 'model'
+            ? `${backendMeta.httpUrl}/api/mcp-app-proxy/model`
+            : `${backendMeta.httpUrl}/api/mcp-app-proxy/action`;
       const res = await fetch(endpoint, {
-        method: kind === 'health' ? 'GET' : 'POST',
+        method: kind === 'action' ? 'POST' : 'GET',
         headers: {
           'X-Hi0-Present-Token': token,
           ...(kind === 'action' ? { 'Content-Type': 'application/json' } : {}),
@@ -323,6 +406,16 @@ async function triggerBackendAction(controlId: string, value: unknown): Promise<
             ? reply.mimeType
             : 'image/png';
         nextPreviewUrl = `data:${mime};base64,${reply.imageBase64}`;
+      }
+      if (typeof reply.modelBase64 === 'string' && reply.modelBase64.length > 0) {
+        if (loadGlbBase64(reply.modelBase64, true) && reply.viewMode !== 'render') {
+          activeVisualMode = '3d';
+        }
+      }
+      if (reply.viewMode === 'render' && nextPreviewUrl) {
+        activeVisualMode = 'render';
+      } else if (reply.viewMode === '3d' && has3dLoaded) {
+        activeVisualMode = '3d';
       }
       if (reply.state && typeof reply.state === 'object') {
         controlValues = { ...controlValues, ...reply.state };
@@ -590,15 +683,44 @@ function renderChrome(): void {
   const openHref = currentSnapshot.openUrl || (backendOnline ? backendMeta?.httpUrl : undefined);
   elBtnOpen.style.display = canOpenLinks && openHref ? 'inline-flex' : 'none';
 
-  // Visual preview
-  if (currentSnapshot.previewDataUrl) {
+  // Visual preview (3D WebGL2 PBR viewport and/or 2D raytraced/snapshot image)
+  const hasImg = Boolean(currentSnapshot.previewDataUrl);
+  const show3d = has3dLoaded && activeVisualMode === '3d';
+  const showAnyVisual = has3dLoaded || hasImg;
+
+  if (showAnyVisual) {
     elVisualWrap.style.display = 'flex';
-    if (elVisualImg.src !== currentSnapshot.previewDataUrl) {
+    elVisualWrap.classList.toggle('mode-3d', show3d);
+    elVisual3d.style.display = show3d ? 'block' : 'none';
+    elVisualImg.style.display = !show3d && hasImg ? 'block' : 'none';
+    if (hasImg && currentSnapshot.previewDataUrl && elVisualImg.src !== currentSnapshot.previewDataUrl) {
       elVisualImg.src = currentSnapshot.previewDataUrl;
+    }
+
+    // Top-left 3D / Render switcher appears whenever BOTH live 3D and a 2D render exist
+    elHudView.style.display = has3dLoaded && hasImg ? 'inline-flex' : 'none';
+    elBtnView3d.classList.toggle('active', show3d);
+    elBtnViewRender.classList.toggle('active', !show3d);
+
+    // Bottom-left shading & spin pills appear in 3D mode
+    elHudShade.style.display = show3d ? 'inline-flex' : 'none';
+    const shade: ViewportShadingMode = glbViewport?.getShadingMode() ?? 'studio';
+    elBtnShadeStudio.classList.toggle('active', shade === 'studio');
+    elBtnShadeClay.classList.toggle('active', shade === 'clay');
+    elBtnShadeWire.classList.toggle('active', shade === 'wire');
+    elBtnSpin.classList.toggle('active', Boolean(glbViewport?.getAutoSpin()));
+
+    updateHudStats();
+    if (show3d) {
+      glbViewport?.requestRender();
     }
     elVisualBusy.style.display = backendBusy ? 'flex' : 'none';
   } else {
     elVisualWrap.style.display = 'none';
+    elVisualWrap.classList.remove('mode-3d');
+    elHudView.style.display = 'none';
+    elHudShade.style.display = 'none';
+    elHudStats.style.display = 'none';
   }
 
   const note = currentSnapshot.previewNote?.trim() || '';
@@ -668,6 +790,23 @@ function renderChrome(): void {
   elStatusFoot.style.display = statusText ? 'block' : 'none';
 }
 
+async function loadLiveModelIfConfigured(): Promise<void> {
+  if (!backendOnline || !backendMeta?.modelPath || !backendMeta?.token) return;
+  backendBusy = true;
+  renderChrome();
+  try {
+    const res = await callBackendRpc('model');
+    if (res.ok && res.data && typeof res.data.modelBase64 === 'string' && res.data.modelBase64.length > 0) {
+      if (loadGlbBase64(res.data.modelBase64, false)) {
+        activeVisualMode = '3d';
+      }
+    }
+  } finally {
+    backendBusy = false;
+    renderChrome();
+  }
+}
+
 async function probeBackend(): Promise<void> {
   if (probeInFlight) return;
   if (!backendMeta?.token) {
@@ -693,6 +832,9 @@ async function probeBackend(): Promise<void> {
     probeInFlight = false;
     renderChrome();
   }
+  if (backendOnline && backendMeta?.modelPath && !has3dLoaded) {
+    void loadLiveModelIfConfigured();
+  }
 }
 
 elBadge.style.cursor = 'pointer';
@@ -701,6 +843,31 @@ elBadge.addEventListener('click', () => {
   if (backendMeta?.token && currentSnapshot.hasBackend) {
     void probeBackend();
   }
+});
+
+elBtnView3d.addEventListener('click', () => {
+  if (!has3dLoaded) return;
+  activeVisualMode = '3d';
+  renderChrome();
+});
+
+elBtnViewRender.addEventListener('click', () => {
+  if (!currentSnapshot.previewDataUrl) return;
+  activeVisualMode = 'render';
+  renderChrome();
+});
+
+const setShade = (mode: ViewportShadingMode) => {
+  glbViewport?.setShadingMode(mode);
+  renderChrome();
+};
+elBtnShadeStudio.addEventListener('click', () => setShade('studio'));
+elBtnShadeClay.addEventListener('click', () => setShade('clay'));
+elBtnShadeWire.addEventListener('click', () => setShade('wire'));
+elBtnSpin.addEventListener('click', () => {
+  if (!glbViewport) return;
+  glbViewport.setAutoSpin(!glbViewport.getAutoSpin());
+  renderChrome();
 });
 
 function ingestToolResult(result: unknown): void {
@@ -722,6 +889,11 @@ function ingestToolResult(result: unknown): void {
       }
     }
     controlValues = nextValues;
+    if (typeof sc.modelBase64 === 'string' && sc.modelBase64.length > 0) {
+      if (loadGlbBase64(sc.modelBase64, false)) {
+        activeVisualMode = '3d';
+      }
+    }
   }
 
   renderChrome();
