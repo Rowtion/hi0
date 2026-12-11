@@ -12,12 +12,12 @@ Hi0 incorporates or interacts with open-source software, fonts, icons, and conta
 
 ## 1. Core Copyleft / Weak-Copyleft Components (Source Availability)
 
-### wland & wlandr (`v0.1.0-261125-0023837`)
+### wland & wlandr (`v0.1.0-261208-e72f4c9`)
 - **Author:** Pooya Parsa (`pooya@pi0.io`)
-- **Upstream Source:** https://github.com/pithings/wland (tag `v0.1.0-261125-0023837`)
+- **Upstream Source:** https://github.com/pithings/wland (tag `v0.1.0-261208-e72f4c9`)
 - **Licenses:** **MPL-2.0** (Zig sources `core/`, `server/`, `build.zig`, and compiled binaries `wland.wasm` and `wlandr`) and **MIT** (client TypeScript/JavaScript modules and remaining files). Wayland protocol XML files retain their respective upstream licenses.
 - **Usage in Hi0:** Hi0 uses unmodified upstream `wland` (`wland.wasm` and JS client) and unmodified upstream `wlandr` (`wlandr-linux-arm64`) as part of a Larger Work under Section 3.3 of the Mozilla Public License 2.0.
-- **Source Code:** Complete corresponding source code for `wland` and `wlandr` is publicly available at https://github.com/pithings/wland/tree/v0.1.0-261125-0023837.
+- **Source Code:** Complete corresponding source code for `wland` and `wlandr` is publicly available at https://github.com/pithings/wland/tree/v0.1.0-261208-e72f4c9.
 - **License Text:** https://mozilla.org/MPL/2.0/
 
 ### Isolated Linux Container Base & System Packages (`container/Containerfile`)
