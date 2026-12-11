@@ -28,7 +28,6 @@ export const HI0_STUDIO_KIT_CSS = `/* Hi0 Studio Kit v1 — Quick Look Capsule G
   --hi0-faint: #676f7d;
   --hi0-border: rgba(255, 255, 255, 0.1);
   --hi0-border-subtle: rgba(255, 255, 255, 0.065);
-  --hi0-grid: rgba(255, 255, 255, 0.035);
   --hi0-track: rgba(255, 255, 255, 0.2);
   --hi0-cta-bg: #f4f5f7;
   --hi0-cta-fg: #0d0f14;
@@ -56,7 +55,6 @@ export const HI0_STUDIO_KIT_CSS = `/* Hi0 Studio Kit v1 — Quick Look Capsule G
   --hi0-faint: #848b99;
   --hi0-border: rgba(17, 19, 24, 0.1);
   --hi0-border-subtle: rgba(17, 19, 24, 0.065);
-  --hi0-grid: rgba(17, 19, 24, 0.04);
   --hi0-track: rgba(17, 19, 24, 0.16);
   --hi0-cta-bg: #111318;
   --hi0-cta-fg: #ffffff;
@@ -103,12 +101,7 @@ html, body {
   padding: 16px 20px 20px;
   gap: 12px;
   overflow: hidden;
-  background:
-    radial-gradient(ellipse 70% 55% at 50% 42%, color-mix(in srgb, var(--hi0-accent) 6%, transparent), transparent 72%),
-    linear-gradient(var(--hi0-grid) 1px, transparent 1px),
-    linear-gradient(90deg, var(--hi0-grid) 1px, transparent 1px),
-    var(--hi0-stage);
-  background-size: auto, 28px 28px, 28px 28px, auto;
+  background: var(--hi0-stage);
 }
 
 .hi0-stage[data-stage-mode="bleed"] {

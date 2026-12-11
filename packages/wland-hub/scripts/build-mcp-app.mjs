@@ -49,18 +49,10 @@ const presentStudioCss = `
     padding: 20px 18px 22px;
     align-items: center;
     justify-content: center;
-    background:
-      linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
-      var(--bg);
-    background-size: 28px 28px;
+    background: var(--bg);
   }
   [data-hi0-theme="light"] .studio-fallback {
-    background:
-      linear-gradient(rgba(15, 23, 42, 0.04) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(15, 23, 42, 0.04) 1px, transparent 1px),
-      var(--stage-bg);
-    background-size: 28px 28px;
+    background: var(--stage-bg);
   }
   .fb-inner {
     width: 100%;
