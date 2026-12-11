@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import * as net from 'node:net';
@@ -17,8 +18,10 @@ import {
   HI0_MCP_PRESENT_RESOURCE_URI,
   HI0_MCP_PRESENT_RPC_TOOL_NAME,
   HI0_MCP_PRESENT_TOOL_NAME,
+  HI0_PRESENT_TOOL_DEFINITION,
 } from '../src/mcp-present.js';
 import { searchCodeModeRecipes } from '../src/code-mode-recipes.js';
+import { HI0_PYTHON_STUDIO_SDK_SOURCE } from '../src/studio-sdk-runtime.js';
 import { parseGlb } from '../mcp-app-ui/glb-viewport.js';
 import { createHubServer } from '../src/server.js';
 
@@ -1246,6 +1249,41 @@ test('parseGlb decodes glTF 2.0 binary and hi0_present proxies live/offline 3D G
     // Hybrid 3D Blender Studio recipe is discoverable via hi0_search
     const matchedRecipes = searchCodeModeRecipes('blender 3d 支架');
     assert.ok(matchedRecipes.some((r) => r.id === 'hybrid_3d_blender_studio'));
+
+    // hi0_present files schema accepts sizeBytes returned directly from serve_blender /health
+    const filesItemProps = HI0_PRESENT_TOOL_DEFINITION.inputSchema.properties.files.items.properties;
+    assert.equal(filesItemProps.sizeBytes.type, 'number');
+
+    // hi0.studio.serve_blender renders Python bool/None/unicode initial_state safely via json.loads
+    const pyCheck = execFileSync(
+      'python3',
+      [
+        '-c',
+        `
+import json, sys, types
+ns = {"json": json, "os": __import__("os"), "time": __import__("time")}
+exec(sys.stdin.read(), ns)
+harness = ns["_BLENDER_STUDIO_HARNESS"]
+init_state = {"show_phone": False, "wireframe": True, "note": None, "label": '极简 "支架"'}
+rendered = (
+    harness
+    .replace("__HI0_STUDIO_NAME__", json.dumps("stand"))
+    .replace("__HI0_STUDIO_PORT__", "8770")
+    .replace("__HI0_INITIAL_STATE_JSON__", json.dumps(json.dumps(init_state, ensure_ascii=False), ensure_ascii=False))
+    .replace("__HI0_INIT_SAMPLES__", "16")
+    .replace("__HI0_BUILDER_CODE__", "def build_scene(bpy, bmesh, state, ctx): pass")
+)
+compile(rendered, "server.py", "exec")
+state_line = [ln for ln in rendered.splitlines() if ln.startswith("STATE = ")][0]
+parsed_ns = {"json": json}
+exec(state_line, parsed_ns)
+assert parsed_ns["STATE"] == init_state, parsed_ns["STATE"]
+print("OK")
+`,
+      ],
+      { input: HI0_PYTHON_STUDIO_SDK_SOURCE, encoding: 'utf8' },
+    );
+    assert.equal(pyCheck.trim(), 'OK');
   } finally {
     await hub.close();
     await new Promise<void>((r) => backendServer.close(() => r()));

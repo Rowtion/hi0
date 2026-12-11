@@ -39,7 +39,7 @@ BLEND_PATH = os.path.join(OUT_DIR, f"{STUDIO_NAME}.blend")
 STL_PATH = os.path.join(OUT_DIR, f"{STUDIO_NAME}.stl")
 RENDER_JPG_PATH = os.path.join(OUT_DIR, f"{STUDIO_NAME}-cycles.jpg")
 
-STATE = dict(__HI0_INITIAL_STATE__)
+STATE = json.loads(__HI0_INITIAL_STATE_JSON__)
 INIT_SAMPLES = int(__HI0_INIT_SAMPLES__)
 
 CACHED_GLB_B64 = ""
@@ -614,7 +614,10 @@ class _StudioNamespace:
             _BLENDER_STUDIO_HARNESS
             .replace("__HI0_STUDIO_NAME__", json.dumps(safe))
             .replace("__HI0_STUDIO_PORT__", str(int(port)))
-            .replace("__HI0_INITIAL_STATE__", json.dumps(initial_state or {}, ensure_ascii=False))
+            .replace(
+                "__HI0_INITIAL_STATE_JSON__",
+                json.dumps(json.dumps(dict(initial_state or {}), ensure_ascii=False), ensure_ascii=False),
+            )
             .replace("__HI0_INIT_SAMPLES__", str(int(initial_render_samples)))
             .replace("__HI0_BUILDER_CODE__", str(builder_code))
         )

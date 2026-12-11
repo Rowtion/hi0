@@ -181,6 +181,7 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
           properties: {
             path: { type: 'string' },
             title: { type: 'string' },
+            sizeBytes: { type: 'number' },
           },
           required: ['path'],
           additionalProperties: false,
