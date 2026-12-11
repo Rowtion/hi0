@@ -319,6 +319,22 @@ def deliver(path, title):
     return _rpc("__hi0_deliver__", {"path": str(path), "title": str(title)})
 
 
+class _NetNamespace:
+    def fetch(self, url, method="GET", headers=None, body=None, timeout_ms=20000):
+        """Host-mediated HTTPS fetch with egress domain allowlist & zero-custody credential substitution."""
+        params = {"url": str(url), "method": str(method or "GET")}
+        if isinstance(headers, dict):
+            params["headers"] = {str(k): str(v) for k, v in headers.items()}
+        if body is not None:
+            params["body"] = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
+        if timeout_ms is not None:
+            params["timeoutMs"] = int(timeout_ms)
+        return _rpc("__hi0_net_fetch__", params)
+
+
+net = _NetNamespace()
+
+
 def result(value):
     """Set the concise structured return payload for hi0_execute."""
     return _rpc("__hi0_result__", {"value": value})
@@ -504,6 +520,22 @@ const hi0 = {
     write: (path, content) => rpc('workspace_files', { action: 'write', path, content }),
     edit: (path, edits) => rpc('workspace_files', { action: 'edit', path, edits }),
     linkHostFolder: (hostPath, opts = {}) => rpc('workspace_files', { action: 'link_host_folder', hostPath, ...opts }),
+  },
+  net: {
+    fetch: (url, opts = {}) => {
+      const body = opts.body === undefined || opts.body === null
+        ? undefined
+        : typeof opts.body === 'string'
+          ? opts.body
+          : JSON.stringify(opts.body);
+      return rpc('__hi0_net_fetch__', {
+        url: String(url),
+        method: String(opts.method || 'GET'),
+        ...(opts.headers ? { headers: opts.headers } : {}),
+        ...(body !== undefined ? { body } : {}),
+        ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+      });
+    },
   },
   call: (tool, params = {}) => rpc(tool, params),
   phase: (title) => rpc('__hi0_phase__', { title: String(title) }),
@@ -752,6 +784,11 @@ def main():
         t_in.start()
 
         env = os.environ.copy()
+        extra_env = init.get("extraEnv")
+        if isinstance(extra_env, dict):
+            for ek, ev in extra_env.items():
+                if isinstance(ek, str) and isinstance(ev, str) and ek:
+                    env[ek] = ev
         env["HI0_RPC_SOCK"] = rpc_endpoint
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
@@ -1010,7 +1047,7 @@ def _build_base_env(tpl_dir):
     return env
 
 
-def _run_job(run_id, lang, code, cwd, tpl_dir, base_env):
+def _run_job(run_id, lang, code, cwd, tpl_dir, base_env, extra_env=None):
     run_dir = tempfile.mkdtemp(prefix="hi0-cm-")
     try:
         os.chmod(run_dir, 0o700)
@@ -1115,6 +1152,10 @@ def _run_job(run_id, lang, code, cwd, tpl_dir, base_env):
         threading.Thread(target=rpc_server, args=(srv,), daemon=True).start()
 
         env = base_env.copy()
+        if isinstance(extra_env, dict):
+            for ek, ev in extra_env.items():
+                if isinstance(ek, str) and isinstance(ev, str) and ek:
+                    env[ek] = ev
         env["HI0_RPC_SOCK"] = rpc_endpoint
 
         if cwd.startswith("/host/") and not os.path.isdir(cwd):
@@ -1254,9 +1295,10 @@ def main():
                 lang = str(msg.get("language") or "python").lower()
                 code = str(msg.get("code") or "")
                 cwd = str(msg.get("cwd") or "/workspace")
+                extra_env = msg.get("extraEnv") if isinstance(msg.get("extraEnv"), dict) else None
                 threading.Thread(
                     target=_run_job,
-                    args=(run_id, lang, code, cwd, tpl_dir, base_env),
+                    args=(run_id, lang, code, cwd, tpl_dir, base_env, extra_env),
                     daemon=True,
                 ).start()
             elif mtype == "abort":
@@ -1309,6 +1351,7 @@ export const HI0_SDK_QUICK_REFERENCE = `
 hi0 SDK (pre-imported in hi0_execute for both Python and JavaScript):
   hi0.phase(title)                                     # Record milestone chapter on Hi0 Dynamic Island
   hi0.deliver(path, title)                             # Publish final user-facing deliverable to Hi0 Outputs Library (human title!)
+  hi0.net.fetch(url, method="GET", headers=None, body=None)  # Host-mediated HTTPS fetch (wildcard egress allowlist + zero-custody credential substitution)
   hi0.result(value)                                    # Return concise structured summary (JS can also just \`return value\`)
   hi0.app.list()                                       # Live windows[{windowId, appId, title, ...}], installed apps, harnessRoots, devPorts
   hi0.app.launch(app, args?, layout?, bounds?)         # Launch app/URL/file ("maximize"|"left"|"right"|"center")

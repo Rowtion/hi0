@@ -439,6 +439,12 @@ export class HostEgressProxy {
     this.violations.clear();
   }
 
+  recordExternalViolation(input: Omit<EgressViolationEvent, 'id' | 'timestamp'>): EgressViolationEvent {
+    const ev = this.violations.record(input);
+    this.onViolation?.(ev);
+    return ev;
+  }
+
   private recordViolation(input: Omit<EgressViolationEvent, 'id' | 'timestamp'>): void {
     const ev = this.violations.record(input);
     this.onViolation?.(ev);

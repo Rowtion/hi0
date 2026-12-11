@@ -10,10 +10,13 @@ import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import {
   canonicalizeHostname,
+  matchesAllowedDomain,
   resolveAndGuardHost,
   sanitizeViolationText,
   type DnsLookupFn,
+  type EgressViolationReason,
 } from './egress-proxy.js';
+import type { NetworkEgressPolicy } from './network-egress.js';
 
 export const CREDENTIAL_SENTINEL_PREFIX = 'hi0_cred_';
 const SENTINEL_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789_-';
@@ -414,6 +417,250 @@ export class CredentialSubstitutionProxy {
   getAuditEvents(limit?: number): CredentialAuditEvent[] {
     if (limit === undefined) return [...this.audit];
     return this.audit.slice(-Math.max(1, limit));
+  }
+
+  /**
+   * Direct programmatic host-side fetch for Code Mode (`hi0.net.fetch`), sharing the exact same
+   * egress allowlist, DNS-rebinding SSRF guard, header-only sentinel substitution, anti-laundering,
+   * and response secret scrubbing as the HTTP proxy — works identically across macOS/WSL2/Docker
+   * without exposing any LAN port or rebuilding the container image.
+   */
+  async executeHostFetch(input: {
+    url: string;
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string | null;
+    timeoutMs?: number;
+    egressPolicy: NetworkEgressPolicy;
+    onEgressViolation?: (ev: {
+      method: 'HTTP';
+      host: string;
+      port: number;
+      reason: EgressViolationReason;
+      detail: string;
+    }) => void;
+  }): Promise<{
+    ok: boolean;
+    status: number;
+    headers: Record<string, string>;
+    body: string;
+    json?: unknown;
+    error?: string;
+  }> {
+    let parsed: URL;
+    try {
+      parsed = new URL(input.url);
+    } catch {
+      return { ok: false, status: 400, headers: {}, body: '', error: 'Invalid URL' };
+    }
+    if (parsed.username || parsed.password) {
+      return { ok: false, status: 400, headers: {}, body: '', error: 'URL must not contain embedded credentials' };
+    }
+    if (parsed.protocol !== 'https:' && !(this.allowLoopbackForTest && parsed.protocol === 'http:')) {
+      return { ok: false, status: 400, headers: {}, body: '', error: 'Only https:// URLs are supported' };
+    }
+
+    const method = (input.method ?? 'GET').toUpperCase();
+    const targetHost = canonicalizeHostname(parsed.hostname);
+    if (!targetHost) {
+      return { ok: false, status: 400, headers: {}, body: '', error: 'Invalid target host' };
+    }
+    const targetPort = parsed.port
+      ? Number.parseInt(parsed.port, 10)
+      : parsed.protocol === 'https:'
+        ? 443
+        : 80;
+
+    if (input.egressPolicy.mode === 'none') {
+      input.onEgressViolation?.({
+        method: 'HTTP',
+        host: targetHost,
+        port: targetPort,
+        reason: 'egress_offline',
+        detail: 'Network egress is set to offline (none)',
+      });
+      return { ok: false, status: 403, headers: {}, body: '', error: 'Blocked: network egress is offline' };
+    }
+    if (
+      input.egressPolicy.mode === 'allowlist' &&
+      !matchesAllowedDomain(targetHost, input.egressPolicy.allowedDomains)
+    ) {
+      input.onEgressViolation?.({
+        method: 'HTTP',
+        host: targetHost,
+        port: targetPort,
+        reason: 'domain_not_allowlisted',
+        detail: `Domain ${targetHost} is not in allowlist`,
+      });
+      return {
+        ok: false,
+        status: 403,
+        headers: {},
+        body: '',
+        error: `Blocked by network allowlist: ${targetHost}`,
+      };
+    }
+
+    const forwardPath = `${parsed.pathname}${parsed.search}`;
+    const urlHits = this.registry.findSentinelsInText(forwardPath);
+    if (urlHits.length > 0) {
+      this.recordAudit({
+        outcome: 'blocked_laundering',
+        targetHost,
+        method,
+        bindingIds: urlHits,
+        detail: 'Credential sentinel is not allowed in URL path or query string',
+      });
+      return {
+        ok: false,
+        status: 403,
+        headers: {},
+        body: '',
+        error: 'Credential sentinel rejected in URL path/query',
+      };
+    }
+
+    const applied = this.registry.applyToHeaders(input.headers ?? {}, targetHost, method);
+    if (applied.launderingBlockedIds.length > 0) {
+      this.recordAudit({
+        outcome: 'blocked_laundering',
+        targetHost,
+        method,
+        bindingIds: applied.launderingBlockedIds,
+        detail: `Sentinel not authorized for host ${targetHost} (${method})`,
+      });
+      return {
+        ok: false,
+        status: 403,
+        headers: {},
+        body: '',
+        error: `Credential sentinel is not authorized for ${targetHost}`,
+      };
+    }
+
+    const guarded = await resolveAndGuardHost(targetHost, {
+      allowLoopbackForTest: this.allowLoopbackForTest,
+      lookupImpl: this.lookupImpl,
+    });
+    if (!guarded.ok) {
+      this.recordAudit({
+        outcome: 'blocked_ssrf',
+        targetHost,
+        method,
+        bindingIds: applied.substitutedIds,
+        detail: guarded.detail,
+      });
+      input.onEgressViolation?.({
+        method: 'HTTP',
+        host: targetHost,
+        port: targetPort,
+        reason: guarded.reason,
+        detail: guarded.detail,
+      });
+      return {
+        ok: false,
+        status: guarded.reason === 'dns_lookup_failed' ? 502 : 403,
+        headers: {},
+        body: '',
+        error: `Target blocked: ${guarded.detail}`,
+      };
+    }
+
+    if (applied.substitutedIds.length > 0) {
+      this.recordAudit({
+        outcome: 'substituted',
+        targetHost,
+        method,
+        bindingIds: applied.substitutedIds,
+        detail: `Injected ${applied.substitutedIds.length} host-scoped credential(s) via hi0.net.fetch`,
+      });
+    }
+
+    const outHeaders: Record<string, string | string[] | undefined> = { ...applied.headers };
+    outHeaders.host = parsed.host;
+    const bodyBuf = typeof input.body === 'string' ? Buffer.from(input.body, 'utf8') : null;
+    if (bodyBuf && !Object.keys(outHeaders).some((k) => k.toLowerCase() === 'content-length')) {
+      outHeaders['content-length'] = String(bodyBuf.length);
+    }
+
+    const scrubStr = (text: string): string => {
+      let out = text;
+      for (const secret of applied.activeRealSecrets) {
+        if (secret && out.includes(secret)) {
+          out = out.split(secret).join('[REDACTED]');
+        }
+      }
+      return out;
+    };
+
+    const reqFn = parsed.protocol === 'https:' ? httpsRequest : httpRequest;
+    const timeoutMs = Math.max(1_000, Math.min(60_000, Math.round(input.timeoutMs ?? 20_000)));
+    const MAX_RESP_BYTES = 2 * 1024 * 1024;
+
+    return await new Promise((resolveFetch) => {
+      const upReq = reqFn(
+        {
+          host: guarded.resolvedIp,
+          port: targetPort,
+          family: guarded.family,
+          servername: targetHost,
+          method,
+          path: forwardPath,
+          headers: outHeaders,
+          timeout: timeoutMs,
+        },
+        (upRes) => {
+          const chunks: Buffer[] = [];
+          let totalBytes = 0;
+          upRes.on('data', (c) => {
+            const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+            if (totalBytes < MAX_RESP_BYTES) {
+              const take = buf.subarray(0, MAX_RESP_BYTES - totalBytes);
+              chunks.push(take);
+              totalBytes += take.length;
+            }
+          });
+          upRes.on('end', () => {
+            const status = upRes.statusCode ?? 502;
+            const safeBody = scrubStr(Buffer.concat(chunks).toString('utf8'));
+            const safeHeaders: Record<string, string> = {};
+            for (const [hk, hv] of Object.entries(upRes.headers)) {
+              if (typeof hv === 'string') safeHeaders[hk.toLowerCase()] = scrubStr(hv);
+              else if (Array.isArray(hv)) safeHeaders[hk.toLowerCase()] = scrubStr(hv.join(', '));
+            }
+            let parsedJson: unknown;
+            if ((safeHeaders['content-type'] ?? '').includes('application/json')) {
+              try {
+                parsedJson = JSON.parse(safeBody);
+              } catch {
+                // Non-JSON payload
+              }
+            }
+            resolveFetch({
+              ok: status >= 200 && status < 300,
+              status,
+              headers: safeHeaders,
+              body: safeBody,
+              ...(parsedJson !== undefined ? { json: parsedJson } : {}),
+            });
+          });
+        },
+      );
+      upReq.once('error', (err) => {
+        resolveFetch({
+          ok: false,
+          status: 502,
+          headers: {},
+          body: '',
+          error: scrubStr(err instanceof Error ? err.message : String(err)),
+        });
+      });
+      upReq.once('timeout', () => {
+        upReq.destroy(new Error('Upstream request timed out'));
+      });
+      if (bodyBuf) upReq.write(bodyBuf);
+      upReq.end();
+    });
   }
 
   private recordAudit(input: Omit<CredentialAuditEvent, 'id' | 'timestamp'>): void {

@@ -83,7 +83,7 @@ import { searchCodeModeRecipes } from './code-mode-recipes.js';
 import { HI0_SDK_QUICK_REFERENCE } from './code-mode-sdk.js';
 import { formatCompactWindows, type CompactWindowEntry } from './compact-snapshot.js';
 import { CredentialSubstitutionProxy } from './credential-proxy.js';
-import { HostEgressProxy } from './egress-proxy.js';
+import { HostEgressProxy, type DnsLookupFn } from './egress-proxy.js';
 import {
   NetworkEgressRefresher,
   normalizeAllowedDomains,
@@ -336,6 +336,10 @@ export interface HubServerOptions {
   checkForUpdate?: typeof checkForHi0Update;
   /** Optional periodic DNS refresh interval (ms) for `allowlist` egress mode (default 60s). */
   egressRefreshIntervalMs?: number;
+  /** Test-only override enabling loopback targets for credential proxy / hi0.net.fetch tests. */
+  allowLoopbackCredentialProxyForTest?: boolean;
+  /** Test-only DNS lookup override for credential proxy / hi0.net.fetch tests. */
+  credentialProxyLookupImpl?: DnsLookupFn;
   openInFinder?: (args: string[]) => Promise<void>;
   /**
    * Online private preview mode (`HI0_DEMO_MODE=1`): locks resource quotas,
@@ -1264,7 +1268,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
       })
     : null;
 
-  const credentialProxy = !demoMode ? new CredentialSubstitutionProxy() : null;
+  const credentialProxy = !demoMode
+    ? new CredentialSubstitutionProxy({
+        allowLoopbackForTest: options.allowLoopbackCredentialProxyForTest,
+        lookupImpl: options.credentialProxyLookupImpl,
+      })
+    : null;
 
   async function applyAndRecordEgressPolicy(
     policy: NetworkEgressPolicy,
@@ -2839,8 +2848,55 @@ export async function createHubServer(options: HubServerOptions = {}) {
                 cwd: execCwd,
                 timeoutMs,
                 signal: abortCtrl.signal,
+                extraEnv: credentialProxy ? credentialProxy.registry.getGuestEnvMap() : undefined,
                 onOutputChunk: appendOutput,
                 onRpcCall: async (rpcReq) => {
+                  if (rpcReq.method === '__hi0_net_fetch__') {
+                    if (!credentialProxy) {
+                      return {
+                        id: rpcReq.id,
+                        ok: false,
+                        error: { code: 'ACTION_BLOCKED', message: 'Host-mediated fetch unavailable in demo mode' },
+                      };
+                    }
+                    const p =
+                      rpcReq.params && typeof rpcReq.params === 'object'
+                        ? (rpcReq.params as Record<string, unknown>)
+                        : {};
+                    const rawUrl = typeof p.url === 'string' ? p.url.trim() : '';
+                    const rawMethod = typeof p.method === 'string' ? p.method : 'GET';
+                    const rawHeaders: Record<string, string> = {};
+                    if (p.headers && typeof p.headers === 'object' && !Array.isArray(p.headers)) {
+                      for (const [hk, hv] of Object.entries(p.headers as Record<string, unknown>)) {
+                        if (typeof hv === 'string') rawHeaders[hk] = hv;
+                      }
+                    }
+                    const rawBody = typeof p.body === 'string' ? p.body : null;
+                    const rawTimeout = typeof p.timeoutMs === 'number' ? p.timeoutMs : undefined;
+                    const fetchRes = await credentialProxy.executeHostFetch({
+                      url: rawUrl,
+                      method: rawMethod,
+                      headers: rawHeaders,
+                      body: rawBody,
+                      timeoutMs: rawTimeout,
+                      egressPolicy: {
+                        mode: systemPreferences.network.mode,
+                        allowedDomains: systemPreferences.network.allowedDomains,
+                      },
+                      onEgressViolation: (ev) => {
+                        egressProxy?.recordExternalViolation(ev);
+                      },
+                    });
+                    if (!fetchRes.ok && fetchRes.error) {
+                      return {
+                        id: rpcReq.id,
+                        ok: false,
+                        error: { code: 'ACTION_BLOCKED', message: fetchRes.error },
+                      };
+                    }
+                    return { id: rpcReq.id, ok: true, data: fetchRes };
+                  }
+
                   if (rpcReq.method === '__hi0_phase__') {
                     const phaseTitle =
                       typeof rpcReq.params?.title === 'string' ? rpcReq.params.title.trim() : '';

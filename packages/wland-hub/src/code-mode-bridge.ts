@@ -41,6 +41,8 @@ export interface CodeModeExecutionOptions {
   onOutputChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
   /** Optional abort signal (e.g. human pressed Lock / Takeover while script is running!) */
   signal?: AbortSignal;
+  /** Optional extra environment variables injected into the guest child process (e.g. opaque credential sentinels). */
+  extraEnv?: Record<string, string>;
 }
 
 export interface CodeModeExecutionResult {
@@ -126,9 +128,12 @@ export const CODE_MODE_ALLOWED_RPC_TOOLS = new Set<string>([
   '__hi0_phase__',
   '__hi0_deliver__',
   '__hi0_result__',
+  '__hi0_net_fetch__',
 ]);
 
-export function isAllowedCodeModeRpcMethod(method: string): method is McpToolName | '__hi0_phase__' | '__hi0_deliver__' | '__hi0_result__' {
+export function isAllowedCodeModeRpcMethod(
+  method: string,
+): method is McpToolName | '__hi0_phase__' | '__hi0_deliver__' | '__hi0_result__' | '__hi0_net_fetch__' {
   return CODE_MODE_ALLOWED_RPC_TOOLS.has(method);
 }
 
@@ -449,6 +454,7 @@ export async function executeCodeModeScript(
       cwd: options.cwd,
       pySdk: HI0_PYTHON_SDK_SOURCE,
       jsSdk: HI0_JS_SDK_SOURCE,
+      ...(options.extraEnv && Object.keys(options.extraEnv).length > 0 ? { extraEnv: options.extraEnv } : {}),
     };
     try {
       child.stdin?.write(`${JSON.stringify(initPayload)}\n`);
@@ -998,6 +1004,7 @@ export class CodeModeDispatcher {
         language: options.language,
         code: options.code,
         cwd: options.cwd,
+        ...(options.extraEnv && Object.keys(options.extraEnv).length > 0 ? { extraEnv: options.extraEnv } : {}),
       });
       if (!sent) {
         run.finish(null, { code: 'EXEC_FAILED', message: 'Failed to dispatch Code Mode run' });
