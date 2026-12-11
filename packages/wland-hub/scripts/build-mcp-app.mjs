@@ -443,8 +443,18 @@ const html = `<!doctype html>
     white-space: nowrap;
   }
   .btn:hover { background: var(--btn-bg-hover); }
-  .btn-icon { width: 24px; padding: 0; font-size: 12px; color: var(--fg-muted); }
-  .btn-icon:hover { color: var(--fg); }
+  .btn-icon {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 6px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+  .btn-icon:hover { background: var(--btn-bg); color: var(--fg); }
+  .btn-icon svg { width: 14px; height: 14px; display: block; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
   .btn-primary { background: var(--fg); color: var(--bg); border-color: transparent; }
   .btn-primary:hover { filter: brightness(0.92); background: var(--fg); }
   .btn-accent { background: var(--warn); color: #111827; border-color: transparent; font-weight: 600; }
@@ -510,11 +520,11 @@ const html = `<!doctype html>
       <div id="window-pills" class="window-pills"></div>
       <button id="btn-takeover" class="btn" type="button" style="display:none">Take Over</button>
       <div class="files-anchor">
-        <button id="btn-studio-files" class="btn" type="button" style="display:none">Files</button>
+        <button id="btn-studio-files" class="btn btn-icon" type="button" style="display:none" title="Deliverable files" aria-label="Deliverable files"><svg viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
         <div id="studio-files-menu" class="files-menu"></div>
       </div>
-      <button id="btn-open" class="btn" type="button" style="display:none">Open ↗</button>
-      <button id="btn-studio-close" class="btn btn-icon" type="button" style="display:none" title="Close Studio &amp; free resources" aria-label="Close Studio">✕</button>
+      <button id="btn-open" class="btn btn-icon" type="button" style="display:none" title="Open in browser" aria-label="Open in browser"><svg viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button>
+      <button id="btn-studio-close" class="btn btn-icon" type="button" style="display:none" title="Close Studio" aria-label="Close Studio"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
     </div>
   </div>
   <div id="stage" class="stage">
@@ -592,7 +602,8 @@ const presentHtml = `<!doctype html>
     background: var(--bar-bg);
     border-bottom: 1px solid var(--border);
   }
-  .bar-left, .bar-right { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .bar-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .bar-right { display: flex; align-items: center; gap: 2px; min-width: 0; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-muted); flex: 0 0 auto; }
   .dot-live { background: var(--live); box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18); }
   .dot-offline { background: var(--fg-muted); opacity: 0.5; }
@@ -616,8 +627,18 @@ const presentHtml = `<!doctype html>
     white-space: nowrap;
   }
   .btn:hover { background: var(--btn-bg-hover); }
-  .btn-icon { width: 24px; padding: 0; font-size: 12px; color: var(--fg-muted); }
-  .btn-icon:hover { color: var(--fg); }
+  .btn-icon {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 6px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+  .btn-icon:hover { background: var(--btn-bg); color: var(--fg); }
+  .btn-icon svg { width: 14px; height: 14px; display: block; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
   .p-body { position: relative; width: 100%; display: flex; flex-direction: column; overflow: hidden; }
   ${sharedStudioCss}
 </style>
@@ -632,11 +653,11 @@ const presentHtml = `<!doctype html>
     </div>
     <div class="bar-right">
       <div class="files-anchor">
-        <button id="p-btn-files" class="btn" type="button" style="display:none">Files</button>
+        <button id="p-btn-files" class="btn btn-icon" type="button" style="display:none" title="Deliverable files" aria-label="Deliverable files"><svg viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
         <div id="p-files-menu" class="files-menu"></div>
       </div>
-      <button id="p-btn-open" class="btn" type="button" style="display:none">Open ↗</button>
-      <button id="p-btn-close" class="btn btn-icon" type="button" style="display:none" title="Close Studio &amp; free resources" aria-label="Close Studio">✕</button>
+      <button id="p-btn-open" class="btn btn-icon" type="button" style="display:none" title="Open in browser" aria-label="Open in browser"><svg viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button>
+      <button id="p-btn-close" class="btn btn-icon" type="button" style="display:none" title="Close Studio" aria-label="Close Studio"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
     </div>
   </div>
   <div id="p-body" class="p-body">

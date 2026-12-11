@@ -246,7 +246,8 @@ function render(): void {
 
   const filesCount = s?.files?.length ?? 0;
   elBtnFiles.style.display = filesCount > 0 ? 'inline-flex' : 'none';
-  elBtnFiles.textContent = `Files (${filesCount})`;
+  elBtnFiles.title = `Files (${filesCount})`;
+  elBtnFiles.setAttribute('aria-label', `Files (${filesCount})`);
   const openHref = s?.openUrl || s?.frameUrl;
   elBtnOpen.style.display = canOpenLinks && openHref && showLive ? 'inline-flex' : 'none';
   elBtnClose.style.display = showLive ? 'inline-flex' : 'none';

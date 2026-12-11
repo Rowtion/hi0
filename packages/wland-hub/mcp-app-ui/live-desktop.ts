@@ -349,7 +349,8 @@ function renderChrome(): void {
     elBtnTakeover.style.display = 'none';
     const filesCount = activeStudio.files?.length ?? 0;
     elBtnStudioFiles.style.display = filesCount > 0 ? 'inline-flex' : 'none';
-    elBtnStudioFiles.textContent = `Files (${filesCount})`;
+    elBtnStudioFiles.title = `Files (${filesCount})`;
+    elBtnStudioFiles.setAttribute('aria-label', `Files (${filesCount})`);
     const studioLiveNow = Boolean(activeStudio.hasApp && studioOnline);
     elBtnStudioClose.style.display = studioLiveNow ? 'inline-flex' : 'none';
     const openHref = activeStudio.openUrl || activeStudio.frameUrl || currentGrant?.httpUrl;
