@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { LayoutGroup, motion, useReducedMotion } from 'motion/react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react';
 import {
-  ArrowLeft,
-  Check,
+  Activity,
+  ArrowUpRight,
   ChevronRight,
-  Copy,
+  Cpu,
+  FileCode2,
+  FileSpreadsheet,
   FileText,
-  PanelLeftClose,
-  PanelLeftOpen,
+  Globe,
+  PanelLeft,
   PlugZap,
   Terminal,
 } from 'lucide-react';
@@ -21,18 +23,28 @@ import type { RuntimeGpuInfo, RuntimeResourcesInfo } from '../chat/SettingsModal
 import { McpSettingsSection } from '../chat/McpSettingsSection';
 import { ResourcesSettingsSection } from '../chat/ResourcesSettingsSection';
 import '../chat/settings-macos.css';
+import './hi0-activity.css';
+import {
+  MorphingLabel,
+  PixelStatusMatrix,
+  RollingNumber,
+  resolvePixelVariantForPhase,
+} from '../components/MotionPrimitives';
+import { useI18n } from '../i18n';
+import { formatActivitySummary } from '../lib/activity-summary';
+import { formatMcpToolName, formatTracePhaseTitle } from '../lib/trace-i18n';
 import { BUILTIN_AGENT_META, type BuiltinClientId } from '../onboarding/ai-agents';
 import {
+  ACTIVITY_IMAGE_EXTS,
+  extOfName,
+  formatByteSize,
   formatClockTime,
   normalizeWorkspaceRel,
   selectRegisteredActivityAgents,
   type ActivityHostClientSummary,
   type ActivityOsUserSummary,
 } from './activity-helpers';
-import { ActivityHierarchyPanel } from '../components/ActivityHierarchyPanel';
-import { useI18n } from '../i18n';
-import { formatActivitySummary } from '../lib/activity-summary';
-import { formatMcpToolName, formatTracePhaseTitle } from '../lib/trace-i18n';
+import { classifyWorkspaceFile } from './file-types';
 
 export interface Hi0ActivityAppProps {
   entries: LiveActivityEntry[];
@@ -50,13 +62,9 @@ export interface Hi0ActivityAppProps {
   onOpenInFiles?: (dirPath: string) => void;
 }
 
-type StreamFilter = 'all' | 'running';
-type RailView = 'activity' | 'mcp' | 'resources';
-
-type ActivitySelection =
-  | { kind: 'session'; traceId: string }
-  | { kind: 'phase'; traceId: string; phaseId: string }
-  | { kind: 'step'; actionId: string };
+type TopMode = 'activity' | 'mcp' | 'resources';
+type DeliverableTone = 'web' | 'image' | 'doc' | 'data' | 'code';
+type ConsolePaneTab = 'output' | 'script';
 
 interface AnsiSpan {
   text: string;
@@ -64,27 +72,62 @@ interface AnsiSpan {
   bold?: boolean;
 }
 
+interface RunDeliverable {
+  relPath: string;
+  rawPath: string;
+  name: string;
+  title?: string;
+  size: number;
+  mtimeMs?: number;
+  tone: DeliverableTone;
+  isImage: boolean;
+}
+
+interface RunStory {
+  traceId: string;
+  userId: string;
+  client: string;
+  agentName: string;
+  agentColor?: string;
+  title: string;
+  subtitle?: string;
+  status: 'running' | 'ok' | 'error' | 'blocked';
+  startedAt: number;
+  elapsedMs: number;
+  stepCount: number;
+  phases: LiveTracePhase[];
+  stepsByPhase: Map<string, LiveActivityEntry[]>;
+  ungroupedSteps: LiveActivityEntry[];
+  allSteps: LiveActivityEntry[];
+  deliverables: RunDeliverable[];
+}
+
+const RAIL_SPRING = { type: 'spring' as const, stiffness: 420, damping: 36, mass: 0.8 };
+const PILL_SPRING = { type: 'spring' as const, stiffness: 480, damping: 35, mass: 0.72 };
+const EXPAND_SPRING = { type: 'spring' as const, stiffness: 380, damping: 34, mass: 0.78 };
+const CHECK_POP_SPRING = { type: 'spring' as const, stiffness: 520, damping: 28, mass: 0.65 };
+
 const ANSI_SGR_RE = /\x1b\[([0-9;]*)m/g;
 const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const ANSI_OTHER_RE = /\x1b\[[0-9;?]*[A-LN-Za-z]/g;
 
 const ANSI_VAR_MAP: Record<number, string> = {
-  30: 'var(--act-ink-3)',
-  31: 'var(--act-danger)',
-  32: 'var(--act-green)',
+  30: 'var(--hi0-ink-tertiary, #616775)',
+  31: 'var(--hi0-danger, #c93838)',
+  32: 'var(--hi0-success, #16803f)',
   33: 'var(--hi0-warning, #b5660a)',
-  34: 'var(--act-accent)',
+  34: 'var(--hi0-accent, #1868c4)',
   35: '#8b5cf6',
   36: '#0891b2',
-  37: 'var(--act-ink)',
-  90: 'var(--act-ink-3)',
-  91: 'var(--act-danger)',
-  92: 'var(--act-green)',
+  37: 'var(--hi0-ink, #1c1f26)',
+  90: 'var(--hi0-ink-tertiary, #616775)',
+  91: 'var(--hi0-danger, #e5484d)',
+  92: 'var(--hi0-success, #2bc268)',
   93: 'var(--hi0-warning, #d97706)',
-  94: 'var(--act-accent)',
+  94: 'var(--hi0-accent, #3888f0)',
   95: '#a78bfa',
   96: '#06b6d4',
-  97: 'var(--act-ink-strong)',
+  97: 'var(--hi0-ink-strong, #111318)',
 };
 
 function parseAnsiSpans(input: string): AnsiSpan[] {
@@ -128,8 +171,11 @@ function parseAnsiSpans(input: string): AnsiSpan[] {
 }
 
 function formatDurationMs(ms?: number, running = false): string {
-  if (typeof ms !== 'number' || !Number.isFinite(ms)) return running ? '0s' : '';
-  if (ms < 1000) return `${Math.max(1, Math.round(ms))}ms`;
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return running ? '0.0s' : '';
+  if (running && ms < 100) return '0.0s';
+  if (ms < 1000) {
+    return running ? `${(ms / 1000).toFixed(1)}s` : `${Math.max(1, Math.round(ms))}ms`;
+  }
   const sec = ms / 1000;
   if (sec < 60) return `${sec.toFixed(1)}s`;
   const min = Math.floor(sec / 60);
@@ -158,19 +204,8 @@ function AgentBrandMark({
 }) {
   const key = id.toLowerCase();
   const c = colored && color ? color : 'currentColor';
-
-  if (key === 'all') {
-    return (
-      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-        <rect x="2.2" y="2.2" width="4.4" height="4.4" rx="1.2" />
-        <rect x="9.4" y="2.2" width="4.4" height="4.4" rx="1.2" />
-        <rect x="2.2" y="9.4" width="4.4" height="4.4" rx="1.2" />
-        <rect x="9.4" y="9.4" width="4.4" height="4.4" rx="1.2" />
-      </svg>
-    );
-  }
-
   const meta = resolveBuiltinMeta(key);
+
   if (meta) {
     return (
       <img
@@ -188,59 +223,318 @@ function AgentBrandMark({
 
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <circle cx="8" cy="8" r="5.4" stroke={c} strokeWidth="1.35" />
-      <circle cx="8" cy="8" r="2" fill={c} />
+      <circle cx="8" cy="8" r="5.4" stroke={c} strokeWidth="1.4" opacity="0.45" />
+      <circle cx="8" cy="8" r="2.2" fill={c} />
     </svg>
   );
 }
 
-function collectStepFiles(entry: LiveActivityEntry): Array<{ path: string; label: string }> {
-  const seen = new Set<string>();
-  const out: Array<{ path: string; label: string }> = [];
-  const push = (rawPath: string, title?: string) => {
-    const clean = rawPath.trim();
-    if (!clean) return;
-    const norm = normalizeWorkspaceRel(clean);
-    if (seen.has(norm)) return;
-    seen.add(norm);
-    const base = clean.split('/').pop() || clean;
-    out.push({ path: clean, label: title && title !== base ? `${base} · ${title}` : base });
-  };
+/**
+ * Kites Motion `onboarding-checklist-286937`:
+ * Segmented circular SVG progress ring that morphs into a soft filled badge when completed.
+ */
+function SegmentedProgressRing({
+  segments,
+  status,
+  reducedMotion,
+}: {
+  segments: ReadonlyArray<'done' | 'active' | 'error' | 'pending'>;
+  status: RunStory['status'];
+  reducedMotion: boolean;
+}) {
+  if (status === 'ok') {
+    return (
+      <motion.span
+        key="ring-done"
+        className="hi0-act-ring-badge hi0-act-ring-badge--ok"
+        initial={reducedMotion ? false : { scale: 0.76, opacity: 0 }}
+        animate={{ scale: 1, opacity: 1 }}
+        transition={reducedMotion ? { duration: 0 } : CHECK_POP_SPRING}
+        aria-hidden="true"
+      >
+        <svg width="26" height="26" viewBox="0 0 26 26" fill="none">
+          <circle cx="13" cy="13" r="11" fill="currentColor" fillOpacity="0.14" />
+          <circle cx="13" cy="13" r="10.25" stroke="currentColor" strokeWidth="1.8" strokeOpacity="0.88" />
+          <motion.path
+            d="M8.8 13.3L11.6 16.1L17.4 10.2"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            initial={reducedMotion ? false : { pathLength: 0 }}
+            animate={{ pathLength: 1 }}
+            transition={reducedMotion ? { duration: 0 } : { duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+          />
+        </svg>
+      </motion.span>
+    );
+  }
+
+  if (status === 'error' || status === 'blocked') {
+    const tone = status === 'error' ? 'error' : 'blocked';
+    return (
+      <span className={`hi0-act-ring-badge hi0-act-ring-badge--${tone}`} aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 26 26" fill="none">
+          <circle cx="13" cy="13" r="11" fill="currentColor" fillOpacity="0.14" />
+          <circle cx="13" cy="13" r="10.25" stroke="currentColor" strokeWidth="1.8" strokeOpacity="0.88" />
+          {status === 'error' ? (
+            <path
+              d="M10 10L16 16M16 10L10 16"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+            />
+          ) : (
+            <path
+              d="M13 9V13.6M13 16.8H13.01"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          )}
+        </svg>
+      </span>
+    );
+  }
+
+  const count = Math.max(1, Math.min(8, segments.length || 1));
+  const r = 10.25;
+  const c = 2 * Math.PI * r;
+  const gapDeg = count === 1 ? 72 : Math.min(28, 128 / count);
+  const segDeg = 360 / count - gapDeg;
+  const segLen = Math.max(2.5, (segDeg / 360) * c);
+
+  return (
+    <span className="hi0-act-ring" aria-hidden="true">
+      <svg width="26" height="26" viewBox="0 0 26 26" fill="none">
+        {Array.from({ length: count }, (_, idx) => {
+          const segState = segments[idx] ?? 'pending';
+          const rot = -90 + idx * (360 / count) + gapDeg / 2;
+          return (
+            <circle
+              key={idx}
+              cx="13"
+              cy="13"
+              r={r}
+              fill="none"
+              strokeWidth="2.35"
+              strokeLinecap="round"
+              strokeDasharray={`${segLen} ${c}`}
+              transform={`rotate(${rot} 13 13)`}
+              className={`hi0-act-ring__seg hi0-act-ring__seg--${segState}`}
+            />
+          );
+        })}
+      </svg>
+    </span>
+  );
+}
+
+/**
+ * Solid filled status dot/check matching `onboarding-checklist-286937` & `ai-task-list-771709`.
+ */
+function ChecklistStatusGlyph({
+  status,
+  kind,
+  reducedMotion,
+}: {
+  status: 'running' | 'ok' | 'error' | 'blocked';
+  kind?: string | null;
+  reducedMotion: boolean;
+}) {
+  if (status === 'running') {
+    return (
+      <span className="hi0-act-check-slot hi0-act-check-slot--running" aria-hidden="true">
+        <PixelStatusMatrix
+          variant={resolvePixelVariantForPhase(kind)}
+          color="var(--hi0-accent, #1868c4)"
+          size={15}
+        />
+      </span>
+    );
+  }
+
+  if (status === 'error') {
+    return (
+      <span className="hi0-act-check-circle hi0-act-check-circle--error" aria-hidden="true">
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+          <path d="M2.8 2.8L7.2 7.2M7.2 2.8L2.8 7.2" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" />
+        </svg>
+      </span>
+    );
+  }
+
+  if (status === 'blocked') {
+    return (
+      <span className="hi0-act-check-circle hi0-act-check-circle--blocked" aria-hidden="true">
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+          <path d="M5 2.4V5.5M5 7.6H5.01" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+        </svg>
+      </span>
+    );
+  }
+
+  return (
+    <motion.span
+      className="hi0-act-check-circle hi0-act-check-circle--ok"
+      initial={reducedMotion ? false : { scale: 0.65, opacity: 0 }}
+      animate={{ scale: 1, opacity: 1 }}
+      transition={reducedMotion ? { duration: 0 } : CHECK_POP_SPRING}
+      aria-hidden="true"
+    >
+      <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+        <path
+          d="M2.15 5.2L4.1 7.15L7.95 3.1"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </motion.span>
+  );
+}
+
+/**
+ * Kites Motion `copy-button-that-survives-spam-clicks-973242`:
+ * Timer-resetting copy trigger with animated stroke-draw checkmark.
+ */
+function SpamSafeCopyButton({
+  copied,
+  label,
+  title,
+  compact = false,
+  reducedMotion,
+  onCopy,
+}: {
+  copied: boolean;
+  label?: string;
+  title: string;
+  compact?: boolean;
+  reducedMotion: boolean;
+  onCopy: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={compact ? 'hi0-act-copy-btn hi0-act-copy-btn--compact' : 'hi0-act-copy-btn'}
+      data-copied={copied}
+      title={title}
+      aria-label={title}
+      onClick={(ev) => {
+        ev.stopPropagation();
+        onCopy();
+      }}
+    >
+      <AnimatePresence mode="wait" initial={false}>
+        {copied ? (
+          <motion.span
+            key="copied"
+            className="hi0-act-copy-btn__glyph"
+            initial={reducedMotion ? false : { scale: 0.72, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            exit={reducedMotion ? undefined : { scale: 0.72, opacity: 0 }}
+            transition={{ duration: 0.14 }}
+            aria-hidden="true"
+          >
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none">
+              <motion.path
+                d="M2.9 7.3L5.6 10L11.1 4.2"
+                stroke="currentColor"
+                strokeWidth="1.85"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                initial={reducedMotion ? false : { pathLength: 0 }}
+                animate={{ pathLength: 1 }}
+                transition={reducedMotion ? { duration: 0 } : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              />
+            </svg>
+          </motion.span>
+        ) : (
+          <motion.span
+            key="idle"
+            className="hi0-act-copy-btn__glyph"
+            initial={reducedMotion ? false : { scale: 0.85, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            exit={reducedMotion ? undefined : { scale: 0.85, opacity: 0 }}
+            transition={{ duration: 0.12 }}
+            aria-hidden="true"
+          >
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none">
+              <rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.6" stroke="currentColor" strokeWidth="1.35" />
+              <path
+                d="M2.8 9.2V3.6C2.8 3.16 3.16 2.8 3.6 2.8H9.2"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinecap="round"
+              />
+            </svg>
+          </motion.span>
+        )}
+      </AnimatePresence>
+      {label ? <span>{label}</span> : null}
+    </button>
+  );
+}
+
+function classifyDeliverableTone(name: string): { tone: DeliverableTone; isImage: boolean } {
+  const ext = extOfName(name);
+  if (ACTIVITY_IMAGE_EXTS.has(ext)) return { tone: 'image', isImage: true };
+  if (ext === '.html' || ext === '.htm') return { tone: 'web', isImage: false };
+  if (ext === '.csv' || ext === '.tsv' || ext === '.xlsx' || ext === '.parquet') {
+    return { tone: 'data', isImage: false };
+  }
+  if (classifyWorkspaceFile(name).isCode) return { tone: 'code', isImage: false };
+  return { tone: 'doc', isImage: false };
+}
+
+function DeliverableIcon({ tone }: { tone: DeliverableTone }) {
+  if (tone === 'web') return <Globe size={14.5} aria-hidden="true" />;
+  if (tone === 'data') return <FileSpreadsheet size={14.5} aria-hidden="true" />;
+  if (tone === 'code') return <FileCode2 size={14.5} aria-hidden="true" />;
+  return <FileText size={14.5} aria-hidden="true" />;
+}
+
+function buildDeliverableThumbUrl(relPath: string, mtimeMs?: number): string {
+  const ext = extOfName(relPath);
+  const qs = mtimeMs ? `&t=${Math.round(mtimeMs)}` : '';
+  if (ext === '.svg') {
+    return `/api/space/file?path=${encodeURIComponent(relPath)}${qs}`;
+  }
+  return `/api/space/thumb?path=${encodeURIComponent(relPath)}&w=160${qs}`;
+}
+
+function collectStepRawFiles(entry: LiveActivityEntry): Array<{ rawPath: string; title?: string }> {
+  const out: Array<{ rawPath: string; title?: string }> = [];
   for (const d of entry.deliveredOutputs ?? []) {
-    push(d.path, d.title);
+    if (d.path) out.push({ rawPath: d.path, title: d.title });
   }
   if (entry.savedPath) {
-    push(entry.savedPath);
+    out.push({ rawPath: entry.savedPath });
   }
   for (const p of entry.workspaceDiff ?? []) {
-    push(p);
+    const cleaned = p.replace(/^[+-~?]\s+/, '').trim();
+    if (cleaned) out.push({ rawPath: cleaned });
   }
   return out;
 }
 
+function stripInternalTags(raw: string): string {
+  return raw
+    .replace(/<hi0_present\b[^>]*\/?>/gi, '')
+    .replace(/<\/hi0_present>/gi, '')
+    .trim();
+}
+
 function buildStepCopyText(entry: LiveActivityEntry, localizedSummary: string): string {
-  const parts: string[] = [];
-  parts.push(`[${entry.tool}] ${localizedSummary}`);
+  const parts: string[] = [`[${entry.tool}] ${localizedSummary}`];
   if (entry.command) parts.push(`$ ${entry.command}`);
   if (entry.code) parts.push(entry.code);
   if (entry.inputPreview) parts.push(entry.inputPreview);
-  if (entry.outputTail) parts.push(entry.outputTail);
-  if (entry.resultPreview) parts.push(entry.resultPreview);
+  if (entry.outputTail) parts.push(stripInternalTags(entry.outputTail));
+  if (entry.resultPreview) parts.push(stripInternalTags(entry.resultPreview));
   if (entry.errorMessage) parts.push(`ERROR: ${entry.errorMessage}`);
-  return parts.join('\n\n').trim();
-}
-
-function TuiStatusGlyph({ status }: { status: LiveActivityEntry['status'] | LiveTracePhase['status'] }) {
-  if (status === 'running') {
-    return <span className="hi0-tui-glyph hi0-tui-glyph--running" aria-hidden="true">●</span>;
-  }
-  if (status === 'error') {
-    return <span className="hi0-tui-glyph hi0-tui-glyph--error" aria-hidden="true">✗</span>;
-  }
-  if (status === 'blocked') {
-    return <span className="hi0-tui-glyph hi0-tui-glyph--blocked" aria-hidden="true">⊘</span>;
-  }
-  return <span className="hi0-tui-glyph hi0-tui-glyph--ok" aria-hidden="true">✓</span>;
+  return parts.filter(Boolean).join('\n\n').trim();
 }
 
 export function Hi0ActivityApp({
@@ -257,27 +551,82 @@ export function Hi0ActivityApp({
   initialTarget,
   onOpenOutput,
 }: Hi0ActivityAppProps) {
-  const { t, tp, locale } = useI18n();
+  const { t, locale } = useI18n();
   const isZh = locale.startsWith('zh');
   const reducedMotion = useReducedMotion() ?? false;
+
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const copyTimersRef = useRef<Record<string, number>>({});
+  const autoSwitchedEmptyMcpRef = useRef(false);
+
   const [osUsers, setOsUsers] = useState<ActivityOsUserSummary[]>([]);
   const [hostClients, setHostClients] = useState<ActivityHostClientSummary[]>([]);
   const [clientsLoaded, setClientsLoaded] = useState(false);
-  const autoSwitchedEmptyMcpRef = useRef(false);
   const [usersRev, setUsersRev] = useState(0);
-  const [railView, setRailView] = useState<RailView>(() =>
+
+  const [topMode, setTopMode] = useState<TopMode>(() =>
     initialTarget === 'mcp' || initialTarget === 'resources' ? initialTarget : 'activity',
   );
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
-  const [streamFilter, setStreamFilter] = useState<StreamFilter>('all');
-  const [streamCollapsed, setStreamCollapsed] = useState(false);
-  const [selection, setSelection] = useState<ActivitySelection | null>(null);
-  const [expandedCodeIds, setExpandedCodeIds] = useState<Record<string, boolean>>({});
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [manualCollapsed, setManualCollapsed] = useState<boolean | null>(null);
+  const [autoNarrow, setAutoNarrow] = useState(false);
+
+  const [toggledPhases, setToggledPhases] = useState<Record<string, boolean>>({});
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const [stepConsoleTabs, setStepConsoleTabs] = useState<Record<string, ConsolePaneTab>>({});
+  const [expandedHistoryRuns, setExpandedHistoryRuns] = useState<Record<string, boolean>>({});
+  const [copiedKeys, setCopiedKeys] = useState<Record<string, boolean>>({});
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const railCollapsed = manualCollapsed ?? autoNarrow;
+
+  useEffect(() => {
+    return () => {
+      for (const timerId of Object.values(copyTimersRef.current)) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, []);
+
+  // Auto-collapse sidebar into 56px icon rail when Hi0NativeWindow is snapped narrow (< 680px)
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((items) => {
+      const w = items[0]?.contentRect.width ?? 900;
+      const narrow = w < 680;
+      setAutoNarrow((prev) => {
+        if (prev !== narrow) {
+          setManualCollapsed(null);
+        }
+        return narrow;
+      });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Cmd/Ctrl + B keyboard shortcut to toggle sidebar ↔ icon rail
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'b') {
+        const root = shellRef.current;
+        if (!root) return;
+        const winEl = root.closest('.hi0-window--native');
+        if (winEl && winEl.getAttribute('data-focused') === 'false') return;
+        ev.preventDefault();
+        setManualCollapsed((cur) => !(cur ?? autoNarrow));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [autoNarrow]);
 
   useEffect(() => {
     if (initialTarget === 'mcp' || initialTarget === 'resources') {
-      setRailView(initialTarget);
+      setTopMode(initialTarget);
+    } else if (initialTarget === 'stream' || initialTarget === 'activity') {
+      setTopMode('activity');
     }
   }, [initialTarget]);
 
@@ -312,6 +661,20 @@ export function Hi0ActivityApp({
     };
   }, [usersRev, agentRevision]);
 
+  const anyRunning = useMemo(
+    () =>
+      entries.some((e) => e.status === 'running') ||
+      liveHierarchies.some((h) => h.turnStatus === 'running'),
+    [entries, liveHierarchies],
+  );
+
+  useEffect(() => {
+    if (!anyRunning) return;
+    setNowTick(Date.now());
+    const timer = window.setInterval(() => setNowTick(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [anyRunning]);
+
   const agents = useMemo(
     () => selectRegisteredActivityAgents(osUsers, entries, hostClients),
     [entries, hostClients, osUsers],
@@ -323,602 +686,804 @@ export function Hi0ActivityApp({
     return m;
   }, [agents]);
 
-  const scopedEntries = useMemo(() => {
-    return entries.filter((e) => {
-      const uid = e.userId || e.client || 'agent';
-      if (selectedUserId && uid !== selectedUserId) return false;
-      if (streamFilter === 'running' && e.status !== 'running') return false;
-      return true;
-    });
-  }, [entries, selectedUserId, streamFilter]);
-
-  const scopedHierarchies = useMemo(() => {
-    return liveHierarchies.filter((h) => {
-      const uid = h.userId || h.client || 'agent';
-      if (selectedUserId && uid !== selectedUserId) return false;
-      if (
-        streamFilter === 'running' &&
-        h.turnStatus !== 'running' &&
-        !h.phases.some((p) => p.status === 'running')
-      ) {
-        return false;
+  const outputByRel = useMemo(() => {
+    const m = new Map<string, LiveWorkspaceOutput>();
+    for (const o of recentOutputs) {
+      if (!o.isDirectory) {
+        m.set(normalizeWorkspaceRel(o.path), o);
       }
-      return true;
-    });
-  }, [liveHierarchies, selectedUserId, streamFilter]);
+    }
+    return m;
+  }, [recentOutputs]);
 
   const fileOutputs = useMemo(
     () => recentOutputs.filter((o) => !o.isDirectory),
     [recentOutputs],
   );
 
-  // If Activity is opened in a completely empty system (no connected agent, no runs, no outputs),
-  // guide the user straight to the Connect AI Clients view instead of showing two blank panes.
+  const connectedClientCount = useMemo(() => {
+    const ids = new Set<string>();
+    for (const c of hostClients) {
+      if (c.connected) ids.add(c.userId || c.id);
+    }
+    for (const a of agents) {
+      ids.add(a.id);
+    }
+    return ids.size;
+  }, [agents, hostClients]);
+
+  // Guide completely fresh unconnected workspaces directly to AI Clients setup
   useEffect(() => {
     if (demoMode || !clientsLoaded || autoSwitchedEmptyMcpRef.current) return;
     if (initialTarget === 'resources') return;
-    const anyConnectedBuiltin = hostClients.some((c) => c.connected);
     const isEmptyUnconnected =
-      !anyConnectedBuiltin &&
-      agents.length === 0 &&
+      connectedClientCount === 0 &&
       entries.length === 0 &&
+      liveHierarchies.length === 0 &&
       fileOutputs.length === 0;
     if (isEmptyUnconnected) {
       autoSwitchedEmptyMcpRef.current = true;
-      setRailView('mcp');
+      setTopMode('mcp');
     }
-  }, [demoMode, clientsLoaded, hostClients, agents.length, entries.length, fileOutputs.length, initialTarget]);
+  }, [
+    demoMode,
+    clientsLoaded,
+    connectedClientCount,
+    entries.length,
+    liveHierarchies.length,
+    fileOutputs.length,
+    initialTarget,
+  ]);
 
-  // Resolve active right-pane target strictly following the left-side selection
-  const resolvedTarget = useMemo(() => {
-    if (selection?.kind === 'step') {
-      const step =
-        scopedEntries.find((e) => e.actionId === selection.actionId) ??
-        entries.find((e) => e.actionId === selection.actionId);
-      if (step) {
-        const parentHierarchy =
-          scopedHierarchies.find((h) => h.traceId === step.traceId) ??
-          liveHierarchies.find((h) => h.traceId === step.traceId) ??
-          null;
-        const parentPhase =
-          parentHierarchy && step.phaseId
-            ? parentHierarchy.phases.find((p) => p.id === step.phaseId) ?? null
-            : null;
-        return { kind: 'step' as const, step, hierarchy: parentHierarchy, phase: parentPhase };
+  // Build unified RunStory objects (combining liveHierarchies + standalone entries)
+  const runStories = useMemo<RunStory[]>(() => {
+    const stories: RunStory[] = [];
+    const claimedActionIds = new Set<string>();
+
+    const collectDeliverables = (
+      phases: readonly LiveTracePhase[],
+      steps: readonly LiveActivityEntry[],
+    ): RunDeliverable[] => {
+      const seen = new Set<string>();
+      const list: RunDeliverable[] = [];
+      const pushPath = (rawPath: string, title?: string) => {
+        const clean = rawPath.replace(/^[+-~?]\s+/, '').trim();
+        if (!clean) return;
+        const rel = normalizeWorkspaceRel(clean);
+        if (!rel || seen.has(rel)) return;
+        seen.add(rel);
+        const hit = outputByRel.get(rel);
+        const name = hit?.name || rel.split('/').pop() || rel;
+        const { tone, isImage } = classifyDeliverableTone(name);
+        list.push({
+          relPath: rel,
+          rawPath: clean,
+          name,
+          title: title && title !== name ? title : undefined,
+          size: hit?.size ?? 0,
+          mtimeMs: hit?.mtimeMs,
+          tone,
+          isImage,
+        });
+      };
+
+      for (const s of steps) {
+        for (const f of collectStepRawFiles(s)) {
+          pushPath(f.rawPath, f.title);
+        }
       }
-    }
-    if (selection?.kind === 'phase') {
-      const h = scopedHierarchies.find((item) => item.traceId === selection.traceId);
-      const p = h?.phases.find((item) => item.id === selection.phaseId);
-      if (h && p) {
-        return { kind: 'phase' as const, hierarchy: h, phase: p };
+      for (const p of phases) {
+        for (const outPath of p.outputs ?? []) {
+          pushPath(outPath);
+        }
       }
-    }
-    if (selection?.kind === 'session') {
-      const h = scopedHierarchies.find((item) => item.traceId === selection.traceId);
-      if (h) {
-        return { kind: 'session' as const, hierarchy: h };
+      return list;
+    };
+
+    for (const h of liveHierarchies) {
+      const uid = h.userId || h.client || 'agent';
+      if (selectedUserId && uid !== selectedUserId) continue;
+
+      const matchedSteps = entries
+        .filter((e) => {
+          if (e.traceId && e.traceId === h.traceId) {
+            if (e.turnId && h.turnId && e.turnId !== h.turnId) return false;
+            return true;
+          }
+          return false;
+        })
+        .sort((a, b) => a.startedAt - b.startedAt);
+
+      for (const s of matchedSteps) claimedActionIds.add(s.actionId);
+
+      const isRunning =
+        h.turnStatus === 'running' ||
+        h.phases.some((p) => p.status === 'running') ||
+        matchedSteps.some((s) => s.status === 'running');
+
+      const stepsByPhase = new Map<string, LiveActivityEntry[]>();
+      const phaseIds = new Set(h.phases.map((p) => p.id));
+      const ungroupedSteps: LiveActivityEntry[] = [];
+
+      for (const s of matchedSteps) {
+        if (s.phaseId && phaseIds.has(s.phaseId)) {
+          const arr = stepsByPhase.get(s.phaseId) ?? [];
+          arr.push(s);
+          stepsByPhase.set(s.phaseId, arr);
+        } else {
+          ungroupedSteps.push(s);
+        }
       }
+
+      const activePhase =
+        (h.activePhaseId ? h.phases.find((p) => p.id === h.activePhaseId) : null) ??
+        h.phases[h.phases.length - 1] ??
+        null;
+      const localizedPhaseTitle = activePhase ? formatTracePhaseTitle(activePhase, locale) : '';
+      const title =
+        h.traceTitle?.trim() ||
+        h.turnTitle?.trim() ||
+        localizedPhaseTitle ||
+        (matchedSteps[0] ? formatActivitySummary(matchedSteps[0], locale) : 'Agent Run');
+      const subtitle =
+        isRunning && localizedPhaseTitle && localizedPhaseTitle !== title
+          ? localizedPhaseTitle
+          : h.turnTitle && h.turnTitle !== title
+            ? h.turnTitle
+            : undefined;
+
+      const agentMeta = agentById.get(uid);
+      const agentName = h.userDisplayName || agentMeta?.name || h.client || 'Agent';
+      const status: RunStory['status'] = isRunning
+        ? 'running'
+        : h.turnStatus === 'error' || matchedSteps.some((s) => s.status === 'error')
+          ? 'error'
+          : h.turnStatus === 'blocked' || matchedSteps.some((s) => s.status === 'blocked')
+            ? 'blocked'
+            : 'ok';
+
+      stories.push({
+        traceId: `${h.traceId}:${h.turnId || '0'}`,
+        userId: uid,
+        client: h.client,
+        agentName,
+        agentColor: h.userColor || agentMeta?.color,
+        title,
+        subtitle,
+        status,
+        startedAt: h.turnStartedAt || matchedSteps[0]?.startedAt || Date.now(),
+        elapsedMs: h.turnElapsedMs,
+        stepCount: Math.max(h.stepCount, matchedSteps.length),
+        phases: h.phases,
+        stepsByPhase,
+        ungroupedSteps,
+        allSteps: matchedSteps,
+        deliverables: collectDeliverables(h.phases, matchedSteps),
+      });
     }
-    if (scopedHierarchies.length > 0) {
-      return { kind: 'session' as const, hierarchy: scopedHierarchies[0] };
+
+    const orphanGroups = new Map<string, LiveActivityEntry[]>();
+    for (const e of entries) {
+      if (claimedActionIds.has(e.actionId)) continue;
+      const uid = e.userId || e.client || 'agent';
+      if (selectedUserId && uid !== selectedUserId) continue;
+      const groupKey = e.traceId || e.sessionId || uid;
+      const list = orphanGroups.get(groupKey) ?? [];
+      list.push(e);
+      orphanGroups.set(groupKey, list);
     }
-    return null;
-  }, [entries, liveHierarchies, scopedEntries, scopedHierarchies, selection]);
 
-  const selectedTraceId =
-    resolvedTarget?.kind === 'session' || resolvedTarget?.kind === 'phase'
-      ? resolvedTarget.hierarchy.traceId
-      : resolvedTarget?.kind === 'step'
-        ? resolvedTarget.hierarchy?.traceId ?? null
-        : null;
+    for (const [groupKey, list] of orphanGroups.entries()) {
+      const sorted = [...list].sort((a, b) => a.startedAt - b.startedAt);
+      const isRunning = sorted.some((s) => s.status === 'running');
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      const uid = first.userId || first.client || 'agent';
+      const agentMeta = agentById.get(uid);
+      const agentName = first.userDisplayName || agentMeta?.name || first.client || 'Agent';
+      const status: RunStory['status'] = isRunning
+        ? 'running'
+        : sorted.some((s) => s.status === 'error')
+          ? 'error'
+          : sorted.some((s) => s.status === 'blocked')
+            ? 'blocked'
+            : 'ok';
+      const totalElapsed =
+        last.finishedAt && first.startedAt
+          ? Math.max(0, last.finishedAt - first.startedAt)
+          : sorted.reduce((acc, s) => acc + (s.elapsedMs ?? 0), 0);
 
-  const selectedPhaseId =
-    resolvedTarget?.kind === 'phase' ? resolvedTarget.phase.id : null;
+      stories.push({
+        traceId: `orphan:${groupKey}`,
+        userId: uid,
+        client: first.client,
+        agentName,
+        agentColor: first.userColor || agentMeta?.color,
+        title: first.traceTitle || formatActivitySummary(last, locale),
+        status,
+        startedAt: first.startedAt,
+        elapsedMs: totalElapsed,
+        stepCount: sorted.length,
+        phases: [],
+        stepsByPhase: new Map(),
+        ungroupedSteps: sorted,
+        allSteps: sorted,
+        deliverables: collectDeliverables([], sorted),
+      });
+    }
 
-  const selectedActionId =
-    resolvedTarget?.kind === 'step' ? resolvedTarget.step.actionId : null;
-
-  const selectedAgent = selectedUserId ? agentById.get(selectedUserId) ?? null : null;
-  const anyRunning = entries.some((e) => e.status === 'running');
-
-  function getStepsForHierarchy(hierarchy: LiveActivityHierarchy, phaseId?: string): LiveActivityEntry[] {
-    return entries
-      .filter((e) => {
-        if (e.traceId && e.traceId !== hierarchy.traceId) return false;
-        if (e.turnId && e.turnId !== hierarchy.turnId) return false;
-        if (phaseId && e.phaseId !== phaseId) return false;
-        return true;
-      })
-      .sort((a, b) => a.startedAt - b.startedAt);
-  }
+    return stories.sort((a, b) => {
+      if ((a.status === 'running') !== (b.status === 'running')) {
+        return a.status === 'running' ? -1 : 1;
+      }
+      return b.startedAt - a.startedAt;
+    });
+  }, [agentById, entries, liveHierarchies, locale, outputByRel, selectedUserId]);
 
   function triggerCopy(key: string, text: string) {
     if (!text) return;
     void navigator.clipboard?.writeText(text).catch(() => null);
-    setCopiedId(key);
-    window.setTimeout(() => {
-      setCopiedId((cur) => (cur === key ? null : cur));
+    if (copyTimersRef.current[key]) {
+      window.clearTimeout(copyTimersRef.current[key]);
+    }
+    setCopiedKeys((prev) => ({ ...prev, [key]: true }));
+    copyTimersRef.current[key] = window.setTimeout(() => {
+      setCopiedKeys((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      delete copyTimersRef.current[key];
     }, 1500);
   }
 
-  function renderCodeBlock(code: string, langLabel: string, keyId: string, compact: boolean): ReactNode {
-    const allLines = code.replace(/\r\n/g, '\n').split('\n');
-    const isExpanded = Boolean(expandedCodeIds[keyId]) || !compact || allLines.length <= 14;
-    const shownLines = isExpanded ? allLines : allLines.slice(0, 12);
-    return (
-      <div className="hi0-tui-section">
-        <div className="hi0-tui-section__head">
-          <span className="hi0-tui-section__label">▸ {langLabel}</span>
-          <button
-            type="button"
-            className="hi0-tui-inline-btn"
-            onClick={() => triggerCopy(`code:${keyId}`, code)}
-          >
-            {copiedId === `code:${keyId}` ? <Check size={11} /> : <Copy size={11} />}
-            <span>{copiedId === `code:${keyId}` ? (isZh ? '已复制' : 'Copied') : (isZh ? '复制' : 'Copy')}</span>
-          </button>
-        </div>
-        <div className="hi0-tui-code">
-          {shownLines.map((line, idx) => (
-            <div key={idx} className="hi0-tui-code__line">
-              <span className="hi0-tui-code__ln">{idx + 1}</span>
-              <span className="hi0-tui-code__src">{line || ' '}</span>
-            </div>
-          ))}
-        </div>
-        {compact && allLines.length > 14 ? (
-          <button
-            type="button"
-            className="hi0-tui-more-btn"
-            onClick={() =>
-              setExpandedCodeIds((prev) => ({ ...prev, [keyId]: !prev[keyId] }))
-            }
-          >
-            {isExpanded
-              ? isZh
-                ? '收起源码'
-                : 'Collapse script'
-              : isZh
-                ? `展开全部源码（共 ${allLines.length} 行）`
-                : `Show all ${allLines.length} lines`}
-          </button>
-        ) : null}
-      </div>
-    );
+  function buildRunCopyPayload(story: RunStory): string {
+    const lines = [`# ${story.title} (${story.agentName})`];
+    for (const s of story.allSteps) {
+      lines.push(buildStepCopyText(s, formatActivitySummary(s, locale)));
+    }
+    return lines.join('\n\n').trim();
   }
 
-  function renderStepBlock(
-    step: LiveActivityEntry,
-    opts: { standalone: boolean },
-  ): ReactNode {
-    const localizedSummary = formatActivitySummary(step, locale);
-    const toolLabel = formatMcpToolName(step.tool, locale);
-    const files = collectStepFiles(step);
-    const outputSpans = step.outputTail ? parseAnsiSpans(step.outputTail) : [];
-    const elapsedText = formatDurationMs(step.elapsedMs, step.status === 'running');
-    const hasDetails = Boolean(
-      step.command ||
-        step.code ||
-        step.inputPreview ||
-        step.outputTail ||
-        step.resultPreview ||
-        step.errorMessage ||
-        files.length > 0 ||
-        step.status === 'running',
-    );
-    const metaItems: string[] = [];
-    if (step.language) metaItems.push(step.language);
-    if (step.cwd) metaItems.push(step.cwd);
-    if (typeof step.rpcCount === 'number' && step.rpcCount > 0) {
-      metaItems.push(`${step.rpcCount} RPC${step.rpcCount === 1 ? '' : 's'}`);
+  function isPhaseOpen(story: RunStory, phase: LiveTracePhase): boolean {
+    const key = `${story.traceId}::${phase.id}`;
+    if (key in toggledPhases) {
+      return toggledPhases[key];
     }
-    if (elapsedText) metaItems.push(elapsedText);
-    if (step.startedAt) metaItems.push(formatClockTime(step.startedAt, true));
+    if (phase.status === 'running' || phase.status === 'error' || phase.status === 'blocked') {
+      return true;
+    }
+    if (story.phases.length === 1 && phase.stepCount <= 5) {
+      return true;
+    }
+    return false;
+  }
 
-    const paramLines = step.inputPreview ? step.inputPreview.split('\n') : [];
+  function togglePhase(story: RunStory, phase: LiveTracePhase, currentOpen: boolean) {
+    const key = `${story.traceId}::${phase.id}`;
+    setToggledPhases((prev) => ({ ...prev, [key]: !currentOpen }));
+  }
+
+  function isStepDrawerOpen(step: LiveActivityEntry): boolean {
+    if (step.actionId in expandedSteps) {
+      return expandedSteps[step.actionId];
+    }
+    return step.status === 'running' || step.status === 'error';
+  }
+
+  function renderStepNode(step: LiveActivityEntry, standalone = false): ReactNode {
+    const summary = formatActivitySummary(step, locale);
+    const toolLabel = formatMcpToolName(step.tool, locale);
+    const elapsed = formatDurationMs(step.elapsedMs, step.status === 'running');
+
+    const cleanedTail = step.outputTail ? stripInternalTags(step.outputTail) : '';
+    const cleanedResult = step.resultPreview ? stripInternalTags(step.resultPreview) : '';
+    const outputSpans = cleanedTail ? parseAnsiSpans(cleanedTail) : [];
+
+    const hasOutput = Boolean(step.command || outputSpans.length > 0 || cleanedResult || step.status === 'running');
+    const scriptText = (step.code || step.inputPreview || '').trim();
+    const hasScript = scriptText.length > 0;
+    const inspectable = hasOutput || hasScript;
+    const drawerOpen = inspectable && isStepDrawerOpen(step);
+
+    const activePane: ConsolePaneTab =
+      hasOutput && hasScript
+        ? stepConsoleTabs[step.actionId] ?? 'output'
+        : hasScript && !hasOutput
+          ? 'script'
+          : 'output';
+
+    const copyContent =
+      activePane === 'script'
+        ? scriptText
+        : [step.command ? `$ ${step.command}` : '', cleanedTail || cleanedResult]
+            .filter(Boolean)
+            .join('\n')
+            .trim();
 
     return (
-      <article
+      <div
         key={step.actionId}
-        className="hi0-tui-step"
-        data-standalone={opts.standalone}
+        className={standalone ? 'hi0-act-step hi0-act-step--standalone' : 'hi0-act-step'}
         data-status={step.status}
+        data-open={drawerOpen}
       >
         <div
-          className="hi0-tui-step__head"
-          data-clickable={!opts.standalone}
-          role={!opts.standalone ? 'button' : undefined}
-          tabIndex={!opts.standalone ? 0 : undefined}
-          onClick={!opts.standalone ? () => setSelection({ kind: 'step', actionId: step.actionId }) : undefined}
+          role={inspectable ? 'button' : undefined}
+          tabIndex={inspectable ? 0 : undefined}
+          aria-expanded={inspectable ? drawerOpen : undefined}
+          className="hi0-act-step__row"
+          data-clickable={inspectable}
+          onClick={
+            inspectable
+              ? () => setExpandedSteps((prev) => ({ ...prev, [step.actionId]: !drawerOpen }))
+              : undefined
+          }
           onKeyDown={
-            !opts.standalone
+            inspectable
               ? (ev) => {
                   if (ev.key === 'Enter' || ev.key === ' ') {
                     ev.preventDefault();
-                    setSelection({ kind: 'step', actionId: step.actionId });
+                    setExpandedSteps((prev) => ({ ...prev, [step.actionId]: !drawerOpen }));
                   }
                 }
               : undefined
           }
         >
-          <div className="hi0-tui-step__title-row">
-            <TuiStatusGlyph status={step.status} />
-            <span className="hi0-tui-step__tool" title={step.tool}>
-              {toolLabel}
-            </span>
-            <span className="hi0-tui-step__title">{localizedSummary}</span>
-            {!opts.standalone ? (
-              <ChevronRight size={13} className="hi0-tui-step__drill" aria-hidden="true" />
+          {standalone ? (
+            <ChecklistStatusGlyph
+              status={step.status}
+              kind={step.tool.includes('exec') ? 'run' : undefined}
+              reducedMotion={reducedMotion}
+            />
+          ) : (
+            <span className="hi0-act-step__dot" data-status={step.status} aria-hidden="true" />
+          )}
+
+          <span className="hi0-act-step__summary">{summary}</span>
+
+          <span className="hi0-act-step__meta">
+            <span className="hi0-act-step__tool">{toolLabel}</span>
+            {typeof step.exitCode === 'number' && step.exitCode !== 0 ? (
+              <span className="hi0-act-step__exit">exit {step.exitCode}</span>
             ) : null}
-          </div>
-          <div className="hi0-tui-step__meta">
-            <span className="hi0-tui-step__raw-tool">{step.tool}</span>
-            {typeof step.exitCode === 'number' ? (
-              <span
-                className="hi0-tui-exit"
-                data-ok={step.exitCode === 0 ? 'true' : 'false'}
-              >
-                exit {step.exitCode}
-              </span>
+            {elapsed ? <span className="hi0-act-step__time">{elapsed}</span> : null}
+            {inspectable ? (
+              <Terminal
+                size={12}
+                className="hi0-act-step__console-hint"
+                data-open={drawerOpen}
+                aria-hidden="true"
+              />
             ) : null}
-            {metaItems.map((m, i) => (
-              <span key={i} className="hi0-tui-meta-item">
-                {m}
-              </span>
-            ))}
-          </div>
-        </div>
-
-        <div className="hi0-tui-step__body">
-          {step.command ? (
-            <div className="hi0-tui-section">
-              <div className="hi0-tui-section__head">
-                <span className="hi0-tui-section__label">
-                  ▸ SHELL{step.cwd ? ` · ${step.cwd}` : ''}
-                </span>
-                <button
-                  type="button"
-                  className="hi0-tui-inline-btn"
-                  onClick={() => triggerCopy(`cmd:${step.actionId}`, step.command || '')}
-                >
-                  {copiedId === `cmd:${step.actionId}` ? <Check size={11} /> : <Copy size={11} />}
-                  <span>{copiedId === `cmd:${step.actionId}` ? (isZh ? '已复制' : 'Copied') : (isZh ? '复制' : 'Copy')}</span>
-                </button>
-              </div>
-              <pre className="hi0-tui-pre hi0-tui-pre--cmd">$ {step.command}</pre>
-            </div>
-          ) : null}
-
-          {paramLines.length > 0 ? (
-            <div className="hi0-tui-section">
-              <div className="hi0-tui-section__head">
-                <span className="hi0-tui-section__label">▸ {isZh ? '参数' : 'PARAMS'}</span>
-              </div>
-              <div className="hi0-tui-kv">
-                {paramLines.map((line, i) => {
-                  const sep = line.indexOf(': ');
-                  if (sep > 0) {
-                    return (
-                      <div key={i} className="hi0-tui-kv__row">
-                        <span className="hi0-tui-kv__k">{line.slice(0, sep)}</span>
-                        <span className="hi0-tui-kv__v">{line.slice(sep + 2)}</span>
-                      </div>
-                    );
-                  }
-                  return (
-                    <div key={i} className="hi0-tui-kv__row">
-                      <span className="hi0-tui-kv__v">{line}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-
-          {step.outputTail || step.status === 'running' ? (
-            <div className="hi0-tui-section">
-              <div className="hi0-tui-section__head">
-                <span className="hi0-tui-section__label">▸ {isZh ? '输出' : 'OUTPUT'}</span>
-              </div>
-              <pre className="hi0-tui-pre">
-                {outputSpans.map((span, idx) => (
-                  <span
-                    key={idx}
-                    style={{
-                      ...(span.color ? { color: span.color } : {}),
-                      ...(span.bold ? { fontWeight: 600 } : {}),
-                    }}
-                  >
-                    {span.text}
-                  </span>
-                ))}
-                {step.status === 'running' ? <span className="hi0-act-cursor" aria-hidden="true" /> : null}
-              </pre>
-            </div>
-          ) : null}
-
-          {step.errorMessage ? (
-            <div className="hi0-tui-error">
-              <span className="hi0-tui-error__tag">
-                ✗ {step.errorCode || 'ERROR'}
-              </span>
-              <span className="hi0-tui-error__msg">{step.errorMessage}</span>
-            </div>
-          ) : null}
-
-          {step.resultPreview ? (
-            <div className="hi0-tui-section">
-              <div className="hi0-tui-section__head">
-                <span className="hi0-tui-section__label">▸ {isZh ? '返回' : 'RESULT'}</span>
-              </div>
-              <pre className="hi0-tui-pre hi0-tui-pre--result">{step.resultPreview}</pre>
-            </div>
-          ) : null}
-
-          {files.length > 0 ? (
-            <div className="hi0-tui-files">
-              {files.map((f) => (
-                <button
-                  key={f.path}
-                  type="button"
-                  className="hi0-tui-file-chip"
-                  title={f.path}
-                  onClick={() => onOpenOutput(f.path)}
-                >
-                  <FileText size={12} aria-hidden="true" />
-                  <span>{f.label}</span>
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          {step.code
-            ? renderCodeBlock(
-                step.code,
-                `${(step.language ?? 'python').toUpperCase()}${step.cwd ? ` · ${step.cwd}` : ''}`,
-                step.actionId,
-                !opts.standalone,
-              )
-            : null}
-
-          {!hasDetails && opts.standalone ? (
-            <div className="hi0-tui-quiet">
-              {isZh ? '执行完成，无额外标准输出' : 'Completed with no standard output'}
-            </div>
-          ) : null}
-        </div>
-      </article>
-    );
-  }
-
-  function buildActiveCopyPayload(): string {
-    if (!resolvedTarget) return '';
-    if (resolvedTarget.kind === 'step') {
-      const s = resolvedTarget.step;
-      return buildStepCopyText(s, formatActivitySummary(s, locale));
-    }
-    if (resolvedTarget.kind === 'phase') {
-      const phaseTitle = formatTracePhaseTitle(resolvedTarget.phase, locale);
-      const steps = getStepsForHierarchy(resolvedTarget.hierarchy, resolvedTarget.phase.id);
-      return [
-        `# ${phaseTitle}`,
-        ...steps.map((s) => buildStepCopyText(s, formatActivitySummary(s, locale))),
-      ].join('\n\n');
-    }
-    const h = resolvedTarget.hierarchy;
-    const steps = getStepsForHierarchy(h);
-    return [
-      `# ${h.traceTitle}`,
-      ...steps.map((s) => buildStepCopyText(s, formatActivitySummary(s, locale))),
-    ].join('\n\n');
-  }
-
-  function renderStageHeaderLeft(): ReactNode {
-    if (!resolvedTarget) {
-      return (
-        <div className="hi0-tui-crumb">
-          <Terminal size={13.5} aria-hidden="true" />
-          <span>{t('activity.tab.terminal')}</span>
-        </div>
-      );
-    }
-
-    if (resolvedTarget.kind === 'step') {
-      const { step, hierarchy, phase } = resolvedTarget;
-      const uid = step.userId || step.client || 'agent';
-      const ownerName = step.userDisplayName || agentById.get(uid)?.name || step.client || 'Agent';
-      return (
-        <div className="hi0-tui-crumb">
-          {hierarchy && phase ? (
-            <button
-              type="button"
-              className="hi0-tui-back-btn"
-              title={isZh ? '返回阶段日志' : 'Back to phase stream'}
-              onClick={() =>
-                setSelection({ kind: 'phase', traceId: hierarchy.traceId, phaseId: phase.id })
-              }
-            >
-              <ArrowLeft size={12.5} aria-hidden="true" />
-              <span>{isZh ? '阶段' : 'Phase'}</span>
-            </button>
-          ) : null}
-          <AgentBrandMark id={uid} color={step.userColor} size={14} colored />
-          <span className="hi0-tui-crumb__agent">{ownerName}</span>
-          <span className="hi0-tui-crumb__sep">/</span>
-          <span className="hi0-tui-crumb__scope">{formatMcpToolName(step.tool, locale)}</span>
-        </div>
-      );
-    }
-
-    if (resolvedTarget.kind === 'phase') {
-      const { hierarchy, phase } = resolvedTarget;
-      const uid = hierarchy.userId || hierarchy.client || 'agent';
-      const ownerName = hierarchy.userDisplayName || hierarchy.client || 'Agent';
-      return (
-        <div className="hi0-tui-crumb">
-          <button
-            type="button"
-            className="hi0-tui-back-btn"
-            title={isZh ? '查看完整会话日志' : 'View full session stream'}
-            onClick={() => setSelection({ kind: 'session', traceId: hierarchy.traceId })}
-          >
-            <ArrowLeft size={12.5} aria-hidden="true" />
-            <span>{isZh ? '会话' : 'Session'}</span>
-          </button>
-          <AgentBrandMark id={uid} color={hierarchy.userColor} size={14} colored />
-          <span className="hi0-tui-crumb__agent">{ownerName}</span>
-          <span className="hi0-tui-crumb__sep">/</span>
-          <span className="hi0-tui-crumb__scope">
-            {isZh
-              ? `阶段 ${phase.index} · ${phase.stepCount} 步`
-              : `Phase ${phase.index} · ${phase.stepCount} step${phase.stepCount === 1 ? '' : 's'}`}
           </span>
         </div>
-      );
-    }
 
-    const h = resolvedTarget.hierarchy;
-    const uid = h.userId || h.client || 'agent';
-    const ownerName = h.userDisplayName || h.client || 'Agent';
-    return (
-      <div className="hi0-tui-crumb">
-        <AgentBrandMark id={uid} color={h.userColor} size={14} colored />
-        <span className="hi0-tui-crumb__agent">{ownerName}</span>
-        <span className="hi0-tui-crumb__sep">/</span>
-        <span className="hi0-tui-crumb__scope">
-          {isZh
-            ? `${h.phases.length} 阶段 · ${h.stepCount} 步`
-            : `${h.phases.length} phase${h.phases.length === 1 ? '' : 's'} · ${h.stepCount} step${h.stepCount === 1 ? '' : 's'}`}
-        </span>
+        {step.errorMessage ? (
+          <div className="hi0-act-step__error" role="status">
+            <span className="hi0-act-step__error-tag">{step.errorCode || 'ERROR'}</span>
+            <span>{step.errorMessage}</span>
+          </div>
+        ) : null}
+
+        <AnimatePresence initial={false}>
+          {drawerOpen ? (
+            <motion.div
+              key={`console-${step.actionId}`}
+              className="hi0-act-console-wrap"
+              initial={reducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+              animate={reducedMotion ? { opacity: 1 } : { height: 'auto', opacity: 1 }}
+              exit={reducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+              transition={
+                reducedMotion
+                  ? { duration: 0.1 }
+                  : {
+                      height: EXPAND_SPRING,
+                      opacity: { duration: 0.16, ease: [0.16, 1, 0.3, 1] },
+                    }
+              }
+            >
+              <div className="hi0-act-console">
+                <div className="hi0-act-console__bar">
+                  {hasOutput && hasScript ? (
+                    <LayoutGroup id={`console-tabs-${step.actionId}`}>
+                      <div className="hi0-act-console__tabs" role="tablist">
+                        {(['output', 'script'] as const).map((tab) => {
+                          const selected = activePane === tab;
+                          const tabLabel =
+                            tab === 'output'
+                              ? isZh
+                                ? '输出'
+                                : 'Output'
+                              : step.code
+                                ? (step.language ?? 'python').toLowerCase()
+                                : isZh
+                                  ? '参数'
+                                  : 'Params';
+                          return (
+                            <button
+                              key={tab}
+                              type="button"
+                              role="tab"
+                              aria-selected={selected}
+                              className="hi0-act-console__tab"
+                              data-active={selected}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                setStepConsoleTabs((prev) => ({ ...prev, [step.actionId]: tab }));
+                              }}
+                            >
+                              {selected ? (
+                                <motion.span
+                                  layoutId={`console-pill-${step.actionId}`}
+                                  className="hi0-act-console__tab-pill"
+                                  transition={reducedMotion ? { duration: 0 } : PILL_SPRING}
+                                  aria-hidden="true"
+                                />
+                              ) : null}
+                              <span className="hi0-act-console__tab-label">{tabLabel}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </LayoutGroup>
+                  ) : (
+                    <span className="hi0-act-console__caption">
+                      {activePane === 'script'
+                        ? step.language ?? 'python'
+                        : step.command
+                          ? `$ ${step.command}`
+                          : step.cwd || toolLabel}
+                    </span>
+                  )}
+
+                  {copyContent ? (
+                    <SpamSafeCopyButton
+                      copied={Boolean(copiedKeys[`step:${step.actionId}:${activePane}`])}
+                      compact
+                      title={isZh ? '复制内容' : 'Copy'}
+                      reducedMotion={reducedMotion}
+                      onCopy={() => triggerCopy(`step:${step.actionId}:${activePane}`, copyContent)}
+                    />
+                  ) : null}
+                </div>
+
+                {activePane === 'output' ? (
+                  <div className="hi0-act-console__body">
+                    {hasOutput && hasScript && step.command ? (
+                      <div className="hi0-act-console__cmd">$ {step.command}</div>
+                    ) : null}
+                    {outputSpans.length > 0 || step.status === 'running' ? (
+                      <pre className="hi0-act-console__pre">
+                        {outputSpans.map((span, idx) => (
+                          <span
+                            key={idx}
+                            style={{
+                              ...(span.color ? { color: span.color } : {}),
+                              ...(span.bold ? { fontWeight: 600 } : {}),
+                            }}
+                          >
+                            {span.text}
+                          </span>
+                        ))}
+                        {step.status === 'running' ? (
+                          <span className="hi0-act-cursor" aria-hidden="true" />
+                        ) : null}
+                      </pre>
+                    ) : cleanedResult ? (
+                      <pre className="hi0-act-console__pre">{cleanedResult}</pre>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="hi0-act-console__body">
+                    <pre className="hi0-act-console__pre">{scriptText}</pre>
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
       </div>
     );
   }
 
-  function renderTuiStage(): ReactNode {
-    if (!resolvedTarget) {
-      return <div className="hi0-act-empty">{t('activity.empty.terminal')}</div>;
-    }
-
-    if (resolvedTarget.kind === 'step') {
-      return (
-        <div className="hi0-tui">
-          {renderStepBlock(resolvedTarget.step, { standalone: true })}
-        </div>
-      );
-    }
-
-    if (resolvedTarget.kind === 'phase') {
-      const { hierarchy, phase } = resolvedTarget;
-      const phaseTitle = formatTracePhaseTitle(phase, locale);
-      const phaseSteps = getStepsForHierarchy(hierarchy, phase.id);
-      return (
-        <div className="hi0-tui">
-          <div className="hi0-tui-banner">
-            <div className="hi0-tui-banner__title-row">
-              <TuiStatusGlyph status={phase.status} />
-              <h2 className="hi0-tui-banner__title">{phaseTitle}</h2>
-            </div>
-            <div className="hi0-tui-banner__meta">
-              <span>{hierarchy.userDisplayName || hierarchy.client}</span>
-              <span>·</span>
-              <span>
-                {isZh
-                  ? `${phaseSteps.length || phase.stepCount} 步`
-                  : `${phaseSteps.length || phase.stepCount} step${(phaseSteps.length || phase.stepCount) === 1 ? '' : 's'}`}
-              </span>
-              <span>·</span>
-              <span>{formatDurationMs(phase.elapsedMs, phase.status === 'running')}</span>
-            </div>
+  function renderRunBody(story: RunStory): ReactNode {
+    return (
+      <>
+        {story.deliverables.length > 0 ? (
+          <div className="hi0-act-deliverables">
+            {story.deliverables.slice(0, 8).map((item) => (
+              <button
+                key={item.relPath}
+                type="button"
+                className="hi0-act-deliverable"
+                title={item.rawPath}
+                onClick={() => onOpenOutput(item.rawPath)}
+              >
+                {item.isImage ? (
+                  <span className="hi0-act-deliverable__thumb">
+                    <img
+                      src={buildDeliverableThumbUrl(item.relPath, item.mtimeMs)}
+                      alt=""
+                      loading="lazy"
+                    />
+                  </span>
+                ) : (
+                  <span className="hi0-act-deliverable__icon" data-tone={item.tone}>
+                    <DeliverableIcon tone={item.tone} />
+                  </span>
+                )}
+                <span className="hi0-act-deliverable__info">
+                  <span className="hi0-act-deliverable__name">{item.title || item.name}</span>
+                  {item.size > 0 ? (
+                    <span className="hi0-act-deliverable__size">{formatByteSize(item.size)}</span>
+                  ) : null}
+                </span>
+                <ArrowUpRight size={13} className="hi0-act-deliverable__arrow" aria-hidden="true" />
+              </button>
+            ))}
           </div>
+        ) : null}
 
-          {phaseSteps.length > 0 ? (
-            <div className="hi0-tui-stream">
-              {phaseSteps.map((step) => renderStepBlock(step, { standalone: false }))}
-            </div>
-          ) : (
-            <div className="hi0-tui-quiet">
-              {phase.targets.length > 0
-                ? phase.targets.join(', ')
-                : isZh
-                  ? '该阶段暂无细粒度步骤输出'
-                  : 'No detailed step output recorded for this phase'}
-            </div>
-          )}
-        </div>
-      );
-    }
+        {story.phases.length > 0 ? (
+          <div className="hi0-act-checklist">
+            {story.phases.map((phase) => {
+              const open = isPhaseOpen(story, phase);
+              const phaseTitle = formatTracePhaseTitle(phase, locale);
+              const phaseSteps = story.stepsByPhase.get(phase.id) ?? [];
+              const phaseRunning = phase.status === 'running';
+              const phaseElapsed = formatDurationMs(phase.elapsedMs, phaseRunning);
 
-    // Session-level full TUI transcript
-    const { hierarchy } = resolvedTarget;
-    const allSteps = getStepsForHierarchy(hierarchy);
-    const stepsByPhase = new Map<string, LiveActivityEntry[]>();
-    const ungroupedSteps: LiveActivityEntry[] = [];
-    for (const s of allSteps) {
-      if (s.phaseId) {
-        const list = stepsByPhase.get(s.phaseId) ?? [];
-        list.push(s);
-        stepsByPhase.set(s.phaseId, list);
-      } else {
-        ungroupedSteps.push(s);
-      }
-    }
+              return (
+                <div
+                  key={phase.id}
+                  className="hi0-act-phase"
+                  data-status={phase.status}
+                  data-open={open}
+                >
+                  <button
+                    type="button"
+                    className="hi0-act-phase__row"
+                    aria-expanded={open}
+                    onClick={() => togglePhase(story, phase, open)}
+                  >
+                    <ChecklistStatusGlyph
+                      status={phase.status}
+                      kind={phase.kind}
+                      reducedMotion={reducedMotion}
+                    />
+
+                    <span className="hi0-act-phase__title">
+                      {phaseRunning ? <MorphingLabel text={phaseTitle} /> : phaseTitle}
+                    </span>
+
+                    <span className="hi0-act-phase__right">
+                      {phase.stepCount > 1 ? (
+                        <span className="hi0-act-phase__steps">
+                          {isZh ? `${phase.stepCount} 步` : `${phase.stepCount} steps`}
+                        </span>
+                      ) : null}
+                      {phaseElapsed ? (
+                        <span className="hi0-act-phase__time">{phaseElapsed}</span>
+                      ) : null}
+                      <ChevronRight
+                        size={13.5}
+                        className="hi0-act-phase__chev"
+                        data-open={open}
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </button>
+
+                  <AnimatePresence initial={false}>
+                    {open ? (
+                      <motion.div
+                        key={`track-${phase.id}`}
+                        className="hi0-act-phase__expand"
+                        initial={reducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                        animate={reducedMotion ? { opacity: 1 } : { height: 'auto', opacity: 1 }}
+                        exit={reducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                        transition={
+                          reducedMotion
+                            ? { duration: 0.1 }
+                            : {
+                                height: EXPAND_SPRING,
+                                opacity: { duration: 0.16, ease: [0.16, 1, 0.3, 1] },
+                              }
+                        }
+                      >
+                        <div className="hi0-act-subway">
+                          {phaseSteps.length > 0 ? (
+                            phaseSteps.map((step) => renderStepNode(step, false))
+                          ) : (
+                            <div className="hi0-act-subway__coalesced">
+                              {phase.targets.length > 0
+                                ? phase.targets.join(' · ')
+                                : isZh
+                                  ? `${phase.stepCount} 个操作已完成`
+                                  : `${phase.stepCount} action(s) completed`}
+                            </div>
+                          )}
+                        </div>
+                      </motion.div>
+                    ) : null}
+                  </AnimatePresence>
+                </div>
+              );
+            })}
+
+            {story.ungroupedSteps.length > 0 ? (
+              <div className="hi0-act-flat-steps">
+                {story.ungroupedSteps.map((step) => renderStepNode(step, true))}
+              </div>
+            ) : null}
+          </div>
+        ) : story.ungroupedSteps.length > 0 ? (
+          <div className="hi0-act-checklist">
+            {story.ungroupedSteps.map((step) => renderStepNode(step, true))}
+          </div>
+        ) : null}
+      </>
+    );
+  }
+
+  function renderPrimaryRun(story: RunStory): ReactNode {
+    const isRunning = story.status === 'running';
+    const liveElapsedMs = isRunning
+      ? Math.max(story.elapsedMs, nowTick - story.startedAt)
+      : story.elapsedMs;
+    const elapsedText = formatDurationMs(liveElapsedMs, isRunning);
+    const startClock = formatClockTime(story.startedAt, false);
+
+    const totalUnits = story.phases.length > 0 ? story.phases.length : Math.max(1, story.allSteps.length);
+    const doneUnits =
+      story.phases.length > 0
+        ? story.phases.filter((p) => p.status === 'ok').length
+        : story.allSteps.filter((s) => s.status === 'ok').length;
+
+    const ringSegments: Array<'done' | 'active' | 'error' | 'pending'> =
+      story.phases.length > 0
+        ? story.phases.slice(-8).map((p) =>
+            p.status === 'ok'
+              ? 'done'
+              : p.status === 'running'
+                ? 'active'
+                : p.status === 'error' || p.status === 'blocked'
+                  ? 'error'
+                  : 'pending',
+          )
+        : story.allSteps.slice(-8).map((s) =>
+            s.status === 'ok'
+              ? 'done'
+              : s.status === 'running'
+                ? 'active'
+                : s.status === 'error' || s.status === 'blocked'
+                  ? 'error'
+                  : 'pending',
+          );
+
+    const progressSummary = isRunning
+      ? isZh
+        ? `${doneUnits}/${totalUnits} 已完成`
+        : `${doneUnits} of ${totalUnits} complete`
+      : isZh
+        ? `${story.stepCount} 步已完成`
+        : `${story.stepCount} step${story.stepCount === 1 ? '' : 's'} complete`;
 
     return (
-      <div className="hi0-tui">
-        <div className="hi0-tui-banner">
-          <div className="hi0-tui-banner__title-row">
-            <TuiStatusGlyph status={hierarchy.turnStatus} />
-            <h2 className="hi0-tui-banner__title">{hierarchy.traceTitle}</h2>
-          </div>
-          <div className="hi0-tui-banner__meta">
-            <span>{hierarchy.userDisplayName || hierarchy.client}</span>
-            <span>·</span>
-            <span>
-              {isZh
-                ? `${hierarchy.phases.length} 阶段 · ${hierarchy.stepCount} 步`
-                : `${hierarchy.phases.length} phase${hierarchy.phases.length === 1 ? '' : 's'} · ${hierarchy.stepCount} step${hierarchy.stepCount === 1 ? '' : 's'}`}
-            </span>
-            <span>·</span>
-            <span>{formatDurationMs(hierarchy.turnElapsedMs, hierarchy.turnStatus === 'running')}</span>
-          </div>
-        </div>
-
-        <div className="hi0-tui-session-body">
-          {hierarchy.phases.map((phase) => {
-            const pSteps = stepsByPhase.get(phase.id) ?? [];
-            const pTitle = formatTracePhaseTitle(phase, locale);
-            return (
-              <section key={phase.id} className="hi0-tui-phase-group">
-                <button
-                  type="button"
-                  className="hi0-tui-phase-rule"
-                  onClick={() =>
-                    setSelection({ kind: 'phase', traceId: hierarchy.traceId, phaseId: phase.id })
-                  }
-                >
-                  <span className="hi0-tui-phase-rule__idx">
-                    {String(phase.index).padStart(2, '0')}
-                  </span>
-                  <span className="hi0-tui-phase-rule__title">{pTitle}</span>
-                  <span className="hi0-tui-phase-rule__time">
-                    {formatDurationMs(phase.elapsedMs, phase.status === 'running')}
-                  </span>
-                </button>
-                {pSteps.length > 0 ? (
-                  <div className="hi0-tui-stream">
-                    {pSteps.map((step) => renderStepBlock(step, { standalone: false }))}
-                  </div>
-                ) : null}
-              </section>
-            );
-          })}
-          {ungroupedSteps.length > 0 ? (
-            <div className="hi0-tui-stream">
-              {ungroupedSteps.map((step) => renderStepBlock(step, { standalone: false }))}
+      <section key={story.traceId} className="hi0-act-primary" data-status={story.status}>
+        <header className="hi0-act-primary__head">
+          <div className="hi0-act-primary__heading">
+            <h1 className="hi0-act-primary__title">{story.title}</h1>
+            <div className="hi0-act-primary__sub">
+              <span className="hi0-act-primary__agent">
+                <AgentBrandMark id={story.userId} color={story.agentColor} size={14} colored />
+                <span>{story.agentName}</span>
+              </span>
+              {startClock ? (
+                <>
+                  <span className="hi0-act-primary__sep">·</span>
+                  <span>{startClock}</span>
+                </>
+              ) : null}
+              <span className="hi0-act-primary__sep">·</span>
+              <span>{progressSummary}</span>
             </div>
+          </div>
+
+          <div className="hi0-act-primary__status">
+            {elapsedText ? (
+              <span className="hi0-act-primary__elapsed" data-running={isRunning}>
+                <RollingNumber value={elapsedText} />
+              </span>
+            ) : null}
+
+            <SegmentedProgressRing
+              segments={ringSegments}
+              status={story.status}
+              reducedMotion={reducedMotion}
+            />
+
+            {story.allSteps.length > 0 ? (
+              <SpamSafeCopyButton
+                copied={Boolean(copiedKeys[`run:${story.traceId}`])}
+                title={isZh ? '复制运行记录' : 'Copy run log'}
+                reducedMotion={reducedMotion}
+                onCopy={() => triggerCopy(`run:${story.traceId}`, buildRunCopyPayload(story))}
+              />
+            ) : null}
+          </div>
+        </header>
+
+        {renderRunBody(story)}
+      </section>
+    );
+  }
+
+  function renderHistoryRun(story: RunStory): ReactNode {
+    const isRunning = story.status === 'running';
+    const open = isRunning || Boolean(expandedHistoryRuns[story.traceId]);
+    const liveElapsedMs = isRunning
+      ? Math.max(story.elapsedMs, nowTick - story.startedAt)
+      : story.elapsedMs;
+    const elapsedText = formatDurationMs(liveElapsedMs, isRunning);
+    const startClock = formatClockTime(story.startedAt, false);
+
+    return (
+      <div key={story.traceId} className="hi0-act-history-item" data-open={open}>
+        <button
+          type="button"
+          className="hi0-act-history-item__bar"
+          aria-expanded={open}
+          onClick={() =>
+            setExpandedHistoryRuns((prev) => ({ ...prev, [story.traceId]: !open }))
+          }
+        >
+          <ChecklistStatusGlyph status={story.status} reducedMotion={reducedMotion} />
+          <AgentBrandMark id={story.userId} color={story.agentColor} size={15} colored />
+          <span className="hi0-act-history-item__title">{story.title}</span>
+
+          <span className="hi0-act-history-item__meta">
+            {story.deliverables.length > 0 ? (
+              <span className="hi0-act-history-item__files">
+                {isZh
+                  ? `${story.deliverables.length} 产出`
+                  : `${story.deliverables.length} file${story.deliverables.length === 1 ? '' : 's'}`}
+              </span>
+            ) : null}
+            {startClock ? <span>{startClock}</span> : null}
+            {elapsedText ? <span className="hi0-act-history-item__time">{elapsedText}</span> : null}
+            <ChevronRight
+              size={13.5}
+              className="hi0-act-phase__chev"
+              data-open={open}
+              aria-hidden="true"
+            />
+          </span>
+        </button>
+
+        <AnimatePresence initial={false}>
+          {open ? (
+            <motion.div
+              key={`hist-body-${story.traceId}`}
+              className="hi0-act-history-item__body"
+              initial={reducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+              animate={reducedMotion ? { opacity: 1 } : { height: 'auto', opacity: 1 }}
+              exit={reducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+              transition={
+                reducedMotion
+                  ? { duration: 0.1 }
+                  : {
+                      height: EXPAND_SPRING,
+                      opacity: { duration: 0.16, ease: [0.16, 1, 0.3, 1] },
+                    }
+              }
+            >
+              <div className="hi0-act-history-item__inner">{renderRunBody(story)}</div>
+            </motion.div>
           ) : null}
-        </div>
+        </AnimatePresence>
       </div>
     );
   }
@@ -929,258 +1494,274 @@ export function Hi0ActivityApp({
       ? Math.max(0, resources.memoryTotalMb - resources.memoryAvailableMb)
       : 0;
   const memUsedGb = memUsedMb / 1024;
-  const memPct =
-    resources && resources.memoryTotalMb > 0
-      ? Math.max(0, Math.min(100, Math.round((memUsedMb / resources.memoryTotalMb) * 100)))
-      : 0;
+  const memSummary = memTotalGb > 0 ? `${memUsedGb.toFixed(1)}/${Math.round(memTotalGb)}G` : '';
+
+  const primaryStory = runStories[0] ?? null;
+  const earlierStories = runStories.slice(1);
+
+  const renderRailButton = (opts: {
+    key: string;
+    active: boolean;
+    icon: ReactNode;
+    label: string;
+    live?: boolean;
+    trailing?: string;
+    onClick: () => void;
+  }) => (
+    <button
+      key={opts.key}
+      type="button"
+      className="hi0-act-rail__item"
+      data-active={opts.active}
+      title={railCollapsed ? opts.label : undefined}
+      aria-current={opts.active ? 'page' : undefined}
+      onClick={opts.onClick}
+    >
+      {opts.active ? (
+        <motion.span
+          layoutId="hi0-act-rail-active-pill"
+          className="hi0-act-rail__pill"
+          transition={reducedMotion ? { duration: 0 } : PILL_SPRING}
+          aria-hidden="true"
+        />
+      ) : null}
+
+      <span className="hi0-act-rail__icon-wrap">
+        {opts.icon}
+        {railCollapsed && opts.live ? (
+          <span className="hi0-act-rail__pip hi0-act-rail__pip--overlay" aria-hidden="true" />
+        ) : null}
+      </span>
+
+      <AnimatePresence initial={false}>
+        {!railCollapsed ? (
+          <motion.span
+            key="label"
+            className="hi0-act-rail__label-row"
+            initial={reducedMotion ? false : { opacity: 0, x: -6 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={reducedMotion ? undefined : { opacity: 0, x: -6 }}
+            transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+          >
+            <span className="hi0-act-rail__label">{opts.label}</span>
+            {opts.live ? (
+              <span className="hi0-act-rail__pip" aria-hidden="true" />
+            ) : opts.trailing ? (
+              <span className="hi0-act-rail__meta">{opts.trailing}</span>
+            ) : null}
+          </motion.span>
+        ) : null}
+      </AnimatePresence>
+    </button>
+  );
 
   return (
-      <div
-        className="hi0-act"
-        data-collapsed={streamCollapsed}
-        data-panel-mode={railView !== 'activity'}
+    <div ref={shellRef} className="hi0-act-shell" data-collapsed={railCollapsed}>
+      {/* Kites Motion `sidebar-that-collapses-into-an-icon-rail-530215`: Matte borderless sidebar */}
+      <motion.aside
+        className="hi0-act-rail"
+        aria-label={t('activity.rail.aria')}
+        initial={false}
+        animate={{ width: railCollapsed ? 56 : 212 }}
+        transition={reducedMotion ? { duration: 0 } : RAIL_SPRING}
       >
-        {/* 1. Left Rail — Borderless Official Agent Icons + Bottom MCP & Runtime Quota */}
-        <aside className="hi0-act-rail" aria-label={t('activity.rail.aria')}>
-          <button
-            type="button"
-            className="hi0-act-rail__btn"
-            data-selected={railView === 'activity' && selectedUserId === null}
-            title={t('activity.rail.allAgents')}
-            aria-label={t('activity.rail.allAgents')}
-            onClick={() => {
-              setRailView('activity');
-              setSelectedUserId(null);
-              setSelection(null);
-            }}
-          >
-            <AgentBrandMark id="all" size={16} colored={false} />
-          </button>
-
-          {agents.length > 0 ? <div className="hi0-act-rail__sep" /> : null}
-
-          {agents.map((a) => {
-            const sel = railView === 'activity' && selectedUserId === a.id;
-            return (
-              <button
-                key={a.id}
-                type="button"
-                className="hi0-act-rail__btn"
-                data-selected={sel}
-                title={a.name}
-                onClick={() => {
-                  setRailView('activity');
-                  setSelectedUserId(sel ? null : a.id);
-                  setSelection(null);
-                }}
+        <div className="hi0-act-rail__top">
+          <AnimatePresence initial={false}>
+            {!railCollapsed ? (
+              <motion.span
+                key="section-caption"
+                className="hi0-act-rail__section"
+                initial={reducedMotion ? false : { opacity: 0, x: -4 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={reducedMotion ? undefined : { opacity: 0, x: -4 }}
+                transition={{ duration: 0.13 }}
               >
-                <AgentBrandMark id={a.id} color={a.color} size={17} colored={sel || a.working} />
-                {a.working ? <span className="hi0-act-rail__pip" aria-hidden="true" /> : null}
-              </button>
-            );
-          })}
-
-          <div className="hi0-act-rail__spacer" />
+                {isZh ? '活动范围' : 'Activity'}
+              </motion.span>
+            ) : null}
+          </AnimatePresence>
 
           <button
             type="button"
-            className="hi0-act-rail__btn"
-            data-selected={railView === 'mcp'}
-            title={t('settings.cat.mcp')}
-            aria-label={t('settings.cat.mcp')}
-            onClick={() => setRailView((cur) => (cur === 'mcp' ? 'activity' : 'mcp'))}
-          >
-            <PlugZap size={16} strokeWidth={1.85} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            className="hi0-act-rail__quota"
-            data-selected={railView === 'resources'}
+            className="hi0-act-rail__toggle"
             title={
-              resources && memTotalGb > 0
-                ? t('activity.rail.envWithMem', {
-                    used: memUsedGb.toFixed(1),
-                    total: memTotalGb.toFixed(1),
-                  })
-                : t('settings.cat.resources')
+              railCollapsed
+                ? isZh
+                  ? '展开侧栏 (⌘B)'
+                  : 'Expand sidebar (⌘B)'
+                : isZh
+                  ? '收起侧栏 (⌘B)'
+                  : 'Collapse sidebar (⌘B)'
             }
-            aria-label={t('settings.cat.resources')}
-            onClick={() => setRailView((cur) => (cur === 'resources' ? 'activity' : 'resources'))}
+            aria-label={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            onClick={() => setManualCollapsed(!railCollapsed)}
           >
-            <span>{resources && memTotalGb > 0 ? `${Math.round(memTotalGb)}G` : 'OS'}</span>
-            <span className="hi0-act-rail__track" aria-hidden="true">
-              <span className="hi0-act-rail__fill" style={{ width: `${memPct}%` }} />
-            </span>
+            <PanelLeft size={15.5} strokeWidth={1.85} aria-hidden="true" />
           </button>
-        </aside>
+        </div>
 
-        {railView === 'mcp' ? (
-          <section className="hi0-act-panel arc-ui" aria-label={t('settings.cat.mcp')}>
-            <div className="hi0-act-head hi0-act-panel__head">
-              <div className="hi0-act-scope">
-                <PlugZap size={15} strokeWidth={1.9} aria-hidden="true" />
-                <span>{t('settings.cat.mcp')}</span>
-              </div>
-            </div>
-            <div className="hi0-act-panel__scroll">
-              <div className="hi0-act-panel__inner">
-                <McpSettingsSection
-                  settingsOpen={true}
-                  onChanged={() => {
-                    setUsersRev((r) => r + 1);
-                    onAgentChanged?.();
-                  }}
-                />
-              </div>
-            </div>
-          </section>
-        ) : railView === 'resources' ? (
-          <section className="hi0-act-panel arc-ui" aria-label={t('settings.cat.resources')}>
-            <div className="hi0-act-head hi0-act-panel__head">
-              <div className="hi0-act-scope">
-                <span>{t('settings.cat.resources')}</span>
-              </div>
-            </div>
-            <div className="hi0-act-panel__scroll">
-              <div className="hi0-act-panel__inner">
-                <ResourcesSettingsSection
-                  active={true}
-                  demoMode={demoMode}
-                  resources={resources}
-                  gpu={gpu}
-                  resetting={resetting}
-                  onResetVm={onResetVm}
-                />
-              </div>
-            </div>
-          </section>
-        ) : (
-          <>
-        {/* 2. Center Stream Column — Hierarchy / Live Feed */}
-        <section className="hi0-act-stream" aria-label={t('activity.stream.aria')}>
-          <div className="hi0-act-head">
-            <div className="hi0-act-scope">
-              {selectedAgent ? (
-                <>
-                  <AgentBrandMark id={selectedAgent.id} color={selectedAgent.color} size={15} colored />
-                  <span>{selectedAgent.name}</span>
-                </>
-              ) : (
-                <span>{t('activity.stream.allActivity')}</span>
-              )}
-            </div>
-            <LayoutGroup id="hi0-act-stream-filter">
-              <div className="hi0-act-tabs">
-                {(['all', 'running'] as const).map((tabKey) => {
-                  const isActive = streamFilter === tabKey;
-                  return (
-                    <button
-                      key={tabKey}
-                      type="button"
-                      className="hi0-act-text-tab"
-                      data-active={isActive}
-                      onClick={() => {
-                        setStreamFilter(tabKey);
-                        setSelection(null);
-                      }}
-                    >
-                      {isActive ? (
-                        <motion.span
-                          layoutId="hi0-act-filter-thumb"
-                          className="hi0-act-text-tab__thumb"
-                          transition={
-                            reducedMotion
-                              ? { duration: 0 }
-                              : { type: 'spring', stiffness: 460, damping: 34, mass: 0.72 }
-                          }
-                          aria-hidden="true"
-                        />
-                      ) : null}
-                      <span className="hi0-act-text-tab__label">
-                        {tabKey === 'all' ? t('common.all') : t('activity.stream.running')}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </LayoutGroup>
-          </div>
+        <LayoutGroup id="hi0-act-rail-nav">
+          <nav className="hi0-act-rail__group">
+            {renderRailButton({
+              key: 'all-activity',
+              active: topMode === 'activity' && selectedUserId === null,
+              icon: <Activity size={15.5} strokeWidth={1.9} aria-hidden="true" />,
+              label: isZh ? '全部活动' : 'All activity',
+              live: anyRunning && selectedUserId !== null,
+              onClick: () => {
+                setTopMode('activity');
+                setSelectedUserId(null);
+              },
+            })}
 
-          <div className="hi0-act-feed">
-            {scopedHierarchies.length > 0 ? (
-              <div style={{ padding: '12px 14px' }}>
-                <ActivityHierarchyPanel
-                  hierarchies={scopedHierarchies}
-                  entries={entries}
-                  embedded
-                  selectedTraceId={selectedTraceId}
-                  selectedPhaseId={selectedPhaseId}
-                  selectedActionId={selectedActionId}
-                  onSelectSession={(h) => setSelection({ kind: 'session', traceId: h.traceId })}
-                  onSelectPhase={(h, phase) =>
-                    setSelection({ kind: 'phase', traceId: h.traceId, phaseId: phase.id })
+            {agents.map((agent) =>
+              renderRailButton({
+                key: `agent-${agent.id}`,
+                active: topMode === 'activity' && selectedUserId === agent.id,
+                icon: <AgentBrandMark id={agent.id} color={agent.color} size={15.5} colored />,
+                label: agent.name,
+                live: agent.working,
+                onClick: () => {
+                  if (topMode === 'activity' && selectedUserId === agent.id) {
+                    setSelectedUserId(null);
+                  } else {
+                    setTopMode('activity');
+                    setSelectedUserId(agent.id);
                   }
-                  onSelectStep={(step) => setSelection({ kind: 'step', actionId: step.actionId })}
-                  onOpenOutput={onOpenOutput}
-                />
-              </div>
-            ) : (
-              <div className="hi0-act-empty">
-                {streamFilter === 'running' ? t('activity.stream.emptyRunning') : t('activity.stream.emptyAll')}
-              </div>
+                },
+              }),
             )}
-          </div>
+          </nav>
 
-          <div className="hi0-act-foot">
-            <span className="hi0-act-mono">{tp('activity.foot.entries', scopedEntries.length)}</span>
-            <span className="hi0-act-mono">{tp('activity.foot.outputs', fileOutputs.length)}</span>
-          </div>
-        </section>
-
-        {/* 3. Right Stage — Unified TUI Output Canvas Following Left Selection */}
-        <main className="hi0-act-stage">
-          <div className="hi0-act-head hi0-act-head--stage">
-            <div className="hi0-act-stage-left">
-              {renderStageHeaderLeft()}
-              {anyRunning ? (
-                <span className="hi0-act-live" data-live="true">
-                  <span className="hi0-act-dot hi0-act-dot--ok" />
-                  <span>{t('activity.status.live')}</span>
-                </span>
-              ) : null}
-            </div>
-
-            <div className="hi0-act-stage-actions">
-              {resolvedTarget ? (
-                <button
-                  type="button"
-                  className="hi0-act-icon-btn"
-                  title={isZh ? '复制当前终端输出' : 'Copy terminal output'}
-                  aria-label={isZh ? '复制当前终端输出' : 'Copy terminal output'}
-                  onClick={() => triggerCopy('stage-all', buildActiveCopyPayload())}
+          <div className="hi0-act-rail__footer">
+            <AnimatePresence initial={false}>
+              {!railCollapsed ? (
+                <motion.span
+                  key="sys-caption"
+                  className="hi0-act-rail__section hi0-act-rail__section--sub"
+                  initial={reducedMotion ? false : { opacity: 0, x: -4 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={reducedMotion ? undefined : { opacity: 0, x: -4 }}
+                  transition={{ duration: 0.13 }}
                 >
-                  {copiedId === 'stage-all' ? <Check size={13.5} /> : <Copy size={13.5} />}
-                </button>
+                  {isZh ? '运行环境' : 'Runtime'}
+                </motion.span>
               ) : null}
-              <button
-                type="button"
-                className="hi0-act-icon-btn"
-                data-active={streamCollapsed}
-                title={streamCollapsed ? t('activity.stage.showStream') : t('activity.stage.focusPreview')}
-                onClick={() => setStreamCollapsed((v) => !v)}
-              >
-                {streamCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
-              </button>
-            </div>
-          </div>
+            </AnimatePresence>
 
-          <div className="hi0-act-stage-body" data-tab="tui">
-            {renderTuiStage()}
+            {renderRailButton({
+              key: 'mcp',
+              active: topMode === 'mcp',
+              icon: <PlugZap size={15.5} strokeWidth={1.85} aria-hidden="true" />,
+              label: isZh ? t('settings.cat.mcp') : 'AI & MCP',
+              onClick: () => setTopMode('mcp'),
+            })}
+
+            {renderRailButton({
+              key: 'resources',
+              active: topMode === 'resources',
+              icon: <Cpu size={15.5} strokeWidth={1.85} aria-hidden="true" />,
+              label: isZh ? t('settings.cat.resources') : 'Resources',
+              trailing: memSummary || undefined,
+              onClick: () => setTopMode('resources'),
+            })}
           </div>
-        </main>
-          </>
-        )}
-      </div>
+        </LayoutGroup>
+      </motion.aside>
+
+      {/* Single Continuous Inset Sheet — Pure Alabaster (Cloud) / Deep Obsidian (Abyss) */}
+      <main className="hi0-act-sheet" style={{ '--hi0-sheet-pad': railCollapsed ? '28px' : '34px' } as CSSProperties}>
+        <div className="hi0-act-sheet__scroll">
+          <AnimatePresence mode="wait" initial={false}>
+            {topMode === 'mcp' ? (
+              <motion.section
+                key="pane-mcp"
+                className="hi0-act-panel arc-ui"
+                aria-label={t('settings.cat.mcp')}
+                initial={reducedMotion ? false : { opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={reducedMotion ? undefined : { opacity: 0, y: -4 }}
+                transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <div className="hi0-act-flow hi0-act-flow--settings">
+                  <McpSettingsSection
+                    settingsOpen={true}
+                    onChanged={() => {
+                      setUsersRev((r) => r + 1);
+                      onAgentChanged?.();
+                    }}
+                  />
+                </div>
+              </motion.section>
+            ) : topMode === 'resources' ? (
+              <motion.section
+                key="pane-resources"
+                className="hi0-act-panel arc-ui"
+                aria-label={t('settings.cat.resources')}
+                initial={reducedMotion ? false : { opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={reducedMotion ? undefined : { opacity: 0, y: -4 }}
+                transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <div className="hi0-act-flow hi0-act-flow--settings">
+                  <ResourcesSettingsSection
+                    active={true}
+                    demoMode={demoMode}
+                    resources={resources}
+                    gpu={gpu}
+                    resetting={resetting}
+                    onResetVm={onResetVm}
+                  />
+                </div>
+              </motion.section>
+            ) : (
+              <motion.div
+                key={`pane-activity-${selectedUserId ?? 'all'}`}
+                className="hi0-act-flow"
+                initial={reducedMotion ? false : { opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={reducedMotion ? undefined : { opacity: 0, y: -4 }}
+                transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
+              >
+                {primaryStory ? (
+                  <>
+                    {renderPrimaryRun(primaryStory)}
+
+                    {earlierStories.length > 0 ? (
+                      <section className="hi0-act-history" aria-label={isZh ? '更早记录' : 'Earlier'}>
+                        <div className="hi0-act-history__head">
+                          <span>{isZh ? '更早记录' : 'Earlier'}</span>
+                        </div>
+                        <div className="hi0-act-history__list">
+                          {earlierStories.map((story) => renderHistoryRun(story))}
+                        </div>
+                      </section>
+                    ) : null}
+                  </>
+                ) : (
+                  <div className="hi0-act-empty">
+                    <div className="hi0-act-empty__beacon" aria-hidden="true">
+                      <span className="hi0-act-empty__ring" />
+                      <span className="hi0-act-empty__core" />
+                    </div>
+                    <p className="hi0-act-empty__title">{t('activity.stream.emptyAll')}</p>
+                    {connectedClientCount === 0 ? (
+                      <button
+                        type="button"
+                        className="hi0-act-empty__action"
+                        onClick={() => setTopMode('mcp')}
+                      >
+                        <PlugZap size={14} aria-hidden="true" />
+                        <span>{t('settings.cat.mcp')}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      </main>
+    </div>
   );
 }
