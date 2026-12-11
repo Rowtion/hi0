@@ -82,6 +82,7 @@ import { CODE_MODE_MCP_TOOL_DEFINITIONS } from './code-mode-mcp.js';
 import { searchCodeModeRecipes } from './code-mode-recipes.js';
 import { HI0_SDK_QUICK_REFERENCE } from './code-mode-sdk.js';
 import { formatCompactWindows, type CompactWindowEntry } from './compact-snapshot.js';
+import { CredentialSubstitutionProxy } from './credential-proxy.js';
 import { HostEgressProxy } from './egress-proxy.js';
 import {
   NetworkEgressRefresher,
@@ -159,6 +160,7 @@ import {
   McpBehaviorGovernor,
   type SessionBehaviorContext,
 } from './mcp-behavior.js';
+import { createCredentialProxyRouteHandler } from './routes/credential-proxy-routes.js';
 import { createMcpHttpRouteHandler } from './routes/mcp-http-routes.js';
 import {
   buildMcpAppResourceDescriptors,
@@ -1261,6 +1263,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }),
       })
     : null;
+
+  const credentialProxy = !demoMode ? new CredentialSubstitutionProxy() : null;
 
   async function applyAndRecordEgressPolicy(
     policy: NetworkEgressPolicy,
@@ -3993,6 +3997,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
     runMcpTool,
   });
 
+  const credentialProxyRoutes = createCredentialProxyRouteHandler({
+    demoMode,
+    proxy: credentialProxy,
+    readJsonBody,
+    sendJson,
+    sendDemoModeLocked,
+  });
+
   const handleHttpRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     // Portless-style `<name|port>.hi0.localhost:<hubPort>` requests bypass Hub control APIs
     // and proxy directly to the matching guest dev server over the loopback CONNECT tunnel.
@@ -6311,6 +6323,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
+    if (await credentialProxyRoutes.handleRequest(req, res, url)) {
+      return;
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/system/egress/proxy') {
       sendJson(res, 200, {
         ok: true,
@@ -8150,6 +8166,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
   if (egressProxy) {
     await egressProxy.start().catch(() => null);
   }
+  if (credentialProxy) {
+    await credentialProxy.start().catch(() => null);
+  }
   if (!demoMode && options.vm?.applyNetworkEgressPolicy) {
     egressRefresher.sync({
       mode: systemPreferences.network.mode,
@@ -8165,6 +8184,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     requestHumanHandoff,
     async close() {
       egressRefresher.stop();
+      await credentialProxy?.stop();
       await egressProxy?.stop();
       demoDirector?.stop();
       abortActiveCodeModeRuns();
