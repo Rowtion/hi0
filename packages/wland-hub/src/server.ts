@@ -82,6 +82,7 @@ import { CODE_MODE_MCP_TOOL_DEFINITIONS } from './code-mode-mcp.js';
 import { searchCodeModeRecipes } from './code-mode-recipes.js';
 import { HI0_SDK_QUICK_REFERENCE } from './code-mode-sdk.js';
 import { formatCompactWindows, type CompactWindowEntry } from './compact-snapshot.js';
+import { HostEgressProxy } from './egress-proxy.js';
 import {
   NetworkEgressRefresher,
   normalizeAllowedDomains,
@@ -1251,6 +1252,15 @@ export async function createHubServer(options: HubServerOptions = {}) {
       await applyAndRecordEgressPolicy(policy, { refreshIfChanged: true });
     },
   });
+
+  const egressProxy = !demoMode
+    ? new HostEgressProxy({
+        getPolicy: () => ({
+          mode: systemPreferences.network.mode,
+          allowedDomains: systemPreferences.network.allowedDomains,
+        }),
+      })
+    : null;
 
   async function applyAndRecordEgressPolicy(
     policy: NetworkEgressPolicy,
@@ -6301,6 +6311,37 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/system/egress/proxy') {
+      sendJson(res, 200, {
+        ok: true,
+        proxy: egressProxy
+          ? egressProxy.getStatus()
+          : { running: false, port: null, url: null, violationCount: 0, totalViolations: 0 },
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/system/egress/violations') {
+      const rawLimit = Number(url.searchParams.get('limit'));
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : undefined;
+      sendJson(res, 200, {
+        ok: true,
+        violations: egressProxy ? egressProxy.getViolations(limit) : [],
+        totalViolations: egressProxy ? egressProxy.getStatus().totalViolations : 0,
+      });
+      return;
+    }
+
+    if (req.method === 'DELETE' && url.pathname === '/api/system/egress/violations') {
+      if (demoMode) {
+        sendDemoModeLocked(res);
+        return;
+      }
+      egressProxy?.clearViolations();
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/system/theme') {
       const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
       const theme = body.theme === 'light' ? 'light' : 'dark';
@@ -8106,6 +8147,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
   if (!demoMode && dockerRelay.isEnabled()) {
     void dockerRelay.ensureStarted().catch(() => false);
   }
+  if (egressProxy) {
+    await egressProxy.start().catch(() => null);
+  }
   if (!demoMode && options.vm?.applyNetworkEgressPolicy) {
     egressRefresher.sync({
       mode: systemPreferences.network.mode,
@@ -8121,6 +8165,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     requestHumanHandoff,
     async close() {
       egressRefresher.stop();
+      await egressProxy?.stop();
       demoDirector?.stop();
       abortActiveCodeModeRuns();
       codeModeDispatcher?.close();
