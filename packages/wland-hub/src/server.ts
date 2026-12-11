@@ -3863,9 +3863,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
           }
         }
       : undefined,
-    onPresentationUpdated: (snapshot) => {
-      mcpAppLiveRef?.broadcastPresentation(snapshot);
-    },
   });
   const mcpAppLive = createMcpAppLiveController({
     arbiter,
@@ -3877,7 +3874,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
       const running = activityLog.find((ent) => ent.status === 'running');
       return running?.phaseTitle || running?.summary || running?.tool || null;
     },
-    getActivePresentation: () => mcpPresent.getLatestPresentation(),
     performHumanTakeover,
     performHumanHandback: (clientId, clearClipboard) => {
       const snap = arbiter.getSnapshot();

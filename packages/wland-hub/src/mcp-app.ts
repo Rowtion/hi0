@@ -9,7 +9,6 @@ import {
   HI0_MCP_PRESENT_RESOURCE_URI,
   HI0_PRESENT_RPC_TOOL_DEFINITION,
   HI0_PRESENT_TOOL_DEFINITION,
-  type ActivePresentationSnapshot,
 } from './mcp-present.js';
 import type { McpToolSchemaDescriptor } from './mcp-runtime.js';
 import type { ShadowCompositor } from './shadow-compositor.js';
@@ -239,10 +238,9 @@ export function buildToolListForClient(
   });
 
   if (profile !== 'none') {
-    // Dual-layer synergy: `hi0_present` ALWAYS renders an inline living artifact card
-    // (`ui://hi0/present-card.html`) so deliverables stay pinned in the conversation timeline,
-    // while `onPresentationUpdated` simultaneously pushes the same Studio to the full-height
-    // right-side `Hi0 Computer` pane (`[ Studio | Desktop ]`).
+    // Deliverable Studios always render inline in the conversation (`ui://hi0/present-card.html`),
+    // with one-click pop-out to a full-screen browser tab; the right-side `Hi0 Computer` pane
+    // stays dedicated to Live Desktop monitoring and Human Takeover.
     const presentTool = HI0_PRESENT_TOOL_DEFINITION as unknown as McpAppToolListItem;
     mapped.push(
       presentTool,
@@ -425,13 +423,13 @@ export function buildMcpAppResourceDescriptors(httpOrigin: string): Array<{
   return [
     {
       uri: HI0_MCP_APP_RESOURCE_URI,
-      name: 'Hi0 Computer Live Stage',
+      name: 'Hi0 Computer Live Desktop',
       description:
-        'Unified right-pane stage for Hi0 Computer: seamlessly switches between custom Deliverable Studios and the live Linux Desktop with Human Takeover.',
+        'Live Wayland desktop stage for Hi0 Computer with window switching and Human Takeover.',
       mimeType: MCP_APP_MIME_TYPE,
       _meta: {
         ui: {
-          csp: { connectDomains, frameDomains },
+          csp: { connectDomains },
           prefersBorder: false,
         },
       },
@@ -440,7 +438,7 @@ export function buildMcpAppResourceDescriptors(httpOrigin: string): Array<{
       uri: HI0_MCP_PRESENT_RESOURCE_URI,
       name: 'Hi0 Deliverable Studio',
       description:
-        'Inline Deliverable Studio container for chat-only hosts with offline snapshot fallback.',
+        'Inline Deliverable Studio card with live container proxy, browser pop-out, and offline snapshot fallback.',
       mimeType: MCP_APP_MIME_TYPE,
       _meta: {
         ui: {
@@ -482,7 +480,10 @@ export function readHi0McpAppResourceByUri(
     return null;
   }
   const { httpOrigin: cspHttpOrigin, connectDomains } = resolveMcpAppCspDomains(httpOrigin);
-  const frameDomains = [cspHttpOrigin];
+  const csp: Record<string, unknown> =
+    uri === HI0_MCP_PRESENT_RESOURCE_URI
+      ? { connectDomains, frameDomains: [cspHttpOrigin] }
+      : { connectDomains };
   return {
     contents: [
       {
@@ -491,7 +492,7 @@ export function readHi0McpAppResourceByUri(
         text: html,
         _meta: {
           ui: {
-            csp: { connectDomains, frameDomains },
+            csp,
             prefersBorder,
           },
         },
@@ -510,7 +511,6 @@ export interface McpAppLiveControllerDeps {
   grantStore: McpViewerGrantStore;
   getHttpOrigin: () => string;
   getActivePhase: () => string | null;
-  getActivePresentation?: () => ActivePresentationSnapshot | null;
   performHumanTakeover: (clientId: string, locked?: boolean) => void;
   performHumanHandback: (clientId: string, clearClipboard?: boolean) => Promise<{ clipboardCleared: boolean }>;
 }
@@ -927,10 +927,6 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
         await deps.shadow.ensureConnected(2500).catch(() => null);
       }
       await pushStateIfChanged(true);
-      const activePres = deps.getActivePresentation?.();
-      if (activePres) {
-        sendJsonMsg({ type: 'present', presentation: activePres });
-      }
       await pumpTick(true);
     })();
 
@@ -1016,26 +1012,12 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     };
   };
 
-  const broadcastPresentation = (presentation: ActivePresentationSnapshot): void => {
-    const raw = JSON.stringify({ type: 'present', presentation });
-    for (const ws of activeSockets) {
-      if (ws.readyState === ws.OPEN) {
-        try {
-          ws.send(raw);
-        } catch {
-          // Ignore send failure
-        }
-      }
-    }
-  };
-
   return {
     buildViewerMeta,
     buildStateSnapshot,
     handleEntrypointLaunch,
     handleHiddenToolCall,
     attachWebSocket,
-    broadcastPresentation,
     activeViewerCount: () => activeSockets.size,
     closeAll: () => {
       for (const ws of [...activeSockets]) {

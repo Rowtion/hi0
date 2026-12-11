@@ -32,38 +32,7 @@ const [liveJsCode, presentJsCode] = await Promise.all([
   bundleEntry(presentEntryFile),
 ]);
 
-const sharedStudioCss = `
-  .seg {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px;
-    border-radius: 7px;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid var(--border);
-    gap: 2px;
-  }
-  [data-hi0-theme="light"] .seg { background: rgba(15, 23, 42, 0.05); }
-  .seg-btn {
-    appearance: none;
-    border: none;
-    background: transparent;
-    color: var(--fg-muted);
-    font: inherit;
-    font-size: 11px;
-    font-weight: 500;
-    height: 20px;
-    padding: 0 8px;
-    border-radius: 5px;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .seg-btn:hover { color: var(--fg); }
-  .seg-btn.active {
-    background: var(--bg);
-    color: var(--fg);
-    font-weight: 600;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
-  }
+const presentStudioCss = `
   .files-anchor {
     position: relative;
     display: inline-flex;
@@ -116,16 +85,6 @@ const sharedStudioCss = `
     font-size: 10px;
     color: var(--fg-muted);
     flex: 0 0 auto;
-  }
-  .studio-stage {
-    position: relative;
-    flex: 1 1 0;
-    min-height: 0;
-    width: 100%;
-    display: none;
-    flex-direction: column;
-    background: var(--bg);
-    overflow: hidden;
   }
   .studio-frame {
     width: 100%;
@@ -502,29 +461,19 @@ const html = `<!doctype html>
   }
   .handoff-reason { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
   #ime-sink { position: absolute; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-  ${sharedStudioCss}
 </style>
 </head>
 <body>
 <div class="shell">
   <div class="bar">
     <div class="bar-left">
-      <div id="stage-mode-seg" class="seg" style="display:none">
-        <button id="btn-mode-studio" class="seg-btn active" type="button">Studio</button>
-        <button id="btn-mode-desktop" class="seg-btn" type="button">Desktop</button>
-      </div>
       <span class="status-chip"><span id="status-dot" class="dot"></span><span id="status-label">Idle</span></span>
       <span id="sub-label" class="sub-label" style="display:none"></span>
     </div>
     <div class="bar-right">
       <div id="window-pills" class="window-pills"></div>
       <button id="btn-takeover" class="btn" type="button" style="display:none">Take Over</button>
-      <div class="files-anchor">
-        <button id="btn-studio-files" class="btn btn-icon" type="button" style="display:none" title="Deliverable files" aria-label="Deliverable files"><svg viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
-        <div id="studio-files-menu" class="files-menu"></div>
-      </div>
-      <button id="btn-open" class="btn btn-icon" type="button" style="display:none" title="Open in browser" aria-label="Open in browser"><svg viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button>
-      <button id="btn-studio-close" class="btn btn-icon" type="button" style="display:none" title="Close Studio" aria-label="Close Studio"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      <button id="btn-open" class="btn btn-icon" type="button" style="display:none" title="Open Hi0 in browser" aria-label="Open Hi0 in browser"><svg viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button>
     </div>
   </div>
   <div id="stage" class="stage">
@@ -535,10 +484,6 @@ const html = `<!doctype html>
       <button id="btn-handoff-done" class="btn btn-accent" type="button">Hand Back</button>
     </div>
     <input id="ime-sink" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-hidden="true" />
-  </div>
-  <div id="studio-stage" class="studio-stage">
-    <iframe id="studio-frame" class="studio-frame" sandbox="allow-scripts allow-forms allow-downloads" title="Hi0 Deliverable Studio"></iframe>
-    <div id="studio-fallback" class="studio-fallback"></div>
   </div>
 </div>
 <script>${liveJsCode}</script>
@@ -640,7 +585,7 @@ const presentHtml = `<!doctype html>
   .btn-icon:hover { background: var(--btn-bg); color: var(--fg); }
   .btn-icon svg { width: 14px; height: 14px; display: block; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
   .p-body { position: relative; width: 100%; display: flex; flex-direction: column; overflow: hidden; }
-  ${sharedStudioCss}
+  ${presentStudioCss}
   .p-body .studio-fallback {
     flex: 0 0 auto;
     overflow: visible;

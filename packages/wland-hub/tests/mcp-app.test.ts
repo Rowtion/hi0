@@ -250,7 +250,7 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
     assert.deepEqual(toolsByName.get('human_takeover')?._meta?.ui, {
       resourceUri: HI0_MCP_APP_RESOURCE_URI,
     });
-    // Dual-layer synergy: hi0_present renders inline living card while syncing to right-side pane via WS
+    // Deliverable Studios always render inline in chat; right-side pane stays dedicated to Live Desktop
     assert.deepEqual(toolsByName.get(HI0_MCP_PRESENT_TOOL_NAME)?._meta?.ui, {
       resourceUri: HI0_MCP_PRESENT_RESOURCE_URI,
     });
@@ -290,9 +290,7 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
     assert.ok(
       appDescriptor._meta?.ui?.csp?.connectDomains?.includes(`ws://127.0.0.1:${hub.port}`),
     );
-    assert.ok(
-      appDescriptor._meta?.ui?.csp?.frameDomains?.includes(`http://127.0.0.1:${hub.port}`),
-    );
+    assert.equal(appDescriptor._meta?.ui?.csp?.frameDomains, undefined);
     const presentDescriptor = resListBody.result.resources.find(
       (r) => r.uri === HI0_MCP_PRESENT_RESOURCE_URI,
     );
@@ -330,8 +328,7 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
     assert.equal(appContent?.mimeType, MCP_APP_MIME_TYPE);
     assert.ok(appContent.text.startsWith('<!doctype html>'));
     assert.ok(Buffer.byteLength(appContent.text, 'utf8') < 10 * 1024 * 1024);
-    assert.match(appContent.text, /sandbox="allow-scripts allow-forms allow-downloads"/i);
-    assert.doesNotMatch(appContent.text, /allow-same-origin/i);
+    assert.doesNotMatch(appContent.text, /<iframe/i);
     assert.doesNotMatch(appContent.text, /<script[^>]+src=/i);
     assert.ok(appContent._meta?.ui?.csp?.connectDomains?.includes(`http://127.0.0.1:${hub.port}`));
 
@@ -677,7 +674,7 @@ test('MCP Apps host profile routing distinguishes Antigravity vs inline-only hos
   }
 });
 
-test('hi0_present Open Deliverable Studio: frame proxy, window.hi0 injection, WS right-pane broadcast, reveal/open-desktop, and revocation', async () => {
+test('hi0_present Open Deliverable Studio: inline card, frame proxy, window.hi0 injection, desktop pane isolation, reveal/open-desktop, and revocation', async () => {
   const wsDir = mkdtempSync(join(tmpdir(), 'hi0-mcp-present-'));
   mkdirSync(join(wsDir, 'out'), { recursive: true });
   writeFileSync(
@@ -816,7 +813,8 @@ test('hi0_present Open Deliverable Studio: frame proxy, window.hi0 injection, WS
     const reservedBody = (await reservedRes.json()) as { result: { isError: boolean } };
     assert.equal(reservedBody.result.isError, true);
 
-    // 3. Open unified right-pane WS first, then call hi0_present(app={port}) and verify live WS broadcast
+    // 3. Open Live Desktop WS first, call hi0_present(app={port}), and verify it stays strictly inline
+    // without hijacking the right-side Live Desktop pane
     const entryRes = await fetch(`${hub.url}/mcp?user=antigravity-present`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
@@ -834,11 +832,17 @@ test('hi0_present Open Deliverable Studio: frame proxy, window.hi0 injection, WS
     assert.ok(viewerMeta?.wsUrl && viewerMeta?.token);
 
     const wsClient = await connectWs(`${viewerMeta.wsUrl}?token=${viewerMeta.token}`, { Origin: 'null' });
+    const receivedPresentMsgs: Array<Record<string, unknown>> = [];
+    wsClient.ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      try {
+        const parsed = JSON.parse(String(data)) as Record<string, unknown>;
+        if (parsed.type === 'present') receivedPresentMsgs.push(parsed);
+      } catch {
+        // ignore
+      }
+    });
     try {
-      const presPushPromise = wsClient.nextJson(
-        (m) => m.type === 'present' && (m.presentation as { title?: string })?.title === 'Phone Stand CAD Studio',
-      );
-
       const presentRes = await fetch(`${hub.url}/mcp?user=antigravity-present`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
@@ -974,8 +978,12 @@ test('hi0_present Open Deliverable Studio: frame proxy, window.hi0 injection, WS
       assert.equal(modelText.includes(presentMeta.token), false, 'presentToken must never leak to LLM content');
       assert.equal(modelText.includes('data:image/svg+xml;base64,'), false, 'previewDataUrl must not bloat LLM content');
 
-      const wsPres = await presPushPromise;
-      assert.equal((wsPres.presentation as { frameUrl?: string })?.frameUrl, presentMeta.frameUrl);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(
+        receivedPresentMsgs.length,
+        0,
+        'hi0_present must not push Studio payloads into the dedicated Live Desktop pane',
+      );
 
       // 4. Token-scoped frame proxy serves HTML with injected <base> + window.hi0 bridge, binary assets, and relative JSON POST
       const badFrame = await fetch(`${hub.url}/api/mcp-app-proxy/frame/forged-token-0000000000000000/`);

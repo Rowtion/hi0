@@ -50,26 +50,6 @@ export interface PresentAppMeta {
   canWake?: boolean;
 }
 
-export interface ActivePresentationSnapshot {
-  id: string;
-  createdAt: number;
-  kind: 'app' | 'card';
-  title: string;
-  subtitle?: string;
-  height?: number;
-  frameUrl?: string;
-  token?: string;
-  port?: number;
-  canWake?: boolean;
-  previewDataUrl?: string;
-  previewNote?: string;
-  markdown?: string;
-  metrics?: Array<{ label: string; value: string; delta?: string }>;
-  files?: Array<{ path: string; title?: string; sizeBytes?: number }>;
-  openUrl?: string;
-  hasApp: boolean;
-}
-
 export class McpPresentGrantStore {
   private readonly grantsByToken = new Map<string, PresentBackendGrant>();
   private readonly tokensBySession = new Map<string, Set<string>>();
@@ -163,7 +143,7 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
   name: HI0_MCP_PRESENT_TOOL_NAME,
   title: 'Hi0 Studio',
   description:
-    'Present a deliverable or mount an interactive Deliverable Studio card inline in the conversation (and simultaneously sync it to the Hi0 Computer right-side pane). Pass `app: { port, path, scriptPath }` pointing to your container HTTP server — Hi0 serves the offline Hi0 Studio Kit (`./__hi0/studio.css` & `./__hi0/studio.js`, Quick Look capsule layout + 6 standard controls via `window.hi0.kit.mount`) and injects `window.hi0` (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`). Passing `scriptPath` enables Scale-to-Zero idle sleep with 0.3s Click-to-Wake. Always include `imagePath` and `files` so history stays viewable offline.',
+    'Present a deliverable or mount an interactive Deliverable Studio card inline in the conversation (with one-click pop-out to a full browser tab). Pass `app: { port, path, scriptPath }` pointing to your container HTTP server — Hi0 serves the offline Hi0 Studio Kit (`./__hi0/studio.css` & `./__hi0/studio.js`, Quick Look capsule layout + 6 standard controls via `window.hi0.kit.mount`) and injects `window.hi0` (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`). Passing `scriptPath` enables Scale-to-Zero idle sleep with 0.3s Click-to-Wake. Always include `imagePath` and `files` so history stays viewable offline.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -456,13 +436,11 @@ export interface McpPresentControllerDeps {
   }) => Promise<{ ok: boolean; error?: string }>;
   idleTimeoutMs?: number;
   maxActiveStudios?: number;
-  onPresentationUpdated?: (snapshot: ActivePresentationSnapshot) => void;
 }
 
 const MAX_STORED_PRESENTATIONS = 64;
 
 export function createMcpPresentController(deps: McpPresentControllerDeps) {
-  let latestPresentation: ActivePresentationSnapshot | null = null;
   const presentationsById = new Map<string, PresentAppMeta>();
   const activeStudios = new Map<number, { port: number; scriptPath?: string; lastActivityAt: number }>();
   const idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_STUDIO_IDLE_TIMEOUT_MS;
@@ -516,7 +494,6 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     if (sweepTimer) clearInterval(sweepTimer);
   };
 
-  const getLatestPresentation = (): ActivePresentationSnapshot | null => latestPresentation;
   const listActiveStudios = () => [...activeStudios.values()];
 
   const rememberPresentationMeta = (id: string, meta: PresentAppMeta): void => {
@@ -681,35 +658,9 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     const kind: 'app' | 'card' = hasApp ? 'app' : 'card';
     const presentationId = `pres_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
 
-    const snapshot: ActivePresentationSnapshot = {
-      id: presentationId,
-      createdAt: Date.now(),
-      kind,
-      title,
-      ...(subtitle ? { subtitle } : {}),
-      ...(height ? { height } : {}),
-      ...(presentMeta
-        ? {
-            frameUrl: presentMeta.frameUrl,
-            token: presentMeta.token,
-            port: presentMeta.port,
-            ...(presentMeta.canWake ? { canWake: true } : {}),
-          }
-        : {}),
-      ...(imageSnap.previewDataUrl ? { previewDataUrl: imageSnap.previewDataUrl } : {}),
-      ...(imageSnap.previewNote ? { previewNote: imageSnap.previewNote } : {}),
-      ...(markdown ? { markdown } : {}),
-      ...(metrics && metrics.length > 0 ? { metrics } : {}),
-      ...(files && files.length > 0 ? { files } : {}),
-      ...(openUrl ? { openUrl } : {}),
-      hasApp,
-    };
-
-    latestPresentation = snapshot;
     if (presentMeta) {
       rememberPresentationMeta(presentationId, presentMeta);
     }
-    deps.onPresentationUpdated?.(snapshot);
 
     const structuredContent: Record<string, unknown> = {
       ok: true,
@@ -1177,7 +1128,6 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
   };
 
   return {
-    getLatestPresentation,
     listActiveStudios,
     sweepIdleStudios,
     dispose,
