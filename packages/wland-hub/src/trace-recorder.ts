@@ -9,8 +9,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import type { ActionTier, ErrorCode, McpToolName } from '@hi0/protocol';
-import type { ActivityEntry, ActivityHighlight, ActivityLiveHierarchy } from './activity.js';
+import type { ActionTier, ErrorCode } from '@hi0/protocol';
+import type { ActivityEntry, ActivityHighlight, ActivityLiveHierarchy, ActivityToolName } from './activity.js';
 import type { DeclaredOutputInput } from './declared-outputs.js';
 import type { EfficiencyScorecard } from './mcp-behavior.js';
 import {
@@ -61,7 +61,7 @@ export interface VisualTraceStep {
   userDisplayName?: string;
   userColor?: string;
   tier: ActionTier;
-  tool: McpToolName;
+  tool: ActivityToolName;
   action?: string;
   summary: string;
   command?: string;
@@ -228,7 +228,7 @@ export interface VisualTraceRecorderOptions {
   enabled?: boolean;
 }
 
-const GUI_CAPTURE_TOOLS = new Set<McpToolName>([
+const GUI_CAPTURE_TOOLS = new Set<ActivityToolName>([
   'app_launch',
   'app_window',
   'ui_act',
@@ -238,7 +238,7 @@ const GUI_CAPTURE_TOOLS = new Set<McpToolName>([
 ]);
 
 /** Housekeeping / probe tools that should not lock in a Session or Turn title. */
-const LOW_SIGNAL_TITLE_TOOLS = new Set<McpToolName>([
+const LOW_SIGNAL_TITLE_TOOLS = new Set<ActivityToolName>([
   'app_list',
   'ui_observe',
   'ui_wait',
@@ -295,7 +295,7 @@ export function redactTraceText(raw: string): string {
 }
 
 export function isPrivacySensitiveStep(
-  tool: McpToolName,
+  tool: ActivityToolName,
   input?: Record<string, unknown>,
   entry?: Pick<ActivityEntry, 'summary' | 'command'>,
 ): boolean {
@@ -355,7 +355,7 @@ function dirSizeBytes(dirPath: string): number {
   return total;
 }
 
-function isMeaningfulTitleStep(tool: McpToolName, action?: string): boolean {
+function isMeaningfulTitleStep(tool: ActivityToolName, action?: string): boolean {
   if (LOW_SIGNAL_TITLE_TOOLS.has(tool)) return false;
   if (tool === 'workspace_files' && (action === 'list' || action === 'stat' || action === 'resolve_host_path')) {
     return false;

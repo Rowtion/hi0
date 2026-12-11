@@ -226,15 +226,15 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
 export const HI0_PRESENT_RPC_TOOL_DEFINITION = {
   name: HI0_MCP_PRESENT_RPC_TOOL_NAME,
   description:
-    'Internal MCP App bridge: proxy Deliverable Studio health checks, host Finder reveal, and desktop app handoff using scoped presentToken.',
+    'Internal MCP App bridge: proxy Deliverable Studio hydration, health checks, host Finder reveal, and desktop app handoff.',
   inputSchema: {
     type: 'object',
     properties: {
       presentToken: { type: 'string' },
-      kind: { type: 'string', enum: ['health', 'reveal', 'open_desktop_app'] },
+      kind: { type: 'string', enum: ['health', 'reveal', 'open_desktop_app', 'hydrate'] },
       payload: { type: 'object' },
     },
-    required: ['presentToken', 'kind'],
+    required: ['kind'],
     additionalProperties: false,
   },
   _meta: {
@@ -404,14 +404,25 @@ export interface McpPresentControllerDeps {
   onPresentationUpdated?: (snapshot: ActivePresentationSnapshot) => void;
 }
 
+const MAX_STORED_PRESENTATIONS = 64;
+
 export function createMcpPresentController(deps: McpPresentControllerDeps) {
   let latestPresentation: ActivePresentationSnapshot | null = null;
+  const presentationsById = new Map<string, PresentAppMeta>();
 
   const getLatestPresentation = (): ActivePresentationSnapshot | null => latestPresentation;
 
+  const rememberPresentationMeta = (id: string, meta: PresentAppMeta): void => {
+    if (presentationsById.size >= MAX_STORED_PRESENTATIONS) {
+      const oldest = presentationsById.keys().next().value;
+      if (oldest !== undefined) presentationsById.delete(oldest);
+    }
+    presentationsById.set(id, meta);
+  };
+
   const handlePresentToolCall = async (
     args: Record<string, unknown>,
-    ctx: { sessionKey: string; userId: string },
+    ctx: { sessionKey: string; userId: string; resourceUri?: string },
   ): Promise<{
     isError: boolean;
     content: Array<Record<string, unknown>>;
@@ -584,6 +595,9 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     };
 
     latestPresentation = snapshot;
+    if (presentMeta) {
+      rememberPresentationMeta(presentationId, presentMeta);
+    }
     deps.onPresentationUpdated?.(snapshot);
 
     const structuredContent: Record<string, unknown> = {
@@ -616,11 +630,17 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       ...(files && files.length > 0 ? { files: files.map((f) => f.path) } : {}),
     };
 
+    const effectiveResourceUri = ctx.resourceUri?.trim() || HI0_MCP_PRESENT_RESOURCE_URI;
+
     return {
       isError: false,
       content: [{ type: 'text', text: JSON.stringify(modelSummary) }],
       structuredContent,
-      ...(presentMeta ? { _meta: { 'hi0/present': presentMeta } } : {}),
+      _meta: {
+        ui: { resourceUri: effectiveResourceUri },
+        'ui/resourceUri': effectiveResourceUri,
+        ...(presentMeta ? { 'hi0/present': presentMeta } : {}),
+      },
     };
   };
 
@@ -708,10 +728,44 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
   }> => {
     const token = typeof args.presentToken === 'string' ? args.presentToken.trim() : '';
     const kind = args.kind;
+    const payload =
+      args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload)
+        ? (args.payload as Record<string, unknown>)
+        : undefined;
+
+    if (kind === 'hydrate') {
+      const presId = typeof payload?.presentationId === 'string' ? payload.presentationId.trim() : '';
+      const stored = presId ? presentationsById.get(presId) : undefined;
+      if (!stored) {
+        const err = { ok: false, status: 404, error: 'Presentation session not found or expired.' };
+        return {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify(err) }],
+          structuredContent: err,
+        };
+      }
+      const grant = deps.grantStore.validate(stored.token);
+      if (!grant) {
+        presentationsById.delete(presId);
+        const err = { ok: false, status: 403, error: 'Presentation session token has expired or been revoked.' };
+        return {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify(err) }],
+          structuredContent: err,
+        };
+      }
+      const out = { ok: true, status: 200, data: stored };
+      return {
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify(out) }],
+        structuredContent: out,
+      };
+    }
+
     if (kind !== 'health' && kind !== 'reveal' && kind !== 'open_desktop_app') {
       const err = {
         ok: false,
-        error: 'Invalid hi0_present_rpc kind (expected "health", "reveal", or "open_desktop_app").',
+        error: 'Invalid hi0_present_rpc kind (expected "health", "reveal", "open_desktop_app", or "hydrate").',
       };
       return {
         isError: true,
@@ -719,10 +773,6 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         structuredContent: err,
       };
     }
-    const payload =
-      args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload)
-        ? (args.payload as Record<string, unknown>)
-        : undefined;
     const res = await executeRpcForGrant(token, kind, payload);
     const out = res.ok
       ? { ok: true, status: res.status, data: res.data }

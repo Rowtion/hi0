@@ -864,6 +864,7 @@ test('hi0_present Open Deliverable Studio: frame proxy, window.hi0 injection, WS
           isError: boolean;
           content: Array<{ type: string; text?: string }>;
           structuredContent: {
+            id: string;
             kind: string;
             previewDataUrl?: string;
             hasApp: boolean;
@@ -871,6 +872,8 @@ test('hi0_present Open Deliverable Studio: frame proxy, window.hi0 injection, WS
             files?: Array<{ path: string; sizeBytes?: number }>;
           };
           _meta?: {
+            ui?: { resourceUri?: string };
+            'ui/resourceUri'?: string;
             'hi0/present'?: { httpUrl: string; frameUrl: string; token: string; port: number };
             'hi0/viewer'?: { wsUrl: string; token: string };
           };
@@ -879,9 +882,90 @@ test('hi0_present Open Deliverable Studio: frame proxy, window.hi0 injection, WS
       assert.equal(presentBody.result.isError, false);
       assert.equal(presentBody.result.structuredContent.kind, 'app');
       assert.equal(presentBody.result.structuredContent.hasApp, true);
+      assert.ok(presentBody.result.structuredContent.id.startsWith('pres_'));
       assert.ok(presentBody.result.structuredContent.previewDataUrl?.startsWith('data:image/svg+xml;base64,'));
       assert.ok((presentBody.result.structuredContent.files?.[0]?.sizeBytes ?? 0) > 20);
+      assert.equal(presentBody.result._meta?.ui?.resourceUri, HI0_MCP_APP_RESOURCE_URI);
+      assert.equal(presentBody.result._meta?.['ui/resourceUri'], HI0_MCP_APP_RESOURCE_URI);
       assert.ok(presentBody.result._meta?.['hi0/viewer']?.token);
+
+      // Verify hi0_present is logged in /api/activity for observability
+      const actRes = await fetch(`${hub.url}/api/activity`);
+      const actBody = (await actRes.json()) as {
+        entries?: Array<{ tool: string; summary: string; status: string }>;
+      };
+      const presentAct = actBody.entries?.find((e) => e.tool === 'hi0_present');
+      assert.ok(presentAct, 'hi0_present call should appear in /api/activity');
+      assert.equal(presentAct.status, 'ok');
+      assert.match(presentAct.summary, /Phone Stand CAD Studio/);
+
+      // Verify hi0_present_rpc hydrate fallback recovers frameUrl + token when host strips _meta
+      const hydrateRes = await fetch(`${hub.url}/mcp?user=antigravity-present`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 41,
+          method: 'tools/call',
+          params: {
+            name: HI0_MCP_PRESENT_RPC_TOOL_NAME,
+            arguments: {
+              kind: 'hydrate',
+              payload: { presentationId: presentBody.result.structuredContent.id },
+            },
+          },
+        }),
+      });
+      const hydrateBody = (await hydrateRes.json()) as {
+        result: {
+          isError: boolean;
+          structuredContent: { ok: boolean; data?: { frameUrl?: string; token?: string; port?: number } };
+        };
+      };
+      assert.equal(hydrateBody.result.isError, false);
+      assert.equal(hydrateBody.result.structuredContent.ok, true);
+      assert.equal(hydrateBody.result.structuredContent.data?.frameUrl, presentBody.result._meta?.['hi0/present']?.frameUrl);
+      assert.equal(hydrateBody.result.structuredContent.data?.token, presentBody.result._meta?.['hi0/present']?.token);
+
+      // Verify inline SEP-1865 host (e.g. Cursor / Claude) gets ui://hi0/present-card.html on tools/call _meta
+      const cursorInit = await fetch(`${hub.url}/mcp?user=antigravity-present`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 42,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-11-25',
+            clientInfo: { name: 'cursor-vscode' },
+            capabilities: { extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } },
+          },
+        }),
+      });
+      const cursorSid = cursorInit.headers.get('mcp-session-id')!;
+      const cursorPresentRes = await fetch(`${hub.url}/mcp?user=antigravity-present`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': cursorSid },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 43,
+          method: 'tools/call',
+          params: {
+            name: HI0_MCP_PRESENT_TOOL_NAME,
+            arguments: { title: 'Cursor Inline Studio', app: { port: backendPort, path: '/' } },
+          },
+        }),
+      });
+      const cursorPresentBody = (await cursorPresentRes.json()) as {
+        result: {
+          isError: boolean;
+          _meta?: { ui?: { resourceUri?: string }; 'ui/resourceUri'?: string; 'hi0/viewer'?: unknown };
+        };
+      };
+      assert.equal(cursorPresentBody.result.isError, false);
+      assert.equal(cursorPresentBody.result._meta?.ui?.resourceUri, HI0_MCP_PRESENT_RESOURCE_URI);
+      assert.equal(cursorPresentBody.result._meta?.['ui/resourceUri'], HI0_MCP_PRESENT_RESOURCE_URI);
+      assert.equal(cursorPresentBody.result._meta?.['hi0/viewer'], undefined);
 
       const presentMeta = presentBody.result._meta?.['hi0/present'];
       assert.ok(presentMeta?.token && presentMeta.token.length >= 32);
@@ -976,6 +1060,29 @@ test('hi0_present Open Deliverable Studio: frame proxy, window.hi0 injection, WS
         headers: { Origin: 'null', 'X-Hi0-Present-Token': presentMeta.token },
       });
       assert.equal(revokedHealth.status, 403);
+
+      // Hydrate must also reject revoked presentation sessions
+      const revokedHydrateRes = await fetch(`${hub.url}/mcp?user=antigravity-present`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': cursorSid },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 44,
+          method: 'tools/call',
+          params: {
+            name: HI0_MCP_PRESENT_RPC_TOOL_NAME,
+            arguments: {
+              kind: 'hydrate',
+              payload: { presentationId: presentBody.result.structuredContent.id },
+            },
+          },
+        }),
+      });
+      const revokedHydrateBody = (await revokedHydrateRes.json()) as {
+        result: { isError: boolean; structuredContent: { status?: number } };
+      };
+      assert.equal(revokedHydrateBody.result.isError, true);
+      assert.equal(revokedHydrateBody.result.structuredContent.status, 403);
     } finally {
       wsClient.close();
     }

@@ -90,7 +90,7 @@ export interface McpHttpRouteDeps {
     }>;
     handlePresentToolCall: (
       args: Record<string, unknown>,
-      ctx: { sessionKey: string; userId: string },
+      ctx: { sessionKey: string; userId: string; resourceUri?: string },
     ) => Promise<{
       isError: boolean;
       content: Array<Record<string, unknown>>;
@@ -123,6 +123,16 @@ export interface McpHttpRouteDeps {
   enforceSingleDemoAgent: (userId: string) => void;
   filterApprovedHarnessRoots: (roots: HarnessRootInput[]) => HarnessRootInput[];
   recordMcpClient: (clientName: string) => void;
+  recordPresentActivity?: (meta: {
+    client: string;
+    userId: string;
+    sessionId?: string;
+    args: Record<string, unknown>;
+    ok: boolean;
+    elapsedMs: number;
+    errorMessage?: string;
+    resultPreview?: string;
+  }) => void;
   touchExternalAgentIdleTimer: () => void;
   extractEnvPythonPackages: (envInfo: Record<string, unknown> | null) => Array<{ name: string }>;
   runMcpTool: (
@@ -389,6 +399,11 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           }
         }
         deps.recordMcpClient(clientName);
+        if (supportsMcpApps) {
+          console.log(
+            `[hi0-mcp] initialize client=${clientName} user=${resolvedUser.id} mcpAppProfile=${mcpAppHostProfile}`,
+          );
+        }
         const vmSt = deps.vm ? await deps.vm.status().catch(() => null) : null;
         const resInfo = vmSt?.resources;
         const resourceSummary = resInfo
@@ -534,7 +549,11 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           (uri === HI0_MCP_APP_RESOURCE_URI || uri === HI0_MCP_PRESENT_RESOURCE_URI) &&
           deps.mcpApp
         ) {
+          const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
           const appResource = deps.mcpApp.readAppResource(uri);
+          console.log(
+            `[hi0-mcp] resources/read uri=${uri} client=${sessionMeta?.clientName || explicitClient || 'unknown'} profile=${sessionMeta?.mcpAppHostProfile ?? 'none'} ok=${Boolean(appResource)}`,
+          );
           if (!appResource) {
             deps.sendJson(res, 200, {
               jsonrpc: '2.0',
@@ -643,12 +662,38 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
         }
 
         if (toolName === HI0_MCP_PRESENT_TOOL_NAME && deps.mcpApp) {
+          const startedAt = Date.now();
           const sessionKey = sessionId || resolvedUserId;
+          const hostProfile = sessionMeta?.mcpAppHostProfile ?? 'none';
+          const resourceUri =
+            hostProfile === 'antigravity' ? HI0_MCP_APP_RESOURCE_URI : HI0_MCP_PRESENT_RESOURCE_URI;
           const presentRes = await deps.mcpApp.handlePresentToolCall(args, {
             sessionKey,
             userId: resolvedUserId,
+            resourceUri,
           });
-          const hostProfile = sessionMeta?.mcpAppHostProfile ?? 'none';
+          const elapsedMs = Date.now() - startedAt;
+          const sc = presentRes.structuredContent as {
+            kind?: string;
+            title?: string;
+            hasApp?: boolean;
+            error?: string;
+          };
+          console.log(
+            `[hi0-mcp] hi0_present client=${clientName} user=${resolvedUserId} profile=${hostProfile} ok=${!presentRes.isError} kind=${sc?.kind ?? 'unknown'} hasApp=${Boolean(sc?.hasApp)} elapsedMs=${elapsedMs}`,
+          );
+          deps.recordPresentActivity?.({
+            client: clientName,
+            userId: resolvedUserId,
+            sessionId: logicalSessionId || sessionMeta?.logicalSessionId || sessionId || undefined,
+            args,
+            ok: !presentRes.isError,
+            elapsedMs,
+            ...(presentRes.isError && typeof sc?.error === 'string' ? { errorMessage: sc.error } : {}),
+            ...(typeof sc?.title === 'string'
+              ? { resultPreview: `${sc.hasApp ? 'Studio' : 'Card'} · ${sc.title}` }
+              : {}),
+          });
           const resultPayload =
             hostProfile === 'antigravity'
               ? {
@@ -729,6 +774,8 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
             ? {
                 ...formatted,
                 _meta: {
+                  ui: { resourceUri: HI0_MCP_APP_RESOURCE_URI },
+                  'ui/resourceUri': HI0_MCP_APP_RESOURCE_URI,
                   'hi0/viewer': deps.mcpApp.buildViewerMeta(
                     sessionId || resolvedUserId,
                     resolvedUserId,

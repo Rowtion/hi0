@@ -1,6 +1,5 @@
 import { basename } from 'node:path';
-import type { McpToolName } from '@hi0/protocol';
-import type { ActivityEntry } from './activity.js';
+import type { ActivityEntry, ActivityToolName } from './activity.js';
 
 export type VisualTracePhaseKind =
   | 'read'
@@ -160,7 +159,7 @@ export function classifyStepForPhase(
   input?: Record<string, unknown>,
   extra?: { activeApp?: string; resultTitle?: string; resultUrl?: string },
 ): StepPhaseClassification {
-  const tool: McpToolName = entry.tool;
+  const tool: ActivityToolName = entry.tool;
   const action = typeof input?.action === 'string' ? input.action.trim().toLowerCase() : '';
   const pathArg = typeof input?.path === 'string' ? input.path.trim() : '';
   const appArg = typeof input?.app === 'string' ? input.app.trim() : '';
@@ -171,6 +170,15 @@ export function classifyStepForPhase(
     ? undefined
     : entry.savedPath || entry.workspaceDiff?.find((p) => !isNoisePhaseArtifact(p));
   const producedArtifact = rawCandidate && !isNoisePhaseArtifact(rawCandidate) ? rawCandidate : undefined;
+
+  if (tool === 'hi0_present') {
+    const title = typeof input?.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 80) : '';
+    return {
+      kind: 'custom',
+      groupKey: `present:${Date.now()}`,
+      singleTitle: title ? `Presented Studio · ${title}` : entry.summary || 'Presented Studio',
+    };
+  }
 
   if ((tool as string) === 'hi0_execute') {
     const lang = typeof input?.language === 'string' ? input.language.trim().toLowerCase() : 'code';

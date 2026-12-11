@@ -37,7 +37,9 @@ let filesMenuOpen = false;
 let toastText = '';
 let toastTimer: number | null = null;
 let currentTheme: 'dark' | 'light' = 'dark';
+let appConnected = false;
 let canCallServerTools = true;
+let hydratingId = '';
 let canOpenLinks = false;
 let canUpdateModelContext = false;
 let canSendMessage = false;
@@ -183,6 +185,41 @@ function render(): void {
   }
 }
 
+async function hydrateStudio(presentationId: string): Promise<void> {
+  if (!presentationId || !appConnected || !canCallServerTools || hydratingId === presentationId) return;
+  hydratingId = presentationId;
+  try {
+    const res = await app.callServerTool({
+      name: 'hi0_present_rpc',
+      arguments: {
+        kind: 'hydrate',
+        payload: { presentationId },
+      },
+    });
+    const sc = (res as { structuredContent?: { ok?: boolean; data?: PresentAppMeta } })?.structuredContent;
+    const meta = sc?.ok && sc.data && typeof sc.data === 'object' ? sc.data : null;
+    if (!meta || currentStudio?.id !== presentationId) return;
+    currentStudio = {
+      ...currentStudio,
+      ...(meta.frameUrl ? { frameUrl: meta.frameUrl } : {}),
+      ...(meta.token ? { token: meta.token } : {}),
+      ...(meta.httpUrl ? { httpUrl: meta.httpUrl } : {}),
+      ...(meta.port ? { port: meta.port } : {}),
+    };
+    loadedUrl = '';
+    studioOnline = Boolean(currentStudio.hasApp && currentStudio.frameUrl);
+    offlineReason = '';
+    render();
+    if (currentStudio.hasApp && currentStudio.token) {
+      void probeStudio(currentStudio);
+    }
+  } catch {
+    // Keep offline snapshot fallback when host blocks server tool calls
+  } finally {
+    if (hydratingId === presentationId) hydratingId = '';
+  }
+}
+
 function ingestToolResult(result: unknown): void {
   if (!result || typeof result !== 'object') return;
   const obj = result as Record<string, unknown>;
@@ -204,6 +241,8 @@ function ingestToolResult(result: unknown): void {
   render();
   if (currentStudio.hasApp && currentStudio.token) {
     void probeStudio(currentStudio);
+  } else if (currentStudio.hasApp && currentStudio.id && !currentStudio.frameUrl) {
+    void hydrateStudio(currentStudio.id);
   }
 }
 
@@ -261,6 +300,7 @@ async function bootstrap(): Promise<void> {
   render();
   try {
     await app.connect();
+    appConnected = true;
     applyHostContext(app.getHostContext());
     const caps = app.getHostCapabilities();
     canCallServerTools = Boolean(caps?.serverTools !== undefined);
@@ -270,6 +310,8 @@ async function bootstrap(): Promise<void> {
     render();
     if (currentStudio?.hasApp && currentStudio.token && !studioOnline) {
       void probeStudio(currentStudio);
+    } else if (currentStudio?.hasApp && currentStudio.id && !currentStudio.frameUrl) {
+      void hydrateStudio(currentStudio.id);
     }
   } catch {
     render();

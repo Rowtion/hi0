@@ -3811,6 +3811,69 @@ export async function createHubServer(options: HubServerOptions = {}) {
   });
   mcpAppLiveRef = mcpAppLive;
 
+  const recordPresentActivity = (meta: {
+    client: string;
+    userId: string;
+    sessionId?: string;
+    args: Record<string, unknown>;
+    ok: boolean;
+    elapsedMs: number;
+    errorMessage?: string;
+    resultPreview?: string;
+  }): void => {
+    const finishedAt = Date.now();
+    const startedAt = Math.max(0, finishedAt - Math.max(0, meta.elapsedMs));
+    const osUser = osUsers.get(meta.userId);
+    const title =
+      typeof meta.args.title === 'string' && meta.args.title.trim()
+        ? meta.args.title.trim().slice(0, 100)
+        : 'Hi0 Studio';
+    const actionId = `act_${++actionSeq}`;
+    const entry: ActivityEntry = {
+      actionId,
+      client: meta.client,
+      userId: osUser?.id ?? meta.userId,
+      userDisplayName: osUser?.displayName ?? meta.client,
+      userColor: osUser?.color,
+      ...(meta.sessionId ? { sessionId: meta.sessionId } : {}),
+      tier: 'T0',
+      tool: 'hi0_present',
+      summary: `Present · ${title}`,
+      ...(meta.resultPreview ? { resultPreview: meta.resultPreview } : {}),
+      status: meta.ok ? 'ok' : 'error',
+      startedAt,
+      finishedAt,
+      elapsedMs: Math.max(0, meta.elapsedMs),
+      outputTail: '',
+      ...(meta.errorMessage ? { errorMessage: meta.errorMessage } : {}),
+    };
+    activityLog.unshift(entry);
+    if (activityLog.length > MAX_ACTIVITY_ENTRIES) {
+      activityLog.length = MAX_ACTIVITY_ENTRIES;
+    }
+    const recordedMeta = traceRecorderRef?.recordCompletedActivity(entry, {
+      input: meta.args,
+      sessionId: meta.sessionId,
+      workspaceName: currentSpaceState.spaceDir ? basename(currentSpaceState.spaceDir) : undefined,
+    });
+    if (recordedMeta) {
+      if (recordedMeta.sessionId) entry.sessionId = recordedMeta.sessionId;
+      entry.traceId = recordedMeta.traceId;
+      entry.traceTitle = recordedMeta.traceTitle;
+      entry.turnId = recordedMeta.turnId;
+      entry.turnTitle = recordedMeta.turnTitle;
+      entry.traceSource = recordedMeta.traceSource;
+      if (recordedMeta.phaseId) entry.phaseId = recordedMeta.phaseId;
+      if (recordedMeta.phaseKind) entry.phaseKind = recordedMeta.phaseKind;
+      if (recordedMeta.phaseTitle) entry.phaseTitle = recordedMeta.phaseTitle;
+    }
+    broadcastActivityEvent({
+      type: 'activity.done',
+      entry: { ...entry },
+      ...(recordedMeta?.liveHierarchy ? { liveHierarchy: recordedMeta.liveHierarchy } : {}),
+    });
+  };
+
   const mcpHttpRoutes = createMcpHttpRouteHandler({
     demoMode,
     mcpToolMode,
@@ -3843,6 +3906,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     enforceSingleDemoAgent,
     filterApprovedHarnessRoots,
     recordMcpClient,
+    recordPresentActivity,
     touchExternalAgentIdleTimer,
     extractEnvPythonPackages,
     runMcpTool,
@@ -4514,6 +4578,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
       const uri = typeof body.uri === 'string' ? body.uri.trim() : '';
       if (uri === HI0_MCP_APP_RESOURCE_URI || uri === HI0_MCP_PRESENT_RESOURCE_URI) {
         const appRes = readHi0McpAppResourceByUri(uri, getMcpAppHttpOrigin());
+        const caller =
+          typeof req.headers['x-hi0-user'] === 'string' ? req.headers['x-hi0-user'].trim() : 'stdio';
+        console.log(`[hi0-mcp] resources/read uri=${uri} client=${caller || 'stdio'} ok=${Boolean(appRes)}`);
         if (!appRes) {
           sendJson(res, 404, { ok: false, error: `MCP App bundle unavailable: ${uri}` });
           return;
@@ -5467,6 +5534,17 @@ export async function createHubServer(options: HubServerOptions = {}) {
           return;
         }
 
+        const rawMcpAppsHeader =
+          typeof req.headers['x-hi0-mcp-apps'] === 'string'
+            ? req.headers['x-hi0-mcp-apps'].trim().toLowerCase()
+            : '';
+        const mcpAppHostProfile: McpAppHostProfile =
+          rawMcpAppsHeader === 'antigravity' || rawMcpAppsHeader === '1'
+            ? 'antigravity'
+            : rawMcpAppsHeader === 'inline'
+              ? 'inline'
+              : 'none';
+
         if (toolName === HI0_MCP_PRESENT_TOOL_NAME) {
           const auth = resolveMcpCallAuthorizedUser();
           if (!auth.user) {
@@ -5481,11 +5559,51 @@ export async function createHubServer(options: HubServerOptions = {}) {
             });
             return;
           }
+          const startedAt = Date.now();
+          const sessionKey = sessionHeader || auth.user.id;
+          const resourceUri =
+            mcpAppHostProfile === 'antigravity'
+              ? HI0_MCP_APP_RESOURCE_URI
+              : HI0_MCP_PRESENT_RESOURCE_URI;
           const presentRes = await mcpPresent.handlePresentToolCall(input, {
-            sessionKey: sessionHeader || auth.user.id,
+            sessionKey,
             userId: auth.user.id,
+            resourceUri,
           });
-          sendJson(res, 200, { ok: !presentRes.isError, mcpAppResult: presentRes });
+          const elapsedMs = Date.now() - startedAt;
+          const sc = presentRes.structuredContent as {
+            kind?: string;
+            title?: string;
+            hasApp?: boolean;
+            error?: string;
+          };
+          const callerName = clientHeader || auth.user.displayName || auth.user.id;
+          console.log(
+            `[hi0-mcp] hi0_present client=${callerName} user=${auth.user.id} profile=${mcpAppHostProfile} ok=${!presentRes.isError} kind=${sc?.kind ?? 'unknown'} hasApp=${Boolean(sc?.hasApp)} elapsedMs=${elapsedMs}`,
+          );
+          recordPresentActivity({
+            client: callerName,
+            userId: auth.user.id,
+            sessionId: sessionHeader,
+            args: input,
+            ok: !presentRes.isError,
+            elapsedMs,
+            ...(presentRes.isError && typeof sc?.error === 'string' ? { errorMessage: sc.error } : {}),
+            ...(typeof sc?.title === 'string'
+              ? { resultPreview: `${sc.hasApp ? 'Studio' : 'Card'} · ${sc.title}` }
+              : {}),
+          });
+          const resultPayload =
+            mcpAppHostProfile === 'antigravity'
+              ? {
+                  ...presentRes,
+                  _meta: {
+                    ...(presentRes._meta ?? {}),
+                    'hi0/viewer': mcpAppLive.buildViewerMeta(sessionKey, auth.user.id),
+                  },
+                }
+              : presentRes;
+          sendJson(res, 200, { ok: !presentRes.isError, mcpAppResult: resultPayload });
           return;
         }
 
@@ -5494,17 +5612,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
           sendJson(res, 200, { ok: !rpcRes.isError, mcpAppResult: rpcRes });
           return;
         }
-
-        const rawMcpAppsHeader =
-          typeof req.headers['x-hi0-mcp-apps'] === 'string'
-            ? req.headers['x-hi0-mcp-apps'].trim().toLowerCase()
-            : '';
-        const mcpAppHostProfile: McpAppHostProfile =
-          rawMcpAppsHeader === 'antigravity' || rawMcpAppsHeader === '1'
-            ? 'antigravity'
-            : rawMcpAppsHeader === 'inline'
-              ? 'inline'
-              : 'none';
 
         if (mcpAppHostProfile === 'antigravity' && isLiveViewerEntrypointCall(toolName, input)) {
           const auth = resolveMcpCallAuthorizedUser();
@@ -5553,6 +5660,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
           sendJson(res, 200, {
             ...result,
             _meta: {
+              ui: { resourceUri: HI0_MCP_APP_RESOURCE_URI },
+              'ui/resourceUri': HI0_MCP_APP_RESOURCE_URI,
               'hi0/viewer': mcpAppLive.buildViewerMeta(
                 sessionHeader || effectiveUser,
                 effectiveUser,

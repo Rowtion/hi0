@@ -53,6 +53,8 @@ export interface ActivityHighlight {
   durationMs?: number;
 }
 
+export type ActivityToolName = McpToolName | 'hi0_present';
+
 export interface ActivityEntry {
   actionId: string;
   client: string;
@@ -74,7 +76,7 @@ export interface ActivityEntry {
   planStepIndex?: number;
   planTotalSteps?: number;
   tier: ActionTier;
-  tool: McpToolName;
+  tool: ActivityToolName;
   summary: string;
   summaryI18n?: ActivitySummaryI18n;
   command?: string;
