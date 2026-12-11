@@ -33,59 +33,6 @@ const [liveJsCode, presentJsCode] = await Promise.all([
 ]);
 
 const presentStudioCss = `
-  .files-anchor {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-  }
-  .files-menu {
-    display: none;
-    position: absolute;
-    right: 0;
-    top: calc(100% + 6px);
-    min-width: 240px;
-    max-width: 320px;
-    flex-direction: column;
-    gap: 4px;
-    padding: 6px;
-    border-radius: 9px;
-    background: var(--bar-bg);
-    border: 1px solid var(--border);
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
-    z-index: 40;
-  }
-  .files-menu-row {
-    appearance: none;
-    width: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px 8px;
-    border-radius: 6px;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--fg);
-    font: inherit;
-    font-size: 11.5px;
-    text-align: left;
-    cursor: pointer;
-  }
-  .files-menu-row:hover {
-    background: var(--btn-bg);
-    border-color: var(--border);
-  }
-  .files-menu-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .files-menu-size {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 10px;
-    color: var(--fg-muted);
-    flex: 0 0 auto;
-  }
   .studio-frame {
     width: 100%;
     height: 100%;
@@ -614,10 +561,7 @@ const presentHtml = `<!doctype html>
         <button id="p-btn-redo" class="btn btn-icon" type="button" disabled title="Redo (⇧⌘Z)" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg></button>
         <span class="bar-sep" aria-hidden="true"></span>
       </div>
-      <div class="files-anchor">
-        <button id="p-btn-files" class="btn btn-icon" type="button" style="display:none" title="Deliverable files" aria-label="Deliverable files"><svg viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
-        <div id="p-files-menu" class="files-menu"></div>
-      </div>
+      <button id="p-btn-files" class="btn btn-icon" type="button" style="display:none" title="Show in Finder" aria-label="Show in Finder"><svg viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
       <button id="p-btn-reopen" class="btn btn-icon" type="button" style="display:none" title="Reopen Studio" aria-label="Reopen Studio"><svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg></button>
       <button id="p-btn-open" class="btn btn-icon" type="button" style="display:none" title="Open in browser" aria-label="Open in browser"><svg viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button>
       <button id="p-btn-close" class="btn btn-icon" type="button" style="display:none" title="Close Studio" aria-label="Close Studio"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>

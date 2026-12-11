@@ -44,14 +44,14 @@ export interface ActiveStudioPayload {
   hasApp?: boolean;
 }
 
-export function formatBytes(n?: number): string {
+function formatBytes(n?: number): string {
   if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return '';
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function basenameOf(p: string): string {
+function basenameOf(p: string): string {
   const parts = p.split('/');
   return parts[parts.length - 1] || p;
 }
@@ -143,6 +143,7 @@ export interface StudioBridgeHostCallbacks {
   canSendMessage: () => boolean;
   onSwitchToDesktop?: () => void;
   onHistoryChange?: (history: StudioHistoryState) => void;
+  onFileRevealed?: (path: string) => void;
   onToast?: (msg: string) => void;
 }
 
@@ -225,6 +226,7 @@ export function wireStudioIframeBridge(cb: StudioBridgeHostCallbacks): () => voi
         app: cb.app,
         canCallServerTools: cb.canCallServerTools(),
       }).then((r) => {
+        if (r.ok && path) cb.onFileRevealed?.(path);
         if (!r.ok) cb.onToast?.(r.error || 'Reveal failed');
         reply(r);
       });

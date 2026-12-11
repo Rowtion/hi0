@@ -5,9 +5,7 @@ import {
   type McpUiHostContext,
 } from '@modelcontextprotocol/ext-apps';
 import {
-  basenameOf,
   callPresentProxyRpc,
-  formatBytes,
   postBridgeCommand,
   postBridgeInit,
   renderFallbackSnapshot,
@@ -25,7 +23,6 @@ const elHistoryGroup = document.getElementById('p-history-group') as HTMLDivElem
 const elBtnUndo = document.getElementById('p-btn-undo') as HTMLButtonElement;
 const elBtnRedo = document.getElementById('p-btn-redo') as HTMLButtonElement;
 const elBtnFiles = document.getElementById('p-btn-files') as HTMLButtonElement;
-const elFilesMenu = document.getElementById('p-files-menu') as HTMLDivElement;
 const elBtnReopen = document.getElementById('p-btn-reopen') as HTMLButtonElement;
 const elBtnOpen = document.getElementById('p-btn-open') as HTMLButtonElement;
 const elBtnClose = document.getElementById('p-btn-close') as HTMLButtonElement;
@@ -43,7 +40,7 @@ let wakingStudio = false;
 let sleepTimer: number | null = null;
 let offlineReason = '';
 let loadedUrl = '';
-let filesMenuOpen = false;
+let lastExportedPath = '';
 let historyState: StudioHistoryState = { supported: false, canUndo: false, canRedo: false };
 let toastText = '';
 let toastTimer: number | null = null;
@@ -79,45 +76,20 @@ function applyHostContext(hostCtx: McpUiHostContext | undefined): void {
   }
 }
 
-function renderFilesMenu(): void {
-  const files = currentStudio?.files ?? [];
-  elFilesMenu.innerHTML = '';
-  if (!filesMenuOpen || files.length === 0) {
-    elFilesMenu.style.display = 'none';
-    return;
-  }
-  elFilesMenu.style.display = 'flex';
-  for (const f of files) {
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'files-menu-row';
-    row.title = currentStudio?.token ? `Reveal ${f.path} in Finder` : f.path;
-    const name = document.createElement('span');
-    name.className = 'files-menu-name';
-    name.textContent = f.title || basenameOf(f.path);
-    const sz = document.createElement('span');
-    sz.className = 'files-menu-size';
-    const b = formatBytes(f.sizeBytes);
-    sz.textContent = b ? `${b} ↗` : '↗';
-    row.appendChild(name);
-    row.appendChild(sz);
-    row.addEventListener('click', () => {
-      filesMenuOpen = false;
-      render();
-      if (!currentStudio?.token) return;
-      void callPresentProxyRpc({
-        httpUrl: currentStudio.httpUrl,
-        token: currentStudio.token,
-        kind: 'reveal',
-        payload: { path: f.path },
-        app,
-        canCallServerTools,
-      }).then((r) => {
-        if (!r.ok) showToast(r.error || 'Reveal failed');
-      });
-    });
-    elFilesMenu.appendChild(row);
-  }
+function revealDeliverableInFinder(explicitPath?: string): void {
+  const s = currentStudio;
+  const targetPath = explicitPath || lastExportedPath || s?.files?.[0]?.path || '';
+  if (!s?.token || !targetPath) return;
+  void callPresentProxyRpc({
+    httpUrl: s.httpUrl,
+    token: s.token,
+    kind: 'reveal',
+    payload: { path: targetPath },
+    app,
+    canCallServerTools,
+  }).then((r) => {
+    if (!r.ok) showToast(r.error || 'Reveal failed');
+  });
 }
 
 async function probeStudio(studio: ActiveStudioPayload): Promise<void> {
@@ -254,26 +226,24 @@ function render(): void {
     elDot.classList.add('dot-offline');
   }
 
-  const filesCount = s?.files?.length ?? 0;
+  const hasRevealTarget = Boolean(s?.token && (lastExportedPath || (s?.files && s.files.length > 0)));
   elHistoryGroup.style.display = showLive && historyState.supported ? 'inline-flex' : 'none';
   elBtnUndo.disabled = !historyState.canUndo;
   elBtnRedo.disabled = !historyState.canRedo;
-  elBtnFiles.style.display = filesCount > 0 ? 'inline-flex' : 'none';
-  elBtnFiles.title = `Files (${filesCount})`;
-  elBtnFiles.setAttribute('aria-label', `Files (${filesCount})`);
+  elBtnFiles.style.display = hasRevealTarget ? 'inline-flex' : 'none';
+  elBtnFiles.title = 'Show in Finder';
+  elBtnFiles.setAttribute('aria-label', 'Show in Finder');
   const openHref = s?.openUrl || s?.frameUrl;
   elBtnReopen.style.display = userClosed && s?.hasApp && s?.token ? 'inline-flex' : 'none';
   elBtnReopen.disabled = wakingStudio;
   elBtnOpen.style.display = canOpenLinks && openHref && showLive ? 'inline-flex' : 'none';
   elBtnClose.style.display = showLive ? 'inline-flex' : 'none';
-  renderFilesMenu();
 
   elShell.classList.toggle('is-closed', userClosed);
 
   if (userClosed) {
-    // Fold cleanly into a single 36px strip (expanding slightly only while Files menu is open)
-    const closedHeight = filesMenuOpen && filesCount > 0 ? Math.min(260, 52 + filesCount * 32) : 36;
-    elShell.style.height = `${closedHeight}px`;
+    // Fold cleanly into a single 36px strip
+    elShell.style.height = '36px';
     elBody.style.display = 'none';
     elFrame.style.display = 'none';
     elFallback.style.display = 'none';
@@ -380,6 +350,7 @@ function ingestToolResult(result: unknown): void {
   };
   viewportAsleep = false;
   userClosed = false;
+  lastExportedPath = '';
   historyState = { supported: false, canUndo: false, canRedo: false };
   loadedUrl = '';
   studioOnline = Boolean(currentStudio.hasApp && currentStudio.frameUrl);
@@ -415,18 +386,8 @@ window.addEventListener('keydown', (e) => {
     postBridgeCommand(elFrame, 'redo');
   }
 });
-elBtnFiles.addEventListener('click', (e) => {
-  e.stopPropagation();
-  filesMenuOpen = !filesMenuOpen;
-  render();
-});
-document.addEventListener('click', (e) => {
-  if (!filesMenuOpen) return;
-  const t = e.target as Node | null;
-  if (t && !elFilesMenu.contains(t) && t !== elBtnFiles) {
-    filesMenuOpen = false;
-    render();
-  }
+elBtnFiles.addEventListener('click', () => {
+  revealDeliverableInFinder();
 });
 elBtnReopen.addEventListener('click', () => {
   void wakeOrResumeStudio();
@@ -452,6 +413,10 @@ wireStudioIframeBridge({
   canSendMessage: () => canSendMessage,
   onHistoryChange: (next) => {
     historyState = next;
+    render();
+  },
+  onFileRevealed: (path) => {
+    lastExportedPath = path;
     render();
   },
   onToast: showToast,
