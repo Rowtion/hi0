@@ -11,16 +11,22 @@ import type { HarnessRootInput, HostFsRelayManager } from '../hostfs-relay.js';
 import type { InputArbiter } from '../index.js';
 import {
   buildToolListForClient,
-  clientSupportsMcpApps,
+  detectMcpAppHostProfile,
   HI0_MCP_APP_RESOURCE_URI,
   isHi0McpAppHiddenTool,
-  isHi0McpAppViewTool,
+  isHi0McpAppViewToolForHost,
   isLiveViewerEntrypointCall,
   MCP_APP_EXTENSION_ID,
   MCP_APP_MIME_TYPE,
   type Hi0McpAppHiddenToolName,
+  type McpAppHostProfile,
   type McpViewerMeta,
 } from '../mcp-app.js';
+import {
+  HI0_MCP_PRESENT_RESOURCE_URI,
+  HI0_MCP_PRESENT_RPC_TOOL_NAME,
+  HI0_MCP_PRESENT_TOOL_NAME,
+} from '../mcp-present.js';
 import { HI0_BEHAVIOR_CHARTER } from '../mcp-behavior.js';
 import {
   getMcpPrompt,
@@ -41,7 +47,7 @@ interface HttpMcpSessionMeta {
   clientName: string;
   userId: string;
   logicalSessionId?: string;
-  supportsMcpApps?: boolean;
+  mcpAppHostProfile?: McpAppHostProfile;
 }
 
 export interface McpHttpRouteDeps {
@@ -51,14 +57,14 @@ export interface McpHttpRouteDeps {
   maxSessions?: number;
   mcpApp?: {
     buildViewerMeta: (sessionKey: string, userId: string) => McpViewerMeta;
-    buildResourceDescriptor: () => {
+    buildResourceDescriptors: () => Array<{
       uri: string;
       name: string;
       description: string;
       mimeType: string;
       _meta: Record<string, unknown>;
-    };
-    readAppResource: () => {
+    }>;
+    readAppResource: (uri: string) => {
       contents: Array<{
         uri: string;
         mimeType: string;
@@ -77,6 +83,21 @@ export interface McpHttpRouteDeps {
       args: Record<string, unknown>,
       ctx: { sessionKey: string; userId: string },
     ) => Promise<{
+      isError: boolean;
+      content: Array<Record<string, unknown>>;
+      structuredContent: Record<string, unknown>;
+      _meta?: Record<string, unknown>;
+    }>;
+    handlePresentToolCall: (
+      args: Record<string, unknown>,
+      ctx: { sessionKey: string; userId: string },
+    ) => Promise<{
+      isError: boolean;
+      content: Array<Record<string, unknown>>;
+      structuredContent: Record<string, unknown>;
+      _meta?: Record<string, unknown>;
+    }>;
+    handlePresentRpcToolCall: (args: Record<string, unknown>) => Promise<{
       isError: boolean;
       content: Array<Record<string, unknown>>;
       structuredContent: Record<string, unknown>;
@@ -337,7 +358,10 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           (typeof info?.name === 'string' && info.name.trim()) ||
           explicitClient ||
           resolvedUser.id;
-        const supportsMcpApps = Boolean(deps.mcpApp && clientSupportsMcpApps(params));
+        const mcpAppHostProfile: McpAppHostProfile = deps.mcpApp
+          ? detectMcpAppHostProfile(params)
+          : 'none';
+        const supportsMcpApps = mcpAppHostProfile !== 'none';
         if (httpMcpSessions.size >= maxHttpMcpSessions) {
           const oldestKey = httpMcpSessions.keys().next().value;
           if (oldestKey !== undefined) {
@@ -349,7 +373,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           clientName,
           userId: resolvedUser.id,
           ...(logicalSessionId ? { logicalSessionId } : {}),
-          ...(supportsMcpApps ? { supportsMcpApps: true } : {}),
+          ...(supportsMcpApps ? { mcpAppHostProfile } : {}),
         });
         if (!deps.demoMode) {
           const declaredHttpRoots = collectDeclaredHttpRoots(req, url, params);
@@ -469,7 +493,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           result: {
             tools: buildToolListForClient(
               deps.activeMcpToolDefinitions,
-              Boolean(deps.mcpApp && sessionMeta?.supportsMcpApps),
+              deps.mcpApp ? (sessionMeta?.mcpAppHostProfile ?? 'none') : 'none',
             ),
           },
         });
@@ -480,7 +504,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
         const vmSt = deps.vm ? await deps.vm.status().catch(() => null) : null;
         const baseResources = listMcpResources(vmSt?.apps ?? []);
         const resources = deps.mcpApp
-          ? [...baseResources, deps.mcpApp.buildResourceDescriptor()]
+          ? [...baseResources, ...deps.mcpApp.buildResourceDescriptors()]
           : baseResources;
         deps.sendJson(res, 200, {
           jsonrpc: '2.0',
@@ -506,8 +530,11 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
       if (method === 'resources/read') {
         deps.touchExternalAgentIdleTimer();
         const uri = typeof params.uri === 'string' ? params.uri.trim() : '';
-        if (uri === HI0_MCP_APP_RESOURCE_URI && deps.mcpApp) {
-          const appResource = deps.mcpApp.readAppResource();
+        if (
+          (uri === HI0_MCP_APP_RESOURCE_URI || uri === HI0_MCP_PRESENT_RESOURCE_URI) &&
+          deps.mcpApp
+        ) {
+          const appResource = deps.mcpApp.readAppResource(uri);
           if (!appResource) {
             deps.sendJson(res, 200, {
               jsonrpc: '2.0',
@@ -615,9 +642,33 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           return true;
         }
 
+        if (toolName === HI0_MCP_PRESENT_TOOL_NAME && deps.mcpApp) {
+          const presentRes = await deps.mcpApp.handlePresentToolCall(args, {
+            sessionKey: sessionId || resolvedUserId,
+            userId: resolvedUserId,
+          });
+          deps.sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: presentRes,
+          });
+          return true;
+        }
+
+        if (toolName === HI0_MCP_PRESENT_RPC_TOOL_NAME && deps.mcpApp) {
+          const rpcRes = await deps.mcpApp.handlePresentRpcToolCall(args);
+          deps.sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: rpcRes,
+          });
+          return true;
+        }
+
+        const hostProfile = sessionMeta?.mcpAppHostProfile ?? 'none';
         if (
           deps.mcpApp &&
-          sessionMeta?.supportsMcpApps &&
+          hostProfile === 'antigravity' &&
           isLiveViewerEntrypointCall(toolName, args)
         ) {
           const launchRes = await deps.mcpApp.handleEntrypointLaunch({
@@ -662,7 +713,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
         });
         const formatted = formatToolCallJsonRpcResult(toolName, toolResult);
         const resultWithMeta =
-          deps.mcpApp && sessionMeta?.supportsMcpApps && isHi0McpAppViewTool(toolName)
+          deps.mcpApp && isHi0McpAppViewToolForHost(toolName, hostProfile)
             ? {
                 ...formatted,
                 _meta: {

@@ -3,14 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import {
   buildToolListForClient,
-  clientSupportsMcpApps,
   CODE_MODE_MCP_TOOL_DEFINITIONS,
+  detectMcpAppHostProfile,
   HI0_AGENT_PROACTIVE_GUIDE,
   HI0_BEHAVIOR_CHARTER,
   HI0_CODE_MODE_INSTRUCTIONS,
   HI0_PURE_WAYLAND_POLICY_NOTE,
   MCP_APP_EXTENSION_ID,
   MCP_APP_MIME_TYPE,
+  type McpAppHostProfile,
 } from '@hi0/wland-hub';
 import { MCP_TOOL_CATALOG } from './index.js';
 
@@ -47,7 +48,7 @@ async function handleToolCall(
   clientName: string,
   userId?: string,
   sessionId?: string,
-  supportsMcpApps = false,
+  mcpAppHostProfile: McpAppHostProfile = 'none',
 ): Promise<{
   content: Array<Record<string, unknown>>;
   isError: boolean;
@@ -86,8 +87,8 @@ async function handleToolCall(
     if (sessionId) {
       headers['Mcp-Session-Id'] = sessionId;
     }
-    if (supportsMcpApps) {
-      headers['X-Hi0-Mcp-Apps'] = '1';
+    if (mcpAppHostProfile !== 'none') {
+      headers['X-Hi0-Mcp-Apps'] = mcpAppHostProfile;
     }
     const res = await fetch(`${hubUrl}/api/mcp/call`, {
       method: 'POST',
@@ -215,7 +216,8 @@ function isConcurrentReadOnlyRequest(msg: JsonRpcRequest): boolean {
       toolName === 'ui_observe' ||
       toolName === 'ui_screenshot' ||
       toolName === 'hi0_screenshot' ||
-      toolName === 'hi0_app_frame'
+      toolName === 'hi0_app_frame' ||
+      toolName === 'hi0_present_rpc'
     ) {
       return true;
     }
@@ -247,7 +249,7 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
   let clientName = explicitUser || 'mcp-stdio';
   const stdioSessionId = `stdio_${randomUUID().slice(0, 12)}`;
   let clientSupportsRoots = false;
-  let supportsMcpApps = false;
+  let mcpAppHostProfile: McpAppHostProfile = 'none';
   let rootsSynced = false;
   let serverReqSeq = 0;
   const pendingClientResponses = new Map<
@@ -398,7 +400,8 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
         }
         const caps = msg.params?.capabilities as { roots?: unknown } | undefined;
         clientSupportsRoots = Boolean(caps && typeof caps === 'object' && caps.roots !== undefined);
-        supportsMcpApps = clientSupportsMcpApps(msg.params);
+        mcpAppHostProfile = detectMcpAppHostProfile(msg.params);
+        const supportsMcpApps = mcpAppHostProfile !== 'none';
         const legacyMode = process.env.HI0_MCP_LEGACY_TOOLS === '1';
         sendResult(id, {
           protocolVersion: clientVersion,
@@ -430,7 +433,7 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
         const legacyMode = process.env.HI0_MCP_LEGACY_TOOLS === '1';
         const activeTools = legacyMode ? MCP_TOOL_CATALOG : CODE_MODE_MCP_TOOL_DEFINITIONS;
         sendResult(id, {
-          tools: buildToolListForClient(activeTools, supportsMcpApps),
+          tools: buildToolListForClient(activeTools, mcpAppHostProfile),
         });
         return;
       }
@@ -547,7 +550,7 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
           clientName,
           explicitUser || clientName,
           stdioSessionId,
-          supportsMcpApps,
+          mcpAppHostProfile,
         );
         if (hasId) sendResult(id, result);
         return;

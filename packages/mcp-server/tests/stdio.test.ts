@@ -272,6 +272,12 @@ test('MCP stdio server queries client roots/list, syncs to Hub /host, and follow
 
 test('MCP stdio server negotiates SEP-1865 MCP Apps, reads ui://hi0/live-desktop.html, and isolates viewer grant in _meta', async () => {
   const wsDir = mkdtempSync(join(tmpdir(), 'hi0-mcp-stdio-app-'));
+  mkdirSync(join(wsDir, 'out'), { recursive: true });
+  writeFileSync(
+    join(wsDir, 'out', 'card.svg'),
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#0ea5e9"/></svg>',
+    'utf8',
+  );
   const hub = await createHubServer({
     port: 0,
     workspaceDir: wsDir,
@@ -341,6 +347,8 @@ test('MCP stdio server negotiates SEP-1865 MCP Apps, reads ui://hi0/live-desktop
     };
     const names = listRes.result?.tools?.map((t) => t.name) ?? [];
     assert.ok(names.includes('hi0_screenshot'));
+    assert.ok(names.includes('hi0_present'));
+    assert.ok(names.includes('hi0_present_rpc'));
     assert.ok(names.includes('hi0_app_frame'));
     assert.ok(names.includes('hi0_app_control'));
     assert.ok(names.includes('hi0_app_input'));
@@ -352,6 +360,40 @@ test('MCP stdio server negotiates SEP-1865 MCP Apps, reads ui://hi0/live-desktop
     };
     assert.equal(uiRes.result?.contents?.[0]?.mimeType, 'text/html;profile=mcp-app');
     assert.ok(uiRes.result?.contents?.[0]?.text.startsWith('<!doctype html>'));
+
+    const presentUiRes = (await rpc(30, 'resources/read', {
+      uri: 'ui://hi0/present-card.html',
+    })) as {
+      result?: { contents?: Array<{ mimeType: string; text: string }> };
+    };
+    assert.equal(presentUiRes.result?.contents?.[0]?.mimeType, 'text/html;profile=mcp-app');
+    assert.ok(presentUiRes.result?.contents?.[0]?.text.startsWith('<!doctype html>'));
+
+    const presentCallRes = (await rpc(31, 'tools/call', {
+      name: 'hi0_present',
+      arguments: {
+        title: 'Stdio Deliverable Card',
+        imagePath: '/workspace/out/card.svg',
+        metrics: [{ label: 'Status', value: 'Ready' }],
+      },
+    })) as {
+      result?: {
+        isError: boolean;
+        content: Array<{ type: string; text?: string }>;
+        structuredContent?: { previewDataUrl?: string; kind?: string };
+      };
+    };
+    assert.equal(presentCallRes.result?.isError, false);
+    assert.equal(presentCallRes.result?.structuredContent?.kind, 'preview');
+    assert.ok(
+      presentCallRes.result?.structuredContent?.previewDataUrl?.startsWith(
+        'data:image/svg+xml;base64,',
+      ),
+    );
+    assert.equal(
+      JSON.stringify(presentCallRes.result?.content).includes('data:image/svg+xml;base64,'),
+      false,
+    );
 
     const execLaunchRes = (await rpc(4, 'tools/call', {
       name: 'hi0_execute',

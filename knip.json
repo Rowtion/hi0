@@ -25,7 +25,8 @@
       "entry": [
         "src/hi0-cli.ts",
         "src/jpeg-worker.ts",
-        "mcp-app-ui/live-desktop.ts"
+        "mcp-app-ui/live-desktop.ts",
+        "mcp-app-ui/present-card.ts"
       ]
     }
   }

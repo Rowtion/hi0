@@ -1,14 +1,23 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { WebSocket } from 'ws';
+import { DevPortProxyManager } from '../src/dev-port-proxy.js';
 import {
+  detectMcpAppHostProfile,
   HI0_MCP_APP_RESOURCE_URI,
   MCP_APP_EXTENSION_ID,
   MCP_APP_MIME_TYPE,
 } from '../src/mcp-app.js';
+import {
+  HI0_MCP_PRESENT_RESOURCE_URI,
+  HI0_MCP_PRESENT_RPC_TOOL_NAME,
+  HI0_MCP_PRESENT_TOOL_NAME,
+} from '../src/mcp-present.js';
 import { createHubServer } from '../src/server.js';
 
 function waitWsFailure(url: string, headers?: Record<string, string>): Promise<number | string> {
@@ -213,7 +222,7 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
       };
     };
     const toolsByName = new Map(uiToolsBody.result.tools.map((t) => [t.name, t]));
-    assert.equal(toolsByName.size, 7);
+    assert.equal(toolsByName.size, 9);
 
     const execTool = toolsByName.get('hi0_execute');
     assert.equal(execTool?.title, 'Hi0 Computer');
@@ -233,14 +242,26 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
     assert.deepEqual(toolsByName.get('human_takeover')?._meta?.ui, {
       resourceUri: HI0_MCP_APP_RESOURCE_URI,
     });
+    assert.deepEqual(toolsByName.get(HI0_MCP_PRESENT_TOOL_NAME)?._meta?.ui, {
+      resourceUri: HI0_MCP_PRESENT_RESOURCE_URI,
+    });
+    assert.equal(
+      toolsByName.get(HI0_MCP_PRESENT_TOOL_NAME)?._meta?.['com.google.antigravity/ui'],
+      undefined,
+    );
     assert.equal(toolsByName.get('hi0_screenshot')?._meta, undefined);
     assert.equal(toolsByName.get('hi0_search')?._meta, undefined);
 
-    for (const hiddenName of ['hi0_app_frame', 'hi0_app_control', 'hi0_app_input']) {
+    for (const hiddenName of [
+      'hi0_app_frame',
+      'hi0_app_control',
+      'hi0_app_input',
+      HI0_MCP_PRESENT_RPC_TOOL_NAME,
+    ]) {
       assert.deepEqual(toolsByName.get(hiddenName)?._meta?.ui, { visibility: ['app'] });
     }
 
-    // 3. resources/list and resources/read serve single-file MCP App HTML with dynamic port CSP
+    // 3. resources/list and resources/read serve both single-file MCP App HTML bundles with dynamic port CSP
     const resList = await fetch(`${hub.url}/mcp?user=antigravity-test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': uiSid },
@@ -262,6 +283,14 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
     assert.equal(appDescriptor.mimeType, MCP_APP_MIME_TYPE);
     assert.ok(
       appDescriptor._meta?.ui?.csp?.connectDomains?.includes(`ws://127.0.0.1:${hub.port}`),
+    );
+    const presentDescriptor = resListBody.result.resources.find(
+      (r) => r.uri === HI0_MCP_PRESENT_RESOURCE_URI,
+    );
+    assert.ok(presentDescriptor);
+    assert.equal(presentDescriptor.mimeType, MCP_APP_MIME_TYPE);
+    assert.ok(
+      presentDescriptor._meta?.ui?.csp?.connectDomains?.includes(`http://127.0.0.1:${hub.port}`),
     );
 
     const resRead = await fetch(`${hub.url}/mcp?user=antigravity-test`, {
@@ -292,6 +321,37 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
     assert.doesNotMatch(appContent.text, /<iframe/i);
     assert.doesNotMatch(appContent.text, /<script[^>]+src=/i);
     assert.ok(appContent._meta?.ui?.csp?.connectDomains?.includes(`http://127.0.0.1:${hub.port}`));
+
+    const presentRead = await fetch(`${hub.url}/mcp?user=antigravity-test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': uiSid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 130,
+        method: 'resources/read',
+        params: { uri: HI0_MCP_PRESENT_RESOURCE_URI },
+      }),
+    });
+    const presentReadBody = (await presentRead.json()) as {
+      result: {
+        contents: Array<{
+          uri: string;
+          mimeType: string;
+          text: string;
+          _meta?: { ui?: { csp?: { connectDomains?: string[] } } };
+        }>;
+      };
+    };
+    const presentContent = presentReadBody.result.contents[0];
+    assert.equal(presentContent?.uri, HI0_MCP_PRESENT_RESOURCE_URI);
+    assert.equal(presentContent?.mimeType, MCP_APP_MIME_TYPE);
+    assert.ok(presentContent.text.startsWith('<!doctype html>'));
+    assert.ok(Buffer.byteLength(presentContent.text, 'utf8') < 10 * 1024 * 1024);
+    assert.doesNotMatch(presentContent.text, /<iframe/i);
+    assert.doesNotMatch(presentContent.text, /<script[^>]+src=/i);
+    assert.ok(
+      presentContent._meta?.ui?.csp?.connectDomains?.includes(`http://127.0.0.1:${hub.port}`),
+    );
 
     // 4. Entrypoint launch hi0_execute({}) delivers scoped viewer grant ONLY in _meta, NEVER in content
     const launchRes = await fetch(`${hub.url}/mcp?user=antigravity-test`, {
@@ -436,6 +496,13 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
       await takeStatePromise;
       assert.equal(hub.arbiter.getSnapshot().state, 'HUMAN_TAKEOVER');
 
+      // Pin / unpin window over WS keeps pinnedWindowId synced cleanly
+      const unpinPromise = client.nextJson(
+        (m) => m.type === 'state' && (m.state as { pinnedWindowId?: string | null })?.pinnedWindowId === null,
+      );
+      client.ws.send(JSON.stringify({ type: 'pin_window', windowId: null }));
+      await unpinPromise;
+
       // Handback over WS returns AGENT_CONTROL and bumps epoch
       const epochBeforeWsHandback = hub.arbiter.getSnapshot().epoch;
       const backStatePromise = client.nextJson(
@@ -464,6 +531,453 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
     assert.equal(revokedRejection, 403);
   } finally {
     await hub.close();
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('MCP Apps host profile routing distinguishes Antigravity vs inline-only hosts (Claude Desktop / ChatGPT)', async () => {
+  assert.equal(detectMcpAppHostProfile(undefined), 'none');
+  assert.equal(
+    detectMcpAppHostProfile({
+      clientInfo: { name: 'antigravity-desktop' },
+      capabilities: { extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } },
+    }),
+    'antigravity',
+  );
+  assert.equal(
+    detectMcpAppHostProfile({
+      clientInfo: { name: 'agy' },
+      capabilities: { extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } },
+    }),
+    'antigravity',
+  );
+  assert.equal(
+    detectMcpAppHostProfile({
+      clientInfo: { name: 'custom-ide' },
+      capabilities: {
+        extensions: {
+          [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] },
+          'com.google.antigravity/ui': {},
+        },
+      },
+    }),
+    'antigravity',
+  );
+  assert.equal(
+    detectMcpAppHostProfile({
+      clientInfo: { name: 'claude-desktop' },
+      capabilities: { extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } },
+    }),
+    'inline',
+  );
+
+  const wsDir = mkdtempSync(join(tmpdir(), 'hi0-mcp-inline-'));
+  const hub = await createHubServer({
+    port: 0,
+    workspaceDir: wsDir,
+    initialControlState: 'AGENT_CONTROL',
+  });
+
+  try {
+    const regRes = await fetch(`${hub.url}/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'claude-desktop', displayName: 'Claude Desktop' }),
+    });
+    assert.equal(regRes.status, 200);
+
+    const initRes = await fetch(`${hub.url}/mcp?user=claude-desktop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          clientInfo: { name: 'claude-desktop' },
+          capabilities: {
+            extensions: {
+              [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] },
+            },
+          },
+        },
+      }),
+    });
+    assert.equal(initRes.status, 200);
+    const sid = initRes.headers.get('mcp-session-id')!;
+
+    const listRes = await fetch(`${hub.url}/mcp?user=claude-desktop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+    });
+    const listBody = (await listRes.json()) as {
+      result: {
+        tools: Array<{
+          name: string;
+          inputSchema?: { required?: string[] };
+          _meta?: Record<string, unknown>;
+        }>;
+      };
+    };
+    const toolsByName = new Map(listBody.result.tools.map((t) => [t.name, t]));
+    assert.equal(toolsByName.size, 9);
+
+    // Inline hosts MUST NOT attach UI to high-frequency hi0_execute
+    const execTool = toolsByName.get('hi0_execute');
+    assert.equal(execTool?._meta, undefined);
+    assert.equal(execTool?.inputSchema?.required?.includes('code'), true);
+
+    // Inline hosts attach inline live view to hi0_screenshot + human_takeover, and present-card to hi0_present
+    assert.deepEqual(toolsByName.get('hi0_screenshot')?._meta?.ui, {
+      resourceUri: HI0_MCP_APP_RESOURCE_URI,
+    });
+    assert.equal(toolsByName.get('hi0_screenshot')?._meta?.['com.google.antigravity/ui'], undefined);
+    assert.deepEqual(toolsByName.get('human_takeover')?._meta?.ui, {
+      resourceUri: HI0_MCP_APP_RESOURCE_URI,
+    });
+    assert.deepEqual(toolsByName.get(HI0_MCP_PRESENT_TOOL_NAME)?._meta?.ui, {
+      resourceUri: HI0_MCP_PRESENT_RESOURCE_URI,
+    });
+
+    // Zero-arg hi0_execute({}) is NOT a live-viewer entrypoint on inline-only hosts
+    const emptyExecRes = await fetch(`${hub.url}/mcp?user=claude-desktop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'hi0_execute', arguments: {} },
+      }),
+    });
+    const emptyExecBody = (await emptyExecRes.json()) as {
+      result: { isError: boolean; structuredContent?: { mode?: string } };
+    };
+    assert.equal(emptyExecBody.result.isError, true);
+    assert.notEqual(emptyExecBody.result.structuredContent?.mode, 'live_viewer');
+  } finally {
+    await hub.close();
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('hi0_present inline preview, Hybrid Hi0 App HTTP proxy, hi0_present_rpc fallback, and token revocation', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'hi0-mcp-present-'));
+  mkdirSync(join(wsDir, 'out'), { recursive: true });
+  writeFileSync(
+    join(wsDir, 'out', 'preview.svg'),
+    '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#2563eb"/></svg>',
+    'utf8',
+  );
+
+  // Ephemeral mock container HTTP backend
+  const backendServer = createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/health') {
+      const payload = JSON.stringify({ ok: true, engine: 'blender-mock' });
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      });
+      res.end(payload);
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/api/action') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        controlId?: string;
+        value?: unknown;
+        state?: Record<string, unknown>;
+      };
+      const bevel = Number(body.state?.bevel ?? body.value ?? 0.2);
+      const updatedSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12" fill="#10b981"/></svg>`;
+      const payload = JSON.stringify({
+        ok: true,
+        statusText: `Rendered bevel=${bevel}`,
+        metrics: [{ label: 'Bevel', value: `${bevel}mm` }],
+        state: { ...(body.state ?? {}), bevel },
+        imageBase64: Buffer.from(updatedSvg, 'utf8').toString('base64'),
+        imageMimeType: 'image/svg+xml',
+      });
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      });
+      res.end(payload);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolveListen) => {
+    backendServer.listen(0, '127.0.0.1', () => resolveListen());
+  });
+  const backendPort = (backendServer.address() as net.AddressInfo).port;
+
+  const devPortProxy = new DevPortProxyManager({
+    getLauncherPort: () => null,
+    getHubPort: () => 0,
+    openTunnel: async (guestPort: number) =>
+      new Promise((resolveTunnel, rejectTunnel) => {
+        const socket = net.createConnection({ host: '127.0.0.1', port: guestPort });
+        socket.once('connect', () => resolveTunnel({ socket, initialData: Buffer.alloc(0) }));
+        socket.once('error', rejectTunnel);
+      }),
+  });
+
+  const hub = await createHubServer({
+    port: 0,
+    workspaceDir: wsDir,
+    devPortProxy,
+    initialControlState: 'AGENT_CONTROL',
+  });
+
+  try {
+    const regRes = await fetch(`${hub.url}/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'antigravity-present', displayName: 'Antigravity Present' }),
+    });
+    assert.equal(regRes.status, 200);
+
+    const initRes = await fetch(`${hub.url}/mcp?user=antigravity-present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          clientInfo: { name: 'antigravity' },
+          capabilities: {
+            extensions: {
+              [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] },
+            },
+          },
+        },
+      }),
+    });
+    assert.equal(initRes.status, 200);
+    const sid = initRes.headers.get('mcp-session-id')!;
+
+    // 1. Path traversal imagePath is safely confined and never leaks host files
+    const traversalRes = await fetch(`${hub.url}/mcp?user=antigravity-present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: HI0_MCP_PRESENT_TOOL_NAME,
+          arguments: { title: 'Traversal Check', imagePath: '../../etc/passwd' },
+        },
+      }),
+    });
+    const traversalBody = (await traversalRes.json()) as {
+      result: {
+        isError: boolean;
+        structuredContent: { previewDataUrl?: string; previewNote?: string; hasBackend: boolean };
+      };
+    };
+    assert.equal(traversalBody.result.isError, false);
+    assert.equal(traversalBody.result.structuredContent.previewDataUrl, undefined);
+    assert.match(traversalBody.result.structuredContent.previewNote ?? '', /not found/i);
+    assert.equal(traversalBody.result.structuredContent.hasBackend, false);
+
+    // 2. Reserved internal container port is rejected
+    const reservedRes = await fetch(`${hub.url}/mcp?user=antigravity-present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: HI0_MCP_PRESENT_TOOL_NAME,
+          arguments: { title: 'Bad Port', backend: { port: 48080 } },
+        },
+      }),
+    });
+    const reservedBody = (await reservedRes.json()) as { result: { isError: boolean } };
+    assert.equal(reservedBody.result.isError, true);
+
+    // 3. Valid Hybrid Hi0 App presentation embeds offline snapshot + scoped _meta['hi0/present'] token
+    const presentRes = await fetch(`${hub.url}/mcp?user=antigravity-present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: HI0_MCP_PRESENT_TOOL_NAME,
+          arguments: {
+            title: 'Blender Studio Preview',
+            subtitle: 'Cycles 64 spp',
+            imagePath: '/workspace/out/preview.svg',
+            markdown: '### Ready\n- Exported GLB + SVG preview',
+            metrics: [{ label: 'Polygons', value: '12.4k', delta: '+4%' }],
+            files: [{ path: '/workspace/out/preview.svg', title: 'Preview SVG' }],
+            controls: [
+              { id: 'bevel', label: 'Bevel', type: 'slider', min: 0, max: 5, step: 0.5, value: 1.5, unit: 'mm' },
+              { id: 'export', label: 'Export GLB', type: 'button', primary: true },
+            ],
+            state: { bevel: 1.5 },
+            backend: { port: backendPort, actionPath: '/api/action', healthPath: '/health' },
+          },
+        },
+      }),
+    });
+    const presentBody = (await presentRes.json()) as {
+      result: {
+        isError: boolean;
+        content: Array<{ type: string; text?: string }>;
+        structuredContent: {
+          kind: string;
+          previewDataUrl?: string;
+          hasBackend: boolean;
+          openUrl?: string;
+          files?: Array<{ path: string; sizeBytes?: number }>;
+        };
+        _meta?: { 'hi0/present'?: { httpUrl: string; token: string; port: number } };
+      };
+    };
+    assert.equal(presentBody.result.isError, false);
+    assert.equal(presentBody.result.structuredContent.kind, 'hybrid_app');
+    assert.equal(presentBody.result.structuredContent.hasBackend, true);
+    assert.ok(
+      presentBody.result.structuredContent.previewDataUrl?.startsWith('data:image/svg+xml;base64,'),
+    );
+    assert.ok((presentBody.result.structuredContent.files?.[0]?.sizeBytes ?? 0) > 20);
+    assert.equal(
+      presentBody.result.structuredContent.openUrl,
+      `http://${backendPort}.hi0.localhost:${hub.port}`,
+    );
+
+    const presentMeta = presentBody.result._meta?.['hi0/present'];
+    assert.ok(presentMeta?.token && presentMeta.token.length >= 32);
+    assert.equal(presentMeta.port, backendPort);
+    const modelText = JSON.stringify(presentBody.result.content);
+    assert.equal(modelText.includes(presentMeta.token), false, 'presentToken must never leak to LLM content');
+    assert.equal(modelText.includes('data:image/svg+xml;base64,'), false, 'previewDataUrl must not bloat LLM content');
+
+    // 4. Hub HTTP proxy CORS preflight + strict X-Hi0-Present-Token enforcement (Origin: null allowed with token)
+    const preflightRes = await fetch(`${hub.url}/api/mcp-app-proxy/action`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'null' },
+    });
+    assert.equal(preflightRes.status, 204);
+    assert.equal(preflightRes.headers.get('access-control-allow-origin'), '*');
+    assert.match(preflightRes.headers.get('access-control-allow-headers') ?? '', /X-Hi0-Present-Token/i);
+
+    const noTokenHealth = await fetch(`${hub.url}/api/mcp-app-proxy/health`, {
+      headers: { Origin: 'null' },
+    });
+    assert.equal(noTokenHealth.status, 403);
+
+    const badTokenAction = await fetch(`${hub.url}/api/mcp-app-proxy/action`, {
+      method: 'POST',
+      headers: {
+        Origin: 'null',
+        'Content-Type': 'application/json',
+        'X-Hi0-Present-Token': 'forged-token-0000000000000000',
+      },
+      body: JSON.stringify({ controlId: 'bevel', value: 2 }),
+    });
+    assert.equal(badTokenAction.status, 403);
+
+    const okHealth = await fetch(`${hub.url}/api/mcp-app-proxy/health`, {
+      headers: { Origin: 'null', 'X-Hi0-Present-Token': presentMeta.token },
+    });
+    assert.equal(okHealth.status, 200);
+    const okHealthJson = (await okHealth.json()) as {
+      ok: boolean;
+      data?: { ok: boolean; engine: string };
+    };
+    assert.equal(okHealthJson.ok, true);
+    assert.equal(okHealthJson.data?.engine, 'blender-mock');
+
+    const okAction = await fetch(`${hub.url}/api/mcp-app-proxy/action`, {
+      method: 'POST',
+      headers: {
+        Origin: 'null',
+        'Content-Type': 'application/json',
+        'X-Hi0-Present-Token': presentMeta.token,
+      },
+      body: JSON.stringify({ controlId: 'bevel', value: 3.5, state: { bevel: 3.5 } }),
+    });
+    assert.equal(okAction.status, 200);
+    const okActionJson = (await okAction.json()) as {
+      ok: boolean;
+      data?: { statusText: string; imageBase64: string; state: { bevel: number } };
+    };
+    assert.equal(okActionJson.ok, true);
+    assert.equal(okActionJson.data?.statusText, 'Rendered bevel=3.5');
+    assert.equal(okActionJson.data?.state?.bevel, 3.5);
+    assert.ok(okActionJson.data?.imageBase64);
+
+    // 5. hi0_present_rpc hidden fallback tool enforces token and proxies health/action
+    const badRpcRes = await fetch(`${hub.url}/mcp?user=antigravity-present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: HI0_MCP_PRESENT_RPC_TOOL_NAME,
+          arguments: { presentToken: 'bad-token-0000000000', kind: 'health' },
+        },
+      }),
+    });
+    const badRpcBody = (await badRpcRes.json()) as {
+      result: { isError: boolean; content: Array<{ text: string }> };
+    };
+    assert.equal(badRpcBody.result.isError, true);
+    assert.match(badRpcBody.result.content[0]?.text ?? '', /INVALID_PRESENT_TOKEN/);
+
+    const okRpcActionRes = await fetch(`${hub.url}/mcp?user=antigravity-present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'tools/call',
+        params: {
+          name: HI0_MCP_PRESENT_RPC_TOOL_NAME,
+          arguments: {
+            presentToken: presentMeta.token,
+            kind: 'action',
+            payload: { controlId: 'bevel', value: 4.0, state: { bevel: 4.0 } },
+          },
+        },
+      }),
+    });
+    const okRpcActionBody = (await okRpcActionRes.json()) as {
+      result: { isError: boolean; structuredContent: { ok: boolean; data?: { statusText: string } } };
+    };
+    assert.equal(okRpcActionBody.result.isError, false);
+    assert.equal(okRpcActionBody.result.structuredContent.data?.statusText, 'Rendered bevel=4');
+
+    // 6. DELETE /mcp revokes presentToken across both HTTP proxy and hi0_present_rpc
+    const delRes = await fetch(`${hub.url}/mcp`, {
+      method: 'DELETE',
+      headers: { 'Mcp-Session-Id': sid },
+    });
+    assert.equal(delRes.status, 204);
+
+    const revokedHealth = await fetch(`${hub.url}/api/mcp-app-proxy/health`, {
+      headers: { Origin: 'null', 'X-Hi0-Present-Token': presentMeta.token },
+    });
+    assert.equal(revokedHealth.status, 403);
+  } finally {
+    await hub.close();
+    await new Promise<void>((resolveClose) => backendServer.close(() => resolveClose()));
     rmSync(wsDir, { recursive: true, force: true });
   }
 });

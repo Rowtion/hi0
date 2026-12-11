@@ -5,6 +5,11 @@ import { fileURLToPath } from 'node:url';
 import type { ControlState } from '@hi0/protocol';
 import type { WebSocket } from 'ws';
 import type { InputArbiter } from './index.js';
+import {
+  HI0_MCP_PRESENT_RESOURCE_URI,
+  HI0_PRESENT_RPC_TOOL_DEFINITION,
+  HI0_PRESENT_TOOL_DEFINITION,
+} from './mcp-present.js';
 import type { McpToolSchemaDescriptor } from './mcp-runtime.js';
 import type { ShadowCompositor } from './shadow-compositor.js';
 import type { VmStatus } from './vm-driver.js';
@@ -27,6 +32,8 @@ export function isHi0McpAppHiddenTool(name: string): name is Hi0McpAppHiddenTool
   return HI0_MCP_APP_HIDDEN_TOOL_SET.has(name);
 }
 
+export type McpAppHostProfile = 'none' | 'antigravity' | 'inline';
+
 /**
  * Check whether an MCP client advertised SEP-1865 MCP Apps UI capability during `initialize`.
  */
@@ -43,6 +50,26 @@ export function clientSupportsMcpApps(params: Record<string, unknown> | undefine
     return mimeTypes.some((m) => typeof m === 'string' && m.toLowerCase().includes('mcp-app'));
   }
   return true;
+}
+
+/**
+ * Distinguish Antigravity (supports single-instance `aux_pane` + `global` entrypoints) from
+ * inline-only SEP-1865 hosts (e.g. Claude Desktop, ChatGPT) so high-frequency `hi0_execute` calls
+ * drive the right side pane in Antigravity without spamming chat bubbles on inline-only hosts.
+ */
+export function detectMcpAppHostProfile(
+  params: Record<string, unknown> | undefined,
+): McpAppHostProfile {
+  if (!clientSupportsMcpApps(params)) return 'none';
+  const info = params?.clientInfo as { name?: unknown } | undefined;
+  const clientName = typeof info?.name === 'string' ? info.name.trim().toLowerCase() : '';
+  const caps = params?.capabilities as { extensions?: Record<string, unknown> } | undefined;
+  const extKeys = caps?.extensions ? Object.keys(caps.extensions) : [];
+  const hasAgyExt = extKeys.some((k) => k.toLowerCase().startsWith('com.google.antigravity/'));
+  if (hasAgyExt || /\bantigravity\b|^agy(?:$|[-_\s])/i.test(clientName)) {
+    return 'antigravity';
+  }
+  return 'inline';
 }
 
 export interface McpAppToolListItem {
@@ -125,11 +152,19 @@ const APP_ONLY_TOOL_DEFINITIONS: readonly McpAppToolListItem[] = [
   },
 ];
 
-const INLINE_VIEW_TOOLS = new Set(['human_takeover']);
-const ENTRYPOINT_VIEW_TOOLS = new Set(['hi0_execute', 'ui_screenshot']);
+const ANTIGRAVITY_ENTRYPOINT_TOOLS = new Set(['hi0_execute', 'ui_screenshot']);
+const ANTIGRAVITY_INLINE_VIEW_TOOLS = new Set(['human_takeover']);
+const INLINE_HOST_VIEW_TOOLS = new Set(['hi0_screenshot', 'human_takeover', 'ui_screenshot']);
 
-export function isHi0McpAppViewTool(name: string): boolean {
-  return ENTRYPOINT_VIEW_TOOLS.has(name) || INLINE_VIEW_TOOLS.has(name);
+export function isHi0McpAppViewToolForHost(
+  name: string,
+  profile: McpAppHostProfile,
+): boolean {
+  if (profile === 'none') return false;
+  if (profile === 'antigravity') {
+    return ANTIGRAVITY_ENTRYPOINT_TOOLS.has(name) || ANTIGRAVITY_INLINE_VIEW_TOOLS.has(name);
+  }
+  return INLINE_HOST_VIEW_TOOLS.has(name);
 }
 
 export function isLiveViewerEntrypointCall(
@@ -142,39 +177,58 @@ export function isLiveViewerEntrypointCall(
 
 export function buildToolListForClient(
   baseTools: readonly McpToolSchemaDescriptor[],
-  supportsMcpApps: boolean,
+  profileOrSupported: McpAppHostProfile | boolean,
 ): McpAppToolListItem[] {
+  const profile: McpAppHostProfile =
+    typeof profileOrSupported === 'boolean'
+      ? profileOrSupported
+        ? 'antigravity'
+        : 'none'
+      : profileOrSupported;
+
   const mapped: McpAppToolListItem[] = baseTools.map((t) => {
     const item: McpAppToolListItem = {
       name: t.name,
       description: t.description,
       inputSchema: t.inputSchema,
     };
-    if (!supportsMcpApps) return item;
+    if (profile === 'none') return item;
 
-    if (ENTRYPOINT_VIEW_TOOLS.has(t.name)) {
-      if (t.name === 'hi0_execute' && Array.isArray(t.inputSchema.required)) {
-        const nextReq = (t.inputSchema.required as unknown[]).filter((k) => k !== 'code');
-        const nextSchema: Record<string, unknown> = { ...t.inputSchema };
-        if (nextReq.length > 0) {
-          nextSchema.required = nextReq;
-        } else {
-          delete nextSchema.required;
+    if (profile === 'antigravity') {
+      if (ANTIGRAVITY_ENTRYPOINT_TOOLS.has(t.name)) {
+        if (t.name === 'hi0_execute' && Array.isArray(t.inputSchema.required)) {
+          const nextReq = (t.inputSchema.required as unknown[]).filter((k) => k !== 'code');
+          const nextSchema: Record<string, unknown> = { ...t.inputSchema };
+          if (nextReq.length > 0) {
+            nextSchema.required = nextReq;
+          } else {
+            delete nextSchema.required;
+          }
+          item.inputSchema = nextSchema;
         }
-        item.inputSchema = nextSchema;
+        item.title = 'Hi0 Computer';
+        item._meta = {
+          ui: { resourceUri: HI0_MCP_APP_RESOURCE_URI },
+          'ui/resourceUri': HI0_MCP_APP_RESOURCE_URI,
+          'com.google.antigravity/ui': {
+            entrypoints: [
+              { type: 'aux_pane', title: 'Hi0 Computer' },
+              { type: 'global', title: 'Hi0 Computer' },
+            ],
+          },
+        };
+      } else if (ANTIGRAVITY_INLINE_VIEW_TOOLS.has(t.name)) {
+        item._meta = {
+          ui: { resourceUri: HI0_MCP_APP_RESOURCE_URI },
+          'ui/resourceUri': HI0_MCP_APP_RESOURCE_URI,
+        };
       }
-      item.title = 'Hi0 Computer';
-      item._meta = {
-        ui: { resourceUri: HI0_MCP_APP_RESOURCE_URI },
-        'ui/resourceUri': HI0_MCP_APP_RESOURCE_URI,
-        'com.google.antigravity/ui': {
-          entrypoints: [
-            { type: 'aux_pane', title: 'Hi0 Computer' },
-            { type: 'global', title: 'Hi0 Computer' },
-          ],
-        },
-      };
-    } else if (INLINE_VIEW_TOOLS.has(t.name)) {
+      return item;
+    }
+
+    // Inline-only SEP-1865 hosts (Claude Desktop, ChatGPT, etc.):
+    // Do NOT attach UI to high-frequency `hi0_execute` to prevent chat bubble spam.
+    if (INLINE_HOST_VIEW_TOOLS.has(t.name)) {
       item._meta = {
         ui: { resourceUri: HI0_MCP_APP_RESOURCE_URI },
         'ui/resourceUri': HI0_MCP_APP_RESOURCE_URI,
@@ -183,8 +237,12 @@ export function buildToolListForClient(
     return item;
   });
 
-  if (supportsMcpApps) {
-    mapped.push(...APP_ONLY_TOOL_DEFINITIONS);
+  if (profile !== 'none') {
+    mapped.push(
+      HI0_PRESENT_TOOL_DEFINITION as unknown as McpAppToolListItem,
+      ...APP_ONLY_TOOL_DEFINITIONS,
+      HI0_PRESENT_RPC_TOOL_DEFINITION as unknown as McpAppToolListItem,
+    );
   }
   return mapped;
 }
@@ -327,54 +385,70 @@ export function resolveMcpAppCspDomains(httpOrigin: string): {
   };
 }
 
-let cachedHtmlPath: string | null = null;
+const cachedHtmlPaths = new Map<string, string>();
 
-function resolveBundledMcpAppHtmlPath(): string | null {
-  const envOverride = (process.env.HI0_MCP_APP_HTML ?? '').trim();
+function resolveBundledHtmlPath(filename: string, envVar: string): string | null {
+  const envOverride = (process.env[envVar] ?? '').trim();
   if (envOverride && existsSync(envOverride)) {
     return envOverride;
   }
-  if (cachedHtmlPath && existsSync(cachedHtmlPath)) {
-    return cachedHtmlPath;
+  const cached = cachedHtmlPaths.get(filename);
+  if (cached && existsSync(cached)) {
+    return cached;
   }
   const here = dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    join(here, 'mcp-app-live.html'),
-    join(here, '..', 'dist', 'mcp-app-live.html'),
-  ];
+  const candidates = [join(here, filename), join(here, '..', 'dist', filename)];
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
-      cachedHtmlPath = candidate;
+      cachedHtmlPaths.set(filename, candidate);
       return candidate;
     }
   }
   return null;
 }
 
-export function buildMcpAppResourceDescriptor(httpOrigin: string): {
+export function buildMcpAppResourceDescriptors(httpOrigin: string): Array<{
   uri: string;
   name: string;
   description: string;
   mimeType: string;
   _meta: Record<string, unknown>;
-} {
+}> {
   const { connectDomains } = resolveMcpAppCspDomains(httpOrigin);
-  return {
-    uri: HI0_MCP_APP_RESOURCE_URI,
-    name: 'Hi0 Computer Live Desktop',
-    description:
-      'Interactive live desktop viewer for Hi0 Computer with one-click Human Takeover and Hand Back.',
-    mimeType: MCP_APP_MIME_TYPE,
-    _meta: {
-      ui: {
-        csp: { connectDomains },
-        prefersBorder: false,
+  return [
+    {
+      uri: HI0_MCP_APP_RESOURCE_URI,
+      name: 'Hi0 Computer Live Window',
+      description:
+        'Interactive live active-window viewer for Hi0 Computer with one-click Human Takeover and Hand Back.',
+      mimeType: MCP_APP_MIME_TYPE,
+      _meta: {
+        ui: {
+          csp: { connectDomains },
+          prefersBorder: false,
+        },
       },
     },
-  };
+    {
+      uri: HI0_MCP_PRESENT_RESOURCE_URI,
+      name: 'Hi0 Deliverable & Hybrid App Card',
+      description:
+        'Inline deliverable preview and interactive Hybrid Hi0 App studio card with offline snapshot fallback.',
+      mimeType: MCP_APP_MIME_TYPE,
+      _meta: {
+        ui: {
+          csp: { connectDomains },
+          prefersBorder: true,
+        },
+      },
+    },
+  ];
 }
 
-export function readHi0McpAppResource(httpOrigin: string): {
+export function readHi0McpAppResourceByUri(
+  uri: string,
+  httpOrigin: string,
+): {
   contents: Array<{
     uri: string;
     mimeType: string;
@@ -382,7 +456,17 @@ export function readHi0McpAppResource(httpOrigin: string): {
     _meta: Record<string, unknown>;
   }>;
 } | null {
-  const htmlPath = resolveBundledMcpAppHtmlPath();
+  let htmlPath: string | null = null;
+  let prefersBorder = false;
+  if (uri === HI0_MCP_APP_RESOURCE_URI) {
+    htmlPath = resolveBundledHtmlPath('mcp-app-live.html', 'HI0_MCP_APP_HTML');
+    prefersBorder = false;
+  } else if (uri === HI0_MCP_PRESENT_RESOURCE_URI) {
+    htmlPath = resolveBundledHtmlPath('mcp-app-present.html', 'HI0_MCP_PRESENT_HTML');
+    prefersBorder = true;
+  } else {
+    return null;
+  }
   if (!htmlPath) return null;
   let html: string;
   try {
@@ -394,13 +478,13 @@ export function readHi0McpAppResource(httpOrigin: string): {
   return {
     contents: [
       {
-        uri: HI0_MCP_APP_RESOURCE_URI,
+        uri,
         mimeType: MCP_APP_MIME_TYPE,
         text: html,
         _meta: {
           ui: {
             csp: { connectDomains },
-            prefersBorder: false,
+            prefersBorder,
           },
         },
       },
@@ -705,13 +789,18 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     };
   };
 
+  const FOCUS_DEBOUNCE_MS = 200;
+
   const attachWebSocket = (ws: WebSocket, grant: McpViewerGrant): void => {
     activeSockets.add(ws);
     const clientId = `mcp-app:${grant.userId}`;
     let lastFrameSig = '';
     let lastStateSig = '';
     let matteTheme: 'dark' | 'light' = 'dark';
-    let selectedWindowId: string | null = null;
+    let pinnedWindowId: string | null = null;
+    let autoTargetWindowId: string | null = null;
+    let focusCandidateId: string | null = null;
+    let focusCandidateSince = 0;
     let lastReconnectAttemptAt = 0;
     let pumping = false;
     let closed = false;
@@ -727,13 +816,50 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
 
     const pushStateIfChanged = async (force = false): Promise<McpAppStateSnapshot | null> => {
       if (closed || ws.readyState !== ws.OPEN) return null;
-      const state = await buildStateSnapshot();
+      const base = await buildStateSnapshot();
+      if (pinnedWindowId && !base.windows.some((w) => w.id === pinnedWindowId)) {
+        pinnedWindowId = null;
+      }
+      const state = { ...base, pinnedWindowId };
       const sig = JSON.stringify(state);
       if (force || sig !== lastStateSig) {
         lastStateSig = sig;
         sendJsonMsg({ type: 'state', state });
       }
-      return state;
+      return base;
+    };
+
+    const resolveTargetWindowId = (visibleWins: ViewerWindowBadge[]): string | null => {
+      if (visibleWins.length === 0) {
+        autoTargetWindowId = null;
+        focusCandidateId = null;
+        return null;
+      }
+      if (pinnedWindowId && visibleWins.some((w) => w.id === pinnedWindowId)) {
+        focusCandidateId = null;
+        return pinnedWindowId;
+      }
+      pinnedWindowId = null;
+      const focusedId =
+        visibleWins.find((w) => w.focused)?.id ?? visibleWins[visibleWins.length - 1]?.id ?? null;
+      if (!autoTargetWindowId || !visibleWins.some((w) => w.id === autoTargetWindowId)) {
+        autoTargetWindowId = focusedId;
+        focusCandidateId = null;
+        return autoTargetWindowId;
+      }
+      if (focusedId === autoTargetWindowId) {
+        focusCandidateId = null;
+        return autoTargetWindowId;
+      }
+      const now = Date.now();
+      if (focusCandidateId !== focusedId) {
+        focusCandidateId = focusedId;
+        focusCandidateSince = now;
+      } else if (now - focusCandidateSince >= FOCUS_DEBOUNCE_MS) {
+        autoTargetWindowId = focusedId;
+        focusCandidateId = null;
+      }
+      return autoTargetWindowId;
     };
 
     const pumpTick = async (forceFrame = false) => {
@@ -751,17 +877,15 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
           if (!deps.shadow.isConnected()) return;
         }
         const visibleWins = state?.windows ?? [];
-        if (selectedWindowId && !visibleWins.some((w) => w.id === selectedWindowId)) {
-          selectedWindowId = null;
-        }
+        const targetWindowId = resolveTargetWindowId(visibleWins);
         const seq = deps.shadow.getCommitSeq();
         const winKey = visibleWins
           .map((w) => `${w.id}@${w.x},${w.y},${w.width}x${w.height}:${w.focused ? 1 : 0}`)
           .join('|');
-        const frameSig = `${seq}:${selectedWindowId ?? ''}:${winKey}:${matteTheme}`;
+        const frameSig = `${seq}:${targetWindowId ?? ''}:${winKey}:${matteTheme}`;
         if ((forceFrame || frameSig !== lastFrameSig) && ws.bufferedAmount < 512 * 1024) {
           const captured = deps.shadow.captureActiveWindowJpeg({
-            windowKey: selectedWindowId,
+            windowKey: targetWindowId,
             quality: 78,
             matteTheme,
           });
@@ -817,9 +941,23 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
           matteTheme = nextTheme;
           void pumpTick(true);
         }
+      } else if (type === 'pin_window') {
+        const windowId = typeof msg.windowId === 'string' && msg.windowId ? msg.windowId : null;
+        pinnedWindowId = windowId;
+        focusCandidateId = null;
+        if (windowId) {
+          autoTargetWindowId = windowId;
+          void applyControlAction('focus_window', clientId, windowId).then(async () => {
+            await pushStateIfChanged(true);
+            await pumpTick(true);
+          });
+        } else {
+          void pushStateIfChanged(true).then(() => pumpTick(true));
+        }
       } else if (type === 'focus_window') {
         const windowId = typeof msg.windowId === 'string' && msg.windowId ? msg.windowId : undefined;
-        selectedWindowId = windowId ?? null;
+        pinnedWindowId = windowId ?? null;
+        focusCandidateId = null;
         void applyControlAction('focus_window', clientId, windowId).then(async () => {
           await pushStateIfChanged(true);
           await pumpTick(true);

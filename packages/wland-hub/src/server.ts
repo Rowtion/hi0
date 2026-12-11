@@ -160,15 +160,23 @@ import {
 } from './mcp-behavior.js';
 import { createMcpHttpRouteHandler } from './routes/mcp-http-routes.js';
 import {
-  buildMcpAppResourceDescriptor,
+  buildMcpAppResourceDescriptors,
   createMcpAppLiveController,
   HI0_MCP_APP_RESOURCE_URI,
   isHi0McpAppHiddenTool,
-  isHi0McpAppViewTool,
+  isHi0McpAppViewToolForHost,
   isLiveViewerEntrypointCall,
   McpViewerGrantStore,
-  readHi0McpAppResource,
+  readHi0McpAppResourceByUri,
+  type McpAppHostProfile,
 } from './mcp-app.js';
+import {
+  createMcpPresentController,
+  HI0_MCP_PRESENT_RESOURCE_URI,
+  HI0_MCP_PRESENT_RPC_TOOL_NAME,
+  HI0_MCP_PRESENT_TOOL_NAME,
+  McpPresentGrantStore,
+} from './mcp-present.js';
 import {
   DevPortProxyManager,
   parsePortlessHost,
@@ -3615,6 +3623,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
   };
 
   const mcpViewerGrants = new McpViewerGrantStore();
+  const mcpPresentGrants = new McpPresentGrantStore();
+  const mcpPresent = createMcpPresentController({
+    devPortProxy,
+    grantStore: mcpPresentGrants,
+    getWorkspaceDir: () => currentSpaceState.spaceDir || options.workspaceDir,
+    getHttpOrigin: getMcpAppHttpOrigin,
+    readJsonBody,
+  });
   const mcpAppLive = createMcpAppLiveController({
     arbiter,
     shadow,
@@ -3639,11 +3655,16 @@ export async function createHubServer(options: HubServerOptions = {}) {
     getActivePort: () => actualPort ?? port,
     mcpApp: {
       buildViewerMeta: mcpAppLive.buildViewerMeta,
-      buildResourceDescriptor: () => buildMcpAppResourceDescriptor(getMcpAppHttpOrigin()),
-      readAppResource: () => readHi0McpAppResource(getMcpAppHttpOrigin()),
+      buildResourceDescriptors: () => buildMcpAppResourceDescriptors(getMcpAppHttpOrigin()),
+      readAppResource: (uri) => readHi0McpAppResourceByUri(uri, getMcpAppHttpOrigin()),
       handleEntrypointLaunch: mcpAppLive.handleEntrypointLaunch,
       handleHiddenToolCall: mcpAppLive.handleHiddenToolCall,
-      revokeSession: (sid) => mcpViewerGrants.revokeSession(sid),
+      handlePresentToolCall: mcpPresent.handlePresentToolCall,
+      handlePresentRpcToolCall: mcpPresent.handlePresentRpcToolCall,
+      revokeSession: (sid) => {
+        mcpViewerGrants.revokeSession(sid);
+        mcpPresentGrants.revokeSession(sid);
+      },
     },
     osUsers,
     hostFsRelay,
@@ -3676,10 +3697,27 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
     }
 
+    if (!isAllowedHost(req.headers.host, extraAllowedHosts)) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden host or origin' });
+      return;
+    }
+
+    let preUrl: URL | null = null;
+    try {
+      preUrl = new URL(req.url ?? '/', `http://${host}:${port}`);
+    } catch {
+      preUrl = null;
+    }
     if (
-      !isAllowedHost(req.headers.host, extraAllowedHosts) ||
-      !isAllowedOrigin(req.headers.origin, actualPort ?? port, extraAllowedOrigins)
+      preUrl &&
+      (preUrl.pathname === '/api/mcp-app-proxy/health' ||
+        preUrl.pathname === '/api/mcp-app-proxy/action')
     ) {
+      await mcpPresent.handleHttpProxyRequest(req, res, preUrl.pathname);
+      return;
+    }
+
+    if (!isAllowedOrigin(req.headers.origin, actualPort ?? port, extraAllowedOrigins)) {
       sendJson(res, 403, { ok: false, error: 'Forbidden host or origin' });
       return;
     }
@@ -4300,7 +4338,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         ok: true,
         resources: [
           ...listMcpResources(vmSt?.apps ?? []),
-          buildMcpAppResourceDescriptor(getMcpAppHttpOrigin()),
+          ...buildMcpAppResourceDescriptors(getMcpAppHttpOrigin()),
         ],
         resourceTemplates: MCP_RESOURCE_TEMPLATES,
       });
@@ -4310,8 +4348,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
     if (req.method === 'POST' && url.pathname === '/api/mcp/resources/read') {
       const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
       const uri = typeof body.uri === 'string' ? body.uri.trim() : '';
-      if (uri === HI0_MCP_APP_RESOURCE_URI) {
-        const appRes = readHi0McpAppResource(getMcpAppHttpOrigin());
+      if (uri === HI0_MCP_APP_RESOURCE_URI || uri === HI0_MCP_PRESENT_RESOURCE_URI) {
+        const appRes = readHi0McpAppResourceByUri(uri, getMcpAppHttpOrigin());
         if (!appRes) {
           sendJson(res, 404, { ok: false, error: `MCP App bundle unavailable: ${uri}` });
           return;
@@ -4554,6 +4592,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       if (sessionId) {
         traceRecorder.endSessionBucket(sessionId);
         mcpViewerGrants.revokeSession(sessionId);
+        mcpPresentGrants.revokeSession(sessionId);
       }
       sendJson(res, 200, { ok: true, cleared });
       return;
@@ -5229,6 +5268,31 @@ export async function createHubServer(options: HubServerOptions = {}) {
               ? body.sessionId.trim()
               : undefined;
 
+        const resolveMcpCallAuthorizedUser = (): { user?: OsUser; errorMessage?: string } => {
+          const rawToken = bearerToken?.trim() || '';
+          const tokenUser = rawToken ? osUsers.resolveByToken(rawToken) : null;
+          if (rawToken && !tokenUser) {
+            return { errorMessage: 'Invalid or revoked Hi0 user token.' };
+          }
+          const isAnonymousLocalOwner = !rawToken && !userHeader && !clientHeader;
+          const rawIdentity = (userHeader || clientHeader || '').trim();
+          const resolved =
+            tokenUser ??
+            (isAnonymousLocalOwner
+              ? osUsers.get('admin')!
+              : demoMode
+                ? osUsers.resolveOrCreate(rawIdentity || 'preview-agent', 'mcp-host')
+                : osUsers.resolveExisting(rawIdentity));
+          if (!resolved || !resolved.enabled) {
+            return {
+              errorMessage: resolved
+                ? `Agent user "${resolved.displayName}" is disabled in Hi0.`
+                : `Agent user "${rawIdentity}" is not registered in Hi0. Complete human-confirmed connection setup in Hi0 first.`,
+            };
+          }
+          return { user: resolved };
+        };
+
         if (isHi0McpAppHiddenTool(toolName)) {
           const effectiveUser = userHeader || clientHeader || 'mcp-stdio';
           const hiddenRes = await mcpAppLive.handleHiddenToolCall(toolName, input, {
@@ -5239,12 +5303,62 @@ export async function createHubServer(options: HubServerOptions = {}) {
           return;
         }
 
-        const wantsMcpApps = req.headers['x-hi0-mcp-apps'] === '1';
-        if (wantsMcpApps && isLiveViewerEntrypointCall(toolName, input)) {
-          const effectiveUser = userHeader || clientHeader || 'mcp-stdio';
+        if (toolName === HI0_MCP_PRESENT_TOOL_NAME) {
+          const auth = resolveMcpCallAuthorizedUser();
+          if (!auth.user) {
+            const err = { ok: false, error: auth.errorMessage ?? 'Unauthorized Hi0 MCP caller.' };
+            sendJson(res, 403, {
+              ok: false,
+              mcpAppResult: {
+                isError: true,
+                content: [{ type: 'text', text: JSON.stringify(err) }],
+                structuredContent: err,
+              },
+            });
+            return;
+          }
+          const presentRes = await mcpPresent.handlePresentToolCall(input, {
+            sessionKey: sessionHeader || auth.user.id,
+            userId: auth.user.id,
+          });
+          sendJson(res, 200, { ok: !presentRes.isError, mcpAppResult: presentRes });
+          return;
+        }
+
+        if (toolName === HI0_MCP_PRESENT_RPC_TOOL_NAME) {
+          const rpcRes = await mcpPresent.handlePresentRpcToolCall(input);
+          sendJson(res, 200, { ok: !rpcRes.isError, mcpAppResult: rpcRes });
+          return;
+        }
+
+        const rawMcpAppsHeader =
+          typeof req.headers['x-hi0-mcp-apps'] === 'string'
+            ? req.headers['x-hi0-mcp-apps'].trim().toLowerCase()
+            : '';
+        const mcpAppHostProfile: McpAppHostProfile =
+          rawMcpAppsHeader === 'antigravity' || rawMcpAppsHeader === '1'
+            ? 'antigravity'
+            : rawMcpAppsHeader === 'inline'
+              ? 'inline'
+              : 'none';
+
+        if (mcpAppHostProfile === 'antigravity' && isLiveViewerEntrypointCall(toolName, input)) {
+          const auth = resolveMcpCallAuthorizedUser();
+          if (!auth.user) {
+            const err = { ok: false, error: auth.errorMessage ?? 'Unauthorized Hi0 MCP caller.' };
+            sendJson(res, 403, {
+              ok: false,
+              mcpAppResult: {
+                isError: true,
+                content: [{ type: 'text', text: JSON.stringify(err) }],
+                structuredContent: err,
+              },
+            });
+            return;
+          }
           const launchRes = await mcpAppLive.handleEntrypointLaunch({
-            sessionKey: sessionHeader || effectiveUser,
-            userId: effectiveUser,
+            sessionKey: sessionHeader || auth.user.id,
+            userId: auth.user.id,
           });
           sendJson(res, 200, { ok: !launchRes.isError, mcpAppResult: launchRes });
           return;
@@ -5270,7 +5384,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           sessionId: sessionHeader,
           trustedInternalAdmin: isAnonymousLocalOwnerCall,
         });
-        if (wantsMcpApps && isHi0McpAppViewTool(toolName)) {
+        if (isHi0McpAppViewToolForHost(toolName, mcpAppHostProfile)) {
           const effectiveUser = userHeader || clientHeader || 'mcp-stdio';
           sendJson(res, 200, {
             ...result,

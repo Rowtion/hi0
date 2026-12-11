@@ -39,6 +39,7 @@ interface ViewerStateSnapshot {
   width?: number;
   height?: number;
   windows?: WindowBadge[];
+  pinnedWindowId?: string | null;
   viewer?: ViewerGrantMeta;
 }
 
@@ -180,21 +181,26 @@ function renderChrome(): void {
   elSubLabel.textContent = sub;
   elSubLabel.style.display = sub && sub !== elStatusLabel.textContent ? 'inline' : 'none';
 
-  // Window switcher pills (only when multiple windows are open)
+  // Window switcher pills (only when multiple windows are open; click pins/unpins camera)
   const pillWins = wins.slice(0, 5);
   elWindows.innerHTML = '';
   if (pillWins.length > 1) {
     elWindows.style.display = 'flex';
     const currentId = activeWindowId ?? activeWin?.id ?? null;
+    const pinnedId = currentState.pinnedWindowId ?? selectedWindowId;
     for (const w of pillWins) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `win-pill${w.id === currentId ? ' active' : ''}`;
-      btn.textContent = (w.title || w.appId || w.id).slice(0, 16);
-      btn.title = w.title || w.id;
+      const isPinned = pinnedId === w.id;
+      const isActive = w.id === currentId;
+      btn.className = `win-pill${isActive ? ' active' : ''}${isPinned ? ' pinned' : ''}`;
+      const label = (w.title || w.appId || w.id).slice(0, 16);
+      btn.textContent = isPinned ? `• ${label}` : label;
+      btn.title = isPinned ? `${w.title || w.id} (pinned — click to auto-follow)` : `${w.title || w.id} (click to pin)`;
       btn.addEventListener('click', () => {
-        selectedWindowId = w.id;
-        void sendControlAction('focus_window', w.id);
+        const nextPin = isPinned ? null : w.id;
+        selectedWindowId = nextPin;
+        void sendPinWindow(nextPin);
       });
       elWindows.appendChild(btn);
     }
@@ -562,6 +568,19 @@ function handleToolResult(result: unknown): void {
   const sc = obj.structuredContent as Partial<ViewerStateSnapshot> | undefined;
   if (sc && typeof sc === 'object' && typeof sc.controlState === 'string') {
     mergeState(sc);
+  }
+}
+
+async function sendPinWindow(windowId: string | null): Promise<void> {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'pin_window', windowId }));
+    return;
+  }
+  if (windowId) {
+    await sendControlAction('focus_window', windowId);
+  } else {
+    currentState = { ...currentState, pinnedWindowId: null };
+    renderChrome();
   }
 }
 

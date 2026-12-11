@@ -289,6 +289,7 @@ export * from './docker-relay.js';
 export * from './docker-vm-driver.js';
 export * from './hostfs-relay.js';
 export * from './mcp-app.js';
+export * from './mcp-present.js';
 export * from './mcp-behavior.js';
 export { HI0_AGENT_PROACTIVE_GUIDE, HI0_PURE_WAYLAND_POLICY_NOTE } from './mcp-extensions.js';
 export * from './mcp-runtime.js';

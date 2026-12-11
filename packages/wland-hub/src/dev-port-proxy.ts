@@ -706,6 +706,140 @@ export class DevPortProxyManager {
     }));
   }
 
+  /**
+   * Resolve a guest port from either an explicit port number or a registered/discovered alias.
+   */
+  async resolveGuestBackendPort(ref: { port?: number; alias?: string }): Promise<number | null> {
+    if (typeof ref.port === 'number' && isValidDevPort(ref.port)) {
+      return ref.port;
+    }
+    if (typeof ref.alias === 'string' && ref.alias.trim()) {
+      const clean = ref.alias.trim().toLowerCase();
+      if (!VALID_ALIAS_RE.test(clean)) return null;
+      return await this.resolvePortForHost({ label: clean, directPort: null });
+    }
+    return null;
+  }
+
+  /**
+   * Issue a single bounded JSON HTTP request to a guest container port via the loopback CONNECT tunnel.
+   * Used by Hybrid Hi0 App inline MCP cards (`hi0_present` / `/api/mcp-app-proxy/*`) with strict
+   * port validation, response size capping, and timeout enforcement.
+   */
+  async requestGuestJson(
+    guestPort: number,
+    options: {
+      method: 'GET' | 'POST';
+      path: string;
+      body?: Record<string, unknown>;
+      timeoutMs?: number;
+      maxResponseBytes?: number;
+    },
+  ): Promise<{ ok: boolean; status: number; data?: unknown; text?: string; error?: string }> {
+    if (!isValidDevPort(guestPort)) {
+      return { ok: false, status: 400, error: `Invalid or reserved guest port: ${guestPort}` };
+    }
+    const timeoutMs = Math.max(500, Math.min(30_000, options.timeoutMs ?? 12_000));
+    const maxBytes = Math.max(1024, Math.min(4 * 1024 * 1024, options.maxResponseBytes ?? 2 * 1024 * 1024));
+    let tunnel: { socket: net.Socket; initialData: Buffer };
+    try {
+      tunnel = await this.openTunnel(guestPort);
+    } catch (err) {
+      return { ok: false, status: 502, error: (err as Error).message };
+    }
+
+    const payload =
+      options.method === 'POST' && options.body !== undefined
+        ? Buffer.from(JSON.stringify(options.body), 'utf8')
+        : null;
+
+    return await new Promise((resolvePromise) => {
+      let settled = false;
+      const done = (result: { ok: boolean; status: number; data?: unknown; text?: string; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          tunnel.socket.destroy();
+        } catch {
+          // Ignore destroy error
+        }
+        resolvePromise(result);
+      };
+
+      const timer = setTimeout(() => {
+        done({ ok: false, status: 504, error: `Guest backend timed out after ${timeoutMs}ms` });
+      }, timeoutMs);
+      timer.unref?.();
+
+      const headers: Record<string, string | number> = {
+        Host: `127.0.0.1:${guestPort}`,
+        Accept: 'application/json',
+        Connection: 'close',
+      };
+      if (payload) {
+        headers['Content-Type'] = 'application/json; charset=utf-8';
+        headers['Content-Length'] = payload.length;
+      }
+
+      const req = http.request(
+        {
+          method: options.method,
+          path: options.path,
+          headers,
+          createConnection: () => {
+            if (tunnel.initialData.length > 0) {
+              tunnel.socket.unshift(tunnel.initialData);
+            }
+            return tunnel.socket;
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          let total = 0;
+          res.on('data', (chunk: Buffer | string) => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            total += buf.length;
+            if (total > maxBytes) {
+              res.destroy();
+              done({ ok: false, status: 502, error: 'Guest backend response exceeded size limit' });
+              return;
+            }
+            chunks.push(buf);
+          });
+          res.on('end', () => {
+            const status = res.statusCode ?? 502;
+            const text = Buffer.concat(chunks).toString('utf8');
+            let parsed: unknown;
+            if (text.trim()) {
+              try {
+                parsed = JSON.parse(text);
+              } catch {
+                parsed = undefined;
+              }
+            }
+            done({
+              ok: status >= 200 && status < 300,
+              status,
+              ...(parsed !== undefined ? { data: parsed } : { text }),
+            });
+          });
+          res.on('error', (err) => {
+            done({ ok: false, status: 502, error: err.message });
+          });
+        },
+      );
+
+      req.on('error', (err) => {
+        done({ ok: false, status: 502, error: err.message });
+      });
+      if (payload) {
+        req.write(payload);
+      }
+      req.end();
+    });
+  }
+
   async close(): Promise<void> {
     const entries = Array.from(this.forwards.values());
     this.forwards.clear();
