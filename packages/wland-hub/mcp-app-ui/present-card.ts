@@ -272,6 +272,19 @@ function ensureGlbViewport(): GlbViewport | null {
         lastModelTriangles = triangles;
         updateHudStats();
       },
+      onSelectPart: (partName) => {
+        if (studioMode) {
+          if (partName) {
+            currentSnapshot = {
+              ...currentSnapshot,
+              statusText: `Selected "${partName}" · click Ask AI to refine`,
+            };
+          }
+          renderStudioOutliner();
+          elStStatusText.textContent =
+            currentSnapshot.statusText?.trim() || currentSnapshot.subtitle?.trim() || 'Ready';
+        }
+      },
     });
     glbCanvasHost = targetCanvas;
     return glbViewport;
@@ -411,7 +424,7 @@ function renderSafeMarkdown(container: HTMLElement, md: string): void {
 // ---------- Hub Proxy & RPC Transport ----------
 
 async function callBackendRpc(
-  kind: 'health' | 'action' | 'model',
+  kind: 'health' | 'action' | 'model' | 'reveal',
   payload?: Record<string, unknown>,
 ): Promise<{ ok: boolean; data?: BackendActionReply; error?: string }> {
   const token = backendMeta?.token;
@@ -426,14 +439,17 @@ async function callBackendRpc(
           ? `${backendMeta.httpUrl}/api/mcp-app-proxy/health`
           : kind === 'model'
             ? `${backendMeta.httpUrl}/api/mcp-app-proxy/model`
-            : `${backendMeta.httpUrl}/api/mcp-app-proxy/action`;
+            : kind === 'reveal'
+              ? `${backendMeta.httpUrl}/api/mcp-app-proxy/reveal`
+              : `${backendMeta.httpUrl}/api/mcp-app-proxy/action`;
+      const isPost = kind === 'action' || kind === 'reveal';
       const res = await fetch(endpoint, {
-        method: kind === 'action' ? 'POST' : 'GET',
+        method: isPost ? 'POST' : 'GET',
         headers: {
           'X-Hi0-Present-Token': token,
-          ...(kind === 'action' ? { 'Content-Type': 'application/json' } : {}),
+          ...(isPost ? { 'Content-Type': 'application/json' } : {}),
         },
-        ...(kind === 'action' ? { body: JSON.stringify(payload ?? {}) } : {}),
+        ...(isPost ? { body: JSON.stringify(payload ?? {}) } : {}),
       });
       const json = (await res.json().catch(() => null)) as {
         ok?: boolean;
@@ -1107,7 +1123,7 @@ function renderStudioInspector(forceRebuild = false): void {
     elStInspectorBody.appendChild(mGrid);
   }
 
-  // Output files summary on Export tab
+  // Output files summary on Export tab (click to reveal directly in host Finder / File Manager)
   if (activeStudioTab === 'render' && (currentSnapshot.files?.length ?? 0) > 0) {
     const fLabel = document.createElement('div');
     fLabel.className = 'st-section-label';
@@ -1117,14 +1133,26 @@ function renderStudioInspector(forceRebuild = false): void {
     const list = document.createElement('div');
     list.className = 'st-export-list';
     for (const f of currentSnapshot.files ?? []) {
-      const row = document.createElement('div');
+      const row = document.createElement('button');
+      row.type = 'button';
       row.className = 'st-file-row';
-      row.title = f.path;
+      row.title = backendOnline ? `Reveal ${f.path} in Finder` : f.path;
+      row.disabled = !backendOnline;
       const title = document.createElement('span');
+      title.className = 'st-file-name';
       title.textContent = f.title || basenameOf(f.path);
       const sz = document.createElement('span');
       sz.className = 'st-file-size';
-      sz.textContent = formatBytes(f.sizeBytes);
+      sz.textContent = formatBytes(f.sizeBytes) ? `${formatBytes(f.sizeBytes)} ↗` : '↗';
+      row.addEventListener('click', () => {
+        void callBackendRpc('reveal', { path: f.path }).then((r) => {
+          currentSnapshot = {
+            ...currentSnapshot,
+            statusText: r.ok ? `Revealed ${basenameOf(f.path)} in Finder` : r.error || 'Reveal failed',
+          };
+          renderChrome();
+        });
+      });
       row.appendChild(title);
       row.appendChild(sz);
       list.appendChild(row);

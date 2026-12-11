@@ -85,6 +85,11 @@ interface GpuPrimitive {
   material: ParsedMaterial;
   worldMatrix: Float32Array;
   normalMatrix: Float32Array;
+  /** World-space triangles & AABB for sub-millisecond direct 3D click-to-pick raycasting. */
+  worldPositions: Float32Array;
+  indices: Uint32Array;
+  aabbMin: [number, number, number];
+  aabbMax: [number, number, number];
 }
 
 // ---------- Minimal 4x4 / 3x3 column-major matrix math ----------
@@ -901,6 +906,62 @@ function buildWireIndices(triIndices: Uint32Array): Uint32Array {
   return edges;
 }
 
+function rayIntersectsAabb(
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  min: [number, number, number],
+  max: [number, number, number],
+): boolean {
+  let tmin = -Infinity;
+  let tmax = Infinity;
+  const invX = Math.abs(dx) > 1e-8 ? 1 / dx : Infinity;
+  const tx1 = (min[0] - ox) * invX;
+  const tx2 = (max[0] - ox) * invX;
+  tmin = Math.max(tmin, Math.min(tx1, tx2));
+  tmax = Math.min(tmax, Math.max(tx1, tx2));
+
+  const invY = Math.abs(dy) > 1e-8 ? 1 / dy : Infinity;
+  const ty1 = (min[1] - oy) * invY;
+  const ty2 = (max[1] - oy) * invY;
+  tmin = Math.max(tmin, Math.min(ty1, ty2));
+  tmax = Math.min(tmax, Math.max(ty1, ty2));
+
+  const invZ = Math.abs(dz) > 1e-8 ? 1 / dz : Infinity;
+  const tz1 = (min[2] - oz) * invZ;
+  const tz2 = (max[2] - oz) * invZ;
+  tmin = Math.max(tmin, Math.min(tz1, tz2));
+  tmax = Math.min(tmax, Math.max(tz1, tz2));
+
+  return tmax >= Math.max(0, tmin);
+}
+
+function rayIntersectTriangle(
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  v0x: number, v0y: number, v0z: number,
+  v1x: number, v1y: number, v1z: number,
+  v2x: number, v2y: number, v2z: number,
+): number {
+  const e1x = v1x - v0x, e1y = v1y - v0y, e1z = v1z - v0z;
+  const e2x = v2x - v0x, e2y = v2y - v0y, e2z = v2z - v0z;
+  const hx = dy * e2z - dz * e2y;
+  const hy = dz * e2x - dx * e2z;
+  const hz = dx * e2y - dy * e2x;
+  const a = e1x * hx + e1y * hy + e1z * hz;
+  if (a > -1e-7 && a < 1e-7) return -1;
+  const f = 1.0 / a;
+  const sx = ox - v0x, sy = oy - v0y, sz = oz - v0z;
+  const u = f * (sx * hx + sy * hy + sz * hz);
+  if (u < 0.0 || u > 1.0) return -1;
+  const qx = sy * e1z - sz * e1y;
+  const qy = sz * e1x - sx * e1z;
+  const qz = sx * e1y - sy * e1x;
+  const v = f * (dx * qx + dy * qy + dz * qz);
+  if (v < 0.0 || u + v > 1.0) return -1;
+  const t = f * (e2x * qx + e2y * qy + e2z * qz);
+  return t > 1e-5 ? t : -1;
+}
+
 export class GlbViewport {
   private readonly canvas: HTMLCanvasElement;
   private readonly gizmoCanvas: HTMLCanvasElement | null;
@@ -937,6 +998,9 @@ export class GlbViewport {
   private lightExposure = 1.0;
   private autoSpin = false;
   private dragging: 'orbit' | 'pan' | null = null;
+  private downPointerX = 0;
+  private downPointerY = 0;
+  private downPointerMs = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private rafId: number | null = null;
@@ -946,6 +1010,7 @@ export class GlbViewport {
   private lastReportedFps = 0;
   private destroyed = false;
   private readonly onStats?: (stats: { fps: number; triangles: number }) => void;
+  private readonly onSelectPart?: (partName: string | null) => void;
   private currentTriangles = 0;
   private readonly resizeObserver: ResizeObserver | null;
 
@@ -954,11 +1019,13 @@ export class GlbViewport {
     options?: {
       gizmoCanvas?: HTMLCanvasElement | null;
       onStats?: (stats: { fps: number; triangles: number }) => void;
+      onSelectPart?: (partName: string | null) => void;
     },
   ) {
     this.canvas = canvas;
     this.gizmoCanvas = options?.gizmoCanvas ?? null;
     this.onStats = options?.onStats;
+    this.onSelectPart = options?.onSelectPart;
 
     const attrs: WebGLContextAttributes = {
       antialias: true,
@@ -1023,6 +1090,9 @@ export class GlbViewport {
       e.preventDefault();
       c.setPointerCapture(e.pointerId);
       this.dragging = e.button === 2 || e.shiftKey ? 'pan' : 'orbit';
+      this.downPointerX = e.clientX;
+      this.downPointerY = e.clientY;
+      this.downPointerMs = performance.now();
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
       this.autoSpin = false;
@@ -1052,9 +1122,22 @@ export class GlbViewport {
 
     const endDrag = (e: PointerEvent) => {
       if (!this.dragging) return;
+      const wasOrbit = this.dragging === 'orbit';
       this.dragging = null;
       if (c.hasPointerCapture(e.pointerId)) {
         c.releasePointerCapture(e.pointerId);
+      }
+      if (
+        wasOrbit &&
+        e.type === 'pointerup' &&
+        Math.hypot(e.clientX - this.downPointerX, e.clientY - this.downPointerY) < 5 &&
+        performance.now() - this.downPointerMs < 350
+      ) {
+        const picked = this.pickPartAt(e.clientX, e.clientY);
+        const nextSel = picked && picked === this.selectedPart ? null : picked;
+        this.selectedPart = nextSel;
+        this.onSelectPart?.(nextSel);
+        this.requestRender();
       }
     };
     c.addEventListener('pointerup', endDrag);
@@ -1282,6 +1365,29 @@ export class GlbViewport {
         }
       }
 
+      // Compute world-space positions & AABB for fast CPU ray-triangle part picking
+      const worldPositions = new Float32Array(prim.positions.length);
+      const aabbMin: [number, number, number] = [Infinity, Infinity, Infinity];
+      const aabbMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+      const wm = prim.worldMatrix;
+      for (let i = 0; i < prim.positions.length; i += 3) {
+        const x = prim.positions[i];
+        const y = prim.positions[i + 1];
+        const z = prim.positions[i + 2];
+        const wx = wm[0] * x + wm[4] * y + wm[8] * z + wm[12];
+        const wy = wm[1] * x + wm[5] * y + wm[9] * z + wm[13];
+        const wz = wm[2] * x + wm[6] * y + wm[10] * z + wm[14];
+        worldPositions[i] = wx;
+        worldPositions[i + 1] = wy;
+        worldPositions[i + 2] = wz;
+        if (wx < aabbMin[0]) aabbMin[0] = wx;
+        if (wy < aabbMin[1]) aabbMin[1] = wy;
+        if (wz < aabbMin[2]) aabbMin[2] = wz;
+        if (wx > aabbMax[0]) aabbMax[0] = wx;
+        if (wy > aabbMax[1]) aabbMax[1] = wy;
+        if (wz > aabbMax[2]) aabbMax[2] = wz;
+      }
+
       this.gpuPrims.push({
         partName: prim.partName,
         posBuf,
@@ -1296,6 +1402,10 @@ export class GlbViewport {
         material: prim.material,
         worldMatrix: prim.worldMatrix,
         normalMatrix: prim.normalMatrix,
+        worldPositions,
+        indices: prim.indices,
+        aabbMin,
+        aabbMax,
       });
     }
 
@@ -1338,6 +1448,74 @@ export class GlbViewport {
       dimensionsMm: dimsMm,
       parts,
     };
+  }
+
+  pickPartAt(clientX: number, clientY: number): string | null {
+    if (!this.hasModel || this.gpuPrims.length === 0) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
+    const aspect = rect.width / rect.height;
+    const tanHalfFov = Math.tan(((38 * Math.PI) / 180) * 0.5);
+
+    const target: [number, number, number] = [
+      this.modelCenter[0] + this.panOffset[0],
+      this.modelCenter[1] + this.panOffset[1],
+      this.modelCenter[2] + this.panOffset[2],
+    ];
+    const cosP = Math.cos(this.pitch);
+    const ox = target[0] + Math.sin(this.yaw) * cosP * this.distance;
+    const oy = target[1] + Math.sin(this.pitch) * this.distance;
+    const oz = target[2] + Math.cos(this.yaw) * cosP * this.distance;
+
+    // Camera orthonormal basis (forward, right, up)
+    let fx = target[0] - ox, fy = target[1] - oy, fz = target[2] - oz;
+    const fl = Math.hypot(fx, fy, fz) || 1;
+    fx /= fl; fy /= fl; fz /= fl;
+
+    // right = normalize(cross(forward, worldUp(0,1,0))) = (-fz, 0, fx)
+    let rx = -fz;
+    const ry = 0;
+    let rz = fx;
+    const rl = Math.hypot(rx, ry, rz) || 1;
+    rx /= rl; rz /= rl;
+
+    // camUp = cross(right, forward)
+    const ux = ry * fz - rz * fy;
+    const uy = rz * fx - rx * fz;
+    const uz = rx * fy - ry * fx;
+
+    let dx = fx + rx * (ndcX * aspect * tanHalfFov) + ux * (ndcY * tanHalfFov);
+    let dy = fy + ry * (ndcX * aspect * tanHalfFov) + uy * (ndcY * tanHalfFov);
+    let dz = fz + rz * (ndcX * aspect * tanHalfFov) + uz * (ndcY * tanHalfFov);
+    const dl = Math.hypot(dx, dy, dz) || 1;
+    dx /= dl; dy /= dl; dz /= dl;
+
+    let bestT = Infinity;
+    let bestPart: string | null = null;
+    for (const p of this.gpuPrims) {
+      if (this.hiddenParts.has(p.partName)) continue;
+      if (!rayIntersectsAabb(ox, oy, oz, dx, dy, dz, p.aabbMin, p.aabbMax)) continue;
+      const wp = p.worldPositions;
+      const idx = p.indices;
+      for (let i = 0; i + 2 < idx.length; i += 3) {
+        const i0 = idx[i] * 3;
+        const i1 = idx[i + 1] * 3;
+        const i2 = idx[i + 2] * 3;
+        const t = rayIntersectTriangle(
+          ox, oy, oz, dx, dy, dz,
+          wp[i0], wp[i0 + 1], wp[i0 + 2],
+          wp[i1], wp[i1 + 1], wp[i1 + 2],
+          wp[i2], wp[i2 + 1], wp[i2 + 2],
+        );
+        if (t > 0 && t < bestT) {
+          bestT = t;
+          bestPart = p.partName;
+        }
+      }
+    }
+    return bestPart;
   }
 
   requestRender(): void {

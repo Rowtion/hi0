@@ -27,10 +27,11 @@ Always load live, version-matched capabilities directly from the running Hi0 run
    - Target windows via `@w1` short refs or app IDs, and mark major milestones with `hi0.phase("<short title>")` in the user's language.
    - *Done when* the intended application state is achieved and confirmed by structured script output or the turn-end screenshot.
 
-4. **Publish only final deliverables (`hi0.deliver`)**
+4. **Publish deliverables & Hybrid Hi0 Apps (`hi0.deliver` & `hi0_present`)**
    - Write final outputs into `os.getcwd()` (`/host/<project>` when mounted, otherwise `/workspace/out/`).
    - Call `hi0.deliver(path, "<clear human title in user language>")` for final user-facing files only; for artifacts authored inside a GUI app, save or export them to disk first and then call `hi0.deliver`.
-   - *Done when* every requested deliverable exists on disk, is registered with `hi0.deliver`, and matches the verified visual result.
+   - When the user wants an interactive 3D studio, parametric CAD workbench, or tunable visual deliverable (and `hi0_present` is available), call `hi0_search(query="blender 3d studio")`, boot a resident backend via `hi0.studio.serve_blender(...)` or `hi0.studio.serve_http(...)`, and present it inline with `hi0_present(layout="studio_3d"|"card", backend={port, ...}, controls=[...])`.
+   - *Done when* every requested deliverable exists on disk, is registered with `hi0.deliver`, and (for interactive studios) the live backend is healthy and presented via `hi0_present`.
 
 5. **Yield cleanly to the human (`human_takeover`)**
    - When hitting authentication, 2FA, CAPTCHA, payment, or a decision requiring human judgment, call `human_takeover(reason, kind, app)` and pause.

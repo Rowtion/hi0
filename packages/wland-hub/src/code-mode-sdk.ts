@@ -8,6 +8,8 @@
  * Apple Container, Docker, and WSL).
  */
 
+import { HI0_PYTHON_STUDIO_SDK_SOURCE } from './studio-sdk-runtime.js';
+
 export const CODE_MODE_RPC_PREFIX = '__HI0_RPC_REQ__';
 export const CODE_MODE_STDOUT_PREFIX = '__HI0_STDOUT__';
 export const CODE_MODE_STDERR_PREFIX = '__HI0_STDERR__';
@@ -340,7 +342,7 @@ def out_path(filename):
         raise ValueError(f"Output path escapes base directory: {filename}")
     os.makedirs(os.path.dirname(full) or base_norm, exist_ok=True)
     return full
-`;
+` + HI0_PYTHON_STUDIO_SDK_SOURCE;
 
 export const HI0_JS_SDK_SOURCE = String.raw`
 import fs from 'node:fs';
@@ -1324,4 +1326,6 @@ hi0 SDK (pre-imported in hi0_execute for both Python and JavaScript):
   hi0.ui.pointer("drag", x=100, y=200, endX=300, endY=400, app?)  # Drag from (x,y) to (endX,endY); also "move"|"click"|"dblclick"|"right_click"|"wheel"|"key"|"stroke"
   hi0.ui.wait(ms)                                      # Pure delay sleeps locally (0 RPC cost!); pass settled=True / text="..." / window="..." for conditional wait
   hi0.files.list/read/write/edit/link_host_folder(...) # Or use native open()/fs directly on os.getcwd() (/host/<project> when mounted, else /workspace)!
+  hi0.studio.serve_blender(name, port, builder_code, initial_state=...)  # Launch resident Blender 5.1 Studio backend -> pair with hi0_present(layout="studio_3d")!
+  hi0.studio.serve_http(name, port, script_code)       # Launch any resident HTTP Hybrid App backend -> pair with hi0_present(backend={port})!
 `.trim();

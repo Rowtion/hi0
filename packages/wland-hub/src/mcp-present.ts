@@ -253,12 +253,13 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
 
 export const HI0_PRESENT_RPC_TOOL_DEFINITION = {
   name: HI0_MCP_PRESENT_RPC_TOOL_NAME,
-  description: 'Internal MCP App bridge: proxy Hybrid Hi0 App health/model/action requests using scoped presentToken.',
+  description:
+    'Internal MCP App bridge: proxy Hybrid Hi0 App health/model/action/reveal requests using scoped presentToken.',
   inputSchema: {
     type: 'object',
     properties: {
       presentToken: { type: 'string' },
-      kind: { type: 'string', enum: ['health', 'action', 'model'] },
+      kind: { type: 'string', enum: ['health', 'action', 'model', 'reveal'] },
       payload: { type: 'object' },
     },
     required: ['presentToken', 'kind'],
@@ -377,6 +378,7 @@ export interface McpPresentControllerDeps {
   getWorkspaceDir: () => string | undefined;
   getHttpOrigin: () => string;
   readJsonBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
+  revealWorkspaceFile?: (absoluteHostPath: string) => Promise<void>;
 }
 
 export function createMcpPresentController(deps: McpPresentControllerDeps) {
@@ -590,12 +592,28 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
 
   const executeRpcForGrant = async (
     token: string | null | undefined,
-    kind: 'health' | 'action' | 'model',
+    kind: 'health' | 'action' | 'model' | 'reveal',
     payload?: Record<string, unknown>,
   ): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> => {
     const grant = deps.grantStore.validate(token);
     if (!grant) {
       return { ok: false, status: 403, error: 'INVALID_PRESENT_TOKEN: Scoped present token required.' };
+    }
+    if (kind === 'reveal') {
+      if (!deps.revealWorkspaceFile) {
+        return { ok: false, status: 501, error: 'Host file reveal is unavailable in this environment.' };
+      }
+      const rawPath = typeof payload?.path === 'string' ? payload.path.trim() : '';
+      const confined = rawPath ? resolveConfinedWorkspaceFile(deps.getWorkspaceDir(), rawPath) : null;
+      if (!confined) {
+        return { ok: false, status: 404, error: `Workspace file not found: ${rawPath || '(empty)'}` };
+      }
+      try {
+        await deps.revealWorkspaceFile(confined);
+        return { ok: true, status: 200, data: { ok: true, revealed: rawPath } };
+      } catch (err) {
+        return { ok: false, status: 500, error: (err as Error).message };
+      }
     }
     if (kind === 'model' && !grant.modelPath) {
       return { ok: false, status: 404, error: 'No live 3D modelPath configured for this presentation.' };
@@ -635,9 +653,14 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
           ? 'action'
           : args.kind === 'model'
             ? 'model'
-            : null;
+            : args.kind === 'reveal'
+              ? 'reveal'
+              : null;
     if (!kind) {
-      const err = { ok: false, error: 'Invalid hi0_present_rpc kind (expected "health", "action", or "model").' };
+      const err = {
+        ok: false,
+        error: 'Invalid hi0_present_rpc kind (expected "health", "action", "model", or "reveal").',
+      };
       return {
         isError: true,
         content: [{ type: 'text', text: JSON.stringify(err) }],
@@ -666,7 +689,8 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     if (
       pathname !== '/api/mcp-app-proxy/health' &&
       pathname !== '/api/mcp-app-proxy/action' &&
-      pathname !== '/api/mcp-app-proxy/model'
+      pathname !== '/api/mcp-app-proxy/model' &&
+      pathname !== '/api/mcp-app-proxy/reveal'
     ) {
       return false;
     }
@@ -705,6 +729,19 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
 
     if (pathname === '/api/mcp-app-proxy/model' && req.method === 'GET') {
       const r = await executeRpcForGrant(token, 'model');
+      writeCorsJson(r.status === 403 ? 403 : r.ok ? 200 : r.status, r);
+      return true;
+    }
+
+    if (pathname === '/api/mcp-app-proxy/reveal' && req.method === 'POST') {
+      let body: Record<string, unknown>;
+      try {
+        body = await deps.readJsonBody(req);
+      } catch {
+        writeCorsJson(400, { ok: false, error: 'Invalid JSON request body' });
+        return true;
+      }
+      const r = await executeRpcForGrant(token, 'reveal', body);
       writeCorsJson(r.status === 403 ? 403 : r.ok ? 200 : r.status, r);
       return true;
     }

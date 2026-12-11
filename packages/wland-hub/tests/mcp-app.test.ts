@@ -18,6 +18,7 @@ import {
   HI0_MCP_PRESENT_RPC_TOOL_NAME,
   HI0_MCP_PRESENT_TOOL_NAME,
 } from '../src/mcp-present.js';
+import { searchCodeModeRecipes } from '../src/code-mode-recipes.js';
 import { parseGlb } from '../mcp-app-ui/glb-viewport.js';
 import { createHubServer } from '../src/server.js';
 
@@ -729,11 +730,15 @@ test('hi0_present inline preview, Hybrid Hi0 App HTTP proxy, hi0_present_rpc fal
       }),
   });
 
+  const revealedArgs: string[][] = [];
   const hub = await createHubServer({
     port: 0,
     workspaceDir: wsDir,
     devPortProxy,
     initialControlState: 'AGENT_CONTROL',
+    openInFinder: async (args) => {
+      revealedArgs.push(args);
+    },
   });
 
   try {
@@ -1123,11 +1128,15 @@ test('parseGlb decodes glTF 2.0 binary and hi0_present proxies live/offline 3D G
       }),
   });
 
+  const revealedArgs: string[][] = [];
   const hub = await createHubServer({
     port: 0,
     workspaceDir: wsDir,
     devPortProxy,
     initialControlState: 'AGENT_CONTROL',
+    openInFinder: async (args) => {
+      revealedArgs.push(args);
+    },
   });
 
   try {
@@ -1214,6 +1223,29 @@ test('parseGlb decodes glTF 2.0 binary and hi0_present proxies live/offline 3D G
     };
     assert.equal(modelRpcBody.result.isError, false);
     assert.equal(modelRpcBody.result.structuredContent.data?.modelBase64, glbB64);
+
+    // One-click Finder reveal endpoint strictly enforces token & workspace confinement
+    const badReveal = await fetch(`${hub.url}/api/mcp-app-proxy/reveal`, {
+      method: 'POST',
+      headers: { Origin: 'null', 'Content-Type': 'application/json', 'X-Hi0-Present-Token': token },
+      body: JSON.stringify({ path: '../../etc/passwd' }),
+    });
+    assert.equal(badReveal.status, 404);
+    assert.equal(revealedArgs.length, 0);
+
+    const okReveal = await fetch(`${hub.url}/api/mcp-app-proxy/reveal`, {
+      method: 'POST',
+      headers: { Origin: 'null', 'Content-Type': 'application/json', 'X-Hi0-Present-Token': token },
+      body: JSON.stringify({ path: '/workspace/out/camera.glb' }),
+    });
+    assert.equal(okReveal.status, 200);
+    assert.equal(revealedArgs.length, 1);
+    assert.equal(revealedArgs[0]?.[0], '-R');
+    assert.ok(revealedArgs[0]?.[1]?.endsWith('camera.glb'));
+
+    // Hybrid 3D Blender Studio recipe is discoverable via hi0_search
+    const matchedRecipes = searchCodeModeRecipes('blender 3d 支架');
+    assert.ok(matchedRecipes.some((r) => r.id === 'hybrid_3d_blender_studio'));
   } finally {
     await hub.close();
     await new Promise<void>((r) => backendServer.close(() => r()));

@@ -1121,38 +1121,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         : join(osTmpdir(), 'hi0-downloads'),
     });
 
-  const CANONICAL_LANGUAGES = new Set([
-    'zh-Hans',
-    'zh-Hant',
-    'en',
-    'ja',
-    'ko',
-    'fr',
-    'de',
-    'es',
-    'it',
-    'pt-BR',
-    'ru',
-  ] as const);
-
-  const LEGACY_LANGUAGE_ALIASES: Record<string, string> = {
-    'zh-CN': 'zh-Hans',
-    'zh-SG': 'zh-Hans',
-    'zh-HK': 'zh-Hant',
-    'zh-TW': 'zh-Hant',
-    'zh-MO': 'zh-Hant',
-    'en-US': 'en',
-    'en-GB': 'en',
-    'ja-JP': 'ja',
-    'ko-KR': 'ko',
-    'fr-FR': 'fr',
-    'de-DE': 'de',
-    'es-ES': 'es',
-    'it-IT': 'it',
-    pt: 'pt-BR',
-    'pt-PT': 'pt-BR',
-    'ru-RU': 'ru',
-  };
+  const CANONICAL_LANGUAGES = new Set(['zh-Hans', 'en'] as const);
 
   const VALID_SCENE_IDS = new Set(['office', 'dev', 'research', 'creative3d'] as const);
   type OnboardingSceneId = 'office' | 'dev' | 'research' | 'creative3d';
@@ -1176,13 +1145,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
     if (typeof value !== 'string') return fallback;
     const trimmed = value.trim().replace(/_/g, '-');
     if (CANONICAL_LANGUAGES.has(trimmed as never)) return trimmed;
-    if (trimmed in LEGACY_LANGUAGE_ALIASES) return LEGACY_LANGUAGE_ALIASES[trimmed];
     const lower = trimmed.toLowerCase();
-    if (lower.startsWith('zh-hant') || lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo') return 'zh-Hant';
     if (lower.startsWith('zh')) return 'zh-Hans';
-    const base = lower.split('-')[0];
-    if (base === 'pt') return 'pt-BR';
-    if (CANONICAL_LANGUAGES.has(base as never)) return base;
+    if (lower === 'en' || lower.startsWith('en-')) return 'en';
     return fallback;
   }
 
@@ -3716,6 +3681,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
     getWorkspaceDir: () => currentSpaceState.spaceDir || options.workspaceDir,
     getHttpOrigin: getMcpAppHttpOrigin,
     readJsonBody,
+    revealWorkspaceFile: demoMode
+      ? undefined
+      : async (absHostPath) => {
+          await openInFinder(['-R', absHostPath]);
+        },
   });
   const mcpAppLive = createMcpAppLiveController({
     arbiter,
@@ -3798,7 +3768,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
       preUrl &&
       (preUrl.pathname === '/api/mcp-app-proxy/health' ||
         preUrl.pathname === '/api/mcp-app-proxy/action' ||
-        preUrl.pathname === '/api/mcp-app-proxy/model')
+        preUrl.pathname === '/api/mcp-app-proxy/model' ||
+        preUrl.pathname === '/api/mcp-app-proxy/reveal')
     ) {
       await mcpPresent.handleHttpProxyRequest(req, res, preUrl.pathname);
       return;

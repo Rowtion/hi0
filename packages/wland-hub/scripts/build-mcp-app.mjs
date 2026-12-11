@@ -1101,14 +1101,31 @@ const presentHtml = `<!doctype html>
     gap: 6px;
   }
   .st-file-row {
+    appearance: none;
+    width: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
     padding: 6px 8px;
     border-radius: 7px;
     background: var(--bg);
     border: 1px solid var(--border);
+    color: var(--fg);
+    font-family: var(--font);
     font-size: 11px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .st-file-row:hover:not(:disabled) {
+    border-color: rgba(148, 163, 184, 0.5);
+    background: var(--btn-bg);
+  }
+  .st-file-row:disabled { opacity: 0.55; cursor: default; }
+  .st-file-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .st-file-size {
     font-family: var(--mono);

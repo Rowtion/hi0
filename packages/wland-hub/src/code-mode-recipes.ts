@@ -17,6 +17,84 @@ export interface CodeModeRecipe {
 
 export const CODE_MODE_RECIPES: readonly CodeModeRecipe[] = [
   {
+    id: 'hybrid_3d_blender_studio',
+    title: 'Hybrid 3D Studio App (Resident Blender 5.1 + 120 FPS WebGL2 PBR Viewport)',
+    keywords: [
+      '3d',
+      'blender',
+      'cad',
+      'stl',
+      'glb',
+      'gltf',
+      'studio',
+      'hybrid',
+      'present',
+      'parametric',
+      'print',
+      'lamp',
+      'stand',
+      'case',
+      'holder',
+      '建模',
+      '模型',
+      '支架',
+      '灯',
+      '打印',
+      '工作室',
+      '交互',
+      '混合',
+    ],
+    summary:
+      'For ANY 3D modeling, parametric CAD, or 3D-printable design request: NEVER hand-code an HTTPServer. Call `hi0.studio.serve_blender(name, port, builder_code, initial_state=...)` with a clean `build_scene(bpy, bmesh, state, ctx)` function (using `ctx.make_mat(..., texture="walnut"|"brass"|"ceramic")`, `ctx.link_mesh(..., bevel_mm=..., solidify_mm=...)`, `ctx.import_model(...)`, `ctx.set_metrics(...)`), then call `hi0_present(layout="studio_3d", imagePath=res["previewPath"], backend={"port": port, "healthPath": "/health", "modelPath": "/api/model", "actionPath": "/api/action"}, controls=[...])` with `section` ("design"|"material"|"light"|"render"), `cards`, `swatches`, `slider`, `segmented`, and built-in action buttons `cycles_render`, `export_stl`, `open_blender_gui`. Visually inspect `previewPath` or run a quick check before presenting!',
+    language: 'python',
+    example: `builder_code = '''
+def build_scene(bpy, bmesh, state, ctx):
+    width = float(state.get("width_mm", 78)) / 1000.0
+    angle = math.radians(float(state.get("angle_deg", 62)))
+    wall = float(state.get("wall_mm", 4.0)) / 1000.0
+    finish = state.get("finish", "walnut")
+    pal = {
+        "walnut": ((0.36, 0.21, 0.12), 0.04, 0.48, "walnut"),
+        "brass":  ((0.82, 0.65, 0.34), 0.94, 0.22, "brass"),
+        "ivory":  ((0.92, 0.89, 0.84), 0.02, 0.44, "ceramic"),
+        "matte":  ((0.10, 0.11, 0.13), 0.25, 0.42, "brass"),
+    }.get(finish, ((0.36, 0.21, 0.12), 0.04, 0.48, "walnut"))
+    mat = ctx.make_mat("BodyMat", pal[0], metallic=pal[1], roughness=pal[2], texture=pal[3])
+
+    # Build clean parametric geometry in meters (1.0 = 1000mm), Z=0 on table
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Translation((0, 0, wall * 0.5)) @ Matrix.Diagonal((width, 0.095, wall, 1.0)))
+    ctx.link_mesh("BasePlate", bm, mat, bevel_mm=1.6)
+
+    bm2 = bmesh.new()
+    back_h = 0.115
+    rot = Matrix.Rotation(math.pi * 0.5 - angle, 4, "X")
+    bmesh.ops.create_cube(bm2, size=1.0, matrix=Matrix.Translation((0, 0.025, back_h * 0.5)) @ rot @ Matrix.Diagonal((width, wall, back_h, 1.0)))
+    ctx.link_mesh("BackSupport", bm2, mat, bevel_mm=1.6)
+
+    ctx.set_subtitle(f"Blender 5.1 · {int(width*1000)}mm · {int(math.degrees(angle))}° · {finish}")
+    ctx.set_metrics([
+        {"label": "Width", "value": f"{int(width*1000)} mm"},
+        {"label": "Angle", "value": f"{int(math.degrees(angle))}°"},
+        {"label": "Wall", "value": f"{wall*1000:.1f} mm"},
+    ])
+'''
+
+hi0.phase("Start resident Blender 5.1 Studio")
+res = hi0.studio.serve_blender(
+    "phone-stand",
+    port=8770,
+    builder_code=builder_code,
+    initial_state={"width_mm": 78, "angle_deg": 62, "wall_mm": 4.0, "finish": "walnut", "samples": "24"},
+)
+hi0.deliver(res["stlPath"], "3D Printable Model (.stl)")
+hi0.deliver(res["blendPath"], "Blender Project (.blend)")
+hi0.result(res)
+# Next tool call -> hi0_present(layout="studio_3d", title="...", imagePath=res["previewPath"],
+#   backend={"port": 8770, "healthPath": "/health", "modelPath": "/api/model", "actionPath": "/api/action"},
+#   controls=[...section="design"|"material"|"light"|"render"...], state=..., metrics=res["metrics"], files=res["files"])`,
+  },
+  {
     id: 'spreadsheet_calc',
     title: 'Spreadsheets & Financial Models (LibreOffice Calc + openpyxl)',
     keywords: ['calc', 'excel', 'xlsx', 'spreadsheet', 'table', 'chart', 'formula', 'model', 'csv', '表格', '财务', '模型', '收入', '图表'],
