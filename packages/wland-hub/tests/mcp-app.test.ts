@@ -1084,6 +1084,7 @@ test('parseGlb decodes glTF 2.0 binary and hi0_present proxies live/offline 3D G
   const parsed = parseGlb(glbBuf.buffer.slice(glbBuf.byteOffset, glbBuf.byteOffset + glbBuf.byteLength));
   assert.equal(parsed.triangles, 1);
   assert.equal(parsed.primitives.length, 1);
+  assert.equal(parsed.parts.length, 1);
   assert.equal(parsed.primitives[0]?.material.metallic, 0.9);
   assert.ok(parsed.radius > 0.4);
 
@@ -1162,6 +1163,7 @@ test('parseGlb decodes glTF 2.0 binary and hi0_present proxies live/offline 3D G
           name: HI0_MCP_PRESENT_TOOL_NAME,
           arguments: {
             title: 'Blender GLB Test',
+            layout: 'studio_3d',
             modelPath: '/workspace/out/camera.glb',
             backend: { port: backendPort, modelPath: '/api/model' },
           },
@@ -1172,11 +1174,12 @@ test('parseGlb decodes glTF 2.0 binary and hi0_present proxies live/offline 3D G
       result: {
         isError: boolean;
         content: Array<{ text?: string }>;
-        structuredContent: { modelBase64?: string };
+        structuredContent: { layout?: string; modelBase64?: string };
         _meta?: { 'hi0/present'?: { token: string; modelPath?: string } };
       };
     };
     assert.equal(presBody.result.isError, false);
+    assert.equal(presBody.result.structuredContent.layout, 'studio_3d');
     assert.equal(presBody.result.structuredContent.modelBase64, glbB64);
     assert.equal(JSON.stringify(presBody.result.content).includes(glbB64), false);
     const token = presBody.result._meta?.['hi0/present']?.token;

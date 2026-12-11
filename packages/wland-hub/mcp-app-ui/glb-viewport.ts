@@ -1,29 +1,57 @@
 /**
  * Zero-dependency WebGL2/WebGL1 Cook-Torrance GGX PBR glTF 2.0 (.glb) 3D Viewport
  * for Hi0 Computer inline Hybrid Apps (runs on Host GPU at native display refresh rate).
+ *
+ * Supports:
+ * - glTF 2.0 binary (.glb) node hierarchy, TRS/matrix transforms, normals, TEXCOORD_0
+ * - Embedded PNG/JPEG baseColorTexture decoding via Blob + createImageBitmap / Image
+ * - Multi-part Scene Outliner metadata, per-part visibility toggling & rim selection highlight
+ * - Smooth animated Camera Presets (Iso / Front / Side / Top / Back) & Lighting Rigs
+ * - Live clickable XYZ Orientation Gizmo & real millimeter bounding-box readout
  */
 
 export type ViewportShadingMode = 'studio' | 'clay' | 'wire';
+export type ViewportCameraPreset = 'iso' | 'front' | 'side' | 'top' | 'back';
+export type ViewportLightingPreset = 'studio' | 'warm' | 'rim' | 'daylight';
+
+export interface GlbPartInfo {
+  name: string;
+  triangles: number;
+  visible: boolean;
+  materialName: string;
+}
 
 export interface GlbLoadStats {
   triangles: number;
   meshes: number;
   materials: number;
   bytes: number;
+  dimensionsMm: [number, number, number];
+  parts: GlbPartInfo[];
 }
 
 interface ParsedMaterial {
+  name: string;
   baseColor: [number, number, number, number];
   metallic: number;
   roughness: number;
   emissive: [number, number, number];
   blend: boolean;
   doubleSided: boolean;
+  baseColorTexIdx: number | null;
+}
+
+interface ParsedTextureImage {
+  mimeType: string;
+  bytes: Uint8Array;
 }
 
 interface ParsedPrimitive {
+  partName: string;
   positions: Float32Array;
   normals: Float32Array;
+  uvs: Float32Array;
+  hasUvs: boolean;
   indices: Uint32Array;
   material: ParsedMaterial;
   worldMatrix: Float32Array;
@@ -33,22 +61,27 @@ interface ParsedPrimitive {
 
 interface ParsedGlbScene {
   primitives: ParsedPrimitive[];
+  images: ParsedTextureImage[];
   min: [number, number, number];
   max: [number, number, number];
   center: [number, number, number];
   radius: number;
   triangles: number;
   materialCount: number;
+  parts: GlbPartInfo[];
 }
 
 interface GpuPrimitive {
+  partName: string;
   posBuf: WebGLBuffer;
   normBuf: WebGLBuffer;
+  uvBuf: WebGLBuffer;
+  hasUvs: boolean;
   idxBuf: WebGLBuffer;
   wireBuf: WebGLBuffer | null;
   indexCount: number;
   wireCount: number;
-  indexType: number; // UNSIGNED_SHORT or UNSIGNED_INT
+  indexType: number;
   material: ParsedMaterial;
   worldMatrix: Float32Array;
   normalMatrix: Float32Array;
@@ -81,11 +114,7 @@ function mat4Mul(a: Float32Array, b: Float32Array): Float32Array {
   return out;
 }
 
-function mat4FromTRS(
-  t?: number[],
-  r?: number[],
-  s?: number[],
-): Float32Array {
+function mat4FromTRS(t?: number[], r?: number[], s?: number[]): Float32Array {
   const tx = t?.[0] ?? 0;
   const ty = t?.[1] ?? 0;
   const tz = t?.[2] ?? 0;
@@ -146,7 +175,6 @@ function mat3NormalFromMat4(m: Float32Array): Float32Array {
     return out;
   }
   det = 1.0 / det;
-  // Transpose of inverse of upper-left 3x3
   out[0] = b01 * det;
   out[1] = b11 * det;
   out[2] = b21 * det;
@@ -228,6 +256,7 @@ interface GltfJson {
   scene?: number;
   scenes?: Array<{ nodes?: number[] }>;
   nodes?: Array<{
+    name?: string;
     mesh?: number;
     children?: number[];
     matrix?: number[];
@@ -236,6 +265,7 @@ interface GltfJson {
     scale?: number[];
   }>;
   meshes?: Array<{
+    name?: string;
     primitives?: Array<{
       attributes?: Record<string, number>;
       indices?: number;
@@ -244,8 +274,10 @@ interface GltfJson {
     }>;
   }>;
   materials?: Array<{
+    name?: string;
     pbrMetallicRoughness?: {
       baseColorFactor?: number[];
+      baseColorTexture?: { index: number };
       metallicFactor?: number;
       roughnessFactor?: number;
     };
@@ -253,6 +285,8 @@ interface GltfJson {
     alphaMode?: string;
     doubleSided?: boolean;
   }>;
+  textures?: Array<{ source?: number }>;
+  images?: Array<{ bufferView?: number; mimeType?: string; uri?: string }>;
   accessors?: GltfAccessor[];
   bufferViews?: GltfBufferView[];
 }
@@ -278,9 +312,9 @@ function readAccessorFloats(
       if (acc.componentType === 5126) {
         out[i * components + c] = bin.getFloat32(off, true);
       } else if (acc.componentType === 5123) {
-        out[i * components + c] = bin.getUint16(off, true);
+        out[i * components + c] = bin.getUint16(off, true) / 65535;
       } else {
-        out[i * components + c] = bin.getUint8(off);
+        out[i * components + c] = bin.getUint8(off) / 255;
       }
     }
   }
@@ -343,7 +377,15 @@ function parseMaterial(gltf: GltfJson, idx?: number): ParsedMaterial {
   const bc = pbr?.baseColorFactor;
   const em = raw?.emissiveFactor;
   const alpha = bc && bc.length >= 4 ? bc[3] : 1;
+  let baseColorTexIdx: number | null = null;
+  if (pbr?.baseColorTexture && typeof pbr.baseColorTexture.index === 'number') {
+    const tex = gltf.textures?.[pbr.baseColorTexture.index];
+    if (tex && typeof tex.source === 'number') {
+      baseColorTexIdx = tex.source;
+    }
+  }
   return {
+    name: raw?.name?.trim() || `Material ${(idx ?? 0) + 1}`,
     baseColor: [
       bc?.[0] ?? 0.78,
       bc?.[1] ?? 0.8,
@@ -351,10 +393,11 @@ function parseMaterial(gltf: GltfJson, idx?: number): ParsedMaterial {
       alpha,
     ],
     metallic: typeof pbr?.metallicFactor === 'number' ? pbr.metallicFactor : 0.1,
-    roughness: typeof pbr?.roughnessFactor === 'number' ? Math.max(0.06, pbr.roughnessFactor) : 0.45,
+    roughness: typeof pbr?.roughnessFactor === 'number' ? Math.max(0.05, pbr.roughnessFactor) : 0.45,
     emissive: [em?.[0] ?? 0, em?.[1] ?? 0, em?.[2] ?? 0],
     blend: raw?.alphaMode === 'BLEND' || alpha < 0.99,
     doubleSided: Boolean(raw?.doubleSided),
+    baseColorTexIdx,
   };
 }
 
@@ -372,6 +415,7 @@ export function parseGlb(buffer: ArrayBuffer): ParsedGlbScene {
   let offset = 12;
   let gltf: GltfJson | null = null;
   let binView: DataView | null = null;
+  let binByteOffset = 0;
 
   while (offset + 8 <= buffer.byteLength) {
     const chunkLen = view.getUint32(offset, true);
@@ -383,6 +427,7 @@ export function parseGlb(buffer: ArrayBuffer): ParsedGlbScene {
       gltf = JSON.parse(text) as GltfJson;
     } else if (chunkType === 0x004e4942) {
       binView = new DataView(buffer, dataStart, chunkLen);
+      binByteOffset = dataStart;
     }
     offset = dataStart + chunkLen;
   }
@@ -391,7 +436,22 @@ export function parseGlb(buffer: ArrayBuffer): ParsedGlbScene {
     throw new Error('Missing JSON or BIN chunk in GLB');
   }
 
+  const images: ParsedTextureImage[] = [];
+  for (const img of gltf.images ?? []) {
+    if (img.bufferView !== undefined) {
+      const bv = gltf.bufferViews?.[img.bufferView];
+      if (bv) {
+        const start = binByteOffset + (bv.byteOffset ?? 0);
+        const bytes = new Uint8Array(buffer.slice(start, start + bv.byteLength));
+        images.push({ mimeType: img.mimeType || 'image/png', bytes });
+        continue;
+      }
+    }
+    images.push({ mimeType: 'image/png', bytes: new Uint8Array(0) });
+  }
+
   const primitives: ParsedPrimitive[] = [];
+  const partsMap = new Map<string, GlbPartInfo>();
   const min: [number, number, number] = [Infinity, Infinity, Infinity];
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   let triangles = 0;
@@ -407,8 +467,8 @@ export function parseGlb(buffer: ArrayBuffer): ParsedGlbScene {
 
     if (node.mesh !== undefined) {
       const mesh = gltf!.meshes?.[node.mesh];
+      const partName = node.name?.trim() || mesh?.name?.trim() || `Part_${nodeIdx}`;
       for (const prim of mesh?.primitives ?? []) {
-        // Only TRIANGLES (mode undefined or 4)
         if (prim.mode !== undefined && prim.mode !== 4) continue;
         const posIdx = prim.attributes?.POSITION;
         if (posIdx === undefined) continue;
@@ -431,7 +491,10 @@ export function parseGlb(buffer: ArrayBuffer): ParsedGlbScene {
           (normIdx !== undefined ? readAccessorFloats(gltf!, binView!, normIdx, 3) : null) ??
           computeSmoothNormals(positions, indices);
 
-        // Update world AABB
+        const uvIdx = prim.attributes?.TEXCOORD_0;
+        const parsedUvs = uvIdx !== undefined ? readAccessorFloats(gltf!, binView!, uvIdx, 2) : null;
+        const uvs = parsedUvs ?? new Float32Array((positions.length / 3) * 2);
+
         for (let i = 0; i < positions.length; i += 3) {
           const x = positions[i];
           const y = positions[i + 1];
@@ -447,13 +510,30 @@ export function parseGlb(buffer: ArrayBuffer): ParsedGlbScene {
           if (wz > max[2]) max[2] = wz;
         }
 
+        const mat = parseMaterial(gltf!, prim.material);
         const triCount = Math.floor(indices.length / 3);
         triangles += triCount;
+
+        const existingPart = partsMap.get(partName);
+        if (existingPart) {
+          existingPart.triangles += triCount;
+        } else {
+          partsMap.set(partName, {
+            name: partName,
+            triangles: triCount,
+            visible: true,
+            materialName: mat.name,
+          });
+        }
+
         primitives.push({
+          partName,
           positions,
           normals,
+          uvs,
+          hasUvs: Boolean(parsedUvs),
           indices,
-          material: parseMaterial(gltf!, prim.material),
+          material: mat,
           worldMatrix: worldMat,
           normalMatrix: mat3NormalFromMat4(worldMat),
           triangleCount: triCount,
@@ -484,37 +564,42 @@ export function parseGlb(buffer: ArrayBuffer): ParsedGlbScene {
     (min[2] + max[2]) * 0.5,
   ];
   const radius = Math.max(
-    0.05,
+    0.02,
     Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) * 0.5,
   );
 
   return {
     primitives,
+    images,
     min,
     max,
     center,
     radius,
     triangles,
     materialCount: gltf.materials?.length ?? 1,
+    parts: Array.from(partsMap.values()),
   };
 }
 
-// ---------- Cook-Torrance GGX PBR & Studio Grid Shaders ----------
+// ---------- Cook-Torrance GGX PBR + Texture + Multi-Rig Lighting Shaders ----------
 
 const PBR_VS = `
 precision highp float;
 attribute vec3 aPos;
 attribute vec3 aNorm;
+attribute vec2 aUv;
 uniform mat4 uProj;
 uniform mat4 uView;
 uniform mat4 uModel;
 uniform mat3 uNormalMat;
 varying vec3 vWorldPos;
 varying vec3 vWorldNorm;
+varying vec2 vUv;
 void main() {
   vec4 wp = uModel * vec4(aPos, 1.0);
   vWorldPos = wp.xyz;
   vWorldNorm = normalize(uNormalMat * aNorm);
+  vUv = aUv;
   gl_Position = uProj * uView * wp;
 }
 `;
@@ -523,6 +608,7 @@ const PBR_FS = `
 precision highp float;
 varying vec3 vWorldPos;
 varying vec3 vWorldNorm;
+varying vec2 vUv;
 
 uniform vec3 uCamPos;
 uniform vec4 uBaseColor;
@@ -530,7 +616,12 @@ uniform float uMetallic;
 uniform float uRoughness;
 uniform vec3 uEmissive;
 uniform int uMode; // 0 = studio PBR, 1 = clay matcap, 2 = wire surface
+uniform int uLightRig; // 0 = studio, 1 = warm, 2 = rim, 3 = daylight
+uniform float uLightExposure;
 uniform float uLightTheme;
+uniform float uHasTex;
+uniform float uSelected;
+uniform sampler2D uBaseTex;
 
 const float PI = 3.14159265359;
 
@@ -557,22 +648,34 @@ vec3 F_Schlick(float cosTheta, vec3 F0) {
 
 vec3 evalStudioEnv(vec3 R, float rough) {
   float y = clamp(R.y, -1.0, 1.0);
-  vec3 skyTop = mix(vec3(0.24, 0.28, 0.36), vec3(0.75, 0.80, 0.88), uLightTheme);
-  vec3 horizon = mix(vec3(0.08, 0.10, 0.14), vec3(0.45, 0.49, 0.55), uLightTheme);
+  vec3 skyTop = mix(vec3(0.24, 0.28, 0.36), vec3(0.78, 0.82, 0.90), uLightTheme);
+  vec3 horizon = mix(vec3(0.08, 0.10, 0.14), vec3(0.46, 0.50, 0.56), uLightTheme);
   vec3 ground = mix(vec3(0.03, 0.035, 0.045), vec3(0.22, 0.24, 0.28), uLightTheme);
+  if (uLightRig == 1) {
+    skyTop = vec3(0.42, 0.30, 0.22);
+    horizon = vec3(0.18, 0.12, 0.09);
+  } else if (uLightRig == 2) {
+    skyTop = vec3(0.10, 0.15, 0.26);
+    horizon = vec3(0.04, 0.06, 0.11);
+  } else if (uLightRig == 3) {
+    skyTop = vec3(0.68, 0.78, 0.92);
+    horizon = vec3(0.46, 0.49, 0.54);
+  }
   vec3 env = y >= 0.0 ? mix(horizon, skyTop, pow(y, 0.65)) : mix(horizon, ground, pow(-y, 0.6));
 
-  // Analytical overhead & side studio softboxes for crisp brushed-metal reflections
-  float sharp = mix(42.0, 3.0, rough * rough);
+  float sharp = mix(46.0, 3.0, rough * rough);
   vec3 box1Dir = normalize(vec3(0.35, 0.88, 0.32));
   vec3 box2Dir = normalize(vec3(-0.78, 0.42, 0.46));
   vec3 box3Dir = normalize(vec3(0.18, 0.22, -0.95));
   float b1 = pow(max(dot(R, box1Dir), 0.0), sharp);
   float b2 = pow(max(dot(R, box2Dir), 0.0), sharp * 0.7);
   float b3 = pow(max(dot(R, box3Dir), 0.0), sharp * 0.8);
-  env += vec3(1.55, 1.52, 1.48) * b1 * mix(1.0, 0.25, rough);
-  env += vec3(0.75, 0.92, 1.25) * b2 * mix(0.85, 0.2, rough);
-  env += vec3(1.15, 0.88, 0.68) * b3 * mix(0.75, 0.18, rough);
+  vec3 c1 = uLightRig == 1 ? vec3(1.85, 1.35, 0.85) : vec3(1.60, 1.56, 1.50);
+  vec3 c2 = uLightRig == 2 ? vec3(0.45, 0.95, 1.80) : vec3(0.75, 0.92, 1.25);
+  vec3 c3 = uLightRig == 2 ? vec3(1.75, 0.68, 0.36) : vec3(1.15, 0.88, 0.68);
+  env += c1 * b1 * mix(1.0, 0.25, rough);
+  env += c2 * b2 * mix(0.85, 0.2, rough);
+  env += c3 * b3 * mix(0.75, 0.18, rough);
   return env;
 }
 
@@ -608,53 +711,82 @@ void main() {
   float NdotV = max(dot(N, V), 0.001);
 
   if (uMode == 2) {
-    // Subtle translucent blueprint fill behind crisp wireframe overlay
     float rim = pow(1.0 - NdotV, 2.0);
-    vec3 fillCol = mix(vec3(0.07, 0.10, 0.16), vec3(0.16, 0.25, 0.40), rim);
+    vec3 fillCol = mix(vec3(0.07, 0.10, 0.16), vec3(0.18, 0.30, 0.48), rim);
+    if (uSelected > 0.5) fillCol += vec3(0.12, 0.24, 0.45) * (0.35 + rim);
     gl_FragColor = vec4(fillCol, 0.94);
     return;
   }
 
-  vec3 albedo = uBaseColor.rgb;
+  vec4 texel = uHasTex > 0.5 ? texture2D(uBaseTex, vUv) : vec4(1.0);
+  vec3 texLinear = pow(texel.rgb, vec3(2.2));
+  vec3 albedo = uBaseColor.rgb * texLinear;
   float metallic = clamp(uMetallic, 0.0, 1.0);
-  float rough = clamp(uRoughness, 0.06, 1.0);
+  float rough = clamp(uRoughness, 0.05, 1.0);
   vec3 emissive = uEmissive;
 
   if (uMode == 1) {
-    // Sculptor's warm studio clay matcap
-    albedo = vec3(0.76, 0.72, 0.67);
+    albedo = vec3(0.77, 0.73, 0.68);
     metallic = 0.02;
-    rough = 0.58;
+    rough = 0.56;
     emissive = vec3(0.0);
   }
 
   vec3 F0 = mix(vec3(0.04), albedo, metallic);
 
-  vec3 Lo = vec3(0.0);
-  Lo += evalLight(N, V, normalize(vec3(0.52, 0.82, 0.58)), vec3(2.85, 2.78, 2.68), albedo, metallic, rough, F0);
-  Lo += evalLight(N, V, normalize(vec3(-0.78, 0.35, 0.45)), vec3(0.95, 1.15, 1.48), albedo, metallic, rough, F0);
-  Lo += evalLight(N, V, normalize(vec3(0.12, 0.28, -0.92)), vec3(1.45, 1.22, 0.96), albedo, metallic, rough, F0);
+  vec3 keyDir = normalize(vec3(0.52, 0.82, 0.58));
+  vec3 fillDir = normalize(vec3(-0.78, 0.35, 0.45));
+  vec3 rimDir = normalize(vec3(0.12, 0.28, -0.92));
 
-  // Studio IBL specular + hemisphere diffuse
+  vec3 keyCol = vec3(2.85, 2.78, 2.68);
+  vec3 fillCol = vec3(0.95, 1.15, 1.48);
+  vec3 rimCol = vec3(1.45, 1.22, 0.96);
+
+  if (uLightRig == 1) {
+    // Warm architectural gallery
+    keyCol = vec3(3.15, 2.45, 1.75);
+    fillCol = vec3(0.85, 0.72, 0.60);
+    rimCol = vec3(2.10, 1.32, 0.68);
+  } else if (uLightRig == 2) {
+    // Dramatic dark rim studio
+    keyCol = vec3(1.35, 1.48, 1.75);
+    fillCol = vec3(0.45, 0.92, 1.65);
+    rimCol = vec3(2.85, 1.42, 0.72);
+  } else if (uLightRig == 3) {
+    // Bright crisp daylight
+    keyCol = vec3(3.25, 3.22, 3.15);
+    fillCol = vec3(1.55, 1.68, 1.85);
+    rimCol = vec3(1.25, 1.22, 1.18);
+  }
+
+  vec3 Lo = vec3(0.0);
+  Lo += evalLight(N, V, keyDir, keyCol, albedo, metallic, rough, F0);
+  Lo += evalLight(N, V, fillDir, fillCol, albedo, metallic, rough, F0);
+  Lo += evalLight(N, V, rimDir, rimCol, albedo, metallic, rough, F0);
+
   vec3 R = reflect(-V, N);
   vec3 envSpec = evalStudioEnv(R, rough);
-  vec3 F_env = F_Schlick(NdotV, F0) * (1.0 - rough * 0.55);
+  vec3 F_env = F_Schlick(NdotV, F0) * (1.0 - rough * 0.52);
   vec3 kD_env = (vec3(1.0) - F_env) * (1.0 - metallic);
   vec3 hemi = mix(
     mix(vec3(0.07, 0.08, 0.10), vec3(0.32, 0.34, 0.38), uLightTheme),
-    mix(vec3(0.30, 0.34, 0.42), vec3(0.68, 0.72, 0.78), uLightTheme),
+    mix(vec3(0.30, 0.34, 0.42), vec3(0.70, 0.74, 0.80), uLightTheme),
     N.y * 0.5 + 0.5
   );
   vec3 ambient = kD_env * albedo * hemi + F_env * envSpec * mix(1.0, 0.35, rough);
 
-  vec3 color = ambient + Lo + emissive;
+  vec3 color = (ambient + Lo) * uLightExposure + emissive;
+  if (uSelected > 0.5) {
+    float selRim = pow(1.0 - NdotV, 2.2);
+    color += vec3(0.22, 0.56, 1.0) * (0.14 + selRim * 0.85);
+  }
+
   color = acesToneMap(color);
   color = pow(color, vec3(1.0 / 2.2));
 
-  float alpha = uBaseColor.a;
+  float alpha = uBaseColor.a * texel.a;
   if (alpha < 0.99 && uMode == 0) {
-    // Coated optical glass: grazing Fresnel opacity boost
-    alpha = clamp(alpha + pow(1.0 - NdotV, 3.0) * 0.65, 0.18, 0.96);
+    alpha = clamp(alpha + pow(1.0 - NdotV, 2.8) * 0.55, 0.18, 0.96);
   }
   gl_FragColor = vec4(color, alpha);
 }
@@ -703,23 +835,21 @@ uniform float uRadius;
 uniform float uLightTheme;
 void main() {
   float dist = length(vLocalXZ);
-  float normDist = dist / max(uRadius, 0.05);
+  float normDist = dist / max(uRadius, 0.02);
 
-  // Soft studio contact shadow directly under model
-  float shadow = exp(-normDist * normDist * 1.65) * mix(0.55, 0.24, uLightTheme);
+  float shadow = exp(-normDist * normDist * 1.55) * mix(0.58, 0.24, uLightTheme);
 
-  // Clean subtle metric studio grid
-  float stepSize = max(uRadius * 0.45, 0.05);
-  vec2 g = abs(fract(vLocalXZ / stepSize - 0.5) - 0.5) / max(vec2(0.012), abs(vLocalXZ * 0.0) + 0.025);
+  float stepSize = max(uRadius * 0.42, 0.02);
+  vec2 g = abs(fract(vLocalXZ / stepSize - 0.5) - 0.5) / 0.024;
   float line = 1.0 - min(min(g.x, g.y), 1.0);
-  float fade = clamp(1.0 - normDist / 3.4, 0.0, 1.0);
+  float fade = clamp(1.0 - normDist / 3.5, 0.0, 1.0);
   fade = fade * fade;
 
   vec3 gridCol = mix(vec3(0.45, 0.56, 0.72), vec3(0.25, 0.32, 0.42), uLightTheme);
-  float gridAlpha = line * fade * mix(0.22, 0.16, uLightTheme);
+  float gridAlpha = line * fade * mix(0.20, 0.14, uLightTheme);
 
   vec3 shadowCol = vec3(0.0, 0.0, 0.02);
-  float outAlpha = clamp(shadow + gridAlpha, 0.0, 0.72);
+  float outAlpha = clamp(shadow + gridAlpha, 0.0, 0.74);
   vec3 outCol = mix(shadowCol, gridCol, gridAlpha / max(outAlpha, 0.0001));
   if (outAlpha < 0.004) discard;
   gl_FragColor = vec4(outCol, outAlpha);
@@ -773,6 +903,7 @@ function buildWireIndices(triIndices: Uint32Array): Uint32Array {
 
 export class GlbViewport {
   private readonly canvas: HTMLCanvasElement;
+  private readonly gizmoCanvas: HTMLCanvasElement | null;
   private readonly gl: WebGLRenderingContext;
   private readonly supportsUint32: boolean;
 
@@ -780,24 +911,30 @@ export class GlbViewport {
   private readonly wireProg: WebGLProgram;
   private readonly floorProg: WebGLProgram;
   private readonly floorQuadBuf: WebGLBuffer;
+  private readonly whiteTex: WebGLTexture;
 
   private gpuPrims: GpuPrimitive[] = [];
+  private gpuTextures: Array<WebGLTexture | null> = [];
+  private hiddenParts = new Set<string>();
+  private selectedPart: string | null = null;
   private modelCenter: [number, number, number] = [0, 0, 0];
   private modelRadius = 1;
   private modelMinY = -0.5;
   private hasModel = false;
 
   // Smooth inertial orbit camera
-  private yaw = 0.62;
+  private yaw = 0.65;
   private pitch = 0.28;
-  private distance = 2.9;
-  private targetYaw = 0.62;
+  private distance = 2.8;
+  private targetYaw = 0.65;
   private targetPitch = 0.28;
-  private targetDistance = 2.9;
+  private targetDistance = 2.8;
   private panOffset: [number, number, number] = [0, 0, 0];
   private targetPanOffset: [number, number, number] = [0, 0, 0];
 
   private shadingMode: ViewportShadingMode = 'studio';
+  private lightingPreset: ViewportLightingPreset = 'studio';
+  private lightExposure = 1.0;
   private autoSpin = false;
   private dragging: 'orbit' | 'pan' | null = null;
   private lastPointerX = 0;
@@ -814,9 +951,13 @@ export class GlbViewport {
 
   constructor(
     canvas: HTMLCanvasElement,
-    options?: { onStats?: (stats: { fps: number; triangles: number }) => void },
+    options?: {
+      gizmoCanvas?: HTMLCanvasElement | null;
+      onStats?: (stats: { fps: number; triangles: number }) => void;
+    },
   ) {
     this.canvas = canvas;
+    this.gizmoCanvas = options?.gizmoCanvas ?? null;
     this.onStats = options?.onStats;
 
     const attrs: WebGLContextAttributes = {
@@ -848,7 +989,24 @@ export class GlbViewport {
     );
     this.floorQuadBuf = floorBuf;
 
+    const wt = gl.createTexture();
+    if (!wt) throw new Error('Unable to allocate fallback texture');
+    gl.bindTexture(gl.TEXTURE_2D, wt);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array([255, 255, 255, 255]),
+    );
+    this.whiteTex = wt;
+
     this.bindInputListeners();
+    this.bindGizmoListeners();
     this.resizeObserver =
       typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(() => this.requestRender())
@@ -907,7 +1065,7 @@ export class GlbViewport {
       (e) => {
         e.preventDefault();
         const factor = Math.exp(e.deltaY * 0.0014);
-        const minDist = this.modelRadius * 1.15;
+        const minDist = this.modelRadius * 1.1;
         const maxDist = this.modelRadius * 7.5;
         this.targetDistance = Math.max(minDist, Math.min(maxDist, this.targetDistance * factor));
         this.requestRender();
@@ -916,7 +1074,40 @@ export class GlbViewport {
     );
 
     c.addEventListener('dblclick', () => {
-      this.resetCamera();
+      this.setCameraPreset('iso');
+    });
+  }
+
+  private bindGizmoListeners(): void {
+    const gc = this.gizmoCanvas;
+    if (!gc) return;
+    gc.addEventListener('click', (e) => {
+      const rect = gc.getBoundingClientRect();
+      const cx = rect.width * 0.5;
+      const cy = rect.height * 0.5;
+      const mx = e.clientX - rect.left - cx;
+      const my = e.clientY - rect.top - cy;
+      // Pick closest projected axis handle
+      const axes: Array<{ preset: ViewportCameraPreset; v: [number, number, number] }> = [
+        { preset: 'side', v: [1, 0, 0] },
+        { preset: 'top', v: [0, 1, 0] },
+        { preset: 'front', v: [0, 0, 1] },
+        { preset: 'back', v: [0, 0, -1] },
+      ];
+      const view = this.computeViewMatrix();
+      let best: ViewportCameraPreset = 'iso';
+      let bestDist = 18;
+      const scale = rect.width * 0.34;
+      for (const a of axes) {
+        const px = (view[0] * a.v[0] + view[4] * a.v[1] + view[8] * a.v[2]) * scale;
+        const py = -(view[1] * a.v[0] + view[5] * a.v[1] + view[9] * a.v[2]) * scale;
+        const d = Math.hypot(mx - px, my - py);
+        if (d < bestDist) {
+          bestDist = d;
+          best = a.preset;
+        }
+      }
+      this.setCameraPreset(best);
     });
   }
 
@@ -929,6 +1120,20 @@ export class GlbViewport {
     return this.shadingMode;
   }
 
+  setLightingPreset(preset: ViewportLightingPreset): void {
+    this.lightingPreset = preset;
+    this.requestRender();
+  }
+
+  getLightingPreset(): ViewportLightingPreset {
+    return this.lightingPreset;
+  }
+
+  setLightExposure(exposure: number): void {
+    this.lightExposure = Math.max(0.35, Math.min(2.2, exposure));
+    this.requestRender();
+  }
+
   setAutoSpin(enabled: boolean): void {
     this.autoSpin = enabled;
     this.requestRender();
@@ -938,17 +1143,104 @@ export class GlbViewport {
     return this.autoSpin;
   }
 
-  resetCamera(): void {
-    this.targetYaw = 0.62;
-    this.targetPitch = 0.28;
-    this.targetDistance = this.modelRadius * 2.75;
-    this.targetPanOffset = [0, 0, 0];
+  setPartVisible(partName: string, visible: boolean): void {
+    if (visible) {
+      this.hiddenParts.delete(partName);
+    } else {
+      this.hiddenParts.add(partName);
+    }
     this.requestRender();
+  }
+
+  isPartVisible(partName: string): boolean {
+    return !this.hiddenParts.has(partName);
+  }
+
+  setSelectedPart(partName: string | null): void {
+    this.selectedPart = partName;
+    this.requestRender();
+  }
+
+  getSelectedPart(): string | null {
+    return this.selectedPart;
+  }
+
+  setCameraPreset(preset: ViewportCameraPreset): void {
+    this.autoSpin = false;
+    this.targetPanOffset = [0, 0, 0];
+    this.targetDistance = this.modelRadius * 2.65;
+    if (preset === 'front') {
+      this.targetYaw = 0;
+      this.targetPitch = 0.08;
+    } else if (preset === 'back') {
+      this.targetYaw = Math.PI;
+      this.targetPitch = 0.1;
+    } else if (preset === 'side') {
+      this.targetYaw = Math.PI * 0.5;
+      this.targetPitch = 0.08;
+    } else if (preset === 'top') {
+      this.targetYaw = 0.01;
+      this.targetPitch = 1.38;
+    } else {
+      this.targetYaw = 0.62;
+      this.targetPitch = 0.28;
+    }
+    this.requestRender();
+  }
+
+  resetCamera(): void {
+    this.setCameraPreset('iso');
+  }
+
+  private decodeAndUploadTextures(images: ParsedTextureImage[]): void {
+    const gl = this.gl;
+    this.clearGpuTextures();
+    this.gpuTextures = images.map(() => null);
+
+    images.forEach((img, idx) => {
+      if (!img.bytes || img.bytes.byteLength === 0) return;
+      const copy = new Uint8Array(img.bytes.byteLength);
+      copy.set(img.bytes);
+      const blob = new Blob([copy.buffer], { type: img.mimeType || 'image/png' });
+      const uploadBitmap = (source: ImageBitmap | HTMLImageElement) => {
+        if (this.destroyed) return;
+        const tex = gl.createTexture();
+        if (!tex) return;
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        this.gpuTextures[idx] = tex;
+        this.requestRender();
+      };
+
+      if (typeof createImageBitmap === 'function') {
+        void createImageBitmap(blob)
+          .then((bmp) => {
+            uploadBitmap(bmp);
+            bmp.close?.();
+          })
+          .catch(() => undefined);
+      } else {
+        const url = URL.createObjectURL(blob);
+        const el = new Image();
+        el.onload = () => {
+          uploadBitmap(el);
+          URL.revokeObjectURL(url);
+        };
+        el.onerror = () => URL.revokeObjectURL(url);
+        el.src = url;
+      }
+    });
   }
 
   loadGlb(buffer: ArrayBuffer, preserveCamera = true): GlbLoadStats {
     const parsed = parseGlb(buffer);
     this.clearGpuPrimitives();
+    this.decodeAndUploadTextures(parsed.images);
 
     const gl = this.gl;
     for (const prim of parsed.primitives) {
@@ -959,6 +1251,10 @@ export class GlbViewport {
       const normBuf = gl.createBuffer()!;
       gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
       gl.bufferData(gl.ARRAY_BUFFER, prim.normals, gl.STATIC_DRAW);
+
+      const uvBuf = gl.createBuffer()!;
+      gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, prim.uvs, gl.STATIC_DRAW);
 
       const maxIdx = prim.positions.length / 3;
       const useUint32 = maxIdx > 65535 && this.supportsUint32;
@@ -987,8 +1283,11 @@ export class GlbViewport {
       }
 
       this.gpuPrims.push({
+        partName: prim.partName,
         posBuf,
         normBuf,
+        uvBuf,
+        hasUvs: prim.hasUvs,
         idxBuf,
         wireBuf,
         indexCount: prim.indices.length,
@@ -1007,10 +1306,16 @@ export class GlbViewport {
     this.modelMinY = parsed.min[1];
     this.currentTriangles = parsed.triangles;
 
+    // Keep visibility flags across hot rebuilds
+    const parts = parsed.parts.map((p) => ({
+      ...p,
+      visible: !this.hiddenParts.has(p.name),
+    }));
+
     if (firstLoad || !preserveCamera) {
       this.yaw = 0.62;
       this.pitch = 0.28;
-      this.distance = parsed.radius * 2.75;
+      this.distance = parsed.radius * 2.65;
       this.targetYaw = this.yaw;
       this.targetPitch = this.pitch;
       this.targetDistance = this.distance;
@@ -1018,12 +1323,20 @@ export class GlbViewport {
       this.targetPanOffset = [0, 0, 0];
     }
 
+    const dimsMm: [number, number, number] = [
+      Math.round((parsed.max[0] - parsed.min[0]) * 1000),
+      Math.round((parsed.max[2] - parsed.min[2]) * 1000),
+      Math.round((parsed.max[1] - parsed.min[1]) * 1000),
+    ];
+
     this.requestRender();
     return {
       triangles: parsed.triangles,
       meshes: parsed.primitives.length,
       materials: parsed.materialCount,
       bytes: buffer.byteLength,
+      dimensionsMm: dimsMm,
+      parts,
     };
   }
 
@@ -1031,6 +1344,83 @@ export class GlbViewport {
     if (this.destroyed || this.rafId !== null) return;
     this.lastFrameMs = performance.now();
     this.rafId = window.requestAnimationFrame((ts) => this.tick(ts));
+  }
+
+  private computeViewMatrix(): Float32Array {
+    const target: [number, number, number] = [
+      this.modelCenter[0] + this.panOffset[0],
+      this.modelCenter[1] + this.panOffset[1],
+      this.modelCenter[2] + this.panOffset[2],
+    ];
+    const cosP = Math.cos(this.pitch);
+    const eye: [number, number, number] = [
+      target[0] + Math.sin(this.yaw) * cosP * this.distance,
+      target[1] + Math.sin(this.pitch) * this.distance,
+      target[2] + Math.cos(this.yaw) * cosP * this.distance,
+    ];
+    return mat4LookAt(eye, target, [0, 1, 0]);
+  }
+
+  private drawAxisGizmo(view: Float32Array): void {
+    const gc = this.gizmoCanvas;
+    if (!gc) return;
+    const ctx = gc.getContext('2d');
+    if (!ctx) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const size = Math.max(48, gc.clientWidth || 68);
+    const px = Math.round(size * dpr);
+    if (gc.width !== px || gc.height !== px) {
+      gc.width = px;
+      gc.height = px;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size, size);
+
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const rad = size * 0.34;
+    const isLight = document.documentElement.dataset.hi0Theme === 'light';
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.46, 0, Math.PI * 2);
+    ctx.fillStyle = isLight ? 'rgba(255,255,255,0.72)' : 'rgba(15,20,30,0.62)';
+    ctx.fill();
+    ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.12)' : 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const axes: Array<{ label: string; color: string; v: [number, number, number] }> = [
+      { label: 'X', color: '#ef4444', v: [1, 0, 0] },
+      { label: 'Y', color: '#22c55e', v: [0, 1, 0] },
+      { label: 'Z', color: '#3b82f6', v: [0, 0, 1] },
+    ];
+    const proj = axes
+      .map((a) => {
+        const vx = view[0] * a.v[0] + view[4] * a.v[1] + view[8] * a.v[2];
+        const vy = view[1] * a.v[0] + view[5] * a.v[1] + view[9] * a.v[2];
+        const vz = view[2] * a.v[0] + view[6] * a.v[1] + view[10] * a.v[2];
+        return { ...a, x: cx + vx * rad, y: cy - vy * rad, z: vz };
+      })
+      .sort((a, b) => a.z - b.z);
+
+    for (const a of proj) {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(a.x, a.y);
+      ctx.strokeStyle = a.color;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, 7.5, 0, Math.PI * 2);
+      ctx.fillStyle = a.color;
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '600 8.5px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(a.label, a.x, a.y + 0.5);
+    }
   }
 
   private tick(nowMs: number): void {
@@ -1054,7 +1444,6 @@ export class GlbViewport {
 
     this.drawFrame();
 
-    // Update live FPS indicator while animating
     this.fpsSamples += 1;
     if (this.fpsWindowStart === 0) {
       this.fpsWindowStart = nowMs;
@@ -1092,7 +1481,7 @@ export class GlbViewport {
     const gl = this.gl;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cssW = Math.max(1, this.canvas.clientWidth || 640);
-    const cssH = Math.max(1, this.canvas.clientHeight || 360);
+    const cssH = Math.max(1, this.canvas.clientHeight || 400);
     const w = Math.round(cssW * dpr);
     const h = Math.round(cssH * dpr);
     if (this.canvas.width !== w || this.canvas.height !== h) {
@@ -1102,16 +1491,18 @@ export class GlbViewport {
 
     const isLight = document.documentElement.dataset.hi0Theme === 'light';
     gl.viewport(0, 0, w, h);
-    if (isLight) {
-      gl.clearColor(0.945, 0.955, 0.972, 1.0);
+    if (isLight || this.lightingPreset === 'daylight') {
+      gl.clearColor(0.935, 0.945, 0.965, 1.0);
+    } else if (this.lightingPreset === 'warm') {
+      gl.clearColor(0.075, 0.062, 0.055, 1.0);
+    } else if (this.lightingPreset === 'rim') {
+      gl.clearColor(0.035, 0.045, 0.068, 1.0);
     } else {
       gl.clearColor(0.055, 0.068, 0.095, 1.0);
     }
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-
-    if (!this.hasModel || this.gpuPrims.length === 0) return;
 
     const target: [number, number, number] = [
       this.modelCenter[0] + this.panOffset[0],
@@ -1124,11 +1515,20 @@ export class GlbViewport {
       target[1] + Math.sin(this.pitch) * this.distance,
       target[2] + Math.cos(this.yaw) * cosP * this.distance,
     ];
-
-    const proj = mat4Perspective((38 * Math.PI) / 180, w / h, this.modelRadius * 0.04, this.modelRadius * 45);
     const view = mat4LookAt(eye, target, [0, 1, 0]);
+    this.drawAxisGizmo(view);
 
-    // 1. Studio floor grid + soft contact shadow
+    if (!this.hasModel || this.gpuPrims.length === 0) return;
+
+    const proj = mat4Perspective(
+      (38 * Math.PI) / 180,
+      w / h,
+      this.modelRadius * 0.03,
+      this.modelRadius * 45,
+    );
+    const effectiveLight = isLight || this.lightingPreset === 'daylight' ? 1.0 : 0.0;
+
+    // 1. Studio floor grid + soft radial contact shadow
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
@@ -1144,16 +1544,26 @@ export class GlbViewport {
     gl.uniform1f(gl.getUniformLocation(this.floorProg, 'uExtent'), this.modelRadius * 4.5);
     gl.uniform2f(gl.getUniformLocation(this.floorProg, 'uCenterXZ'), this.modelCenter[0], this.modelCenter[2]);
     gl.uniform1f(gl.getUniformLocation(this.floorProg, 'uRadius'), this.modelRadius);
-    gl.uniform1f(gl.getUniformLocation(this.floorProg, 'uLightTheme'), isLight ? 1.0 : 0.0);
+    gl.uniform1f(gl.getUniformLocation(this.floorProg, 'uLightTheme'), effectiveLight);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     gl.disableVertexAttribArray(aQuad);
     gl.depthMask(true);
 
-    // 2. Opaque PBR pass, then translucent optical/glass pass
+    // 2. Opaque PBR pass, then translucent optical/frosted pass
     const modeInt = this.shadingMode === 'clay' ? 1 : this.shadingMode === 'wire' ? 2 : 0;
+    const rigInt =
+      this.lightingPreset === 'warm'
+        ? 1
+        : this.lightingPreset === 'rim'
+          ? 2
+          : this.lightingPreset === 'daylight'
+            ? 3
+            : 0;
+
     gl.useProgram(this.pbrProg);
     const aPos = gl.getAttribLocation(this.pbrProg, 'aPos');
     const aNorm = gl.getAttribLocation(this.pbrProg, 'aNorm');
+    const aUv = gl.getAttribLocation(this.pbrProg, 'aUv');
     const uProj = gl.getUniformLocation(this.pbrProg, 'uProj');
     const uView = gl.getUniformLocation(this.pbrProg, 'uView');
     const uModel = gl.getUniformLocation(this.pbrProg, 'uModel');
@@ -1164,13 +1574,21 @@ export class GlbViewport {
     const uRoughness = gl.getUniformLocation(this.pbrProg, 'uRoughness');
     const uEmissive = gl.getUniformLocation(this.pbrProg, 'uEmissive');
     const uMode = gl.getUniformLocation(this.pbrProg, 'uMode');
+    const uLightRig = gl.getUniformLocation(this.pbrProg, 'uLightRig');
+    const uLightExposure = gl.getUniformLocation(this.pbrProg, 'uLightExposure');
     const uLightTheme = gl.getUniformLocation(this.pbrProg, 'uLightTheme');
+    const uHasTex = gl.getUniformLocation(this.pbrProg, 'uHasTex');
+    const uSelected = gl.getUniformLocation(this.pbrProg, 'uSelected');
+    const uBaseTex = gl.getUniformLocation(this.pbrProg, 'uBaseTex');
 
     gl.uniformMatrix4fv(uProj, false, proj);
     gl.uniformMatrix4fv(uView, false, view);
     gl.uniform3f(uCamPos, eye[0], eye[1], eye[2]);
     gl.uniform1i(uMode, modeInt);
-    gl.uniform1f(uLightTheme, isLight ? 1.0 : 0.0);
+    gl.uniform1i(uLightRig, rigInt);
+    gl.uniform1f(uLightExposure, this.lightExposure);
+    gl.uniform1f(uLightTheme, effectiveLight);
+    gl.uniform1i(uBaseTex, 0);
 
     const drawList = (transparentPass: boolean) => {
       if (transparentPass) {
@@ -1182,6 +1600,7 @@ export class GlbViewport {
         gl.depthMask(true);
       }
       for (const p of this.gpuPrims) {
+        if (this.hiddenParts.has(p.partName)) continue;
         const isBlend = p.material.blend && modeInt === 0;
         if (isBlend !== transparentPass) continue;
 
@@ -1191,6 +1610,15 @@ export class GlbViewport {
           gl.enable(gl.CULL_FACE);
           gl.cullFace(gl.BACK);
         }
+
+        const texObj =
+          p.hasUvs && p.material.baseColorTexIdx !== null
+            ? this.gpuTextures[p.material.baseColorTexIdx] ?? null
+            : null;
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, texObj ?? this.whiteTex);
+        gl.uniform1f(uHasTex, texObj ? 1.0 : 0.0);
+        gl.uniform1f(uSelected, this.selectedPart === p.partName ? 1.0 : 0.0);
 
         gl.uniformMatrix4fv(uModel, false, p.worldMatrix);
         gl.uniformMatrix3fv(uNormalMat, false, p.normalMatrix);
@@ -1207,6 +1635,12 @@ export class GlbViewport {
         gl.enableVertexAttribArray(aNorm);
         gl.vertexAttribPointer(aNorm, 3, gl.FLOAT, false, 0, 0);
 
+        if (aUv >= 0) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, p.uvBuf);
+          gl.enableVertexAttribArray(aUv);
+          gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
+        }
+
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, p.idxBuf);
         gl.drawElements(gl.TRIANGLES, p.indexCount, p.indexType, 0);
       }
@@ -1217,6 +1651,7 @@ export class GlbViewport {
     gl.depthMask(true);
     gl.disableVertexAttribArray(aPos);
     gl.disableVertexAttribArray(aNorm);
+    if (aUv >= 0) gl.disableVertexAttribArray(aUv);
 
     // 3. Optional crisp wireframe pass
     if (this.shadingMode === 'wire') {
@@ -1227,16 +1662,10 @@ export class GlbViewport {
       const wPos = gl.getAttribLocation(this.wireProg, 'aPos');
       gl.uniformMatrix4fv(gl.getUniformLocation(this.wireProg, 'uProj'), false, proj);
       gl.uniformMatrix4fv(gl.getUniformLocation(this.wireProg, 'uView'), false, view);
-      gl.uniform4f(
-        gl.getUniformLocation(this.wireProg, 'uColor'),
-        0.46,
-        0.74,
-        1.0,
-        0.52,
-      );
+      gl.uniform4f(gl.getUniformLocation(this.wireProg, 'uColor'), 0.46, 0.74, 1.0, 0.5);
       const wModel = gl.getUniformLocation(this.wireProg, 'uModel');
       for (const p of this.gpuPrims) {
-        if (!p.wireBuf || p.wireCount === 0) continue;
+        if (this.hiddenParts.has(p.partName) || !p.wireBuf || p.wireCount === 0) continue;
         gl.uniformMatrix4fv(wModel, false, p.worldMatrix);
         gl.bindBuffer(gl.ARRAY_BUFFER, p.posBuf);
         gl.enableVertexAttribArray(wPos);
@@ -1248,11 +1677,20 @@ export class GlbViewport {
     }
   }
 
+  private clearGpuTextures(): void {
+    const gl = this.gl;
+    for (const tex of this.gpuTextures) {
+      if (tex) gl.deleteTexture(tex);
+    }
+    this.gpuTextures = [];
+  }
+
   private clearGpuPrimitives(): void {
     const gl = this.gl;
     for (const p of this.gpuPrims) {
       gl.deleteBuffer(p.posBuf);
       gl.deleteBuffer(p.normBuf);
+      gl.deleteBuffer(p.uvBuf);
       gl.deleteBuffer(p.idxBuf);
       if (p.wireBuf) gl.deleteBuffer(p.wireBuf);
     }
@@ -1267,6 +1705,8 @@ export class GlbViewport {
     }
     this.resizeObserver?.disconnect();
     this.clearGpuPrimitives();
+    this.clearGpuTextures();
+    this.gl.deleteTexture(this.whiteTex);
     this.gl.deleteBuffer(this.floorQuadBuf);
     this.gl.deleteProgram(this.pbrProg);
     this.gl.deleteProgram(this.wireProg);

@@ -679,10 +679,472 @@ const presentHtml = `<!doctype html>
     font-size: 11px;
     color: var(--fg-muted);
   }
+
+  /* ---------- Full 3-Pane 3D Studio Workbench Layout ---------- */
+  .studio {
+    display: none;
+    flex-direction: column;
+    width: 100%;
+    height: 604px;
+    background: var(--bg);
+    color: var(--fg);
+    overflow: hidden;
+    user-select: none;
+  }
+  .studio.active { display: flex; }
+  .card.hidden { display: none; }
+
+  .st-topbar {
+    height: 42px;
+    flex: 0 0 42px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 10px;
+    background: var(--elev);
+    border-bottom: 1px solid var(--border);
+  }
+  .st-brand {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .st-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 185px;
+  }
+  .st-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .st-tools::-webkit-scrollbar { display: none; }
+  .st-seg {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 7px;
+    background: rgba(128, 128, 128, 0.14);
+    border: 1px solid var(--border);
+    gap: 2px;
+  }
+  .st-seg-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--fg-muted);
+    font-family: var(--font);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 3px 7px;
+    border-radius: 5px;
+    cursor: pointer;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .st-seg-btn:hover { color: var(--fg); }
+  .st-seg-btn.active {
+    background: var(--bg);
+    color: var(--fg);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  }
+  .st-icon-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--btn-bg);
+    color: var(--fg);
+    font-family: var(--font);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 4px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .st-icon-btn:hover:not(:disabled) { background: var(--btn-hover); }
+  .st-icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+  .st-icon-btn.active {
+    background: var(--accent);
+    color: #fff;
+    border-color: transparent;
+  }
+  .st-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 0 auto;
+  }
+
+  .st-main {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
+  }
+
+  /* Left Scene Outliner */
+  .st-outliner {
+    width: 152px;
+    flex: 0 0 152px;
+    display: flex;
+    flex-direction: column;
+    background: var(--elev);
+    border-right: 1px solid var(--border);
+    min-height: 0;
+  }
+  .st-outliner.collapsed { display: none; }
+  @media (max-width: 680px) {
+    .st-outliner:not(.force-open) { display: none; }
+  }
+  .st-pane-head {
+    height: 30px;
+    flex: 0 0 30px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 10px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--fg-muted);
+    border-bottom: 1px solid var(--border);
+  }
+  .st-part-list {
+    flex: 1 1 0;
+    overflow-y: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .st-part-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 11.5px;
+    color: var(--fg);
+  }
+  .st-part-row:hover { background: var(--btn-bg); }
+  .st-part-row.selected {
+    background: rgba(59, 130, 246, 0.18);
+    color: #93c5fd;
+  }
+  [data-hi0-theme="light"] .st-part-row.selected {
+    background: rgba(59, 130, 246, 0.14);
+    color: #1d4ed8;
+  }
+  .st-part-eye {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--fg-muted);
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 11px;
+    line-height: 1;
+    flex: 0 0 auto;
+  }
+  .st-part-eye.off { opacity: 0.35; }
+  .st-part-name {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .st-part-tris {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--fg-muted);
+    flex: 0 0 auto;
+  }
+  .st-outliner-foot {
+    padding: 7px 8px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  /* Center 3D / Render Viewport */
+  .st-viewport {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    background: #0e1118;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  [data-hi0-theme="light"] .st-viewport { background: #eef1f7; }
+  .st-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: grab;
+    touch-action: none;
+  }
+  .st-canvas:active { cursor: grabbing; }
+  .st-render-img {
+    display: none;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+  }
+  .st-gizmo {
+    position: absolute;
+    right: 10px;
+    top: 10px;
+    width: 68px;
+    height: 68px;
+    cursor: pointer;
+    z-index: 6;
+  }
+  .st-dim-pill {
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    display: none;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(15, 20, 30, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: rgba(241, 245, 249, 0.85);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    backdrop-filter: blur(8px);
+    pointer-events: none;
+    z-index: 6;
+  }
+  [data-hi0-theme="light"] .st-dim-pill {
+    background: rgba(255, 255, 255, 0.85);
+    border-color: rgba(15, 23, 42, 0.12);
+    color: #0f172a;
+  }
+  .st-fps-pill {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    display: none;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(15, 20, 30, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: rgba(241, 245, 249, 0.82);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    backdrop-filter: blur(8px);
+    pointer-events: none;
+    z-index: 6;
+  }
+  [data-hi0-theme="light"] .st-fps-pill {
+    background: rgba(255, 255, 255, 0.85);
+    border-color: rgba(15, 23, 42, 0.12);
+    color: #0f172a;
+  }
+  .st-busy {
+    position: absolute;
+    left: 10px;
+    top: 10px;
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.84);
+    border: 1px solid rgba(59, 130, 246, 0.45);
+    color: #f8fafc;
+    font-size: 11px;
+    font-weight: 500;
+    backdrop-filter: blur(8px);
+    z-index: 8;
+  }
+
+  /* Right Tabbed Inspector */
+  .st-inspector {
+    width: 248px;
+    flex: 0 0 248px;
+    display: flex;
+    flex-direction: column;
+    background: var(--elev);
+    border-left: 1px solid var(--border);
+    min-height: 0;
+  }
+  .st-tabs {
+    height: 34px;
+    flex: 0 0 34px;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    padding: 3px;
+    gap: 2px;
+    border-bottom: 1px solid var(--border);
+    background: var(--elev);
+  }
+  .st-tab {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--fg-muted);
+    font-family: var(--font);
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .st-tab:hover { color: var(--fg); }
+  .st-tab.active {
+    background: var(--bg);
+    color: var(--fg);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+  }
+  .st-inspector-body {
+    flex: 1 1 0;
+    overflow-y: auto;
+    padding: 11px 11px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .st-section-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--fg-muted);
+    margin-bottom: 4px;
+  }
+  .st-cards-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+  }
+  .st-preset-card {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    border-radius: 8px;
+    padding: 8px 8px 7px;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-family: var(--font);
+  }
+  .st-preset-card:hover:not(:disabled) { border-color: rgba(148, 163, 184, 0.5); }
+  .st-preset-card.active {
+    border-color: var(--accent);
+    background: rgba(59, 130, 246, 0.12);
+  }
+  .st-preset-card:disabled { opacity: 0.45; cursor: not-allowed; }
+  .st-preset-name { font-size: 11.5px; font-weight: 600; }
+  .st-preset-tag { font-size: 10px; color: var(--fg-muted); }
+
+  .st-swatches-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 2px;
+  }
+  .st-swatch {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.15);
+    cursor: pointer;
+    padding: 0;
+    position: relative;
+    transition: transform 0.12s ease;
+  }
+  .st-swatch:hover:not(:disabled) { transform: scale(1.08); }
+  .st-swatch.active {
+    border-color: var(--fg);
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  .st-swatch:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .st-metrics-mini {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+  }
+  .st-metric-mini {
+    padding: 7px 8px;
+    border-radius: 7px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+  .st-metric-mini .metric-label { font-size: 10px; }
+  .st-metric-mini .metric-value { font-size: 13px; }
+
+  .st-export-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .st-file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 8px;
+    border-radius: 7px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-size: 11px;
+  }
+  .st-file-size {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--fg-muted);
+  }
+
+  /* Bottom Status Bar */
+  .st-statusbar {
+    height: 28px;
+    flex: 0 0 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 10px;
+    background: var(--elev);
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--fg-muted);
+  }
+  .st-status-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .st-status-right {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
 </style>
 </head>
 <body>
-<div class="card">
+<div id="card-root" class="card">
   <div class="head">
     <div class="head-main">
       <div class="title-row">
@@ -717,6 +1179,71 @@ const presentHtml = `<!doctype html>
   <div id="markdown-body" class="md-body"></div>
   <div id="files-row" class="files"></div>
   <div id="status-foot" class="status-foot"></div>
+</div>
+
+<div id="studio-root" class="studio">
+  <div class="st-topbar">
+    <div class="st-brand">
+      <button id="st-btn-outliner" class="st-icon-btn" type="button" title="Toggle Outliner">☰</button>
+      <div id="st-title" class="st-title">Hi0 3D Studio</div>
+      <span id="st-badge-wrap" class="badge"><span id="st-dot" class="dot"></span><span id="st-badge">Live</span></span>
+    </div>
+    <div class="st-tools">
+      <div id="st-view-seg" class="st-seg">
+        <button id="st-view-3d" class="st-seg-btn active" type="button">3D</button>
+        <button id="st-view-render" class="st-seg-btn" type="button">Render</button>
+      </div>
+      <div class="st-seg">
+        <button class="st-seg-btn" data-cam="iso" type="button">Iso</button>
+        <button class="st-seg-btn" data-cam="front" type="button">Front</button>
+        <button class="st-seg-btn" data-cam="side" type="button">Side</button>
+        <button class="st-seg-btn" data-cam="top" type="button">Top</button>
+      </div>
+      <div class="st-seg">
+        <button id="st-shade-studio" class="st-seg-btn active" type="button">PBR</button>
+        <button id="st-shade-clay" class="st-seg-btn" type="button">Clay</button>
+        <button id="st-shade-wire" class="st-seg-btn" type="button">Wire</button>
+      </div>
+      <button id="st-btn-spin" class="st-icon-btn" type="button">Spin</button>
+    </div>
+    <div class="st-actions">
+      <button id="st-btn-undo" class="st-icon-btn" type="button" title="Undo" disabled>↶</button>
+      <button id="st-btn-redo" class="st-icon-btn" type="button" title="Redo" disabled>↷</button>
+    </div>
+  </div>
+  <div class="st-main">
+    <aside id="st-outliner" class="st-outliner">
+      <div class="st-pane-head">
+        <span>Scene</span>
+        <span id="st-part-count">0</span>
+      </div>
+      <div id="st-part-list" class="st-part-list"></div>
+      <div class="st-outliner-foot">
+        <button id="st-btn-attach-ctx" class="btn" type="button" style="display:none;width:100%;font-size:11px">Attach to Chat</button>
+      </div>
+    </aside>
+    <main class="st-viewport">
+      <canvas id="st-canvas" class="st-canvas"></canvas>
+      <img id="st-render-img" class="st-render-img" alt="Cycles Render" />
+      <canvas id="st-gizmo" class="st-gizmo" title="Click axis to snap camera"></canvas>
+      <div id="st-dim-pill" class="st-dim-pill"></div>
+      <div id="st-fps-pill" class="st-fps-pill"></div>
+      <div id="st-busy" class="st-busy">Updating</div>
+    </main>
+    <aside class="st-inspector">
+      <div class="st-tabs">
+        <button class="st-tab active" data-tab="design" type="button">Design</button>
+        <button class="st-tab" data-tab="material" type="button">Material</button>
+        <button class="st-tab" data-tab="light" type="button">Light</button>
+        <button class="st-tab" data-tab="render" type="button">Export</button>
+      </div>
+      <div id="st-inspector-body" class="st-inspector-body"></div>
+    </aside>
+  </div>
+  <div class="st-statusbar">
+    <div id="st-status-text" class="st-status-text">Ready</div>
+    <div id="st-status-right" class="st-status-right"></div>
+  </div>
 </div>
 <script>${presentJsCode}</script>
 </body>

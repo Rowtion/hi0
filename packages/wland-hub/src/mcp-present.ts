@@ -144,6 +144,12 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
       title: { type: 'string', description: 'Short card title in the user language.' },
       subtitle: { type: 'string', description: 'Optional concise metadata subtitle.' },
       kind: { type: 'string', enum: ['preview', 'hybrid_app'] },
+      layout: {
+        type: 'string',
+        enum: ['card', 'studio_3d'],
+        description:
+          'UI layout: "card" (compact preview/controls card) or "studio_3d" (full 3-pane 3D Studio Workbench with Scene Outliner, Camera Presets, XYZ Gizmo, and 4-tab Inspector).',
+      },
       imagePath: {
         type: 'string',
         description:
@@ -194,13 +200,18 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
       },
       controls: {
         type: 'array',
-        description: 'Interactive studio controls bound to `backend` (sliders, selects, toggles, text, buttons).',
+        description:
+          'Interactive studio controls bound to `backend` (sliders, selects, toggles, text, buttons, preset cards, material swatches, segmented pills).',
         items: {
           type: 'object',
           properties: {
             id: { type: 'string' },
             label: { type: 'string' },
-            type: { type: 'string', enum: ['slider', 'select', 'toggle', 'button', 'text'] },
+            type: {
+              type: 'string',
+              enum: ['slider', 'select', 'toggle', 'button', 'text', 'cards', 'swatches', 'segmented'],
+            },
+            section: { type: 'string', enum: ['design', 'material', 'light', 'render'] },
             value: {},
             min: { type: 'number' },
             max: { type: 'number' },
@@ -214,6 +225,10 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
                 properties: {
                   label: { type: 'string' },
                   value: { type: 'string' },
+                  tag: { type: 'string' },
+                  color: { type: 'string' },
+                  accent: { type: 'string' },
+                  metallic: { type: 'boolean' },
                 },
                 required: ['label', 'value'],
                 additionalProperties: false,
@@ -528,12 +543,15 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       args.kind === 'hybrid_app' || hasBackend || (controls && controls.length > 0)
         ? 'hybrid_app'
         : 'preview';
+    const layout: 'card' | 'studio_3d' =
+      args.layout === 'studio_3d' ? 'studio_3d' : 'card';
 
     const previewNote = [imageSnap.previewNote, modelSnap.modelNote].filter(Boolean).join(' · ') || undefined;
 
     const structuredContent: Record<string, unknown> = {
       ok: true,
       kind,
+      layout,
       title,
       ...(subtitle ? { subtitle } : {}),
       ...(imageSnap.previewDataUrl ? { previewDataUrl: imageSnap.previewDataUrl } : {}),

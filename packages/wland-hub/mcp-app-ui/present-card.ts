@@ -4,7 +4,13 @@ import {
   applyHostStyleVariables,
   type McpUiHostContext,
 } from '@modelcontextprotocol/ext-apps';
-import { GlbViewport, type ViewportShadingMode } from './glb-viewport.js';
+import {
+  GlbViewport,
+  type GlbPartInfo,
+  type ViewportCameraPreset,
+  type ViewportLightingPreset,
+  type ViewportShadingMode,
+} from './glb-viewport.js';
 
 interface PresentMetric {
   label: string;
@@ -21,12 +27,19 @@ interface PresentFile {
 interface PresentControlOption {
   label: string;
   value: string;
+  tag?: string;
+  color?: string;
+  accent?: string;
+  metallic?: boolean;
 }
+
+type StudioTab = 'design' | 'material' | 'light' | 'render';
 
 interface PresentControl {
   id: string;
   label: string;
-  type: 'slider' | 'select' | 'toggle' | 'button' | 'text';
+  type: 'slider' | 'select' | 'toggle' | 'button' | 'text' | 'cards' | 'swatches' | 'segmented';
+  section?: StudioTab;
   value?: number | string | boolean;
   min?: number;
   max?: number;
@@ -49,6 +62,7 @@ interface PresentBackendMeta {
 interface PresentSnapshot {
   ok?: boolean;
   kind?: 'preview' | 'hybrid_app';
+  layout?: 'card' | 'studio_3d';
   title?: string;
   subtitle?: string;
   previewDataUrl?: string;
@@ -78,6 +92,8 @@ interface BackendActionReply {
   statusText?: string;
 }
 
+// Card mode elements
+const elCardRoot = document.getElementById('card-root') as HTMLDivElement;
 const elDot = document.getElementById('card-dot') as HTMLSpanElement;
 const elBadge = document.getElementById('card-badge') as HTMLSpanElement;
 const elTitle = document.getElementById('card-title') as HTMLDivElement;
@@ -103,7 +119,36 @@ const elMarkdown = document.getElementById('markdown-body') as HTMLDivElement;
 const elFiles = document.getElementById('files-row') as HTMLDivElement;
 const elStatusFoot = document.getElementById('status-foot') as HTMLDivElement;
 
-const app = new App({ name: 'Hi0 Present', version: '0.3.0' }, {});
+// Full 3-pane Studio Workbench elements
+const elStudioRoot = document.getElementById('studio-root') as HTMLDivElement;
+const elStBtnOutliner = document.getElementById('st-btn-outliner') as HTMLButtonElement;
+const elStOutliner = document.getElementById('st-outliner') as HTMLElement;
+const elStTitle = document.getElementById('st-title') as HTMLDivElement;
+const elStBadgeWrap = document.getElementById('st-badge-wrap') as HTMLSpanElement;
+const elStDot = document.getElementById('st-dot') as HTMLSpanElement;
+const elStBadge = document.getElementById('st-badge') as HTMLSpanElement;
+const elStView3d = document.getElementById('st-view-3d') as HTMLButtonElement;
+const elStViewRender = document.getElementById('st-view-render') as HTMLButtonElement;
+const elStShadeStudio = document.getElementById('st-shade-studio') as HTMLButtonElement;
+const elStShadeClay = document.getElementById('st-shade-clay') as HTMLButtonElement;
+const elStShadeWire = document.getElementById('st-shade-wire') as HTMLButtonElement;
+const elStBtnSpin = document.getElementById('st-btn-spin') as HTMLButtonElement;
+const elStBtnUndo = document.getElementById('st-btn-undo') as HTMLButtonElement;
+const elStBtnRedo = document.getElementById('st-btn-redo') as HTMLButtonElement;
+const elStPartCount = document.getElementById('st-part-count') as HTMLSpanElement;
+const elStPartList = document.getElementById('st-part-list') as HTMLDivElement;
+const elStBtnAttachCtx = document.getElementById('st-btn-attach-ctx') as HTMLButtonElement;
+const elStCanvas = document.getElementById('st-canvas') as HTMLCanvasElement;
+const elStRenderImg = document.getElementById('st-render-img') as HTMLImageElement;
+const elStGizmo = document.getElementById('st-gizmo') as HTMLCanvasElement;
+const elStDimPill = document.getElementById('st-dim-pill') as HTMLDivElement;
+const elStFpsPill = document.getElementById('st-fps-pill') as HTMLDivElement;
+const elStBusy = document.getElementById('st-busy') as HTMLDivElement;
+const elStInspectorBody = document.getElementById('st-inspector-body') as HTMLDivElement;
+const elStStatusText = document.getElementById('st-status-text') as HTMLDivElement;
+const elStStatusRight = document.getElementById('st-status-right') as HTMLDivElement;
+
+const app = new App({ name: 'Hi0 Studio', version: '0.3.0' }, {});
 
 let currentSnapshot: PresentSnapshot = {};
 let backendMeta: PresentBackendMeta | null = null;
@@ -111,16 +156,28 @@ let backendOnline = false;
 let backendBusy = false;
 let canCallServerTools = true;
 let canOpenLinks = false;
+let canUpdateModelContext = false;
 let controlValues: Record<string, unknown> = {};
 let controlsDomKey = '';
+let studioDomKey = '';
 let latestActionSeq = 0;
 let probeInFlight = false;
+let studioMode = false;
+let activeStudioTab: StudioTab = 'design';
+let outlinerOpen = true;
 let glbViewport: GlbViewport | null = null;
+let glbCanvasHost: HTMLCanvasElement | null = null;
 let glbInitFailed = false;
 let has3dLoaded = false;
 let activeVisualMode: '3d' | 'render' = 'render';
 let lastModelTriangles = 0;
 let lastModelFps = 0;
+let lastDimsMm: [number, number, number] = [0, 0, 0];
+let sceneParts: GlbPartInfo[] = [];
+let lightExposureValue = 1.0;
+
+const undoStack: Array<Record<string, unknown>> = [];
+const redoStack: Array<Record<string, unknown>> = [];
 const debounceTimers = new Map<string, number>();
 
 interface ControlBinding {
@@ -128,22 +185,64 @@ interface ControlBinding {
   setDisabled: (offline: boolean, busy: boolean) => void;
 }
 const controlBindings = new Map<string, ControlBinding>();
+const studioBindings = new Map<string, ControlBinding>();
 
 function formatTriCount(tris: number): string {
   if (tris >= 1000) return `${(tris / 1000).toFixed(1)}k tris`;
   return `${tris} tris`;
 }
 
+function formatBytes(n?: number): string {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function basenameOf(p: string): string {
+  const parts = p.split('/');
+  return parts[parts.length - 1] || p;
+}
+
+function isStudio3dSnapshot(snap: PresentSnapshot): boolean {
+  if (snap.layout === 'studio_3d') return true;
+  return Boolean(
+    snap.controls?.some(
+      (c) =>
+        c.section !== undefined ||
+        c.type === 'cards' ||
+        c.type === 'swatches' ||
+        c.type === 'segmented',
+    ),
+  );
+}
+
 function updateHudStats(): void {
+  const parts: string[] = [];
+  if (lastModelFps > 0) parts.push(`${lastModelFps} FPS`);
+  if (lastModelTriangles > 0) parts.push(formatTriCount(lastModelTriangles));
+  const text = parts.join(' · ');
+
+  if (studioMode) {
+    const show = has3dLoaded && activeVisualMode === '3d';
+    elStFpsPill.textContent = text;
+    elStFpsPill.style.display = show && text ? 'block' : 'none';
+    const [dx, dy, dz] = lastDimsMm;
+    const hasDims = dx > 0 || dy > 0 || dz > 0;
+    elStDimPill.textContent = hasDims ? `${dx} × ${dy} × ${dz} mm` : '';
+    elStDimPill.style.display = show && hasDims ? 'block' : 'none';
+    elStStatusRight.textContent = hasDims
+      ? `${dx}×${dy}×${dz}mm · ${formatTriCount(lastModelTriangles)}`
+      : text;
+    return;
+  }
+
   if (!has3dLoaded || activeVisualMode !== '3d') {
     elHudStats.style.display = 'none';
     return;
   }
-  const parts: string[] = [];
-  if (lastModelFps > 0) parts.push(`${lastModelFps} FPS`);
-  if (lastModelTriangles > 0) parts.push(formatTriCount(lastModelTriangles));
-  elHudStats.textContent = parts.join(' · ');
-  elHudStats.style.display = parts.length > 0 ? 'block' : 'none';
+  elHudStats.textContent = text;
+  elHudStats.style.display = text ? 'block' : 'none';
 }
 
 function base64ToArrayBuffer(b64: string): ArrayBuffer {
@@ -157,16 +256,24 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
 }
 
 function ensureGlbViewport(): GlbViewport | null {
-  if (glbViewport) return glbViewport;
+  const targetCanvas = studioMode ? elStCanvas : elVisual3d;
+  if (glbViewport && glbCanvasHost === targetCanvas) return glbViewport;
+  if (glbViewport && glbCanvasHost !== targetCanvas) {
+    glbViewport.destroy();
+    glbViewport = null;
+    glbCanvasHost = null;
+  }
   if (glbInitFailed) return null;
   try {
-    glbViewport = new GlbViewport(elVisual3d, {
+    glbViewport = new GlbViewport(targetCanvas, {
+      gizmoCanvas: studioMode ? elStGizmo : null,
       onStats: ({ fps, triangles }) => {
         lastModelFps = fps;
         lastModelTriangles = triangles;
         updateHudStats();
       },
     });
+    glbCanvasHost = targetCanvas;
     return glbViewport;
   } catch {
     glbInitFailed = true;
@@ -182,6 +289,8 @@ function loadGlbBase64(b64: string, preserveCamera: boolean): boolean {
     const stats = vp.loadGlb(buf, preserveCamera);
     has3dLoaded = true;
     lastModelTriangles = stats.triangles;
+    lastDimsMm = stats.dimensionsMm;
+    sceneParts = stats.parts;
     return true;
   } catch {
     return false;
@@ -200,17 +309,7 @@ function applyHostContext(hostCtx: McpUiHostContext | undefined): void {
   }
 }
 
-function formatBytes(n?: number): string {
-  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return '';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function basenameOf(p: string): string {
-  const parts = p.split('/');
-  return parts[parts.length - 1] || p;
-}
+// ---------- Safe DOM-only Markdown renderer (Card mode) ----------
 
 function renderInlineMarkdown(parent: HTMLElement, line: string): void {
   const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*)/g;
@@ -309,6 +408,8 @@ function renderSafeMarkdown(container: HTMLElement, md: string): void {
   }
 }
 
+// ---------- Hub Proxy & RPC Transport ----------
+
 async function callBackendRpc(
   kind: 'health' | 'action' | 'model',
   payload?: Record<string, unknown>,
@@ -318,7 +419,6 @@ async function callBackendRpc(
     return { ok: false, error: 'Backend offline' };
   }
 
-  // Primary path: direct Hub scoped HTTP proxy (fast, low-latency for sliders & live GLB)
   if (backendMeta?.httpUrl) {
     try {
       const endpoint =
@@ -376,8 +476,22 @@ async function callBackendRpc(
   }
 }
 
-async function triggerBackendAction(controlId: string, value: unknown): Promise<void> {
+function pushUndoSnapshot(): void {
+  const snap = { ...controlValues };
+  const prev = undoStack[undoStack.length - 1];
+  if (prev && JSON.stringify(prev) === JSON.stringify(snap)) return;
+  undoStack.push(snap);
+  if (undoStack.length > 30) undoStack.shift();
+  redoStack.length = 0;
+}
+
+async function triggerBackendAction(
+  controlId: string,
+  value: unknown,
+  recordUndo = false,
+): Promise<void> {
   if (!backendOnline || !backendMeta?.token) return;
+  if (recordUndo) pushUndoSnapshot();
   const seq = ++latestActionSeq;
   backendBusy = true;
   renderChrome();
@@ -438,28 +552,36 @@ async function triggerBackendAction(controlId: string, value: unknown): Promise<
   }
 }
 
-function scheduleControlAction(controlId: string, value: unknown, delayMs: number): void {
+function scheduleControlAction(
+  controlId: string,
+  value: unknown,
+  delayMs: number,
+  recordUndo = true,
+): void {
   const existing = debounceTimers.get(controlId);
   if (existing !== undefined) {
     window.clearTimeout(existing);
   }
   if (delayMs <= 0) {
     debounceTimers.delete(controlId);
-    void triggerBackendAction(controlId, value);
+    void triggerBackendAction(controlId, value, recordUndo);
     return;
   }
   const timer = window.setTimeout(() => {
     debounceTimers.delete(controlId);
-    void triggerBackendAction(controlId, value);
+    void triggerBackendAction(controlId, value, recordUndo);
   }, delayMs);
   debounceTimers.set(controlId, timer);
 }
+
+// ---------- Reusable Control DOM Builders ----------
 
 function computeControlsSchemaKey(controls: PresentControl[]): string {
   return JSON.stringify(
     controls.map((c) => ({
       id: c.id,
       type: c.type,
+      section: c.section,
       label: c.label,
       min: c.min,
       max: c.max,
@@ -471,7 +593,304 @@ function computeControlsSchemaKey(controls: PresentControl[]): string {
   );
 }
 
-function renderControls(): void {
+function buildControlElement(
+  ctrl: PresentControl,
+  bindingsMap: Map<string, ControlBinding>,
+  offline: boolean,
+): HTMLElement {
+  const val = controlValues[ctrl.id] !== undefined ? controlValues[ctrl.id] : ctrl.value;
+
+  if (ctrl.type === 'button') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = ctrl.primary ? 'btn btn-primary' : 'btn';
+    btn.textContent = ctrl.label;
+    btn.disabled = offline || backendBusy;
+    btn.addEventListener('click', () => {
+      scheduleControlAction(ctrl.id, true, 0, false);
+    });
+    bindingsMap.set(ctrl.id, {
+      syncValue: () => {},
+      setDisabled: (isOffline, isBusy) => {
+        btn.disabled = isOffline || isBusy;
+      },
+    });
+    return btn;
+  }
+
+  const row = document.createElement('div');
+  row.className = 'ctrl-row';
+  const labelEl = document.createElement('label');
+  labelEl.className = 'ctrl-label';
+  labelEl.textContent = ctrl.label;
+
+  if (ctrl.type === 'cards') {
+    row.appendChild(labelEl);
+    const grid = document.createElement('div');
+    grid.className = 'st-cards-grid';
+    const cardBtns: Array<{ val: string; el: HTMLButtonElement }> = [];
+    for (const opt of ctrl.options ?? []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'st-preset-card';
+      if (String(val ?? '') === opt.value) b.classList.add('active');
+      b.disabled = offline;
+      const name = document.createElement('span');
+      name.className = 'st-preset-name';
+      name.textContent = opt.label;
+      b.appendChild(name);
+      if (opt.tag) {
+        const tag = document.createElement('span');
+        tag.className = 'st-preset-tag';
+        tag.textContent = opt.tag;
+        b.appendChild(tag);
+      }
+      b.addEventListener('click', () => {
+        if (controlValues[ctrl.id] === opt.value) return;
+        pushUndoSnapshot();
+        controlValues[ctrl.id] = opt.value;
+        for (const item of cardBtns) item.el.classList.toggle('active', item.val === opt.value);
+        scheduleControlAction(ctrl.id, opt.value, 0, false);
+      });
+      cardBtns.push({ val: opt.value, el: b });
+      grid.appendChild(b);
+    }
+    row.appendChild(grid);
+    bindingsMap.set(ctrl.id, {
+      syncValue: (nextVal) => {
+        const s = String(nextVal ?? '');
+        for (const item of cardBtns) item.el.classList.toggle('active', item.val === s);
+      },
+      setDisabled: (isOffline) => {
+        for (const item of cardBtns) item.el.disabled = isOffline;
+      },
+    });
+    return row;
+  }
+
+  if (ctrl.type === 'swatches') {
+    const head = document.createElement('div');
+    head.className = 'ctrl-head';
+    const activeLabel = document.createElement('span');
+    activeLabel.className = 'ctrl-val';
+    const findOptLabel = (v: string) => ctrl.options?.find((o) => o.value === v)?.label ?? v;
+    activeLabel.textContent = findOptLabel(String(val ?? ''));
+    head.appendChild(labelEl);
+    head.appendChild(activeLabel);
+    row.appendChild(head);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'st-swatches-row';
+    const btns: Array<{ val: string; el: HTMLButtonElement }> = [];
+    for (const opt of ctrl.options ?? []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'st-swatch';
+      b.title = opt.label;
+      const base = opt.color || '#94a3b8';
+      if (opt.metallic) {
+        b.style.background = `radial-gradient(circle at 30% 28%, rgba(255,255,255,0.75) 0%, ${base} 46%, rgba(0,0,0,0.45) 100%)`;
+      } else {
+        b.style.background = `radial-gradient(circle at 32% 30%, rgba(255,255,255,0.28) 0%, ${base} 62%, rgba(0,0,0,0.28) 100%)`;
+      }
+      if (String(val ?? '') === opt.value) b.classList.add('active');
+      b.disabled = offline;
+      b.addEventListener('click', () => {
+        if (controlValues[ctrl.id] === opt.value) return;
+        pushUndoSnapshot();
+        controlValues[ctrl.id] = opt.value;
+        activeLabel.textContent = opt.label;
+        for (const item of btns) item.el.classList.toggle('active', item.val === opt.value);
+        scheduleControlAction(ctrl.id, opt.value, 0, false);
+      });
+      btns.push({ val: opt.value, el: b });
+      wrap.appendChild(b);
+    }
+    row.appendChild(wrap);
+    bindingsMap.set(ctrl.id, {
+      syncValue: (nextVal) => {
+        const s = String(nextVal ?? '');
+        activeLabel.textContent = findOptLabel(s);
+        for (const item of btns) item.el.classList.toggle('active', item.val === s);
+      },
+      setDisabled: (isOffline) => {
+        for (const item of btns) item.el.disabled = isOffline;
+      },
+    });
+    return row;
+  }
+
+  if (ctrl.type === 'segmented') {
+    row.appendChild(labelEl);
+    const seg = document.createElement('div');
+    seg.className = 'st-seg';
+    seg.style.width = '100%';
+    const btns: Array<{ val: string; el: HTMLButtonElement }> = [];
+    for (const opt of ctrl.options ?? []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'st-seg-btn';
+      b.style.flex = '1 1 0';
+      b.textContent = opt.label;
+      if (String(val ?? '') === opt.value) b.classList.add('active');
+      b.disabled = offline;
+      b.addEventListener('click', () => {
+        if (controlValues[ctrl.id] === opt.value) return;
+        pushUndoSnapshot();
+        controlValues[ctrl.id] = opt.value;
+        for (const item of btns) item.el.classList.toggle('active', item.val === opt.value);
+        scheduleControlAction(ctrl.id, opt.value, 0, false);
+      });
+      btns.push({ val: opt.value, el: b });
+      seg.appendChild(b);
+    }
+    row.appendChild(seg);
+    bindingsMap.set(ctrl.id, {
+      syncValue: (nextVal) => {
+        const s = String(nextVal ?? '');
+        for (const item of btns) item.el.classList.toggle('active', item.val === s);
+      },
+      setDisabled: (isOffline) => {
+        for (const item of btns) item.el.disabled = isOffline;
+      },
+    });
+    return row;
+  }
+
+  if (ctrl.type === 'slider') {
+    const numVal = typeof val === 'number' && Number.isFinite(val) ? val : ctrl.min ?? 0;
+    const head = document.createElement('div');
+    head.className = 'ctrl-head';
+    const valSpan = document.createElement('span');
+    valSpan.className = 'ctrl-val';
+    valSpan.textContent = `${numVal}${ctrl.unit ?? ''}`;
+    head.appendChild(labelEl);
+    head.appendChild(valSpan);
+
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.className = 'ctrl-range';
+    input.min = String(ctrl.min ?? 0);
+    input.max = String(ctrl.max ?? 100);
+    input.step = String(ctrl.step ?? 1);
+    input.value = String(numVal);
+    input.disabled = offline;
+    input.addEventListener('pointerdown', () => {
+      pushUndoSnapshot();
+    });
+    input.addEventListener('input', () => {
+      const next = Number(input.value);
+      controlValues[ctrl.id] = next;
+      valSpan.textContent = `${next}${ctrl.unit ?? ''}`;
+      scheduleControlAction(ctrl.id, next, 90, false);
+    });
+    input.addEventListener('change', () => {
+      const next = Number(input.value);
+      controlValues[ctrl.id] = next;
+      scheduleControlAction(ctrl.id, next, 0, false);
+    });
+    bindingsMap.set(ctrl.id, {
+      syncValue: (nextVal) => {
+        if (document.activeElement === input) return;
+        const n = typeof nextVal === 'number' && Number.isFinite(nextVal) ? nextVal : Number(nextVal);
+        if (Number.isFinite(n)) {
+          input.value = String(n);
+          valSpan.textContent = `${n}${ctrl.unit ?? ''}`;
+        }
+      },
+      setDisabled: (isOffline) => {
+        input.disabled = isOffline;
+      },
+    });
+    row.appendChild(head);
+    row.appendChild(input);
+    return row;
+  }
+
+  if (ctrl.type === 'select') {
+    row.classList.add('ctrl-row-inline');
+    const select = document.createElement('select');
+    select.className = 'ctrl-select';
+    select.disabled = offline;
+    for (const opt of ctrl.options ?? []) {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (String(val ?? '') === opt.value) o.selected = true;
+      select.appendChild(o);
+    }
+    select.addEventListener('change', () => {
+      pushUndoSnapshot();
+      controlValues[ctrl.id] = select.value;
+      scheduleControlAction(ctrl.id, select.value, 0, false);
+    });
+    bindingsMap.set(ctrl.id, {
+      syncValue: (nextVal) => {
+        if (document.activeElement === select) return;
+        if (nextVal !== undefined && nextVal !== null) select.value = String(nextVal);
+      },
+      setDisabled: (isOffline) => {
+        select.disabled = isOffline;
+      },
+    });
+    row.appendChild(labelEl);
+    row.appendChild(select);
+    return row;
+  }
+
+  if (ctrl.type === 'toggle') {
+    row.classList.add('ctrl-row-inline');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.className = 'ctrl-check';
+    input.checked = Boolean(val);
+    input.disabled = offline;
+    input.addEventListener('change', () => {
+      pushUndoSnapshot();
+      controlValues[ctrl.id] = input.checked;
+      scheduleControlAction(ctrl.id, input.checked, 0, false);
+    });
+    bindingsMap.set(ctrl.id, {
+      syncValue: (nextVal) => {
+        input.checked = Boolean(nextVal);
+      },
+      setDisabled: (isOffline) => {
+        input.disabled = isOffline;
+      },
+    });
+    row.appendChild(labelEl);
+    row.appendChild(input);
+    return row;
+  }
+
+  row.classList.add('ctrl-row-inline');
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'ctrl-text';
+  input.value = typeof val === 'string' ? val : '';
+  input.disabled = offline;
+  input.addEventListener('change', () => {
+    pushUndoSnapshot();
+    controlValues[ctrl.id] = input.value;
+    scheduleControlAction(ctrl.id, input.value, 0, false);
+  });
+  bindingsMap.set(ctrl.id, {
+    syncValue: (nextVal) => {
+      if (document.activeElement === input) return;
+      if (typeof nextVal === 'string') input.value = nextVal;
+    },
+    setDisabled: (isOffline) => {
+      input.disabled = isOffline;
+    },
+  });
+  row.appendChild(labelEl);
+  row.appendChild(input);
+  return row;
+}
+
+// ---------- Card Mode Rendering ----------
+
+function renderCardControls(): void {
   const controls = currentSnapshot.controls ?? [];
   if (controls.length === 0) {
     elControlsWrap.innerHTML = '';
@@ -504,164 +923,273 @@ function renderControls(): void {
   let hasButtons = false;
 
   for (const ctrl of controls) {
-    const val = controlValues[ctrl.id] !== undefined ? controlValues[ctrl.id] : ctrl.value;
-
+    const el = buildControlElement(ctrl, controlBindings, offline);
     if (ctrl.type === 'button') {
       hasButtons = true;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = ctrl.primary ? 'btn btn-primary' : 'btn';
-      btn.textContent = ctrl.label;
-      btn.disabled = offline || backendBusy;
-      btn.addEventListener('click', () => {
-        scheduleControlAction(ctrl.id, true, 0);
-      });
-      controlBindings.set(ctrl.id, {
-        syncValue: () => {},
-        setDisabled: (isOffline, isBusy) => {
-          btn.disabled = isOffline || isBusy;
-        },
-      });
-      buttonRow.appendChild(btn);
-      continue;
+      buttonRow.appendChild(el);
+    } else {
+      elControlsWrap.appendChild(el);
     }
+  }
+  if (hasButtons) elControlsWrap.appendChild(buttonRow);
+}
 
+// ---------- Full 3-Pane Studio Rendering ----------
+
+function renderStudioOutliner(): void {
+  elStPartCount.textContent = String(sceneParts.length);
+  elStPartList.innerHTML = '';
+  const selected = glbViewport?.getSelectedPart() ?? null;
+
+  for (const part of sceneParts) {
     const row = document.createElement('div');
-    row.className = 'ctrl-row';
+    row.className = 'st-part-row';
+    if (selected === part.name) row.classList.add('selected');
 
-    const labelEl = document.createElement('label');
-    labelEl.className = 'ctrl-label';
-    labelEl.textContent = ctrl.label;
+    const eye = document.createElement('button');
+    eye.type = 'button';
+    const vis = glbViewport ? glbViewport.isPartVisible(part.name) : part.visible;
+    eye.className = vis ? 'st-part-eye' : 'st-part-eye off';
+    eye.textContent = vis ? '●' : '○';
+    eye.title = vis ? 'Hide part' : 'Show part';
+    eye.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const nextVis = !glbViewport?.isPartVisible(part.name);
+      glbViewport?.setPartVisible(part.name, nextVis);
+      renderStudioOutliner();
+    });
 
-    if (ctrl.type === 'slider') {
-      const numVal = typeof val === 'number' && Number.isFinite(val) ? val : ctrl.min ?? 0;
-      const head = document.createElement('div');
-      head.className = 'ctrl-head';
-      const valSpan = document.createElement('span');
-      valSpan.className = 'ctrl-val';
-      valSpan.textContent = `${numVal}${ctrl.unit ?? ''}`;
-      head.appendChild(labelEl);
-      head.appendChild(valSpan);
+    const name = document.createElement('span');
+    name.className = 'st-part-name';
+    name.textContent = part.name;
+    name.title = `${part.name} (${part.materialName})`;
 
-      const input = document.createElement('input');
-      input.type = 'range';
-      input.className = 'ctrl-range';
-      input.min = String(ctrl.min ?? 0);
-      input.max = String(ctrl.max ?? 100);
-      input.step = String(ctrl.step ?? 1);
-      input.value = String(numVal);
-      input.disabled = offline;
-      input.addEventListener('input', () => {
-        const next = Number(input.value);
-        controlValues[ctrl.id] = next;
-        valSpan.textContent = `${next}${ctrl.unit ?? ''}`;
-        scheduleControlAction(ctrl.id, next, 90);
-      });
-      input.addEventListener('change', () => {
-        const next = Number(input.value);
-        controlValues[ctrl.id] = next;
-        scheduleControlAction(ctrl.id, next, 0);
-      });
+    const tris = document.createElement('span');
+    tris.className = 'st-part-tris';
+    tris.textContent = part.triangles >= 1000 ? `${(part.triangles / 1000).toFixed(1)}k` : String(part.triangles);
 
-      controlBindings.set(ctrl.id, {
-        syncValue: (nextVal) => {
-          if (document.activeElement === input) return;
-          const n = typeof nextVal === 'number' && Number.isFinite(nextVal) ? nextVal : Number(nextVal);
-          if (Number.isFinite(n)) {
-            input.value = String(n);
-            valSpan.textContent = `${n}${ctrl.unit ?? ''}`;
-          }
-        },
-        setDisabled: (isOffline) => {
-          input.disabled = isOffline;
-        },
-      });
+    row.addEventListener('click', () => {
+      const nextSel = glbViewport?.getSelectedPart() === part.name ? null : part.name;
+      glbViewport?.setSelectedPart(nextSel);
+      renderStudioOutliner();
+    });
 
-      row.appendChild(head);
-      row.appendChild(input);
-    } else if (ctrl.type === 'select') {
-      row.classList.add('ctrl-row-inline');
-      const select = document.createElement('select');
-      select.className = 'ctrl-select';
-      select.disabled = offline;
-      for (const opt of ctrl.options ?? []) {
-        const o = document.createElement('option');
-        o.value = opt.value;
-        o.textContent = opt.label;
-        if (String(val ?? '') === opt.value) o.selected = true;
-        select.appendChild(o);
-      }
-      select.addEventListener('change', () => {
-        controlValues[ctrl.id] = select.value;
-        scheduleControlAction(ctrl.id, select.value, 0);
-      });
-      controlBindings.set(ctrl.id, {
-        syncValue: (nextVal) => {
-          if (document.activeElement === select) return;
-          if (nextVal !== undefined && nextVal !== null) {
-            select.value = String(nextVal);
-          }
-        },
-        setDisabled: (isOffline) => {
-          select.disabled = isOffline;
-        },
-      });
-      row.appendChild(labelEl);
-      row.appendChild(select);
-    } else if (ctrl.type === 'toggle') {
-      row.classList.add('ctrl-row-inline');
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.className = 'ctrl-check';
-      input.checked = Boolean(val);
-      input.disabled = offline;
-      input.addEventListener('change', () => {
-        controlValues[ctrl.id] = input.checked;
-        scheduleControlAction(ctrl.id, input.checked, 0);
-      });
-      controlBindings.set(ctrl.id, {
-        syncValue: (nextVal) => {
-          input.checked = Boolean(nextVal);
-        },
-        setDisabled: (isOffline) => {
-          input.disabled = isOffline;
-        },
-      });
-      row.appendChild(labelEl);
-      row.appendChild(input);
-    } else if (ctrl.type === 'text') {
-      row.classList.add('ctrl-row-inline');
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.className = 'ctrl-text';
-      input.value = typeof val === 'string' ? val : '';
-      input.disabled = offline;
-      input.addEventListener('change', () => {
-        controlValues[ctrl.id] = input.value;
-        scheduleControlAction(ctrl.id, input.value, 0);
-      });
-      controlBindings.set(ctrl.id, {
-        syncValue: (nextVal) => {
-          if (document.activeElement === input) return;
-          if (typeof nextVal === 'string') input.value = nextVal;
-        },
-        setDisabled: (isOffline) => {
-          input.disabled = isOffline;
-        },
-      });
-      row.appendChild(labelEl);
-      row.appendChild(input);
-    }
-
-    elControlsWrap.appendChild(row);
+    row.appendChild(eye);
+    row.appendChild(name);
+    row.appendChild(tris);
+    elStPartList.appendChild(row);
   }
 
-  if (hasButtons) {
-    elControlsWrap.appendChild(buttonRow);
+  elStBtnAttachCtx.style.display = canUpdateModelContext && selected ? 'block' : 'none';
+  if (selected) {
+    elStBtnAttachCtx.textContent = `Ask AI: ${selected}`;
   }
 }
 
+function renderStudioInspector(forceRebuild = false): void {
+  const controls = currentSnapshot.controls ?? [];
+  const offline = !backendOnline;
+  const tabControls = controls.filter((c) => {
+    const sec: StudioTab = c.section ?? (c.type === 'button' ? 'render' : 'design');
+    return sec === activeStudioTab;
+  });
+
+  const filesKey = JSON.stringify(currentSnapshot.files ?? []);
+  const metricsKey = JSON.stringify(currentSnapshot.metrics ?? []);
+  const schemaKey = `${activeStudioTab}:${computeControlsSchemaKey(tabControls)}:${activeStudioTab === 'render' ? filesKey : ''}:${activeStudioTab === 'design' ? metricsKey : ''}`;
+
+  if (!forceRebuild && schemaKey === studioDomKey && activeStudioTab !== 'light') {
+    for (const ctrl of tabControls) {
+      const binding = studioBindings.get(ctrl.id);
+      if (!binding) continue;
+      const val = controlValues[ctrl.id] !== undefined ? controlValues[ctrl.id] : ctrl.value;
+      binding.syncValue(val);
+      binding.setDisabled(offline, backendBusy);
+    }
+    return;
+  }
+
+  studioDomKey = schemaKey;
+  studioBindings.clear();
+  elStInspectorBody.innerHTML = '';
+
+  // Built-in instant 120 FPS Host-GPU Studio Lighting Rig on Light tab
+  if (activeStudioTab === 'light') {
+    const rigLabel = document.createElement('div');
+    rigLabel.className = 'st-section-label';
+    rigLabel.textContent = 'Viewport Environment (120 FPS)';
+    elStInspectorBody.appendChild(rigLabel);
+
+    const rigGrid = document.createElement('div');
+    rigGrid.className = 'st-cards-grid';
+    const currentRig = glbViewport?.getLightingPreset() ?? 'studio';
+    const rigs: Array<{ id: ViewportLightingPreset; name: string; tag: string }> = [
+      { id: 'studio', name: 'Softbox', tag: 'Keynote Dark' },
+      { id: 'warm', name: 'Gallery', tag: '2700K Warm' },
+      { id: 'rim', name: 'Neon Rim', tag: 'High Contrast' },
+      { id: 'daylight', name: 'Daylight', tag: 'Bright Studio' },
+    ];
+    for (const r of rigs) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'st-preset-card';
+      if (currentRig === r.id) b.classList.add('active');
+      const n = document.createElement('span');
+      n.className = 'st-preset-name';
+      n.textContent = r.name;
+      const t = document.createElement('span');
+      t.className = 'st-preset-tag';
+      t.textContent = r.tag;
+      b.appendChild(n);
+      b.appendChild(t);
+      b.addEventListener('click', () => {
+        glbViewport?.setLightingPreset(r.id);
+        renderStudioInspector(true);
+      });
+      rigGrid.appendChild(b);
+    }
+    elStInspectorBody.appendChild(rigGrid);
+
+    const expRow = document.createElement('div');
+    expRow.className = 'ctrl-row';
+    const expHead = document.createElement('div');
+    expHead.className = 'ctrl-head';
+    const expLbl = document.createElement('label');
+    expLbl.className = 'ctrl-label';
+    expLbl.textContent = 'Exposure';
+    const expVal = document.createElement('span');
+    expVal.className = 'ctrl-val';
+    expVal.textContent = `${lightExposureValue.toFixed(2)}×`;
+    expHead.appendChild(expLbl);
+    expHead.appendChild(expVal);
+    const expInput = document.createElement('input');
+    expInput.type = 'range';
+    expInput.className = 'ctrl-range';
+    expInput.min = '0.5';
+    expInput.max = '1.7';
+    expInput.step = '0.05';
+    expInput.value = String(lightExposureValue);
+    expInput.addEventListener('input', () => {
+      lightExposureValue = Number(expInput.value);
+      expVal.textContent = `${lightExposureValue.toFixed(2)}×`;
+      glbViewport?.setLightExposure(lightExposureValue);
+    });
+    expRow.appendChild(expHead);
+    expRow.appendChild(expInput);
+    elStInspectorBody.appendChild(expRow);
+  }
+
+  for (const ctrl of tabControls) {
+    const el = buildControlElement(ctrl, studioBindings, offline);
+    if (ctrl.type === 'button') {
+      el.style.width = '100%';
+    }
+    elStInspectorBody.appendChild(el);
+  }
+
+  // Mini engineering metrics on Design tab
+  if (activeStudioTab === 'design' && (currentSnapshot.metrics?.length ?? 0) > 0) {
+    const mGrid = document.createElement('div');
+    mGrid.className = 'st-metrics-mini';
+    for (const m of (currentSnapshot.metrics ?? []).slice(0, 4)) {
+      const cell = document.createElement('div');
+      cell.className = 'st-metric-mini';
+      const lbl = document.createElement('div');
+      lbl.className = 'metric-label';
+      lbl.textContent = m.label;
+      const val = document.createElement('div');
+      val.className = 'metric-value';
+      val.textContent = m.value;
+      cell.appendChild(lbl);
+      cell.appendChild(val);
+      mGrid.appendChild(cell);
+    }
+    elStInspectorBody.appendChild(mGrid);
+  }
+
+  // Output files summary on Export tab
+  if (activeStudioTab === 'render' && (currentSnapshot.files?.length ?? 0) > 0) {
+    const fLabel = document.createElement('div');
+    fLabel.className = 'st-section-label';
+    fLabel.textContent = 'Workspace Deliverables';
+    elStInspectorBody.appendChild(fLabel);
+
+    const list = document.createElement('div');
+    list.className = 'st-export-list';
+    for (const f of currentSnapshot.files ?? []) {
+      const row = document.createElement('div');
+      row.className = 'st-file-row';
+      row.title = f.path;
+      const title = document.createElement('span');
+      title.textContent = f.title || basenameOf(f.path);
+      const sz = document.createElement('span');
+      sz.className = 'st-file-size';
+      sz.textContent = formatBytes(f.sizeBytes);
+      row.appendChild(title);
+      row.appendChild(sz);
+      list.appendChild(row);
+    }
+    elStInspectorBody.appendChild(list);
+  }
+}
+
+function renderStudioChrome(): void {
+  elCardRoot.classList.add('hidden');
+  elStudioRoot.classList.add('active');
+
+  elStTitle.textContent = currentSnapshot.title?.trim() || 'Hi0 3D Studio';
+  elStDot.className = 'dot';
+  if (backendOnline) {
+    elStDot.classList.add('dot-live');
+    elStBadge.textContent = backendBusy ? 'Syncing' : 'Live';
+  } else {
+    elStDot.classList.add('dot-snapshot');
+    elStBadge.textContent = 'Snapshot';
+  }
+
+  elStOutliner.classList.toggle('collapsed', !outlinerOpen);
+  elStOutliner.classList.toggle('force-open', outlinerOpen);
+
+  const hasImg = Boolean(currentSnapshot.previewDataUrl);
+  const show3d = has3dLoaded && activeVisualMode === '3d';
+  elStCanvas.style.display = show3d ? 'block' : 'none';
+  elStGizmo.style.display = show3d ? 'block' : 'none';
+  elStRenderImg.style.display = !show3d && hasImg ? 'block' : 'none';
+  if (hasImg && currentSnapshot.previewDataUrl && elStRenderImg.src !== currentSnapshot.previewDataUrl) {
+    elStRenderImg.src = currentSnapshot.previewDataUrl;
+  }
+
+  elStView3d.classList.toggle('active', show3d);
+  elStViewRender.classList.toggle('active', !show3d);
+  elStViewRender.style.display = hasImg ? 'inline-block' : 'none';
+
+  const shade: ViewportShadingMode = glbViewport?.getShadingMode() ?? 'studio';
+  elStShadeStudio.classList.toggle('active', shade === 'studio');
+  elStShadeClay.classList.toggle('active', shade === 'clay');
+  elStShadeWire.classList.toggle('active', shade === 'wire');
+  elStBtnSpin.classList.toggle('active', Boolean(glbViewport?.getAutoSpin()));
+
+  elStBtnUndo.disabled = !backendOnline || undoStack.length === 0;
+  elStBtnRedo.disabled = !backendOnline || redoStack.length === 0;
+
+  elStBusy.style.display = backendBusy ? 'flex' : 'none';
+  elStStatusText.textContent =
+    currentSnapshot.statusText?.trim() || currentSnapshot.subtitle?.trim() || 'Ready';
+
+  updateHudStats();
+  if (show3d) glbViewport?.requestRender();
+  renderStudioOutliner();
+  renderStudioInspector(false);
+}
+
 function renderChrome(): void {
+  if (studioMode) {
+    renderStudioChrome();
+    return;
+  }
+  elStudioRoot.classList.remove('active');
+  elCardRoot.classList.remove('hidden');
+
   elTitle.textContent = currentSnapshot.title?.trim() || 'Hi0 Preview';
   const sub = currentSnapshot.subtitle?.trim() || '';
   elSubtitle.textContent = sub;
@@ -683,7 +1211,6 @@ function renderChrome(): void {
   const openHref = currentSnapshot.openUrl || (backendOnline ? backendMeta?.httpUrl : undefined);
   elBtnOpen.style.display = canOpenLinks && openHref ? 'inline-flex' : 'none';
 
-  // Visual preview (3D WebGL2 PBR viewport and/or 2D raytraced/snapshot image)
   const hasImg = Boolean(currentSnapshot.previewDataUrl);
   const show3d = has3dLoaded && activeVisualMode === '3d';
   const showAnyVisual = has3dLoaded || hasImg;
@@ -697,12 +1224,10 @@ function renderChrome(): void {
       elVisualImg.src = currentSnapshot.previewDataUrl;
     }
 
-    // Top-left 3D / Render switcher appears whenever BOTH live 3D and a 2D render exist
     elHudView.style.display = has3dLoaded && hasImg ? 'inline-flex' : 'none';
     elBtnView3d.classList.toggle('active', show3d);
     elBtnViewRender.classList.toggle('active', !show3d);
 
-    // Bottom-left shading & spin pills appear in 3D mode
     elHudShade.style.display = show3d ? 'inline-flex' : 'none';
     const shade: ViewportShadingMode = glbViewport?.getShadingMode() ?? 'studio';
     elBtnShadeStudio.classList.toggle('active', shade === 'studio');
@@ -711,9 +1236,7 @@ function renderChrome(): void {
     elBtnSpin.classList.toggle('active', Boolean(glbViewport?.getAutoSpin()));
 
     updateHudStats();
-    if (show3d) {
-      glbViewport?.requestRender();
-    }
+    if (show3d) glbViewport?.requestRender();
     elVisualBusy.style.display = backendBusy ? 'flex' : 'none';
   } else {
     elVisualWrap.style.display = 'none';
@@ -727,7 +1250,6 @@ function renderChrome(): void {
   elPreviewNote.textContent = note;
   elPreviewNote.style.display = note ? 'block' : 'none';
 
-  // Metrics strip
   const metrics = currentSnapshot.metrics ?? [];
   elMetrics.innerHTML = '';
   if (metrics.length > 0) {
@@ -755,10 +1277,8 @@ function renderChrome(): void {
     elMetrics.style.display = 'none';
   }
 
-  // Controls
-  renderControls();
+  renderCardControls();
 
-  // Markdown
   const md = currentSnapshot.markdown?.trim() || '';
   if (md) {
     elMarkdown.style.display = 'block';
@@ -768,7 +1288,6 @@ function renderChrome(): void {
     elMarkdown.innerHTML = '';
   }
 
-  // Files
   const files = currentSnapshot.files ?? [];
   elFiles.innerHTML = '';
   if (files.length > 0) {
@@ -789,6 +1308,8 @@ function renderChrome(): void {
   elStatusFoot.textContent = statusText;
   elStatusFoot.style.display = statusText ? 'block' : 'none';
 }
+
+// ---------- Lifecycle & Event Wiring ----------
 
 async function loadLiveModelIfConfigured(): Promise<void> {
   if (!backendOnline || !backendMeta?.modelPath || !backendMeta?.token) return;
@@ -837,39 +1358,6 @@ async function probeBackend(): Promise<void> {
   }
 }
 
-elBadge.style.cursor = 'pointer';
-elBadge.title = 'Click to refresh backend connection';
-elBadge.addEventListener('click', () => {
-  if (backendMeta?.token && currentSnapshot.hasBackend) {
-    void probeBackend();
-  }
-});
-
-elBtnView3d.addEventListener('click', () => {
-  if (!has3dLoaded) return;
-  activeVisualMode = '3d';
-  renderChrome();
-});
-
-elBtnViewRender.addEventListener('click', () => {
-  if (!currentSnapshot.previewDataUrl) return;
-  activeVisualMode = 'render';
-  renderChrome();
-});
-
-const setShade = (mode: ViewportShadingMode) => {
-  glbViewport?.setShadingMode(mode);
-  renderChrome();
-};
-elBtnShadeStudio.addEventListener('click', () => setShade('studio'));
-elBtnShadeClay.addEventListener('click', () => setShade('clay'));
-elBtnShadeWire.addEventListener('click', () => setShade('wire'));
-elBtnSpin.addEventListener('click', () => {
-  if (!glbViewport) return;
-  glbViewport.setAutoSpin(!glbViewport.getAutoSpin());
-  renderChrome();
-});
-
 function ingestToolResult(result: unknown): void {
   if (!result || typeof result !== 'object') return;
   const obj = result as Record<string, unknown>;
@@ -882,6 +1370,7 @@ function ingestToolResult(result: unknown): void {
   const sc = obj.structuredContent as PresentSnapshot | undefined;
   if (sc && typeof sc === 'object') {
     currentSnapshot = { ...sc };
+    studioMode = isStudio3dSnapshot(sc);
     const nextValues: Record<string, unknown> = { ...(sc.state ?? {}) };
     for (const c of sc.controls ?? []) {
       if (nextValues[c.id] === undefined && c.value !== undefined) {
@@ -889,6 +1378,8 @@ function ingestToolResult(result: unknown): void {
       }
     }
     controlValues = nextValues;
+    undoStack.length = 0;
+    redoStack.length = 0;
     if (typeof sc.modelBase64 === 'string' && sc.modelBase64.length > 0) {
       if (loadGlbBase64(sc.modelBase64, false)) {
         activeVisualMode = '3d';
@@ -902,17 +1393,141 @@ function ingestToolResult(result: unknown): void {
   }
 }
 
+// Card mode listeners
+elBadge.style.cursor = 'pointer';
+elBadge.addEventListener('click', () => {
+  if (backendMeta?.token && currentSnapshot.hasBackend) void probeBackend();
+});
+elBtnView3d.addEventListener('click', () => {
+  if (!has3dLoaded) return;
+  activeVisualMode = '3d';
+  renderChrome();
+});
+elBtnViewRender.addEventListener('click', () => {
+  if (!currentSnapshot.previewDataUrl) return;
+  activeVisualMode = 'render';
+  renderChrome();
+});
+const setShade = (mode: ViewportShadingMode) => {
+  glbViewport?.setShadingMode(mode);
+  renderChrome();
+};
+elBtnShadeStudio.addEventListener('click', () => setShade('studio'));
+elBtnShadeClay.addEventListener('click', () => setShade('clay'));
+elBtnShadeWire.addEventListener('click', () => setShade('wire'));
+elBtnSpin.addEventListener('click', () => {
+  if (!glbViewport) return;
+  glbViewport.setAutoSpin(!glbViewport.getAutoSpin());
+  renderChrome();
+});
 elBtnOpen.addEventListener('click', () => {
   const href = currentSnapshot.openUrl || backendMeta?.httpUrl;
-  if (href) {
-    void app.openLink({ url: href });
-  }
+  if (href) void app.openLink({ url: href });
+});
+
+// Studio 3-pane listeners
+elStBadgeWrap.style.cursor = 'pointer';
+elStBadgeWrap.addEventListener('click', () => {
+  if (backendMeta?.token && currentSnapshot.hasBackend) void probeBackend();
+});
+elStBtnOutliner.addEventListener('click', () => {
+  outlinerOpen = !outlinerOpen;
+  renderChrome();
+});
+elStView3d.addEventListener('click', () => {
+  if (!has3dLoaded) return;
+  activeVisualMode = '3d';
+  renderChrome();
+});
+elStViewRender.addEventListener('click', () => {
+  if (!currentSnapshot.previewDataUrl) return;
+  activeVisualMode = 'render';
+  renderChrome();
+});
+elStShadeStudio.addEventListener('click', () => setShade('studio'));
+elStShadeClay.addEventListener('click', () => setShade('clay'));
+elStShadeWire.addEventListener('click', () => setShade('wire'));
+elStBtnSpin.addEventListener('click', () => {
+  if (!glbViewport) return;
+  glbViewport.setAutoSpin(!glbViewport.getAutoSpin());
+  renderChrome();
+});
+
+for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-cam]'))) {
+  btn.addEventListener('click', () => {
+    const preset = btn.dataset.cam as ViewportCameraPreset;
+    if (activeVisualMode !== '3d' && has3dLoaded) activeVisualMode = '3d';
+    glbViewport?.setCameraPreset(preset);
+    renderChrome();
+  });
+}
+
+for (const tabBtn of Array.from(document.querySelectorAll<HTMLButtonElement>('.st-tab'))) {
+  tabBtn.addEventListener('click', () => {
+    const tab = tabBtn.dataset.tab as StudioTab;
+    if (!tab || tab === activeStudioTab) return;
+    activeStudioTab = tab;
+    for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>('.st-tab'))) {
+      b.classList.toggle('active', b.dataset.tab === tab);
+    }
+    renderStudioInspector(true);
+  });
+}
+
+elStBtnUndo.addEventListener('click', () => {
+  const prev = undoStack.pop();
+  if (!prev) return;
+  redoStack.push({ ...controlValues });
+  controlValues = { ...prev };
+  renderStudioInspector(false);
+  void triggerBackendAction('__restore__', prev, false);
+});
+
+elStBtnRedo.addEventListener('click', () => {
+  const next = redoStack.pop();
+  if (!next) return;
+  undoStack.push({ ...controlValues });
+  controlValues = { ...next };
+  renderStudioInspector(false);
+  void triggerBackendAction('__restore__', next, false);
+});
+
+elStBtnAttachCtx.addEventListener('click', () => {
+  const partName = glbViewport?.getSelectedPart();
+  if (!partName || !canUpdateModelContext) return;
+  const part = sceneParts.find((p) => p.name === partName);
+  const summary = JSON.stringify({
+    studio: currentSnapshot.title,
+    selectedPart: partName,
+    material: part?.materialName,
+    triangles: part?.triangles,
+    dimensionsMm: lastDimsMm,
+    state: controlValues,
+  });
+  void app
+    .updateModelContext({
+      content: [
+        {
+          type: 'text',
+          text: `Selected 3D part in Hi0 Studio: ${summary}`,
+        },
+      ],
+    })
+    .then(() => {
+      currentSnapshot = {
+        ...currentSnapshot,
+        statusText: `Attached "${partName}" context to your next chat message`,
+      };
+      renderChrome();
+    })
+    .catch(() => undefined);
 });
 
 app.ontoolinput = (input) => {
   const args = (input as { arguments?: Record<string, unknown> } | undefined)?.arguments;
   if (args && typeof args.title === 'string' && !currentSnapshot.title) {
     currentSnapshot = { ...currentSnapshot, title: args.title };
+    if (args.layout === 'studio_3d') studioMode = true;
     renderChrome();
   }
 };
@@ -933,6 +1548,7 @@ async function bootstrap(): Promise<void> {
     const caps = app.getHostCapabilities();
     canCallServerTools = Boolean(caps?.serverTools !== undefined);
     canOpenLinks = Boolean(caps?.openLinks !== undefined);
+    canUpdateModelContext = Boolean(caps?.updateModelContext !== undefined);
     renderChrome();
     if (backendMeta?.token && currentSnapshot.hasBackend && !backendOnline) {
       void probeBackend();
