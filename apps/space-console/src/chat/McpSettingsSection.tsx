@@ -984,24 +984,23 @@ export function McpSettingsSection({
 
   return (
     <div className="hi0-pref-stack">
-      <div className="hi0-macset__toolbar" style={{ justifyContent: 'flex-end' }}>
-        <ArcButton
-          size="sm"
-          variant="secondary"
-          loading={loading}
-          onClick={() => void loadHostClientsAndUsers()}
-        >
-          <RefreshCw size={12} aria-hidden="true" />
-          <span>{t('common.refresh')}</span>
-        </ArcButton>
-      </div>
-
       {error ? <ArcAlert tone="danger" title={error} /> : null}
 
       {/* Section 1: Registered & Connected AI Users (Front & Center) */}
       {hasRegistered ? (
         <div>
-          <div className="hi0-macset__section-label">{t('settings.mcp.registeredSection')}</div>
+          <div className="hi0-macset__section-head">
+            <span className="hi0-macset__section-label">{t('settings.mcp.registeredSection')}</span>
+            <ArcButton
+              size="sm"
+              variant="ghost"
+              loading={loading}
+              onClick={() => void loadHostClientsAndUsers()}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              <span>{t('common.refresh')}</span>
+            </ArcButton>
+          </div>
           <div className="hi0-macset__group">
             <div className="hi0-ai-grid">
               {registeredBuiltins.map((client) => {
@@ -1088,7 +1087,20 @@ export function McpSettingsSection({
       {/* Section 2: Auto-Detected Installed Clients + Custom Add */}
       {detectedUnconnected.length > 0 || !hasRegistered ? (
         <div>
-          <div className="hi0-macset__section-label">{t('settings.mcp.detectedSection')}</div>
+          <div className="hi0-macset__section-head">
+            <span className="hi0-macset__section-label">{t('settings.mcp.detectedSection')}</span>
+            {!hasRegistered ? (
+              <ArcButton
+                size="sm"
+                variant="ghost"
+                loading={loading}
+                onClick={() => void loadHostClientsAndUsers()}
+              >
+                <RefreshCw size={12} aria-hidden="true" />
+                <span>{t('common.refresh')}</span>
+              </ArcButton>
+            ) : null}
+          </div>
           <div className="hi0-macset__group">
             <div className="hi0-ai-grid">
               {detectedUnconnected.map((client) => (
