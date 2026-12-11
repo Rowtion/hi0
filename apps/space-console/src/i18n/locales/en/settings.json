@@ -519,5 +519,16 @@
   "settings.network.allowedDomainsAria": "Allowed outbound domains",
   "settings.network.addDomain": "Add",
   "settings.network.removeDomainAria": "Remove {{domain}}",
-  "settings.network.applyError": "Failed to apply network policy"
+  "settings.network.applyError": "Failed to apply network policy",
+  "settings.network.blockedDomains": "Blocked domains",
+  "settings.network.clearViolations": "Clear",
+  "settings.credentials.section": "API Credentials (Zero-Custody)",
+  "settings.credentials.envVarPlaceholder": "ENV_VAR (e.g. GITHUB_TOKEN)",
+  "settings.credentials.hostsPlaceholder": "Allowed hosts (e.g. api.github.com)",
+  "settings.credentials.secretPlaceholder": "Secret value (stays on host)",
+  "settings.credentials.add": "Bind",
+  "settings.credentials.copySentinel": "Copy sentinel",
+  "settings.credentials.revoke": "Revoke",
+  "settings.credentials.validationError": "Enter ENV_VAR, host, and secret value",
+  "settings.credentials.saveFailed": "Failed to save binding"
 }

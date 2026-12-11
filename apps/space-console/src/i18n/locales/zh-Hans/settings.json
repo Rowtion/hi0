@@ -519,5 +519,16 @@
   "settings.network.allowedDomainsAria": "允许访问的域名",
   "settings.network.addDomain": "添加",
   "settings.network.removeDomainAria": "移除 {{domain}}",
-  "settings.network.applyError": "应用网络策略失败"
+  "settings.network.applyError": "应用网络策略失败",
+  "settings.network.blockedDomains": "已拦截域名",
+  "settings.network.clearViolations": "清空",
+  "settings.credentials.section": "API 凭据代换（零托管）",
+  "settings.credentials.envVarPlaceholder": "环境变量名（如 GITHUB_TOKEN）",
+  "settings.credentials.hostsPlaceholder": "允许域名（如 api.github.com）",
+  "settings.credentials.secretPlaceholder": "真实密钥（仅存宿主机）",
+  "settings.credentials.add": "绑定",
+  "settings.credentials.copySentinel": "复制占位符",
+  "settings.credentials.revoke": "撤销",
+  "settings.credentials.validationError": "请填写环境变量名、允许域名与密钥",
+  "settings.credentials.saveFailed": "保存凭据绑定失败"
 }

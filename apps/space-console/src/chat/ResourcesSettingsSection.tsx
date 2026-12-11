@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'r
 import { X } from 'lucide-react';
 import { ArcBadge, ArcButton } from '../ui/arc';
 import { useI18n, type LocaleId } from '../i18n';
+import { CredentialBindingsSection } from './CredentialBindingsSection';
 import type { RuntimeGpuInfo, RuntimeResourcesInfo } from './SettingsModal';
 import './settings-macos.css';
 
@@ -550,6 +551,15 @@ export function ResourcesSettingsSection({
           ) : null}
         </div>
       </div>
+
+      <CredentialBindingsSection
+        active={active}
+        demoMode={demoMode}
+        onQuickAllowDomain={async (host) => {
+          const next = Array.from(new Set([...allowedDomains, host]));
+          await saveNetworkPolicy({ mode: 'allowlist', allowedDomains: next });
+        }}
+      />
 
       {!demoMode && restartRequired && onResetVm ? (
         <div className="hi0-macset__notice">
