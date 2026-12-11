@@ -7,6 +7,7 @@ import {
   ExternalLink,
   LoaderCircle,
   Minimize2,
+  MoreHorizontal,
   Package,
   Palette,
   Pin,
@@ -40,7 +41,6 @@ import {
   AppIcon,
   SystemLauncherIcon,
   SystemSettingsIcon,
-  SystemStoreIcon,
 } from './AppIcon';
 import {
   AgentActivityDrawer,
@@ -55,7 +55,6 @@ import {
   type ContextMenuEntry,
   type ContextMenuState,
 } from './SystemContextMenu';
-import type { AppStoreMode } from './chat/AppStoreModal';
 import { HostFolderApprovalBanner } from './chat/HostFolderApprovalBanner';
 import { HandoffBanner } from './chat/HandoffBanner';
 import type { RuntimeGpuInfo, RuntimeResourcesInfo, SettingsRouteId } from './chat/SettingsModal';
@@ -72,9 +71,6 @@ import type { IslandCustomAgentUser } from './components/DynamicIslandConnectVie
 
 const SettingsModal = lazy(() =>
   import('./chat/SettingsModal').then((m) => ({ default: m.SettingsModal })),
-);
-const AppStoreModal = lazy(() =>
-  import('./chat/AppStoreModal').then((m) => ({ default: m.AppStoreModal })),
 );
 const Hi0Onboarding = lazy(() =>
   import('./onboarding/Hi0Onboarding').then((m) => ({ default: m.Hi0Onboarding })),
@@ -576,8 +572,6 @@ export function App() {
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launcherCategory, setLauncherCategory] = useState<'all' | UnifiedAppCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [appStoreOpen, setAppStoreOpen] = useState(false);
-  const [appStoreMode, setAppStoreMode] = useState<AppStoreMode>('discover');
   const [uninstallingAppId, setUninstallingAppId] = useState<string | null>(null);
   const [confirmUninstallApp, setConfirmUninstallApp] = useState<GuestAppInfo | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -1200,16 +1194,16 @@ export function App() {
         return;
       }
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
-        if (settingsOpen || appStoreOpen) return;
+        if (settingsOpen) return;
         ev.preventDefault();
         setLauncherOpen((prev) => !prev);
-      } else if (ev.key === 'Escape' && launcherOpen && !appStoreOpen) {
+      } else if (ev.key === 'Escape' && launcherOpen) {
         setLauncherOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [controlState, demoMode, embedMode, launcherOpen, appStoreOpen, settingsOpen, osOnboardingOpen, onboardingDefaultDir]);
+  }, [controlState, demoMode, embedMode, launcherOpen, settingsOpen, osOnboardingOpen, onboardingDefaultDir]);
 
   useEffect(() => {
     if (controlState !== 'AGENT_CONTROL') return;
@@ -1326,8 +1320,6 @@ export function App() {
   quickLookPathRef.current = quickLookPath;
   const settingsOpenRef = useRef(settingsOpen);
   settingsOpenRef.current = settingsOpen;
-  const appStoreOpenRef = useRef(appStoreOpen);
-  appStoreOpenRef.current = appStoreOpen;
   const statusReady = status !== null;
 
   useEffect(() => {
@@ -1379,7 +1371,7 @@ export function App() {
       !controlLockedRef.current &&
       Date.now() - lastHumanInputAtRef.current >= 1500
     ) {
-      if (quickLookPathRef.current || settingsOpenRef.current || appStoreOpenRef.current) {
+      if (quickLookPathRef.current || settingsOpenRef.current) {
         return;
       }
       const baseline = agentRunBaselineRef.current;
@@ -1411,8 +1403,7 @@ export function App() {
           prevControlStateForPreviewRef.current !== 'HUMAN_TAKEOVER' ||
           controlLockedRef.current ||
           quickLookPathRef.current ||
-          settingsOpenRef.current ||
-          appStoreOpenRef.current
+          settingsOpenRef.current
         ) {
           return;
         }
@@ -1925,7 +1916,12 @@ export function App() {
   );
 
   const openAppContextMenu = useCallback(
-    (ev: React.MouseEvent, item: GuestAppInfo, source: 'launcher' | 'dock') => {
+    (
+      ev: React.MouseEvent,
+      item: GuestAppInfo,
+      source: 'launcher' | 'dock',
+      anchor?: { x: number; y: number },
+    ) => {
       ev.preventDefault();
       ev.stopPropagation();
       const matched = findMatchingWindows(windows, item);
@@ -1949,13 +1945,16 @@ export function App() {
             : t('menu.app.installAndOpen'),
           icon: <ExternalLink size={14} aria-hidden="true" />,
           onSelect: () => {
+            if (source === 'launcher') {
+              setLauncherOpen(false);
+            }
             if (nativeId) {
               if (nativeState?.open) {
                 focusNativeApp(nativeId);
               } else {
                 openNativeApp(nativeId);
               }
-            } else if (source === 'dock' && matched.length > 0) {
+            } else if (matched.length > 0) {
               matched[0].raise();
             } else {
               void launchOrInstallApp(item.id);
@@ -1990,7 +1989,7 @@ export function App() {
         });
       }
 
-      if (source === 'dock' && (matched.length > 0 || isNativeOpen)) {
+      if (matched.length > 0 || isNativeOpen) {
         items.push(
           { type: 'separator', id: 'sep-close' },
           {
@@ -2025,7 +2024,11 @@ export function App() {
         );
       }
 
-      setContextMenu({ x: ev.clientX, y: ev.clientY, items });
+      setContextMenu({
+        x: anchor?.x ?? ev.clientX,
+        y: anchor?.y ?? ev.clientY,
+        items,
+      });
     },
     [
       closeNativeApp,
@@ -2149,20 +2152,6 @@ export function App() {
           pinnedInDock: false,
         });
       }
-      const storeTitle = t('catalog.app.store');
-      if (!q || storeTitle.toLowerCase().includes(q) || 'hi0 apps 应用 管理 安装 manager store'.includes(q)) {
-        systemEntries.push({
-          id: '__hi0_store__',
-          title: storeTitle,
-          category: 'utility',
-          kind: 'catalog',
-          installed: true,
-          preinstalled: true,
-          running: appStoreOpen,
-          pid: null,
-          pinnedInDock: false,
-        });
-      }
       const settingsTitle = t('catalog.app.settings');
       if (!q || settingsTitle.toLowerCase().includes(q) || '设置 系统设置 settings 偏好 preferences'.includes(q)) {
         systemEntries.push({
@@ -2181,7 +2170,7 @@ export function App() {
     if (launcherCategory === 'all' || q) return [...base, ...systemEntries];
     const filtered = base.filter((app) => resolveUnifiedAppCategory(app) === launcherCategory);
     return launcherCategory === 'utility' ? [...filtered, ...systemEntries] : filtered;
-  }, [apps, searchQuery, launcherCategory, appStoreOpen, settingsOpen, nativeApps.activity.open, t]);
+  }, [apps, searchQuery, launcherCategory, settingsOpen, nativeApps.activity.open, t]);
 
   const handleLauncherItemActivate = useCallback(
     (appId: string) => {
@@ -2192,13 +2181,6 @@ export function App() {
         setLauncherOpen(false);
         setSearchQuery('');
         openNativeApp('activity');
-        return;
-      }
-      if (appId === '__hi0_store__') {
-        setLauncherOpen(false);
-        setSearchQuery('');
-        setAppStoreMode('discover');
-        setAppStoreOpen(true);
         return;
       }
       if (appId === '__hi0_settings__') {
@@ -2678,23 +2660,6 @@ export function App() {
           );
         })}
 
-        <ArcTooltip content={t('catalog.app.store')}>
-          <button
-            type="button"
-            className="hi0-dock__item"
-            data-open={appStoreOpen}
-            data-active={appStoreOpen}
-            aria-label={t('catalog.app.store')}
-            onClick={() => {
-              setAppStoreMode('discover');
-              setAppStoreOpen((prev) => !prev);
-            }}
-          >
-            <SystemStoreIcon size={34} />
-            <span className="hi0-dock__dot" data-open={appStoreOpen} aria-hidden="true" />
-          </button>
-        </ArcTooltip>
-
         <ArcTooltip
           content={
             hasUpdateAvailable && updateInfo?.latestVersion
@@ -2895,7 +2860,6 @@ export function App() {
                     const renderTile = (item: GuestAppInfo, showInstallBadge: boolean) => {
                       const isBuiltinModal =
                         item.id === '__hi0_activity__' ||
-                        item.id === '__hi0_store__' ||
                         item.id === '__hi0_settings__';
                       const installed = item.installed;
                       const isRunning =
@@ -2935,6 +2899,24 @@ export function App() {
                             <span className="hi0-launcher__name">{title}</span>
                             {isRunning ? <span className="hi0-launcher__dot" aria-hidden="true" /> : null}
                           </button>
+
+                          {!isBuiltinModal && !isInstalling ? (
+                            <button
+                              type="button"
+                              className="hi0-launcher__tile-menu"
+                              aria-label={`${title} · ${locale.startsWith('zh') ? '管理' : 'Manage'}`}
+                              title={title}
+                              onClick={(ev) => {
+                                const rect = ev.currentTarget.getBoundingClientRect();
+                                openAppContextMenu(ev, item, 'launcher', {
+                                  x: Math.round(rect.left),
+                                  y: Math.round(rect.bottom + 4),
+                                });
+                              }}
+                            >
+                              <MoreHorizontal size={13} strokeWidth={2.1} aria-hidden="true" />
+                            </button>
+                          ) : null}
                         </div>
                       );
                     };
@@ -3074,32 +3056,6 @@ export function App() {
                   )
                   .catch(() => null);
               }
-            }}
-          />
-        </Suspense>
-      ) : null}
-
-      {appStoreOpen ? (
-        <Suspense fallback={null}>
-          <AppStoreModal
-            open={appStoreOpen}
-            demoMode={demoMode}
-            onDemoUnsupported={showDemoUnsupported}
-            initialMode={appStoreMode}
-            onOpenChange={setAppStoreOpen}
-            apps={apps}
-            windows={windows}
-            pinnedDockSet={pinnedDockSet}
-            onTogglePinDock={togglePinDock}
-            onAppsUpdated={(nextApps) => {
-              if (nextApps && nextApps.length > 0) {
-                setApps(nextApps);
-              } else {
-                void refreshStatus();
-              }
-            }}
-            onLaunchApp={(appId) => {
-              void launchOrInstallApp(appId);
             }}
           />
         </Suspense>

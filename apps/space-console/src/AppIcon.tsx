@@ -940,7 +940,7 @@ export function SystemSettingsIcon({ size = 34 }: { size?: number }) {
   );
 }
 
-export function SystemStoreIcon({ size = 34 }: { size?: number }) {
+function SystemStoreIcon({ size = 34 }: { size?: number }) {
   const uid = useId();
   const topId = `${uid}-top`;
   const midId = `${uid}-mid`;
