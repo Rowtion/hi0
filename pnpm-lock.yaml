@@ -78,8 +78,8 @@ importers:
         specifier: ^16.39.0
         version: 16.39.0
       wland:
-        specifier: 0.1.0-261125-0023837
-        version: 0.1.0-261125-0023837
+        specifier: 0.1.0-261208-e72f4c9
+        version: 0.1.0-261208-e72f4c9
     devDependencies:
       '@types/react':
         specifier: ^19.2.0
@@ -230,8 +230,8 @@ importers:
         specifier: workspace:*
         version: link:../protocol
       wland:
-        specifier: 0.1.0-261125-0023837
-        version: 0.1.0-261125-0023837
+        specifier: 0.1.0-261208-e72f4c9
+        version: 0.1.0-261208-e72f4c9
       ws:
         specifier: ^8.18.3
         version: 8.23.1
@@ -2634,8 +2634,8 @@ packages:
     engines: {node: '>= 8'}
     hasBin: true
 
-  wland@0.1.0-261125-0023837:
-    resolution: {integrity: sha512-MYZxL0g8ZYkraRWNCbZjHB7cNLtCgJ6EEqQsVUuX8Sp1K2k3ymmgugd/JmF5ghv6bgLGENXUGdbhElQ4UBc2sg==}
+  wland@0.1.0-261208-e72f4c9:
+    resolution: {integrity: sha512-39fQYg5H8MpqIjk5wNiKUWgLmUt7lDdP6awqsVP3YmWY7tATM5pJkilF0efVVWQyQfmyuisKUgXj7+eVpdcvzw==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -4881,7 +4881,7 @@ snapshots:
     dependencies:
       isexe: 2.0.0
 
-  wland@0.1.0-261125-0023837: {}
+  wland@0.1.0-261208-e72f4c9: {}
 
   workerd@1.20261201.1:
     optionalDependencies:
