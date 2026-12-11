@@ -2,11 +2,15 @@
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import {
+  buildToolListForClient,
+  clientSupportsMcpApps,
   CODE_MODE_MCP_TOOL_DEFINITIONS,
   HI0_AGENT_PROACTIVE_GUIDE,
   HI0_BEHAVIOR_CHARTER,
   HI0_CODE_MODE_INSTRUCTIONS,
   HI0_PURE_WAYLAND_POLICY_NOTE,
+  MCP_APP_EXTENSION_ID,
+  MCP_APP_MIME_TYPE,
 } from '@hi0/wland-hub';
 import { MCP_TOOL_CATALOG } from './index.js';
 
@@ -43,7 +47,13 @@ async function handleToolCall(
   clientName: string,
   userId?: string,
   sessionId?: string,
-): Promise<{ content: Array<Record<string, unknown>>; isError: boolean }> {
+  supportsMcpApps = false,
+): Promise<{
+  content: Array<Record<string, unknown>>;
+  isError: boolean;
+  structuredContent?: Record<string, unknown>;
+  _meta?: Record<string, unknown>;
+}> {
   const name = typeof params?.name === 'string' ? params.name : '';
   const args =
     params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
@@ -76,6 +86,9 @@ async function handleToolCall(
     if (sessionId) {
       headers['Mcp-Session-Id'] = sessionId;
     }
+    if (supportsMcpApps) {
+      headers['X-Hi0-Mcp-Apps'] = '1';
+    }
     const res = await fetch(`${hubUrl}/api/mcp/call`, {
       method: 'POST',
       headers,
@@ -86,8 +99,26 @@ async function handleToolCall(
     const body = (await res.json()) as {
       ok?: boolean;
       data?: Record<string, unknown>;
+      _meta?: Record<string, unknown>;
+      mcpAppResult?: {
+        isError: boolean;
+        content: Array<Record<string, unknown>>;
+        structuredContent?: Record<string, unknown>;
+        _meta?: Record<string, unknown>;
+      };
       [key: string]: unknown;
     };
+
+    if (body.mcpAppResult && typeof body.mcpAppResult === 'object') {
+      return body.mcpAppResult;
+    }
+
+    const resultMeta =
+      body._meta && typeof body._meta === 'object' && !Array.isArray(body._meta)
+        ? body._meta
+        : undefined;
+    const cleanBody: Record<string, unknown> = { ...body };
+    delete cleanBody._meta;
 
     if (
       body.ok &&
@@ -103,13 +134,14 @@ async function handleToolCall(
       const sanitizedData = { ...body.data };
       delete sanitizedData.screenshotBase64;
       delete sanitizedData.screenshotMimeType;
-      const summary = { ...body, data: sanitizedData };
+      const summary = { ...cleanBody, data: sanitizedData };
       return {
         isError: false,
         content: [
           { type: 'image', data: imageBase64, mimeType },
           { type: 'text', text: JSON.stringify(summary) },
         ],
+        ...(resultMeta ? { _meta: resultMeta } : {}),
       };
     }
 
@@ -127,19 +159,21 @@ async function handleToolCall(
       const mimeType = typeof body.data.mimeType === 'string' ? body.data.mimeType : 'image/png';
       const sanitizedData = { ...body.data };
       delete sanitizedData.dataBase64;
-      const summary = { ...body, data: sanitizedData };
+      const summary = { ...cleanBody, data: sanitizedData };
       return {
         isError: false,
         content: [
           { type: 'image', data: imageBase64, mimeType },
           { type: 'text', text: JSON.stringify(summary) },
         ],
+        ...(resultMeta ? { _meta: resultMeta } : {}),
       };
     }
 
     return {
       isError: !body.ok,
-      content: [{ type: 'text', text: JSON.stringify(body) }],
+      content: [{ type: 'text', text: JSON.stringify(cleanBody) }],
+      ...(resultMeta ? { _meta: resultMeta } : {}),
     };
   } catch (err) {
     return {
@@ -180,7 +214,8 @@ function isConcurrentReadOnlyRequest(msg: JsonRpcRequest): boolean {
       toolName === 'hi0_search' ||
       toolName === 'ui_observe' ||
       toolName === 'ui_screenshot' ||
-      toolName === 'hi0_screenshot'
+      toolName === 'hi0_screenshot' ||
+      toolName === 'hi0_app_frame'
     ) {
       return true;
     }
@@ -203,6 +238,7 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
   let clientName = explicitUser || 'mcp-stdio';
   const stdioSessionId = `stdio_${randomUUID().slice(0, 12)}`;
   let clientSupportsRoots = false;
+  let supportsMcpApps = false;
   let rootsSynced = false;
   let serverReqSeq = 0;
   const pendingClientResponses = new Map<
@@ -353,10 +389,18 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
         }
         const caps = msg.params?.capabilities as { roots?: unknown } | undefined;
         clientSupportsRoots = Boolean(caps && typeof caps === 'object' && caps.roots !== undefined);
+        supportsMcpApps = clientSupportsMcpApps(msg.params);
         const legacyMode = process.env.HI0_MCP_LEGACY_TOOLS === '1';
         sendResult(id, {
           protocolVersion: clientVersion,
-          capabilities: { tools: {}, resources: {}, prompts: {} },
+          capabilities: {
+            tools: {},
+            resources: {},
+            prompts: {},
+            ...(supportsMcpApps
+              ? { extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } }
+              : {}),
+          },
           serverInfo: SERVER_INFO,
           instructions: legacyMode
             ? `Connected to Hi0 (isolated Linux ARM64 desktop). ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, and hi0://apps/<appId>/guide. For login/2FA, call human_takeover (Hi0 never stores passwords). ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}`
@@ -377,11 +421,7 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
         const legacyMode = process.env.HI0_MCP_LEGACY_TOOLS === '1';
         const activeTools = legacyMode ? MCP_TOOL_CATALOG : CODE_MODE_MCP_TOOL_DEFINITIONS;
         sendResult(id, {
-          tools: activeTools.map((t) => ({
-            name: t.name,
-            description: t.description,
-            inputSchema: t.inputSchema,
-          })),
+          tools: buildToolListForClient(activeTools, supportsMcpApps),
         });
         return;
       }
@@ -498,6 +538,7 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
           clientName,
           explicitUser || clientName,
           stdioSessionId,
+          supportsMcpApps,
         );
         if (hasId) sendResult(id, result);
         return;

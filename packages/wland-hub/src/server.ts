@@ -160,6 +160,15 @@ import {
 } from './mcp-behavior.js';
 import { createMcpHttpRouteHandler } from './routes/mcp-http-routes.js';
 import {
+  buildMcpAppResourceDescriptor,
+  createMcpAppLiveController,
+  HI0_MCP_APP_RESOURCE_URI,
+  isHi0McpAppHiddenTool,
+  isHi0McpAppViewTool,
+  McpViewerGrantStore,
+  readHi0McpAppResource,
+} from './mcp-app.js';
+import {
   DevPortProxyManager,
   parsePortlessHost,
   resolveDevPortsConfigPath,
@@ -780,6 +789,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     activeCodeModeAborts.clear();
   };
   let lastHumanClientId = options.initialControllerClientId ?? 'local-console';
+  let mcpAppLiveRef: ReturnType<typeof createMcpAppLiveController> | null = null;
   const autoYieldOnAgentTask = options.autoYieldOnAgentTask ?? false;
   if (options.initialControlState === 'HUMAN_TAKEOVER') {
     const initLocked = options.initialControlLocked ?? true;
@@ -922,7 +932,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
       void performHumanHandback(clientId, true);
       return;
     }
-    shadow?.disconnect();
+    if (clientId.startsWith('mcp-app:')) {
+      void shadow?.ensureConnected(2500).catch(() => null);
+    } else if ((mcpAppLiveRef?.activeViewerCount() ?? 0) === 0) {
+      shadow?.disconnect();
+    }
     lastHumanClientId = clientId;
     if (!effectiveLocked && prevSnap.locked) {
       void wipeGuestClipboard();
@@ -1460,7 +1474,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
     upstreamWsUrl: upstreamDisplayWsUrl,
     canForwardInput: (clientId) => {
       if (clientId === SHADOW_CLIENT_ID) {
-        return arbiter.getSnapshot().state === 'AGENT_CONTROL';
+        const snap = arbiter.getSnapshot();
+        if (snap.state === 'AGENT_CONTROL') return true;
+        return (
+          (snap.state === 'HUMAN_TAKEOVER' || snap.state === 'AWAITING_HUMAN') &&
+          typeof snap.controllerClientId === 'string' &&
+          snap.controllerClientId.startsWith('mcp-app:')
+        );
       }
       return arbiter.canForwardClientDisplayCall(clientId);
     },
@@ -1943,7 +1963,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
         };
       },
       onTakeoverRequested: (takeoverReq) => {
-        shadow?.disconnect();
+        if ((mcpAppLiveRef?.activeViewerCount() ?? 0) === 0) {
+          shadow?.disconnect();
+        }
         const snap = arbiter.getSnapshot();
         seq += 1;
         broadcastControlEvent({
@@ -3557,10 +3579,47 @@ export async function createHubServer(options: HubServerOptions = {}) {
       .map((p) => ({ name: String(p.name), version: String(p.version ?? '') }));
   }
 
+  const getMcpAppHttpOrigin = (): string => {
+    if (demoMcpUrl) {
+      try {
+        return new URL(demoMcpUrl).origin;
+      } catch {
+        // Fall back to loopback origin
+      }
+    }
+    return `http://${host}:${actualPort ?? port}`;
+  };
+
+  const mcpViewerGrants = new McpViewerGrantStore();
+  const mcpAppLive = createMcpAppLiveController({
+    arbiter,
+    shadow,
+    vm: options.vm,
+    grantStore: mcpViewerGrants,
+    getHttpOrigin: getMcpAppHttpOrigin,
+    getActivePhase: () => {
+      const running = activityLog.find((ent) => ent.status === 'running');
+      return running?.phaseTitle || running?.summary || running?.tool || null;
+    },
+    performHumanTakeover,
+    performHumanHandback: (clientId, clearClipboard) => {
+      const snap = arbiter.getSnapshot();
+      return performHumanHandback(snap.controllerClientId ?? clientId, clearClipboard);
+    },
+  });
+  mcpAppLiveRef = mcpAppLive;
+
   const mcpHttpRoutes = createMcpHttpRouteHandler({
     demoMode,
     mcpToolMode,
     getActivePort: () => actualPort ?? port,
+    mcpApp: {
+      buildViewerMeta: mcpAppLive.buildViewerMeta,
+      buildResourceDescriptor: () => buildMcpAppResourceDescriptor(getMcpAppHttpOrigin()),
+      readAppResource: () => readHi0McpAppResource(getMcpAppHttpOrigin()),
+      handleHiddenToolCall: mcpAppLive.handleHiddenToolCall,
+      revokeSession: (sid) => mcpViewerGrants.revokeSession(sid),
+    },
     osUsers,
     hostFsRelay,
     traceRecorder,
@@ -4214,7 +4273,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
       const vmSt = options.vm ? await options.vm.status().catch(() => null) : null;
       sendJson(res, 200, {
         ok: true,
-        resources: listMcpResources(vmSt?.apps ?? []),
+        resources: [
+          ...listMcpResources(vmSt?.apps ?? []),
+          buildMcpAppResourceDescriptor(getMcpAppHttpOrigin()),
+        ],
         resourceTemplates: MCP_RESOURCE_TEMPLATES,
       });
       return;
@@ -4223,6 +4285,15 @@ export async function createHubServer(options: HubServerOptions = {}) {
     if (req.method === 'POST' && url.pathname === '/api/mcp/resources/read') {
       const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
       const uri = typeof body.uri === 'string' ? body.uri.trim() : '';
+      if (uri === HI0_MCP_APP_RESOURCE_URI) {
+        const appRes = readHi0McpAppResource(getMcpAppHttpOrigin());
+        if (!appRes) {
+          sendJson(res, 404, { ok: false, error: `MCP App bundle unavailable: ${uri}` });
+          return;
+        }
+        sendJson(res, 200, { ok: true, ...appRes });
+        return;
+      }
       const userId =
         typeof req.headers['x-hi0-user'] === 'string' ? req.headers['x-hi0-user'].trim() : undefined;
       const [vmSt, envInfo] = await Promise.all([
@@ -4455,7 +4526,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
         url.searchParams.get('sessionId')?.trim() ||
         (typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : '');
       const cleared = sessionId ? hostFsRelay.clearSessionRoots(sessionId) : false;
-      if (sessionId) traceRecorder.endSessionBucket(sessionId);
+      if (sessionId) {
+        traceRecorder.endSessionBucket(sessionId);
+        mcpViewerGrants.revokeSession(sessionId);
+      }
       sendJson(res, 200, { ok: true, cleared });
       return;
     }
@@ -5118,18 +5192,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
       try {
         const body = await readJsonBody(req);
         const toolName = String(body.tool ?? '');
-        if (!ALL_MCP_TOOL_NAMES.includes(toolName as McpToolName)) {
-          const snap = arbiter.getSnapshot();
-          sendJson(res, 400, {
-            ok: false,
-            epoch: snap.epoch,
-            controlState: snap.state,
-            error: { code: 'ACTION_BLOCKED', message: `Unknown MCP tool: ${toolName}` },
-            disposition: { delivery: 'not_delivered', retry: 'safe' },
-          });
-          return;
-        }
-        const tool = toolName as McpToolName;
         const input =
           body.input && typeof body.input === 'object' && !Array.isArray(body.input)
             ? (body.input as Record<string, unknown>)
@@ -5154,6 +5216,29 @@ export async function createHubServer(options: HubServerOptions = {}) {
             : typeof body.sessionId === 'string'
               ? body.sessionId.trim()
               : undefined;
+
+        if (isHi0McpAppHiddenTool(toolName)) {
+          const effectiveUser = userHeader || clientHeader || 'mcp-stdio';
+          const hiddenRes = await mcpAppLive.handleHiddenToolCall(toolName, input, {
+            sessionKey: sessionHeader || effectiveUser,
+            userId: effectiveUser,
+          });
+          sendJson(res, 200, { ok: !hiddenRes.isError, mcpAppResult: hiddenRes });
+          return;
+        }
+
+        if (!ALL_MCP_TOOL_NAMES.includes(toolName as McpToolName)) {
+          const snap = arbiter.getSnapshot();
+          sendJson(res, 400, {
+            ok: false,
+            epoch: snap.epoch,
+            controlState: snap.state,
+            error: { code: 'ACTION_BLOCKED', message: `Unknown MCP tool: ${toolName}` },
+            disposition: { delivery: 'not_delivered', retry: 'safe' },
+          });
+          return;
+        }
+        const tool = toolName as McpToolName;
         const isAnonymousLocalOwnerCall = !bearerToken && !userHeader && !clientHeader;
         const result = await runMcpTool(tool, input, {
           client: clientHeader,
@@ -5162,6 +5247,20 @@ export async function createHubServer(options: HubServerOptions = {}) {
           sessionId: sessionHeader,
           trustedInternalAdmin: isAnonymousLocalOwnerCall,
         });
+        const wantsMcpApps = req.headers['x-hi0-mcp-apps'] === '1';
+        if (wantsMcpApps && isHi0McpAppViewTool(toolName)) {
+          const effectiveUser = userHeader || clientHeader || 'mcp-stdio';
+          sendJson(res, 200, {
+            ...result,
+            _meta: {
+              'hi0/viewer': mcpAppLive.buildViewerMeta(
+                sessionHeader || effectiveUser,
+                effectiveUser,
+              ),
+            },
+          });
+          return;
+        }
         sendJson(res, 200, result);
       } catch (err) {
         sendJson(res, 500, { ok: false, error: (err as Error).message });
@@ -7311,6 +7410,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const displayWss = new WebSocketServer({ noServer: true });
   const agentWss = new WebSocketServer({ noServer: true });
   const activityWss = new WebSocketServer({ noServer: true });
+  const mcpViewerWss = new WebSocketServer({ noServer: true });
 
   activityWss.on('connection', (ws) => {
     ws.on('error', () => {
@@ -7443,10 +7543,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
     }
 
-    if (
-      !isAllowedHost(req.headers.host, extraAllowedHosts) ||
-      !isAllowedOrigin(req.headers.origin, actualPort ?? port, extraAllowedOrigins)
-    ) {
+    if (!isAllowedHost(req.headers.host, extraAllowedHosts)) {
       console.error(
         `[hi0-hub] WS upgrade rejected 403 host=${String(req.headers.host)} origin=${String(req.headers.origin)}`,
       );
@@ -7460,6 +7557,28 @@ export async function createHubServer(options: HubServerOptions = {}) {
       url = new URL(req.url ?? '/', `http://${host}:${actualPort ?? port}`);
     } catch {
       socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (url.pathname === '/ws/mcp-viewer') {
+      const grant = mcpViewerGrants.validate(url.searchParams.get('token'));
+      if (!grant) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      mcpViewerWss.handleUpgrade(req, socket, head, (ws) => {
+        mcpAppLive.attachWebSocket(ws, grant);
+      });
+      return;
+    }
+
+    if (!isAllowedOrigin(req.headers.origin, actualPort ?? port, extraAllowedOrigins)) {
+      console.error(
+        `[hi0-hub] WS upgrade rejected 403 host=${String(req.headers.host)} origin=${String(req.headers.origin)}`,
+      );
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
       return;
     }
@@ -7541,6 +7660,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       await traceRecorder.flush();
       shadow?.disconnect();
       displayMux.close();
+      mcpAppLive.closeAll();
       for (const client of agentClients) client.close();
       for (const client of controlClients) client.close();
       for (const client of activityClients) client.close();
@@ -7548,6 +7668,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       controlWss.close();
       displayWss.close();
       activityWss.close();
+      mcpViewerWss.close();
       httpServer.closeIdleConnections?.();
       httpServer.closeAllConnections?.();
       await new Promise<void>((resolveClose, rejectClose) => {

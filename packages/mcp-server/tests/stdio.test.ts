@@ -269,3 +269,122 @@ test('MCP stdio server queries client roots/list, syncs to Hub /host, and follow
     rmSync(baseTmp, { recursive: true, force: true });
   }
 });
+
+test('MCP stdio server negotiates SEP-1865 MCP Apps, reads ui://hi0/live-desktop.html, and isolates viewer grant in _meta', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'hi0-mcp-stdio-app-'));
+  const hub = await createHubServer({
+    port: 0,
+    workspaceDir: wsDir,
+    initialControlState: 'AGENT_CONTROL',
+  });
+
+  const child = spawn(
+    process.execPath,
+    ['--import', 'tsx', resolve('src/stdio.ts')],
+    {
+      env: { ...process.env, HI0_HUB_URL: hub.url },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    },
+  );
+
+  const rl = createInterface({ input: child.stdout });
+  const pending = new Map<number, (msg: Record<string, unknown>) => void>();
+  rl.on('line', (line) => {
+    const msg = JSON.parse(line) as { id?: number };
+    if (typeof msg.id === 'number') {
+      const resolveWaiter = pending.get(msg.id);
+      if (resolveWaiter) {
+        pending.delete(msg.id);
+        resolveWaiter(msg as Record<string, unknown>);
+      }
+    }
+  });
+
+  const rpc = (id: number, method: string, params?: Record<string, unknown>) =>
+    new Promise<Record<string, unknown>>((resolveMsg, rejectMsg) => {
+      pending.set(id, resolveMsg);
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      setTimeout(() => {
+        if (pending.delete(id)) rejectMsg(new Error(`Timeout waiting for ${method}`));
+      }, 5000);
+    });
+
+  try {
+    await fetch(`${hub.url}/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'antigravity-stdio', displayName: 'Antigravity Stdio' }),
+    });
+
+    const initRes = (await rpc(1, 'initialize', {
+      protocolVersion: '2025-03-26',
+      clientInfo: { name: 'antigravity-stdio' },
+      capabilities: {
+        extensions: {
+          'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] },
+        },
+      },
+    })) as {
+      result?: {
+        capabilities?: {
+          extensions?: Record<string, { mimeTypes?: string[] }>;
+        };
+      };
+    };
+    assert.deepEqual(
+      initRes.result?.capabilities?.extensions?.['io.modelcontextprotocol/ui']?.mimeTypes,
+      ['text/html;profile=mcp-app'],
+    );
+
+    const listRes = (await rpc(2, 'tools/list')) as {
+      result?: { tools?: Array<{ name: string; _meta?: Record<string, unknown> }> };
+    };
+    const names = listRes.result?.tools?.map((t) => t.name) ?? [];
+    assert.ok(names.includes('hi0_screenshot'));
+    assert.ok(names.includes('hi0_app_frame'));
+    assert.ok(names.includes('hi0_app_control'));
+    assert.ok(names.includes('hi0_app_input'));
+
+    const uiRes = (await rpc(3, 'resources/read', {
+      uri: 'ui://hi0/live-desktop.html',
+    })) as {
+      result?: { contents?: Array<{ mimeType: string; text: string }> };
+    };
+    assert.equal(uiRes.result?.contents?.[0]?.mimeType, 'text/html;profile=mcp-app');
+    assert.ok(uiRes.result?.contents?.[0]?.text.startsWith('<!doctype html>'));
+
+    const shotRes = (await rpc(4, 'tools/call', {
+      name: 'hi0_screenshot',
+      arguments: {},
+    })) as {
+      result?: {
+        content: Array<{ type: string; text?: string }>;
+        _meta?: { 'hi0/viewer'?: { token: string; wsUrl: string } };
+      };
+    };
+    const token = shotRes.result?._meta?.['hi0/viewer']?.token;
+    assert.ok(token && token.length >= 32);
+    assert.equal(
+      JSON.stringify(shotRes.result?.content).includes(token),
+      false,
+      'Stdio bridge must strip _meta before serializing content text',
+    );
+
+    const frameRes = (await rpc(5, 'tools/call', {
+      name: 'hi0_app_frame',
+      arguments: { sinceSeq: -1 },
+    })) as {
+      result?: {
+        isError: boolean;
+        structuredContent?: { state?: { controlState?: string } };
+      };
+    };
+    assert.equal(frameRes.result?.isError, false);
+    assert.equal(frameRes.result?.structuredContent?.state?.controlState, 'AGENT_CONTROL');
+  } finally {
+    rl.close();
+    child.kill();
+    await hub.close();
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});

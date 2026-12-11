@@ -17,7 +17,8 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/build-mcp-app.mjs",
+    "build:mcp-app": "node scripts/build-mcp-app.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
     "start": "node dist/cli.js"
@@ -28,7 +29,9 @@
     "ws": "^8.18.3"
   },
   "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@types/ws": "^8.18.1",
+    "esbuild": "^0.28.2",
     "typescript": "^5.9.3"
   },
   "license": "Apache-2.0"

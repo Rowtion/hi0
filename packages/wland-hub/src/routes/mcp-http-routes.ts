@@ -9,6 +9,17 @@ import { HI0_CODE_MODE_INSTRUCTIONS } from '../code-mode-mcp.js';
 import type { HostDockerRelayManager } from '../docker-relay.js';
 import type { HarnessRootInput, HostFsRelayManager } from '../hostfs-relay.js';
 import type { InputArbiter } from '../index.js';
+import {
+  buildToolListForClient,
+  clientSupportsMcpApps,
+  HI0_MCP_APP_RESOURCE_URI,
+  isHi0McpAppHiddenTool,
+  isHi0McpAppViewTool,
+  MCP_APP_EXTENSION_ID,
+  MCP_APP_MIME_TYPE,
+  type Hi0McpAppHiddenToolName,
+  type McpViewerMeta,
+} from '../mcp-app.js';
 import { HI0_BEHAVIOR_CHARTER } from '../mcp-behavior.js';
 import {
   getMcpPrompt,
@@ -29,6 +40,7 @@ interface HttpMcpSessionMeta {
   clientName: string;
   userId: string;
   logicalSessionId?: string;
+  supportsMcpApps?: boolean;
 }
 
 export interface McpHttpRouteDeps {
@@ -36,6 +48,35 @@ export interface McpHttpRouteDeps {
   mcpToolMode: 'code' | 'legacy';
   getActivePort: () => number;
   maxSessions?: number;
+  mcpApp?: {
+    buildViewerMeta: (sessionKey: string, userId: string) => McpViewerMeta;
+    buildResourceDescriptor: () => {
+      uri: string;
+      name: string;
+      description: string;
+      mimeType: string;
+      _meta: Record<string, unknown>;
+    };
+    readAppResource: () => {
+      contents: Array<{
+        uri: string;
+        mimeType: string;
+        text: string;
+        _meta: Record<string, unknown>;
+      }>;
+    } | null;
+    handleHiddenToolCall: (
+      toolName: Hi0McpAppHiddenToolName,
+      args: Record<string, unknown>,
+      ctx: { sessionKey: string; userId: string },
+    ) => Promise<{
+      isError: boolean;
+      content: Array<Record<string, unknown>>;
+      structuredContent: Record<string, unknown>;
+      _meta?: Record<string, unknown>;
+    }>;
+    revokeSession: (sessionKey: string) => void;
+  };
   osUsers: Pick<OsUserManager, 'resolveByToken' | 'resolveOrCreate' | 'resolveExisting' | 'touch' | 'get' | 'containerHomePath'>;
   hostFsRelay: Pick<HostFsRelayManager, 'clearSessionRoots' | 'setSessionRoots' | 'getSessionRoots'>;
   traceRecorder: Pick<VisualTraceRecorder, 'endSessionBucket'>;
@@ -180,6 +221,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
       if (sid) {
         const meta = httpMcpSessions.get(sid);
         httpMcpSessions.delete(sid);
+        deps.mcpApp?.revokeSession(sid);
         deps.hostFsRelay.clearSessionRoots(sid);
         // When a client passes a durable logical session ID (x-hi0-session-id / ?sessionId=),
         // closing a single per-step HTTP transport must NOT fragment the logical session trace.
@@ -288,16 +330,19 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           (typeof info?.name === 'string' && info.name.trim()) ||
           explicitClient ||
           resolvedUser.id;
+        const supportsMcpApps = Boolean(deps.mcpApp && clientSupportsMcpApps(params));
         if (httpMcpSessions.size >= maxHttpMcpSessions) {
           const oldestKey = httpMcpSessions.keys().next().value;
           if (oldestKey !== undefined) {
             httpMcpSessions.delete(oldestKey);
+            deps.mcpApp?.revokeSession(oldestKey);
           }
         }
         httpMcpSessions.set(sessionId, {
           clientName,
           userId: resolvedUser.id,
           ...(logicalSessionId ? { logicalSessionId } : {}),
+          ...(supportsMcpApps ? { supportsMcpApps: true } : {}),
         });
         if (!deps.demoMode) {
           const declaredHttpRoots = collectDeclaredHttpRoots(req, url, params);
@@ -335,7 +380,14 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           id,
           result: {
             protocolVersion: clientVersion,
-            capabilities: { tools: {}, resources: {}, prompts: {} },
+            capabilities: {
+              tools: {},
+              resources: {},
+              prompts: {},
+              ...(supportsMcpApps
+                ? { extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } }
+                : {}),
+            },
             serverInfo: { name: 'hi0-computer', version: '0.2.1' },
             instructions:
               deps.mcpToolMode === 'legacy'
@@ -403,15 +455,15 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
 
       if (method === 'tools/list') {
         deps.touchExternalAgentIdleTimer();
+        const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
         deps.sendJson(res, 200, {
           jsonrpc: '2.0',
           id,
           result: {
-            tools: deps.activeMcpToolDefinitions.map((t) => ({
-              name: t.name,
-              description: t.description,
-              inputSchema: t.inputSchema,
-            })),
+            tools: buildToolListForClient(
+              deps.activeMcpToolDefinitions,
+              Boolean(deps.mcpApp && sessionMeta?.supportsMcpApps),
+            ),
           },
         });
         return true;
@@ -419,11 +471,15 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
 
       if (method === 'resources/list') {
         const vmSt = deps.vm ? await deps.vm.status().catch(() => null) : null;
+        const baseResources = listMcpResources(vmSt?.apps ?? []);
+        const resources = deps.mcpApp
+          ? [...baseResources, deps.mcpApp.buildResourceDescriptor()]
+          : baseResources;
         deps.sendJson(res, 200, {
           jsonrpc: '2.0',
           id,
           result: {
-            resources: listMcpResources(vmSt?.apps ?? []),
+            resources,
           },
         });
         return true;
@@ -443,6 +499,19 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
       if (method === 'resources/read') {
         deps.touchExternalAgentIdleTimer();
         const uri = typeof params.uri === 'string' ? params.uri.trim() : '';
+        if (uri === HI0_MCP_APP_RESOURCE_URI && deps.mcpApp) {
+          const appResource = deps.mcpApp.readAppResource();
+          if (!appResource) {
+            deps.sendJson(res, 200, {
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32002, message: `MCP App bundle unavailable: ${uri}` },
+            });
+            return true;
+          }
+          deps.sendJson(res, 200, { jsonrpc: '2.0', id, result: appResource });
+          return true;
+        }
         const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
         const resolvedUserId =
           queryUser || headerUser || sessionMeta?.userId || explicitClient || 'mcp-http';
@@ -526,6 +595,19 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           queryUser || headerUser || sessionMeta?.userId || explicitClient || 'mcp-http';
         const clientName = sessionMeta?.clientName || explicitClient || resolvedUserId;
 
+        if (isHi0McpAppHiddenTool(toolName) && deps.mcpApp) {
+          const hiddenRes = await deps.mcpApp.handleHiddenToolCall(toolName, args, {
+            sessionKey: sessionId || resolvedUserId,
+            userId: resolvedUserId,
+          });
+          deps.sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: hiddenRes,
+          });
+          return true;
+        }
+
         if (!ALL_MCP_TOOL_NAMES.includes(toolName as McpToolName)) {
           deps.sendJson(res, 200, {
             jsonrpc: '2.0',
@@ -554,10 +636,23 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           token: bearerToken,
           sessionId: effectiveSessionId,
         });
+        const formatted = formatToolCallJsonRpcResult(toolName, toolResult);
+        const resultWithMeta =
+          deps.mcpApp && sessionMeta?.supportsMcpApps && isHi0McpAppViewTool(toolName)
+            ? {
+                ...formatted,
+                _meta: {
+                  'hi0/viewer': deps.mcpApp.buildViewerMeta(
+                    sessionId || resolvedUserId,
+                    resolvedUserId,
+                  ),
+                },
+              }
+            : formatted;
         deps.sendJson(res, 200, {
           jsonrpc: '2.0',
           id,
-          result: formatToolCallJsonRpcResult(toolName, toolResult),
+          result: resultWithMeta,
         });
         return true;
       }

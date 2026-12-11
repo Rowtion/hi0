@@ -24,7 +24,8 @@
     "packages/wland-hub": {
       "entry": [
         "src/hi0-cli.ts",
-        "src/jpeg-worker.ts"
+        "src/jpeg-worker.ts",
+        "mcp-app-ui/live-desktop.ts"
       ]
     }
   }
