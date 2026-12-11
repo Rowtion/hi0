@@ -144,6 +144,8 @@ export const CAPABILITY_PACKS: readonly CapabilityPackDefinition[] = [
       'python3-pandas',
       'python3-scipy',
       'python3-matplotlib',
+      'python3-pil',
+      'python3-openpyxl',
       'python3-sklearn',
       'python3-seaborn',
     ],

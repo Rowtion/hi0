@@ -788,7 +788,9 @@ import math
 import os
 import time
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from xml.sax.saxutils import escape as _xml_escape
 
 STUDIO_NAME = __HI0_STUDIO_NAME__
 STUDIO_PORT = __HI0_STUDIO_PORT__
@@ -857,6 +859,105 @@ def _recompute():
     CACHED_SHEETS = ctx.sheets
 
 
+def _col_letter(idx):
+    out = ""
+    n = idx + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        out = chr(65 + rem) + out
+    return out
+
+
+def _write_stdlib_xlsx(path, sheets):
+    """Zero-dependency OOXML .xlsx writer fallback when openpyxl is not installed."""
+    if not sheets:
+        return
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        ct_overrides = [
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+            '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
+        ]
+        wb_sheets = []
+        wb_rels = []
+        for idx, sh in enumerate(sheets, start=1):
+            name = _xml_escape(str(sh.get("name", f"Sheet{idx}"))[:31])
+            ct_overrides.append(
+                f'<Override PartName="/xl/worksheets/sheet{idx}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            )
+            wb_sheets.append(f'<sheet name="{name}" sheetId="{idx}" r:id="rId{idx}"/>')
+            wb_rels.append(
+                f'<Relationship Id="rId{idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{idx}.xml"/>'
+            )
+            all_rows = []
+            if sh.get("headers"):
+                all_rows.append((True, list(sh["headers"])))
+            for r in sh.get("rows") or []:
+                all_rows.append((False, list(r)))
+            xml_rows = []
+            for r_idx, (is_hdr, vals) in enumerate(all_rows, start=1):
+                cells = []
+                for c_idx, val in enumerate(vals):
+                    ref = f"{_col_letter(c_idx)}{r_idx}"
+                    style_attr = ' s="1"' if is_hdr else ""
+                    if val is None or val == "":
+                        continue
+                    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+                        cells.append(f'<c r="{ref}"{style_attr}><v>{val}</v></c>')
+                    elif isinstance(val, str) and val.startswith("="):
+                        cells.append(f'<c r="{ref}"{style_attr}><f>{_xml_escape(val[1:])}</f></c>')
+                    else:
+                        cells.append(f'<c r="{ref}" t="inlineStr"{style_attr}><is><t>{_xml_escape(str(val))}</t></is></c>')
+                xml_rows.append(f'<row r="{r_idx}">{"".join(cells)}</row>')
+            sheet_xml = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+                f'<sheetData>{"".join(xml_rows)}</sheetData></worksheet>'
+            )
+            zf.writestr(f"xl/worksheets/sheet{idx}.xml", sheet_xml)
+        zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            + "".join(ct_overrides)
+            + "</Types>",
+        )
+        zf.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            "</Relationships>",
+        )
+        zf.writestr(
+            "xl/workbook.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            f'<sheets>{"".join(wb_sheets)}</sheets></workbook>',
+        )
+        zf.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            + "".join(wb_rels)
+            + '<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+            + "</Relationships>",
+        )
+        zf.writestr(
+            "xl/styles.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFF8FAFC"/><name val="Calibri"/></font></fonts>'
+            '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF141824"/></patternFill></fill></fills>'
+            '<borders count="1"><border/></borders>'
+            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs>'
+            "</styleSheet>",
+        )
+
+
 def _save_workbook():
     # Write CSV from active table
     if CACHED_TABLE and CACHED_TABLE.get("columns"):
@@ -867,21 +968,22 @@ def _save_workbook():
             for row in CACHED_TABLE.get("rows", []):
                 w.writerow([row.get(c["key"], "") for c in cols])
 
-    # Write styled XLSX via openpyxl if available
+    sheets_to_write = CACHED_SHEETS
+    if not sheets_to_write and CACHED_TABLE and CACHED_TABLE.get("columns"):
+        cols = CACHED_TABLE["columns"]
+        sheets_to_write = [{
+            "name": "Model",
+            "headers": [c.get("label", c["key"]) for c in cols],
+            "rows": [[row.get(c["key"], "") for c in cols] for row in CACHED_TABLE.get("rows", [])],
+        }]
+
+    # Prefer openpyxl when installed; fall back to zero-dependency OOXML .xlsx writer
+    wrote_xlsx = False
     try:
         import openpyxl
         from openpyxl.styles import Alignment, Font, PatternFill
 
         wb = openpyxl.Workbook()
-        sheets_to_write = CACHED_SHEETS
-        if not sheets_to_write and CACHED_TABLE and CACHED_TABLE.get("columns"):
-            cols = CACHED_TABLE["columns"]
-            sheets_to_write = [{
-                "name": "Model",
-                "headers": [c.get("label", c["key"]) for c in cols],
-                "rows": [[row.get(c["key"], "") for c in cols] for row in CACHED_TABLE.get("rows", [])],
-            }]
-
         if sheets_to_write:
             for idx, sheet in enumerate(sheets_to_write):
                 ws = wb.active if idx == 0 else wb.create_sheet()
@@ -902,8 +1004,15 @@ def _save_workbook():
                     max_len = max((len(str(c.value or "")) for c in col_cells), default=8)
                     ws.column_dimensions[col_cells[0].column_letter].width = min(32, max(11, max_len + 3))
         wb.save(XLSX_PATH)
+        wrote_xlsx = True
     except Exception:
         pass
+
+    if not wrote_xlsx and sheets_to_write:
+        try:
+            _write_stdlib_xlsx(XLSX_PATH, sheets_to_write)
+        except Exception:
+            pass
 
     x_sz = os.path.getsize(XLSX_PATH) if os.path.exists(XLSX_PATH) else 0
     c_sz = os.path.getsize(CSV_PATH) if os.path.exists(CSV_PATH) else 0
@@ -1141,6 +1250,13 @@ class _StudioNamespace:
         """Launch a resident Media & Color Grading Studio server from a process_media(img, state, ctx) function."""
         if not source_path or not os.path.exists(source_path):
             raise RuntimeError(f"Source media file not found: {source_path}")
+        py_bin = "python3"
+        try:
+            _hi0_subprocess.run([py_bin, "-c", "import PIL"], check=True, capture_output=True)
+        except Exception:
+            raise RuntimeError(
+                "Pillow (PIL) is not installed in this Hi0 container. Enable the 'python-science' capability pack in Hi0 Settings/Store first."
+            )
         safe = _hi0_re.sub(r"[^a-zA-Z0-9_-]", "-", str(name or "media-studio")).strip("-")[:40] or "media-studio"
         rendered = (
             _MEDIA_STUDIO_HARNESS
