@@ -14,6 +14,7 @@ import importlib.metadata
 import json
 import math
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -1083,6 +1084,12 @@ def reap_retired_procs() -> None:
 # Zero-custody password policy: browser password capture and /vault/* endpoints have been permanently removed.
 
 
+MAX_CDP_FRAME_BYTES = 64 * 1024 * 1024  # 64 MiB hard cap per CDP pipe/WS frame
+CDP_BUF_SHRINK_THRESHOLD = 4 * 1024 * 1024  # release peak bytearray capacity after >4 MiB frames
+MAX_CDP_BATCH_COMMANDS = 32
+MAX_CDP_PORT_CONNS = 32
+
+
 class CdpPipeClient:
     """Thread-safe JSON-over-NUL-delimited pipe client for Chromium --remote-debugging-pipe (FD 3/4)."""
 
@@ -1115,6 +1122,7 @@ class CdpPipeClient:
 
     def _read_loop(self) -> None:
         buf = bytearray()
+        oversize_skip = False
         while not self._closed:
             try:
                 chunk = os.read(self._read_fd, 65536)
@@ -1122,13 +1130,31 @@ class CdpPipeClient:
                 break
             if not chunk:
                 break
+            if oversize_skip:
+                sep = chunk.find(b"\x00")
+                if sep == -1:
+                    continue
+                oversize_skip = False
+                chunk = chunk[sep + 1 :]
+                if not chunk:
+                    continue
             buf.extend(chunk)
             while True:
                 sep = buf.find(b"\x00")
                 if sep == -1:
+                    if len(buf) > MAX_CDP_FRAME_BYTES:
+                        buf = bytearray()
+                        oversize_skip = True
                     break
+                if sep > MAX_CDP_FRAME_BYTES:
+                    del buf[: sep + 1]
+                    if not buf:
+                        buf = bytearray()
+                    continue
                 raw = bytes(buf[:sep])
                 del buf[: sep + 1]
+                if not buf and sep > CDP_BUF_SHRINK_THRESHOLD:
+                    buf = bytearray()
                 if not raw:
                     continue
                 try:
@@ -1213,6 +1239,74 @@ class CdpPipeClient:
             raise RuntimeError(err.get("message") or str(err))
         return msg.get("result") or {}
 
+    def _send_raw_batch(
+        self,
+        commands: list[tuple[str, dict | None]],
+        session_id: str | None = None,
+        timeout: float = 15.0,
+    ) -> list[dict]:
+        if self._closed:
+            raise RuntimeError("CDP pipe is closed")
+        if not commands:
+            return []
+        if len(commands) > MAX_CDP_BATCH_COMMANDS:
+            raise ValueError(f"CDP batch exceeds max {MAX_CDP_BATCH_COMMANDS} commands")
+
+        entries: list[tuple[int, str, threading.Event, dict]] = []
+        frames: list[bytes] = []
+        with self._state_lock:
+            for method, params in commands:
+                self._next_id += 1
+                msg_id = self._next_id
+                ev = threading.Event()
+                holder: dict = {}
+                self._waiters[msg_id] = (ev, holder)
+                entries.append((msg_id, method, ev, holder))
+                payload: dict = {"id": msg_id, "method": method}
+                if params:
+                    payload["params"] = params
+                if session_id:
+                    payload["sessionId"] = session_id
+                frames.append((json.dumps(payload, separators=(",", ":")) + "\x00").encode("utf-8"))
+
+        wire = b"".join(frames)
+        try:
+            with self._write_lock:
+                view = memoryview(wire)
+                sent = 0
+                while sent < len(wire):
+                    sent += os.write(self._write_fd, view[sent:])
+        except Exception:
+            with self._state_lock:
+                for msg_id, _, _, _ in entries:
+                    self._waiters.pop(msg_id, None)
+            raise
+
+        deadline = time.monotonic() + timeout
+        results: list[dict] = []
+        first_err: Exception | None = None
+        for idx, (msg_id, method, ev, holder) in enumerate(entries):
+            rem = max(0.0, deadline - time.monotonic())
+            if not ev.wait(rem):
+                with self._state_lock:
+                    for rem_id, _, _, _ in entries[idx:]:
+                        self._waiters.pop(rem_id, None)
+                raise TimeoutError(f"CDP batch command timed out: {method}")
+            if first_err is not None:
+                continue
+            if "error" in holder:
+                first_err = RuntimeError(holder["error"].get("message", "CDP transport error"))
+                continue
+            msg = holder.get("msg") or {}
+            if "error" in msg:
+                err = msg["error"]
+                first_err = RuntimeError(err.get("message") or str(err))
+                continue
+            results.append(msg.get("result") or {})
+        if first_err is not None:
+            raise first_err
+        return results
+
     def get_targets(self) -> list[dict]:
         res = self._send_raw("Target.getTargets")
         infos = res.get("targetInfos") or []
@@ -1295,6 +1389,31 @@ class CdpPipeClient:
             else:
                 raise
         return {"targetId": tid, "sessionId": sid, "result": result}
+
+    def call_batch(
+        self,
+        commands: list[tuple[str, dict | None]],
+        target_id: str | None = None,
+        timeout: float = 15.0,
+    ) -> dict:
+        if not commands:
+            raise ValueError("CDP batch requires at least one command")
+        if len(commands) > MAX_CDP_BATCH_COMMANDS:
+            raise ValueError(f"CDP batch exceeds max {MAX_CDP_BATCH_COMMANDS} commands")
+        tid = target_id or self._default_page_target()
+        sid = self._ensure_session(tid)
+        try:
+            results = self._send_raw_batch(commands, sid, timeout)
+        except Exception as err:
+            text = str(err).lower()
+            if "session" in text or "target" in text:
+                with self._state_lock:
+                    self._sessions.pop(tid, None)
+                sid = self._ensure_session(tid)
+                results = self._send_raw_batch(commands, sid, timeout)
+            else:
+                raise
+        return {"targetId": tid, "sessionId": sid, "results": results}
 
 
 CDP_CLIENT: CdpPipeClient | None = None
@@ -1433,9 +1552,7 @@ class _SimpleCdpWebSocket:
         del self._buf[:n]
         return out
 
-    def _send_frame(self, opcode: int, payload: bytes, timeout: float = 10.0) -> None:
-        if self._closed:
-            raise EOFError("CDP WebSocket is closed")
+    def _encode_frame(self, opcode: int, payload: bytes) -> bytes:
         mask_key = os.urandom(4)
         length = len(payload)
         header = bytearray([0x80 | (opcode & 0x0F)])
@@ -1449,15 +1566,31 @@ class _SimpleCdpWebSocket:
             header.extend(struct.pack("!Q", length))
         header.extend(mask_key)
         masked = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+        return bytes(header) + masked
+
+    def _send_frame(self, opcode: int, payload: bytes, timeout: float = 10.0) -> None:
+        if self._closed:
+            raise EOFError("CDP WebSocket is closed")
+        frame = self._encode_frame(opcode, payload)
         self._sock.settimeout(timeout)
-        self._sock.sendall(bytes(header) + masked)
+        self._sock.sendall(frame)
 
     def send_text(self, text: str, timeout: float = 10.0) -> None:
         self._send_frame(0x1, text.encode("utf-8"), timeout=timeout)
 
+    def send_texts_pipelined(self, texts: list[str], timeout: float = 10.0) -> None:
+        if self._closed:
+            raise EOFError("CDP WebSocket is closed")
+        if not texts:
+            return
+        wire = b"".join(self._encode_frame(0x1, t.encode("utf-8")) for t in texts)
+        self._sock.settimeout(timeout)
+        self._sock.sendall(wire)
+
     def recv_text(self, timeout: float = 15.0) -> str:
         deadline = time.monotonic() + timeout
         fragments: list[bytes] = []
+        total_bytes = 0
         msg_opcode: int | None = None
         while True:
             b0, b1 = self._recv_exact(2, deadline)
@@ -1469,6 +1602,9 @@ class _SimpleCdpWebSocket:
                 (length,) = struct.unpack("!H", self._recv_exact(2, deadline))
             elif length == 127:
                 (length,) = struct.unpack("!Q", self._recv_exact(8, deadline))
+            if length > MAX_CDP_FRAME_BYTES:
+                self.close()
+                raise ValueError(f"CDP WebSocket frame exceeds {MAX_CDP_FRAME_BYTES} byte limit ({length})")
             mask_key = self._recv_exact(4, deadline) if masked else b""
             payload = self._recv_exact(length, deadline) if length else b""
             if masked and payload:
@@ -1493,14 +1629,22 @@ class _SimpleCdpWebSocket:
             if opcode != 0x0:
                 msg_opcode = opcode
                 fragments = [payload]
+                total_bytes = len(payload)
             else:
+                total_bytes += len(payload)
+                if total_bytes > MAX_CDP_FRAME_BYTES:
+                    self.close()
+                    raise ValueError(f"CDP WebSocket message exceeds {MAX_CDP_FRAME_BYTES} byte limit")
                 fragments.append(payload)
 
             if fin:
                 data = b"".join(fragments)
+                if not self._buf and len(data) > CDP_BUF_SHRINK_THRESHOLD:
+                    self._buf = bytearray()
                 if msg_opcode in (0x1, 0x2, None):
                     return data.decode("utf-8", errors="replace")
                 fragments = []
+                total_bytes = 0
                 msg_opcode = None
 
 
@@ -1573,6 +1717,41 @@ class CdpPortProxy:
             return pages[0]
         raise RuntimeError(f"No CDP page target available on 127.0.0.1:{port}")
 
+    def _get_or_create_conn_entry(
+        self, key: tuple[int, str]
+    ) -> tuple[threading.Lock, _SimpleCdpWebSocket | None]:
+        with self._pool_lock:
+            entry = self._conns.get(key)
+            if entry is not None:
+                return entry
+            if len(self._conns) >= MAX_CDP_PORT_CONNS:
+                # First prune closed sockets
+                for k, (lk, ws) in list(self._conns.items()):
+                    if ws is None or ws._closed:
+                        if lk.acquire(blocking=False):
+                            try:
+                                self._conns.pop(k, None)
+                            finally:
+                                lk.release()
+                # If still at cap, evict oldest idle unlocked socket
+                while len(self._conns) >= MAX_CDP_PORT_CONNS:
+                    evicted = False
+                    for k, (lk, ws) in list(self._conns.items()):
+                        if lk.acquire(blocking=False):
+                            try:
+                                self._conns.pop(k, None)
+                                if ws is not None:
+                                    ws.close()
+                                evicted = True
+                            finally:
+                                lk.release()
+                            break
+                    if not evicted:
+                        break
+            entry = (threading.Lock(), None)
+            self._conns[key] = entry
+            return entry
+
     def _rpc_on_ws(
         self,
         port: int,
@@ -1582,12 +1761,7 @@ class CdpPortProxy:
         timeout: float,
     ) -> dict:
         key = (port, ws_path)
-        with self._pool_lock:
-            entry = self._conns.get(key)
-            if entry is None:
-                entry = (threading.Lock(), None)
-                self._conns[key] = entry
-        lock, _ = entry
+        lock, _ = self._get_or_create_conn_entry(key)
 
         with lock:
             last_err: Exception | None = None
@@ -1679,6 +1853,110 @@ class CdpPortProxy:
 
         result = self._rpc_on_ws(valid_port, ws_path, method, params, timeout)
         return {"targetId": tid, "sessionId": None, "result": result}
+
+    def _rpc_batch_on_ws(
+        self,
+        port: int,
+        ws_path: str,
+        commands: list[tuple[str, dict | None]],
+        timeout: float,
+    ) -> list[dict]:
+        key = (port, ws_path)
+        lock, _ = self._get_or_create_conn_entry(key)
+        with lock:
+            last_err: Exception | None = None
+            for attempt in range(2):
+                ws = self._conns.get(key, (lock, None))[1]
+                reused = ws is not None and not ws._closed
+                if not reused:
+                    ws = _SimpleCdpWebSocket(port, ws_path, timeout=min(timeout, 8.0))
+                    self._conns[key] = (lock, ws)
+                assert ws is not None
+                ordered_ids: list[int] = []
+                texts: list[str] = []
+                for method, params in commands:
+                    msg_id = self._next_id()
+                    ordered_ids.append(msg_id)
+                    payload: dict = {"id": msg_id, "method": method}
+                    if params:
+                        payload["params"] = params
+                    texts.append(json.dumps(payload, separators=(",", ":")))
+                pending = set(ordered_ids)
+                replies: dict[int, dict] = {}
+                try:
+                    ws.send_texts_pipelined(texts, timeout=min(timeout, 8.0))
+                    deadline = time.monotonic() + timeout
+                    while pending:
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            raise TimeoutError(f"CDP batch timed out on 127.0.0.1:{port}")
+                        raw_msg = ws.recv_text(timeout=rem)
+                        try:
+                            msg = json.loads(raw_msg)
+                        except Exception:
+                            continue
+                        if not isinstance(msg, dict):
+                            continue
+                        mid = msg.get("id")
+                        if isinstance(mid, int) and mid in pending:
+                            pending.discard(mid)
+                            replies[mid] = msg
+                    results: list[dict] = []
+                    for mid in ordered_ids:
+                        msg = replies[mid]
+                        if "error" in msg:
+                            err = msg["error"]
+                            if isinstance(err, dict):
+                                raise RuntimeError(err.get("message") or str(err))
+                            raise RuntimeError(str(err))
+                        results.append(msg.get("result") or {})
+                    return results
+                except (EOFError, BrokenPipeError, ConnectionResetError, OSError) as err:
+                    ws.close()
+                    self._conns[key] = (lock, None)
+                    last_err = err
+                    if reused and attempt == 0:
+                        continue
+                    raise
+                except TimeoutError:
+                    ws.close()
+                    self._conns[key] = (lock, None)
+                    raise
+            raise last_err or RuntimeError(f"CDP WebSocket batch failed on 127.0.0.1:{port}")
+
+    def call_batch(
+        self,
+        port: int,
+        commands: list[tuple[str, dict | None]],
+        target_id: str | None = None,
+        timeout: float = 15.0,
+    ) -> dict:
+        if not commands:
+            raise ValueError("CDP batch requires at least one command")
+        if len(commands) > MAX_CDP_BATCH_COMMANDS:
+            raise ValueError(f"CDP batch exceeds max {MAX_CDP_BATCH_COMMANDS} commands")
+        valid_port = _validate_cdp_port(port)
+        targets = self.get_targets(valid_port, timeout=min(timeout, 5.0))
+        chosen: dict | None = None
+        if target_id:
+            for t in targets:
+                if t.get("targetId") == target_id:
+                    chosen = t
+                    break
+            tid = target_id
+            ws_path = _sanitize_loopback_ws_path(
+                chosen.get("webSocketDebuggerUrl") if chosen else None,
+                f"/devtools/page/{tid}",
+            )
+        else:
+            chosen = self._pick_default_target(targets, valid_port)
+            tid = str(chosen["targetId"])
+            ws_path = _sanitize_loopback_ws_path(
+                chosen.get("webSocketDebuggerUrl"),
+                f"/devtools/page/{tid}",
+            )
+        results = self._rpc_batch_on_ws(valid_port, ws_path, commands, timeout)
+        return {"targetId": tid, "sessionId": None, "results": results}
 
 
 CDP_PORT_PROXY = CdpPortProxy()
@@ -2079,16 +2357,66 @@ def _browser_tab_launch_url(tab_id: str, target_url: str | None = None) -> str:
     return base
 
 
+_DANGEROUS_BROWSER_SCHEMES = (
+    "javascript:",
+    "data:",
+    "vbscript:",
+    "blob:",
+    "chrome:",
+    "chrome-extension:",
+    "devtools:",
+    "view-source:",
+)
+
+
 def _normalize_browser_input_url(raw: str) -> str:
     trimmed = (raw or "").strip()
     if not trimmed:
         return ""
-    if trimmed.startswith(("http://", "https://", "file://", "about:")):
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in trimmed):
+        return ""
+    lower = trimmed.lower()
+    if lower.startswith(_DANGEROUS_BROWSER_SCHEMES):
+        return ""
+    if lower.startswith("about:"):
+        return "about:blank" if lower == "about:blank" else ""
+    if lower.startswith(("http://", "https://")):
+        try:
+            parsed = urllib.parse.urlsplit(trimmed)
+        except Exception:
+            return ""
+        if not parsed.hostname or parsed.username is not None or parsed.password is not None:
+            return ""
         return trimmed
+    if lower.startswith("file://"):
+        try:
+            parsed = urllib.parse.urlsplit(trimmed)
+        except Exception:
+            return ""
+        host = (parsed.hostname or "").lower()
+        if host not in ("", "localhost"):
+            return ""
+        decoded = urllib.parse.unquote(parsed.path or "")
+        if "\x00" in decoded:
+            return ""
+        norm = posixpath.normpath(decoded)
+        if norm == "/workspace" or norm.startswith("/workspace/"):
+            return trimmed
+        return ""
     if trimmed.startswith("/workspace/"):
-        return f"file://{urllib.parse.quote(trimmed, safe='/')}"
+        norm = posixpath.normpath(trimmed)
+        if norm == "/workspace" or norm.startswith("/workspace/"):
+            return f"file://{urllib.parse.quote(norm, safe='/')}"
+        return ""
     if " " not in trimmed and ("." in trimmed or trimmed.startswith("localhost")):
-        return f"https://{trimmed}"
+        candidate = f"https://{trimmed}"
+        try:
+            parsed = urllib.parse.urlsplit(candidate)
+            if not parsed.hostname or parsed.username is not None or parsed.password is not None:
+                return ""
+        except Exception:
+            return ""
+        return candidate
     return f"https://duckduckgo.com/?q={urllib.parse.quote_plus(trimmed)}"
 
 
@@ -6352,6 +6680,59 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 out = CDP_CLIENT.call(method, params, tid_str)
+                self._send_json(200, {"ok": True, **out})
+            except TimeoutError as err:
+                self._send_json(504, {"ok": False, "error": str(err)})
+            except Exception as err:
+                self._send_json(502, {"ok": False, "error": str(err)})
+            return
+        if path == "/cdp/batch":
+            raw_commands = body.get("commands")
+            if not isinstance(raw_commands, list) or not raw_commands:
+                self._send_json(400, {"ok": False, "error": "commands must be a non-empty list"})
+                return
+            if len(raw_commands) > MAX_CDP_BATCH_COMMANDS:
+                self._send_json(
+                    400,
+                    {"ok": False, "error": f"commands exceeds max {MAX_CDP_BATCH_COMMANDS} items"},
+                )
+                return
+            commands: list[tuple[str, dict | None]] = []
+            for item in raw_commands:
+                if not isinstance(item, dict):
+                    self._send_json(400, {"ok": False, "error": "each batch item must be an object"})
+                    return
+                m = str(item.get("method", "")).strip()
+                if not m:
+                    self._send_json(400, {"ok": False, "error": "each batch item requires method"})
+                    return
+                p = item.get("params")
+                if p is not None and not isinstance(p, dict):
+                    self._send_json(400, {"ok": False, "error": "batch item params must be an object"})
+                    return
+                commands.append((m, p))
+            target_id = body.get("targetId")
+            tid_str = str(target_id) if isinstance(target_id, str) and target_id else None
+            raw_cdp_port = body.get("cdpPort")
+            if raw_cdp_port is not None:
+                try:
+                    cdp_port = _validate_cdp_port(raw_cdp_port)
+                except ValueError as err:
+                    self._send_json(400, {"ok": False, "error": str(err)})
+                    return
+                try:
+                    out = CDP_PORT_PROXY.call_batch(cdp_port, commands, tid_str)
+                    self._send_json(200, {"ok": True, **out})
+                except TimeoutError as err:
+                    self._send_json(504, {"ok": False, "error": str(err)})
+                except Exception as err:
+                    self._send_json(502, {"ok": False, "error": str(err)})
+                return
+            if CDP_CLIENT is None or CDP_CLIENT._closed:
+                self._send_json(503, {"ok": False, "error": "Chromium CDP pipe unavailable"})
+                return
+            try:
+                out = CDP_CLIENT.call_batch(commands, tid_str)
                 self._send_json(200, {"ok": True, **out})
             except TimeoutError as err:
                 self._send_json(504, {"ok": False, "error": str(err)})

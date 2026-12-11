@@ -210,6 +210,19 @@ export interface CdpCommandResult<T = unknown> {
   error?: string;
 }
 
+export interface CdpBatchCommand {
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export interface CdpBatchResult {
+  ok: boolean;
+  targetId?: string | null;
+  sessionId?: string | null;
+  results?: unknown[];
+  error?: string;
+}
+
 export interface ShellExecResult {
   exitCode: number;
   stdout: string;
@@ -1116,6 +1129,25 @@ export abstract class BaseHttpGuestVmDriver {
       signal: AbortSignal.timeout(20_000),
     });
     return (await res.json()) as CdpCommandResult<T>;
+  }
+
+  async cdpBatch(
+    commands: readonly CdpBatchCommand[],
+    targetId?: string,
+    cdpPort?: number,
+  ): Promise<CdpBatchResult> {
+    const validPort = this.validateOptionalCdpPort(cdpPort);
+    const res = await fetch(`http://127.0.0.1:${this.launcherPort}/cdp/batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        commands,
+        targetId,
+        ...(validPort !== undefined ? { cdpPort: validPort } : {}),
+      }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    return (await res.json()) as CdpBatchResult;
   }
 
   async execShell(

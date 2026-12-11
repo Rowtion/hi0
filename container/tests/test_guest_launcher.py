@@ -1129,6 +1129,124 @@ Exec={py_bin}
         self.assertEqual(res_child.get("method"), "atspi_editable_text")
         self.assertEqual(inner_edit.text, "15")
 
+    def test_normalize_browser_input_url_blocks_dangerous_schemes_and_userinfo(self) -> None:
+        self.assertEqual(guest_launcher._normalize_browser_input_url("https://example.com/a"), "https://example.com/a")
+        self.assertEqual(guest_launcher._normalize_browser_input_url("about:blank"), "about:blank")
+        self.assertEqual(
+            guest_launcher._normalize_browser_input_url("file:///workspace/out/report.html"),
+            "file:///workspace/out/report.html",
+        )
+        self.assertEqual(
+            guest_launcher._normalize_browser_input_url("/workspace/out/demo.html"),
+            "file:///workspace/out/demo.html",
+        )
+        for bad in (
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "chrome://settings",
+            "devtools://devtools/bundled/inspector.html",
+            "about:srcdoc",
+            "file:///etc/passwd",
+            "file:///workspace/../etc/passwd",
+            "file://evil.example/workspace/a.html",
+            "https://github.com@evil.example/login",
+            "http://user:pass@example.com/",
+            "https://example.com/\r\nfoo",
+        ):
+            self.assertEqual(guest_launcher._normalize_browser_input_url(bad), "", f"Should reject: {bad}")
+
+    def test_cdp_pipe_call_batch_and_oversize_frame_recovery(self) -> None:
+        c2s_r, c2s_w = os.pipe()
+        s2c_r, s2c_w = os.pipe()
+        client = guest_launcher.CdpPipeClient(c2s_w, s2c_r)
+        received_chunks: list[bytes] = []
+
+        def fake_chromium() -> None:
+            try:
+                buf = bytearray()
+                while True:
+                    chunk = os.read(c2s_r, 65536)
+                    if not chunk:
+                        break
+                    received_chunks.append(chunk)
+                    buf.extend(chunk)
+                    while True:
+                        sep = buf.find(b"\x00")
+                        if sep == -1:
+                            break
+                        raw = bytes(buf[:sep])
+                        del buf[: sep + 1]
+                        if not raw:
+                            continue
+                        msg = json.loads(raw.decode("utf-8"))
+                        mid = msg["id"]
+                        method = msg["method"]
+                        if method == "Target.attachToTarget":
+                            reply = {"id": mid, "result": {"sessionId": "S-1"}}
+                        elif method == "Emulation.setEmulatedMedia":
+                            reply = {"id": mid, "result": {}}
+                        elif method == "Echo.test":
+                            reply = {"id": mid, "result": {"seq": msg.get("params", {}).get("seq")}}
+                        else:
+                            reply = {"id": mid, "result": {"ok": True}}
+                        os.write(s2c_w, (json.dumps(reply) + "\x00").encode("utf-8"))
+            except OSError:
+                pass
+            finally:
+                for fd in (c2s_r, s2c_w):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+        server_thread = threading.Thread(target=fake_chromium, daemon=True)
+        server_thread.start()
+        try:
+            # Batch of 3 pipelined commands returns results in exact order
+            out = client.call_batch(
+                [
+                    ("Echo.test", {"seq": 1}),
+                    ("Echo.test", {"seq": 2}),
+                    ("Echo.test", {"seq": 3}),
+                ],
+                target_id="T-1",
+                timeout=5.0,
+            )
+            self.assertEqual(out["targetId"], "T-1")
+            self.assertEqual(out["results"], [{"seq": 1}, {"seq": 2}, {"seq": 3}])
+
+            # Reject oversized batch > MAX_CDP_BATCH_COMMANDS
+            with self.assertRaises(ValueError):
+                client.call_batch([("Echo.test", {"seq": i}) for i in range(guest_launcher.MAX_CDP_BATCH_COMMANDS + 1)], target_id="T-1")
+
+            # Oversize frame on pipe is safely discarded and subsequent valid RPC still succeeds
+            with mock.patch.object(guest_launcher, "MAX_CDP_FRAME_BYTES", 256):
+                os.write(s2c_w, b'{"method":"Noise.huge","data":"' + (b"x" * 512) + b'"}\x00')
+                ok_after = client.call("Echo.test", {"seq": 99}, target_id="T-1", timeout=5.0)
+                self.assertEqual(ok_after["result"], {"seq": 99})
+        finally:
+            client.close()
+            server_thread.join(timeout=2.0)
+
+    def test_cdp_ws_frame_limit_and_port_proxy_pool_cap(self) -> None:
+        # 1. Spoofed 64-bit WS frame length > MAX_CDP_FRAME_BYTES is rejected before allocation
+        ws = object.__new__(guest_launcher._SimpleCdpWebSocket)
+        ws.port = 9230
+        ws._closed = False
+        ws._sock = mock.Mock()
+        # FIN=1, opcode=1 (text), unmasked, len=127 + 8-byte length = 128 MiB
+        spoofed_header = bytes([0x81, 127]) + guest_launcher.struct.pack("!Q", 128 * 1024 * 1024)
+        ws._buf = bytearray(spoofed_header)
+        with self.assertRaises(ValueError):
+            ws.recv_text(timeout=1.0)
+        self.assertTrue(ws._closed)
+
+        # 2. CdpPortProxy bounds _conns at MAX_CDP_PORT_CONNS
+        proxy = guest_launcher.CdpPortProxy()
+        for i in range(guest_launcher.MAX_CDP_PORT_CONNS + 12):
+            proxy._get_or_create_conn_entry((9230, f"/devtools/page/tab-{i}"))
+        self.assertLessEqual(len(proxy._conns), guest_launcher.MAX_CDP_PORT_CONNS)
+
 
 if __name__ == "__main__":
     unittest.main()

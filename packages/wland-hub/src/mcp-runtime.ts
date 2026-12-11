@@ -91,6 +91,8 @@ import type {
   AtspiActResult,
   AtspiAppInfo,
   AtspiObserveResult,
+  CdpBatchCommand,
+  CdpBatchResult,
   CdpCommandResult,
   CdpTarget,
   GuestAppInfo,
@@ -694,6 +696,11 @@ export interface McpVmController {
     targetId?: string,
     cdpPort?: number,
   ): Promise<CdpCommandResult<T>>;
+  cdpBatch?(
+    commands: readonly CdpBatchCommand[],
+    targetId?: string,
+    cdpPort?: number,
+  ): Promise<CdpBatchResult>;
   execShell?(
     command: string,
     options?: {
@@ -1179,6 +1186,62 @@ const CDP_NAVIGATE_SETTLE_EXPRESSION = `(maxMs) => new Promise((resolve) => {
   }
 })`;
 
+/**
+ * Event-driven in-page MutationObserver wait expression (runs in CDP Isolated World).
+ * Converges immediately when text, selector, and urlContains match instead of polling across VM every 200ms.
+ */
+const CDP_WAIT_CONDITION_EXPRESSION = `(needleText, selector, urlContains, maxMs) => new Promise((resolve) => {
+  const budget = Math.max(40, Math.min(4000, Number(maxMs) || 1000));
+  let done = false;
+  let observer = null;
+  let pollTimer = null;
+  let deadlineTimer = null;
+  const check = () => {
+    const url = location.href || '';
+    const title = document.title || '';
+    const urlOk = !urlContains || url.includes(urlContains);
+    const hasSelector = !selector || Boolean(document.querySelector(selector));
+    const textOk = !needleText || ((document.body && document.body.innerText) || '').includes(needleText);
+    if (urlOk && hasSelector && textOk) {
+      return { matched: true, url, title, hasSelector };
+    }
+    return null;
+  };
+  const finish = (hit) => {
+    if (done) return;
+    done = true;
+    if (observer) { try { observer.disconnect(); } catch {} }
+    if (pollTimer !== null) clearInterval(pollTimer);
+    if (deadlineTimer !== null) clearTimeout(deadlineTimer);
+    window.removeEventListener('popstate', onChange);
+    window.removeEventListener('hashchange', onChange);
+    resolve(hit || { matched: false, url: location.href || '', title: document.title || '' });
+  };
+  const onChange = () => {
+    const hit = check();
+    if (hit) finish(hit);
+  };
+  const immediate = check();
+  if (immediate) {
+    finish(immediate);
+    return;
+  }
+  window.addEventListener('popstate', onChange);
+  window.addEventListener('hashchange', onChange);
+  try {
+    const root = document.documentElement || document.body;
+    if (root && typeof MutationObserver === 'function') {
+      observer = new MutationObserver(onChange);
+      observer.observe(root, { childList: true, subtree: true, characterData: true, attributes: true });
+    }
+  } catch {}
+  // Lightweight safety interval for SPA history.pushState URL changes that don't emit popstate
+  if (urlContains) {
+    pollTimer = setInterval(onChange, 60);
+  }
+  deadlineTimer = setTimeout(() => finish(check()), budget);
+})`;
+
 const KEY_CODE_MAP: Record<string, { code: string; key: string; keyCode: number }> = {
   Enter: { code: 'Enter', key: 'Enter', keyCode: 13 },
   Return: { code: 'Enter', key: 'Enter', keyCode: 13 },
@@ -1230,12 +1293,31 @@ function resolveSafeWorkspacePath(
 
 export function isAllowedNavigationUrl(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
-  if (/^https?:\/\/|^about:/i.test(trimmed)) return true;
-  if (/^file:\/\//i.test(trimmed)) {
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('about:')) {
+    return lower === 'about:blank';
+  }
+  if (lower.startsWith('http://') || lower.startsWith('https://')) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      if (!parsed.hostname) return false;
+      // Reject userinfo spoofing (e.g. https://github.com@evil.com)
+      if (parsed.username !== '' || parsed.password !== '') return false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (lower.startsWith('file://')) {
     try {
       const parsed = new URL(trimmed);
       if (parsed.protocol !== 'file:') return false;
+      const host = parsed.hostname.toLowerCase();
+      if (host !== '' && host !== 'localhost') return false;
       const decoded = decodeURIComponent(parsed.pathname);
+      if (decoded.includes('\0')) return false;
       const normalized = posix.normalize(decoded);
       return normalized === '/workspace' || normalized.startsWith('/workspace/');
     } catch {
@@ -1850,8 +1932,27 @@ export function createMcpRuntime(options: {
   }>;
 }) {
   const { arbiter, vm, shadow } = options;
+  const MAX_SNAPSHOTS = 64;
+  const MAX_LAST_CLICK_REFS = 256;
+  const MAX_ISOLATED_WORLDS = 64;
+  const MAX_SENSITIVE_WINDOWS = 64;
+  const MAX_CDP_BATCH_SLICE = 32;
+
+  function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+    if (map.has(key)) {
+      map.delete(key);
+    }
+    map.set(key, value);
+    while (map.size > maxEntries) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+
   const snapshots = new Map<string, SnapshotRecord>();
   const sensitiveDesktopRectsByWindow = new Map<string, { epoch: number; rects: RedactRect[] }>();
+  const isolatedWorlds = new Map<string, { contextId: number; epoch: number }>();
   let atspiAppsCache: { commitSeq: number; fetchedAt: number; apps: AtspiAppInfo[] } | null = null;
   const ATSPI_APPS_CACHE_TTL_MS = 500;
 
@@ -2072,7 +2173,19 @@ export function createMcpRuntime(options: {
     latestSnapByScope.delete(scopeKey);
   }
 
+  function invalidateIsolatedWorlds(targetId?: string, cdpPort?: number): void {
+    const portTag = cdpPort === undefined ? 'pipe' : String(cdpPort);
+    for (const key of isolatedWorlds.keys()) {
+      const prefix = `${portTag}:`;
+      if (!key.startsWith(prefix)) continue;
+      if (!targetId || key === `${prefix}${targetId}` || key === `${prefix}default`) {
+        isolatedWorlds.delete(key);
+      }
+    }
+  }
+
   function invalidateCdpSnapshots(targetId?: string, cdpPort?: number): void {
+    invalidateIsolatedWorlds(targetId, cdpPort);
     for (const [sid, rec] of snapshots.entries()) {
       const portMatches = rec.cdpPort === cdpPort;
       if (
@@ -2131,29 +2244,125 @@ export function createMcpRuntime(options: {
     return vm.cdpCommand.bind(vm);
   }
 
+  async function cdpBatchOrSequential(
+    commands: readonly CdpBatchCommand[],
+    targetId?: string,
+    cdpPort?: number,
+  ): Promise<{ targetId?: string | null; results: unknown[] }> {
+    if (commands.length === 0) return { targetId, results: [] };
+    if (vm?.cdpBatch) {
+      const allResults: unknown[] = [];
+      let resolvedTargetId: string | null | undefined = targetId;
+      for (let i = 0; i < commands.length; i += MAX_CDP_BATCH_SLICE) {
+        const slice = commands.slice(i, i + MAX_CDP_BATCH_SLICE);
+        const batchRes = await vm.cdpBatch(slice, resolvedTargetId ?? undefined, cdpPort);
+        if (!batchRes.ok) {
+          throw new Error(batchRes.error ?? 'CDP batch command failed');
+        }
+        resolvedTargetId = batchRes.targetId ?? resolvedTargetId;
+        if (Array.isArray(batchRes.results)) {
+          allResults.push(...batchRes.results);
+        }
+      }
+      return { targetId: resolvedTargetId, results: allResults };
+    }
+    const cdp = await requireCdp();
+    const results: unknown[] = [];
+    let resolvedTargetId: string | null | undefined = targetId;
+    for (const cmd of commands) {
+      const res: CdpCommandResult = await cdp(cmd.method, cmd.params, resolvedTargetId ?? undefined, cdpPort);
+      if (!res.ok) {
+        throw new Error(res.error ?? `CDP ${cmd.method} failed`);
+      }
+      resolvedTargetId = res.targetId ?? resolvedTargetId;
+      results.push(res.result);
+    }
+    return { targetId: resolvedTargetId, results };
+  }
+
+  async function ensureIsolatedWorld(
+    targetId?: string,
+    cdpPort?: number,
+  ): Promise<{ contextId: number; targetId?: string | null; worldKey: string } | null> {
+    const epoch = arbiter.getSnapshot().epoch;
+    const portTag = cdpPort === undefined ? 'pipe' : String(cdpPort);
+    const initialKey = `${portTag}:${targetId ?? 'default'}`;
+    const cached = isolatedWorlds.get(initialKey);
+    if (cached && cached.epoch === epoch) {
+      return { contextId: cached.contextId, targetId, worldKey: initialKey };
+    }
+    if (cached) {
+      isolatedWorlds.delete(initialKey);
+    }
+    const cdp = await requireCdp();
+    const ft = await cdp<{ frameTree?: { frame?: { id?: string } } }>(
+      'Page.getFrameTree',
+      {},
+      targetId,
+      cdpPort,
+    ).catch(() => null);
+    const frameId = ft?.ok ? ft.result?.frameTree?.frame?.id : undefined;
+    if (!frameId || typeof frameId !== 'string') {
+      return null;
+    }
+    const resolvedTid = ft?.targetId ?? targetId;
+    const iw = await cdp<{ executionContextId?: number }>(
+      'Page.createIsolatedWorld',
+      { frameId, worldName: 'hi0_isolated' },
+      resolvedTid ?? undefined,
+      cdpPort,
+    ).catch(() => null);
+    const contextId = iw?.ok ? iw.result?.executionContextId : undefined;
+    if (typeof contextId !== 'number' || !Number.isFinite(contextId) || contextId <= 0) {
+      return null;
+    }
+    const finalTid = iw?.targetId ?? resolvedTid;
+    const finalKey = `${portTag}:${finalTid ?? 'default'}`;
+    setBoundedMap(isolatedWorlds, finalKey, { contextId, epoch }, MAX_ISOLATED_WORLDS);
+    if (finalKey !== initialKey && targetId === undefined) {
+      setBoundedMap(isolatedWorlds, initialKey, { contextId, epoch }, MAX_ISOLATED_WORLDS);
+    }
+    return { contextId, targetId: finalTid, worldKey: finalKey };
+  }
+
   async function evalPage<T>(
     expression: string,
     targetId?: string,
     cdpPort?: number,
   ): Promise<{ targetId?: string | null; value: T }> {
     const cdp = await requireCdp();
-    const res = await cdp<{ result?: { value?: T }; exceptionDetails?: { text?: string } }>(
-      'Runtime.evaluate',
-      {
-        expression,
-        returnByValue: true,
-        awaitPromise: true,
-      },
-      targetId,
-      cdpPort,
-    );
-    if (!res.ok) {
-      throw new Error(res.error ?? 'CDP Runtime.evaluate failed');
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const world = await ensureIsolatedWorld(targetId, cdpPort);
+      const evalTargetId = world?.targetId ?? targetId;
+      const res = await cdp<{ result?: { value?: T }; exceptionDetails?: { text?: string } }>(
+        'Runtime.evaluate',
+        {
+          expression,
+          ...(world ? { contextId: world.contextId } : {}),
+          returnByValue: true,
+          awaitPromise: true,
+        },
+        evalTargetId ?? undefined,
+        cdpPort,
+      );
+      if (!res.ok) {
+        const errMsg = res.error ?? 'CDP Runtime.evaluate failed';
+        if (
+          world &&
+          attempt === 0 &&
+          /cannot find context|execution context was destroyed|context with specified id/i.test(errMsg)
+        ) {
+          invalidateIsolatedWorlds(evalTargetId ?? targetId, cdpPort);
+          continue;
+        }
+        throw new Error(errMsg);
+      }
+      if (res.result?.exceptionDetails) {
+        throw new Error(res.result.exceptionDetails.text ?? 'Page evaluation exception');
+      }
+      return { targetId: res.targetId ?? evalTargetId, value: res.result?.result?.value as T };
     }
-    if (res.result?.exceptionDetails) {
-      throw new Error(res.result.exceptionDetails.text ?? 'Page evaluation exception');
-    }
-    return { targetId: res.targetId, value: res.result?.result?.value as T };
+    throw new Error('CDP Runtime.evaluate failed after isolated world retry');
   }
 
   function findMatchingWindow(query: { windowId?: string; app?: string }) {
@@ -2404,33 +2613,34 @@ export function createMcpRuntime(options: {
     targetId?: string,
     cdpPort?: number,
   ): Promise<void> {
-    const cdp = await requireCdp();
     const info = parseCdpKeyCombo(keyName);
     const modField = info.modifiers > 0 ? { modifiers: info.modifiers } : {};
-    await cdp(
-      'Input.dispatchKeyEvent',
-      {
-        type: 'keyDown',
-        key: info.key,
-        code: info.code,
-        windowsVirtualKeyCode: info.keyCode,
-        nativeVirtualKeyCode: info.keyCode,
-        ...modField,
-        ...(!info.modifiers && (info.key === '\r' || info.key === 'Enter') ? { text: '\r' } : {}),
-      },
-      targetId,
-      cdpPort,
-    );
-    await cdp(
-      'Input.dispatchKeyEvent',
-      {
-        type: 'keyUp',
-        key: info.key,
-        code: info.code,
-        windowsVirtualKeyCode: info.keyCode,
-        nativeVirtualKeyCode: info.keyCode,
-        ...modField,
-      },
+    await cdpBatchOrSequential(
+      [
+        {
+          method: 'Input.dispatchKeyEvent',
+          params: {
+            type: 'keyDown',
+            key: info.key,
+            code: info.code,
+            windowsVirtualKeyCode: info.keyCode,
+            nativeVirtualKeyCode: info.keyCode,
+            ...modField,
+            ...(!info.modifiers && (info.key === '\r' || info.key === 'Enter') ? { text: '\r' } : {}),
+          },
+        },
+        {
+          method: 'Input.dispatchKeyEvent',
+          params: {
+            type: 'keyUp',
+            key: info.key,
+            code: info.code,
+            windowsVirtualKeyCode: info.keyCode,
+            nativeVirtualKeyCode: info.keyCode,
+            ...modField,
+          },
+        },
+      ],
       targetId,
       cdpPort,
     );
@@ -2444,22 +2654,12 @@ export function createMcpRuntime(options: {
     targetId?: string,
     cdpPort?: number,
   ): Promise<void> {
-    const cdp = await requireCdp();
-    await cdp(
-      'Input.dispatchMouseEvent',
-      { type: 'mouseMoved', x, y, button: 'none' },
-      targetId,
-      cdpPort,
-    );
-    await cdp(
-      'Input.dispatchMouseEvent',
-      { type: 'mousePressed', x, y, button, clickCount },
-      targetId,
-      cdpPort,
-    );
-    await cdp(
-      'Input.dispatchMouseEvent',
-      { type: 'mouseReleased', x, y, button, clickCount },
+    await cdpBatchOrSequential(
+      [
+        { method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x, y, button: 'none' } },
+        { method: 'Input.dispatchMouseEvent', params: { type: 'mousePressed', x, y, button, clickCount } },
+        { method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', x, y, button, clickCount } },
+      ],
       targetId,
       cdpPort,
     );
@@ -3318,6 +3518,7 @@ export function createMcpRuntime(options: {
           const effectivePort = reqCdpPort ?? cdpRoute.cdpPort;
           const res = await cdp('Target.closeTarget', { targetId }, undefined, effectivePort);
           if (!res.ok) return makeFail('WINDOW_NOT_FOUND', res.error ?? 'Close failed');
+          invalidateCdpSnapshots(targetId, effectivePort);
           return makeOk({ closed: true, targetId });
         }
 
@@ -3531,10 +3732,15 @@ export function createMcpRuntime(options: {
           });
           if (matchedWin?.key) {
             if (sensitiveRects.length > 0) {
-              sensitiveDesktopRectsByWindow.set(matchedWin.key, {
-                epoch: currentEpoch,
-                rects: sensitiveRects,
-              });
+              setBoundedMap(
+                sensitiveDesktopRectsByWindow,
+                matchedWin.key,
+                {
+                  epoch: currentEpoch,
+                  rects: sensitiveRects,
+                },
+                MAX_SENSITIVE_WINDOWS,
+              );
             } else {
               sensitiveDesktopRectsByWindow.delete(matchedWin.key);
             }
@@ -3544,14 +3750,19 @@ export function createMcpRuntime(options: {
             ? `atspi:${matchedWin.key}`
             : `atspi:${res.appName ?? reqApp ?? 'default'}:${res.windowTitle || 'main'}`;
           invalidateScopeSnapshots(atspiScopeKey);
-          snapshots.set(snapId, {
-            epoch: currentEpoch,
-            channel: 'atspi',
-            scopeKey: atspiScopeKey,
-            windowKey: matchedWin?.key,
-            appName: res.appName,
-            nodes: nodeMap,
-          });
+          setBoundedMap(
+            snapshots,
+            snapId,
+            {
+              epoch: currentEpoch,
+              channel: 'atspi',
+              scopeKey: atspiScopeKey,
+              windowKey: matchedWin?.key,
+              appName: res.appName,
+              nodes: nodeMap,
+            },
+            MAX_SNAPSHOTS,
+          );
           latestSnapByScope.set(atspiScopeKey, snapId);
 
           const filteredAtspiRaw = filterObservedNodes(nodes, reqQuery, reqIncludeOffscreen);
@@ -3722,24 +3933,34 @@ export function createMcpRuntime(options: {
         });
         if (matchedWin?.key) {
           if (cdpSensitiveDesktopRects.length > 0) {
-            sensitiveDesktopRectsByWindow.set(matchedWin.key, {
-              epoch: currentEpoch,
-              rects: cdpSensitiveDesktopRects,
-            });
+            setBoundedMap(
+              sensitiveDesktopRectsByWindow,
+              matchedWin.key,
+              {
+                epoch: currentEpoch,
+                rects: cdpSensitiveDesktopRects,
+              },
+              MAX_SENSITIVE_WINDOWS,
+            );
           } else {
             sensitiveDesktopRectsByWindow.delete(matchedWin.key);
           }
         }
 
-        snapshots.set(snapId, {
-          epoch: currentEpoch,
-          channel: 'cdp',
-          scopeKey: cdpScopeKey,
-          targetId: resolvedTargetId,
-          ...(effectiveCdpPort !== undefined ? { cdpPort: effectiveCdpPort } : {}),
-          windowKey: matchedWin?.key,
-          nodes: nodeMap,
-        });
+        setBoundedMap(
+          snapshots,
+          snapId,
+          {
+            epoch: currentEpoch,
+            channel: 'cdp',
+            scopeKey: cdpScopeKey,
+            targetId: resolvedTargetId,
+            ...(effectiveCdpPort !== undefined ? { cdpPort: effectiveCdpPort } : {}),
+            windowKey: matchedWin?.key,
+            nodes: nodeMap,
+          },
+          MAX_SNAPSHOTS,
+        );
         latestSnapByScope.set(cdpScopeKey, snapId);
 
         const effectiveTitle =
@@ -4129,7 +4350,7 @@ export function createMcpRuntime(options: {
             if (gap < 260) {
               await new Promise((r) => setTimeout(r, 260 - gap));
             }
-            lastClickAtByRef.set(effectiveRef, Date.now());
+            setBoundedMap(lastClickAtByRef, effectiveRef, Date.now(), MAX_LAST_CLICK_REFS);
           }
 
           if (resolvedNode.channel === 'atspi' && reqChannel !== 'compositor') {
@@ -4771,58 +4992,107 @@ export function createMcpRuntime(options: {
             });
             pointCount += stroke.length;
             let prev = stroke[0];
-            await cdp(
-              'Input.dispatchMouseEvent',
-              { type: 'mouseMoved', x: prev.x, y: prev.y, button: 'none', buttons: 0 },
-              targetId,
-              ptrCdpPort,
-            );
-            await cdp(
-              'Input.dispatchMouseEvent',
-              { type: 'mousePressed', x: prev.x, y: prev.y, button, buttons: buttonsMask, clickCount: 1 },
-              targetId,
-              ptrCdpPort,
-            );
-            eventCount += 2;
-            if (stroke.length === 1) {
+            if (stepDelayMs === 0 && vm?.cdpBatch) {
+              const batchCmds: CdpBatchCommand[] = [
+                {
+                  method: 'Input.dispatchMouseEvent',
+                  params: { type: 'mouseMoved', x: prev.x, y: prev.y, button: 'none', buttons: 0 },
+                },
+                {
+                  method: 'Input.dispatchMouseEvent',
+                  params: {
+                    type: 'mousePressed',
+                    x: prev.x,
+                    y: prev.y,
+                    button,
+                    buttons: buttonsMask,
+                    clickCount: 1,
+                  },
+                },
+              ];
+              if (stroke.length === 1) {
+                batchCmds.push({
+                  method: 'Input.dispatchMouseEvent',
+                  params: { type: 'mouseMoved', x: prev.x + 1, y: prev.y, button, buttons: buttonsMask },
+                });
+              } else {
+                for (let i = 1; i < stroke.length; i += 1) {
+                  const next = stroke[i];
+                  const dist = Math.hypot(next.x - prev.x, next.y - prev.y);
+                  const steps = Math.max(1, Math.min(10, Math.ceil(dist / 16)));
+                  for (let s = 1; s <= steps; s += 1) {
+                    const t = s / steps;
+                    const ix = Math.round(prev.x + (next.x - prev.x) * t);
+                    const iy = Math.round(prev.y + (next.y - prev.y) * t);
+                    batchCmds.push({
+                      method: 'Input.dispatchMouseEvent',
+                      params: { type: 'mouseMoved', x: ix, y: iy, button, buttons: buttonsMask },
+                    });
+                  }
+                  prev = next;
+                }
+              }
+              const last = stroke[stroke.length - 1];
+              batchCmds.push({
+                method: 'Input.dispatchMouseEvent',
+                params: { type: 'mouseReleased', x: last.x, y: last.y, button, buttons: 0, clickCount: 1 },
+              });
+              await cdpBatchOrSequential(batchCmds, targetId, ptrCdpPort);
+              eventCount += batchCmds.length;
+            } else {
               await cdp(
                 'Input.dispatchMouseEvent',
-                { type: 'mouseMoved', x: prev.x + 1, y: prev.y, button, buttons: buttonsMask },
+                { type: 'mouseMoved', x: prev.x, y: prev.y, button: 'none', buttons: 0 },
+                targetId,
+                ptrCdpPort,
+              );
+              await cdp(
+                'Input.dispatchMouseEvent',
+                { type: 'mousePressed', x: prev.x, y: prev.y, button, buttons: buttonsMask, clickCount: 1 },
+                targetId,
+                ptrCdpPort,
+              );
+              eventCount += 2;
+              if (stroke.length === 1) {
+                await cdp(
+                  'Input.dispatchMouseEvent',
+                  { type: 'mouseMoved', x: prev.x + 1, y: prev.y, button, buttons: buttonsMask },
+                  targetId,
+                  ptrCdpPort,
+                );
+                eventCount += 1;
+              } else {
+                for (let i = 1; i < stroke.length; i += 1) {
+                  const next = stroke[i];
+                  const dist = Math.hypot(next.x - prev.x, next.y - prev.y);
+                  const steps = Math.max(1, Math.min(10, Math.ceil(dist / 16)));
+                  for (let s = 1; s <= steps; s += 1) {
+                    const t = s / steps;
+                    const ix = Math.round(prev.x + (next.x - prev.x) * t);
+                    const iy = Math.round(prev.y + (next.y - prev.y) * t);
+                    await cdp(
+                      'Input.dispatchMouseEvent',
+                      { type: 'mouseMoved', x: ix, y: iy, button, buttons: buttonsMask },
+                      targetId,
+                      ptrCdpPort,
+                    );
+                    eventCount += 1;
+                    if (stepDelayMs > 0) {
+                      await new Promise((r) => setTimeout(r, stepDelayMs));
+                    }
+                  }
+                  prev = next;
+                }
+              }
+              const last = stroke[stroke.length - 1];
+              await cdp(
+                'Input.dispatchMouseEvent',
+                { type: 'mouseReleased', x: last.x, y: last.y, button, buttons: 0, clickCount: 1 },
                 targetId,
                 ptrCdpPort,
               );
               eventCount += 1;
-            } else {
-              for (let i = 1; i < stroke.length; i += 1) {
-                const next = stroke[i];
-                const dist = Math.hypot(next.x - prev.x, next.y - prev.y);
-                const steps = Math.max(1, Math.min(10, Math.ceil(dist / 16)));
-                for (let s = 1; s <= steps; s += 1) {
-                  const t = s / steps;
-                  const ix = Math.round(prev.x + (next.x - prev.x) * t);
-                  const iy = Math.round(prev.y + (next.y - prev.y) * t);
-                  await cdp(
-                    'Input.dispatchMouseEvent',
-                    { type: 'mouseMoved', x: ix, y: iy, button, buttons: buttonsMask },
-                    targetId,
-                    ptrCdpPort,
-                  );
-                  eventCount += 1;
-                  if (stepDelayMs > 0) {
-                    await new Promise((r) => setTimeout(r, stepDelayMs));
-                  }
-                }
-                prev = next;
-              }
             }
-            const last = stroke[stroke.length - 1];
-            await cdp(
-              'Input.dispatchMouseEvent',
-              { type: 'mouseReleased', x: last.x, y: last.y, button, buttons: 0, clickCount: 1 },
-              targetId,
-              ptrCdpPort,
-            );
-            eventCount += 1;
           }
           return makeOk({
             action: 'stroke',
@@ -5431,39 +5701,49 @@ export function createMcpRuntime(options: {
           win: matchedWaitWin,
         });
         const deadline = Date.now() + timeoutMs;
+        const waitText = typeof input.text === 'string' ? input.text : '';
+        const waitSelector = typeof input.selector === 'string' ? input.selector : '';
+        const waitUrlContains = typeof input.urlContains === 'string' ? input.urlContains : '';
         while (Date.now() < deadline) {
-          const check = await evalPage<{
-            url: string;
-            title: string;
-            bodyText: string;
-            hasSelector: boolean;
-          }>(
-            `(() => ({
-              url: location.href,
-              title: document.title,
-              bodyText: (document.body?.innerText || '').slice(0, 8000),
-              hasSelector: ${typeof input.selector === 'string' ? `Boolean(document.querySelector(${JSON.stringify(input.selector)}))` : 'true'},
-            }))()`,
-            targetId,
-            waitCdpPort,
-          );
-          const textOk =
-            typeof input.text !== 'string' || check.value.bodyText.includes(input.text);
-          const urlOk =
-            typeof input.urlContains !== 'string' || check.value.url.includes(input.urlContains);
-          const selOk = typeof input.selector !== 'string' || check.value.hasSelector;
-          if (textOk && urlOk && selOk) {
+          const remainingMs = Math.max(40, Math.min(4000, deadline - Date.now()));
+          let check: {
+            targetId?: string | null;
+            value?: {
+              matched?: boolean;
+              url?: string;
+              title?: string;
+              bodyText?: string;
+              hasSelector?: boolean;
+            };
+          };
+          try {
+            check = await evalPage(
+              `(${CDP_WAIT_CONDITION_EXPRESSION})(${JSON.stringify(waitText)}, ${JSON.stringify(waitSelector)}, ${JSON.stringify(waitUrlContains)}, ${Math.round(remainingMs)})`,
+              targetId,
+              waitCdpPort,
+            );
+          } catch {
+            // Context may reset mid-navigation; brief backoff and re-attach on the new document
+            await new Promise((r) => setTimeout(r, Math.min(50, Math.max(10, deadline - Date.now()))));
+            continue;
+          }
+          const val = check.value ?? {};
+          const textOk = !waitText || String(val.bodyText ?? '').includes(waitText);
+          const urlOk = !waitUrlContains || String(val.url ?? '').includes(waitUrlContains);
+          const selOk = !waitSelector || Boolean(val.hasSelector);
+          if (val.matched === true || (val.matched !== false && textOk && urlOk && selOk)) {
             return makeOk(
               {
                 matched: true,
                 ...(waitCdpPort !== undefined ? { cdpPort: waitCdpPort } : {}),
-                url: check.value.url,
-                title: check.value.title,
+                url: val.url ?? '',
+                title: val.title ?? '',
               },
               { settled: true },
             );
           }
-          await new Promise((r) => setTimeout(r, 200));
+          if (Date.now() >= deadline) break;
+          await new Promise((r) => setTimeout(r, Math.min(40, Math.max(10, deadline - Date.now()))));
         }
         return makeFail('TIMEOUT', 'ui_wait condition did not become true before timeout');
       }
