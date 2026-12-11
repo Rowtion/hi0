@@ -4180,7 +4180,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       }
       sendJson(res, 200, {
         ok: true,
-        appVersion: process.env.HI0_APP_VERSION || '0.2.1',
+        appVersion: process.env.HI0_APP_VERSION || '0.2.2',
         hostPlatform,
         hostArch: process.arch,
         demoMode,

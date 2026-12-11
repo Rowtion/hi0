@@ -395,7 +395,7 @@ test('P0-1: Ed25519 manifest signing, CLI keygen/sign, and fail-closed verificat
 
 test('P0-3b: firewall.sh embedded Python stays byte-for-byte in sync with HI0_EGRESS_FIREWALL_APPLY_PY', () => {
   const firewallPath = join(import.meta.dirname, '..', '..', '..', 'container', 'firewall.sh');
-  const rawSh = readFileSync(firewallPath, 'utf8');
+  const rawSh = readFileSync(firewallPath, 'utf8').replace(/\r\n/g, '\n');
   const marker = "<<'PY'\n";
   const start = rawSh.indexOf(marker);
   const end = rawSh.lastIndexOf('\nPY');

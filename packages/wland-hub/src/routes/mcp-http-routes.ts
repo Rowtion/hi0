@@ -434,7 +434,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
                 ? { extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } }
                 : {}),
             },
-            serverInfo: { name: 'hi0-computer', version: '0.2.1' },
+            serverInfo: { name: 'hi0-computer', version: '0.2.2' },
             instructions:
               deps.mcpToolMode === 'legacy'
                 ? `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Private home: ${deps.osUsers.containerHomePath(resolvedUser)}; shared dir: /workspace/global.${resourceSummary}${devEnvNote} ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec. Resources: hi0://space/overview, hi0://store/catalog, hi0://apps/<appId>/guide. For login/2FA, call human_takeover (Hi0 never stores passwords). ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`

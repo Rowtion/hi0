@@ -141,9 +141,9 @@ export class McpPresentGrantStore {
 
 export const HI0_PRESENT_TOOL_DEFINITION = {
   name: HI0_MCP_PRESENT_TOOL_NAME,
-  title: 'Hi0 Studio',
+  title: 'Hi0 Studio App',
   description:
-    'Present a deliverable or mount an interactive Deliverable Studio card inline in the conversation (with one-click pop-out to a full browser tab). Pass `app: { port, path, scriptPath }` pointing to your container HTTP server — Hi0 serves the offline Hi0 Studio Kit (`./__hi0/studio.css` & `./__hi0/studio.js`, Quick Look capsule layout + 6 standard controls via `window.hi0.kit.mount`) and injects `window.hi0` (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`). Passing `scriptPath` enables Scale-to-Zero idle sleep with 0.3s Click-to-Wake. Always include `imagePath` and `files` so history stays viewable offline.',
+    'Present a deliverable or mount an interactive Studio App inline in the conversation (with one-click pop-out to a full browser tab). Pass `app: { port, path, scriptPath }` pointing to your container HTTP server — Hi0 serves the offline Hi0 Studio Kit (`./__hi0/studio.css` & `./__hi0/studio.js`, Quick Look capsule layout + 6 standard controls + automatic Undo/Redo via `window.hi0.kit.mount`) and injects `window.hi0` (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`). Passing `scriptPath` enables Scale-to-Zero idle sleep with 0.3s Click-to-Wake. Always include `imagePath` and `files` so history stays viewable offline.',
   inputSchema: {
     type: 'object',
     properties: {

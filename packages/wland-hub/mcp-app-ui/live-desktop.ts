@@ -75,7 +75,7 @@ const elBtnHandoffDone = document.getElementById('btn-handoff-done') as HTMLButt
 const elImeSink = document.getElementById('ime-sink') as HTMLInputElement;
 const ctx2d = elCanvas.getContext('2d', { alpha: false });
 
-const app = new App({ name: 'Hi0 Computer', version: '0.2.1' }, {});
+const app = new App({ name: 'Hi0 Computer', version: '0.2.2' }, {});
 
 let currentGrant: ViewerGrantMeta | null = null;
 let currentState: ViewerStateSnapshot = {
