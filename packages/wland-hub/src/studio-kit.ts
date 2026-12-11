@@ -83,46 +83,74 @@ html, body {
 
 .hi0-studio {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 276px;
+  grid-template-columns: minmax(0, 1fr) clamp(232px, 31%, 272px);
   width: 100%;
-  height: 100%;
+  height: 100vh;
+  height: 100dvh;
   min-height: 0;
   background: var(--hi0-bg);
   overflow: hidden;
 }
 
-/* ---------- 1. Left / Main Stage (Quick Look Atmosphere) ---------- */
+/* ---------- 1. Left / Main Stage (canvas artboard OR full-bleed) ---------- */
 .hi0-stage {
   position: relative;
   min-width: 0;
   min-height: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 28px 28px 56px;
+  padding: 16px 20px 20px;
+  gap: 12px;
   overflow: hidden;
   background:
-    radial-gradient(ellipse 70% 55% at 50% 42%, color-mix(in srgb, var(--hi0-accent) 7%, transparent), transparent 72%),
+    radial-gradient(ellipse 70% 55% at 50% 42%, color-mix(in srgb, var(--hi0-accent) 6%, transparent), transparent 72%),
     linear-gradient(var(--hi0-grid) 1px, transparent 1px),
     linear-gradient(90deg, var(--hi0-grid) 1px, transparent 1px),
     var(--hi0-stage);
   background-size: auto, 28px 28px, 28px 28px, auto;
 }
 
+.hi0-stage[data-stage-mode="bleed"] {
+  padding: 0;
+  gap: 0;
+  background: var(--hi0-bg);
+}
+
+.hi0-stage-topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-height: 0;
+  z-index: 12;
+}
+
+.hi0-stage[data-stage-mode="bleed"] .hi0-stage-topbar {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+}
+
 .hi0-stage-canvas {
   position: relative;
+  flex: 1 1 0;
   width: 100%;
-  height: 100%;
   min-width: 0;
   min-height: 0;
+  container-type: size;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
+.hi0-stage[data-stage-mode="bleed"] .hi0-stage-canvas > * {
+  width: 100%;
+  height: 100%;
+}
+
 .hi0-stage-frame {
-  border-radius: 14px;
+  border-radius: 12px;
   overflow: hidden;
   border: 1px solid var(--hi0-border);
   box-shadow: var(--hi0-shadow-stage);
@@ -131,12 +159,8 @@ html, body {
   max-height: 100%;
 }
 
-/* Top-left floating view-switcher capsule */
+/* Floating view-switcher capsule (sits cleanly in stage topbar, never covers artwork) */
 .hi0-stage-views {
-  position: absolute;
-  top: 14px;
-  left: 16px;
-  z-index: 12;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -299,10 +323,10 @@ html, body {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 15px 16px 12px;
+  padding: 14px 14px 10px;
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 13px;
 }
 
 .hi0-field {
@@ -557,11 +581,11 @@ html, body {
 /* ---------- 3. Sticky Action Dock ---------- */
 .hi0-dock {
   flex: 0 0 auto;
-  padding: 12px 16px 14px;
+  padding: 10px 14px 12px;
   border-top: 1px solid var(--hi0-border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .hi0-btn-primary {
@@ -640,13 +664,13 @@ html, body {
 .hi0-status[data-tone="ok"] { color: var(--hi0-ok); }
 .hi0-status[data-tone="err"] { color: var(--hi0-err); }
 
-/* Responsive stack for compact inline cards */
-@media (max-width: 760px) {
+/* Responsive stack for narrow inline cards */
+@media (max-width: 600px) {
   .hi0-studio {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(250px, 1fr) auto;
   }
-  .hi0-stage { padding: 18px 16px 46px; }
+  .hi0-stage { padding: 14px 14px 16px; }
   .hi0-rail {
     border-left: 0;
     border-top: 1px solid var(--hi0-border);
@@ -694,16 +718,20 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
     }
 
     root.innerHTML = '';
+    if (root !== document.body && root.style) {
+      root.style.width = '100%';
+      root.style.height = '100%';
+    }
     var studio = el('div', 'hi0-studio');
 
-    // 1. Stage
+    // 1. Stage ('canvas' artboard for bounded deliverables vs 'bleed' for full-viewport 3D/charts/media)
     var stage = el('section', 'hi0-stage');
-    var stageCanvas = el('div', 'hi0-stage-canvas');
-    stage.appendChild(stageCanvas);
+    stage.dataset.stageMode = spec.stageMode === 'bleed' ? 'bleed' : 'canvas';
 
     var stageViewButtons = {};
     var activeStageView = spec.stageView || (Array.isArray(spec.stageViews) && spec.stageViews[0] ? spec.stageViews[0].value : '');
     if (Array.isArray(spec.stageViews) && spec.stageViews.length > 0) {
+      var topbar = el('div', 'hi0-stage-topbar');
       var viewBar = el('div', 'hi0-stage-views');
       spec.stageViews.forEach(function (v) {
         var b = el('button', '', v.label || v.value);
@@ -715,8 +743,12 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
         stageViewButtons[v.value] = b;
         viewBar.appendChild(b);
       });
-      stage.appendChild(viewBar);
+      topbar.appendChild(viewBar);
+      stage.appendChild(topbar);
     }
+
+    var stageCanvas = el('div', 'hi0-stage-canvas');
+    stage.appendChild(stageCanvas);
 
     var captionWrap = el('div', 'hi0-caption');
     var captionTitle = el('div', 'hi0-caption-title');

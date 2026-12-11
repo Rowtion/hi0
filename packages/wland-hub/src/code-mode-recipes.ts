@@ -58,7 +58,7 @@ export const CODE_MODE_RECIPES: readonly CodeModeRecipe[] = [
       '验收',
     ],
     summary:
-      'Turn ANY deliverable into an immediately intuitive Studio beside the chat. Use the built-in offline **Hi0 Studio Kit** (`./__hi0/studio.css` + `./__hi0/studio.js`) for a consistent Quick Look capsule layout (Left: free Stage canvas for SVG/Canvas/WebGL/Video/Charts + floating view switcher & caption pill; Right: 3–6 standardized controls via `window.hi0.kit.mount` — `segmented`, `slider`, `swatches`, `toggle`, `select`, `metrics`; Bottom-right: one unmistakable Primary Export CTA + 1-line status). Back it with real container software (Blender 5.1 at /opt/hi0-apps/opt/blender/blender, FFmpeg, GIMP, Inkscape, LibreOffice, Python) via `hi0.studio.serve_http(name, port, script_code)`, then pass `app={"port": port, "path": "/", "scriptPath": res["scriptPath"]}` to `hi0_present` so Scale-to-Zero idle sleep + 0.3s Click-to-Wake work automatically. Hi0 injects `window.hi0` (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`, `onThemeChange`). Note for Blender 5.1 ARM64: keep `bpy` single-threaded (`HTTPServer`), place `BEVEL`/`SOLIDIFY` before `EDGE_SPLIT`, and set `scene.cycles.use_denoising = False`.',
+      'Turn ANY deliverable into an immediately intuitive Studio beside the chat. Use the built-in offline **Hi0 Studio Kit** (`./__hi0/studio.css` + `./__hi0/studio.js`) for a consistent Quick Look layout (Left: free Stage supporting `stageMode: "canvas"` artboard for bounded deliverables like posters/photos/SVGs/slides OR `stageMode: "bleed"` edge-to-edge viewport for 3D/WebGL/charts/video; Right: 3–6 standardized controls via `window.hi0.kit.mount` — `segmented`, `slider`, `swatches`, `toggle`, `select`, `metrics`; Bottom-right: one unmistakable Primary Export CTA + 1-line status). Keep the UI ultra-clean: omit duplicate headers/captions already shown in the outer card bar. Back it with real container software (Blender 5.1 at /opt/hi0-apps/opt/blender/blender, FFmpeg, GIMP, Inkscape, LibreOffice, Python) via `hi0.studio.serve_http(name, port, script_code)`, then pass `app={"port": port, "path": "/", "scriptPath": res["scriptPath"]}` to `hi0_present` so Scale-to-Zero idle sleep + 0.3s Click-to-Wake work automatically. Hi0 injects `window.hi0` (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`, `onThemeChange`). Note for Blender 5.1 ARM64: keep `bpy` single-threaded (`HTTPServer`), place `BEVEL`/`SOLIDIFY` before `EDGE_SPLIT`, and set `scene.cycles.use_denoising = False`.',
     language: 'python',
     example: `server_code = r'''#!/usr/bin/env python3
 import json
@@ -71,10 +71,8 @@ HTML = """<!doctype html><html><head><meta charset="utf-8">
 <script src="./__hi0/studio.js"></script>
 <script>
 const ui = window.hi0.kit.mount('#root', {
-  title: 'Deliverable Studio',
-  badge: '16:9',
+  stageMode: 'canvas', // 'canvas' for posters/images/SVGs/docs; 'bleed' for 3D/WebGL/charts/video
   stageViews: [{ value: '16:9', label: '16:9' }, { value: '4:5', label: '4:5' }],
-  caption: { title: 'Live Preview', meta: '3840×2160 · PNG' },
   controls: [
     { id: 'mode', type: 'segmented', label: 'Theme', value: 'dark', options: [{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Paper' }] },
     { id: 'scale', type: 'slider', label: 'Title Size', min: 40, max: 100, step: 1, value: 74, unit: 'px' },
