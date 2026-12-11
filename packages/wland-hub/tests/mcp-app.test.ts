@@ -1247,6 +1247,17 @@ test('Scale-to-Zero studio lifecycle: confined scriptPath, LRU eviction, idle sw
       assert.equal(runningPorts.has(8801), true);
       assert.deepEqual(stoppedPorts, [8801, 8802]);
 
+      // Manual Close (sleep) stops backend immediately while preserving grant for Click-to-Wake reopen
+      const sleepRes = await ctrl.handlePresentRpcToolCall({ presentToken: token1, kind: 'sleep' });
+      assert.equal(sleepRes.isError, false);
+      assert.equal(runningPorts.has(8801), false);
+      assert.equal(ctrl.listActiveStudios().some((s) => s.port === 8801), false);
+
+      const reopenRes = await ctrl.handlePresentRpcToolCall({ presentToken: token1, kind: 'wake' });
+      assert.equal(reopenRes.isError, false);
+      assert.equal((reopenRes.structuredContent.data as { woke?: boolean })?.woke, true);
+      assert.equal(runningPorts.has(8801), true);
+
       // Idle sweep stops all remaining studios when clock advances past idleTimeoutMs
       const swept = ctrl.sweepIdleStudios(Date.now() + 120_000);
       assert.equal(swept, 2);

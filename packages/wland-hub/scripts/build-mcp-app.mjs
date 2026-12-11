@@ -443,6 +443,8 @@ const html = `<!doctype html>
     white-space: nowrap;
   }
   .btn:hover { background: var(--btn-bg-hover); }
+  .btn-icon { width: 24px; padding: 0; font-size: 12px; color: var(--fg-muted); }
+  .btn-icon:hover { color: var(--fg); }
   .btn-primary { background: var(--fg); color: var(--bg); border-color: transparent; }
   .btn-primary:hover { filter: brightness(0.92); background: var(--fg); }
   .btn-accent { background: var(--warn); color: #111827; border-color: transparent; font-weight: 600; }
@@ -511,8 +513,8 @@ const html = `<!doctype html>
         <button id="btn-studio-files" class="btn" type="button" style="display:none">Files</button>
         <div id="studio-files-menu" class="files-menu"></div>
       </div>
-      <button id="btn-studio-reload" class="btn" type="button" style="display:none" title="Reload Studio">↻</button>
       <button id="btn-open" class="btn" type="button" style="display:none">Open ↗</button>
+      <button id="btn-studio-close" class="btn btn-icon" type="button" style="display:none" title="Close Studio &amp; free resources" aria-label="Close Studio">✕</button>
     </div>
   </div>
   <div id="stage" class="stage">
@@ -594,7 +596,7 @@ const presentHtml = `<!doctype html>
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-muted); flex: 0 0 auto; }
   .dot-live { background: var(--live); box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18); }
   .dot-offline { background: var(--fg-muted); opacity: 0.5; }
-  .p-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+  .p-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 340px; }
   .p-sub { color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
   .btn {
     appearance: none;
@@ -614,6 +616,8 @@ const presentHtml = `<!doctype html>
     white-space: nowrap;
   }
   .btn:hover { background: var(--btn-bg-hover); }
+  .btn-icon { width: 24px; padding: 0; font-size: 12px; color: var(--fg-muted); }
+  .btn-icon:hover { color: var(--fg); }
   .p-body { position: relative; width: 100%; display: flex; flex-direction: column; overflow: hidden; }
   ${sharedStudioCss}
 </style>
@@ -631,8 +635,8 @@ const presentHtml = `<!doctype html>
         <button id="p-btn-files" class="btn" type="button" style="display:none">Files</button>
         <div id="p-files-menu" class="files-menu"></div>
       </div>
-      <button id="p-btn-reload" class="btn" type="button" style="display:none" title="Reload Studio">↻</button>
       <button id="p-btn-open" class="btn" type="button" style="display:none">Open ↗</button>
+      <button id="p-btn-close" class="btn btn-icon" type="button" style="display:none" title="Close Studio &amp; free resources" aria-label="Close Studio">✕</button>
     </div>
   </div>
   <div id="p-body" class="p-body">

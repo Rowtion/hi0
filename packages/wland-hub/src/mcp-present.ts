@@ -240,12 +240,12 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
 export const HI0_PRESENT_RPC_TOOL_DEFINITION = {
   name: HI0_MCP_PRESENT_RPC_TOOL_NAME,
   description:
-    'Internal MCP App bridge: proxy Deliverable Studio hydration, health checks, Scale-to-Zero wake, host Finder reveal, and desktop app handoff.',
+    'Internal MCP App bridge: proxy Deliverable Studio hydration, health checks, Scale-to-Zero sleep/wake, host Finder reveal, and desktop app handoff.',
   inputSchema: {
     type: 'object',
     properties: {
       presentToken: { type: 'string' },
-      kind: { type: 'string', enum: ['health', 'reveal', 'open_desktop_app', 'hydrate', 'wake'] },
+      kind: { type: 'string', enum: ['health', 'reveal', 'open_desktop_app', 'hydrate', 'wake', 'sleep'] },
       payload: { type: 'object' },
     },
     required: ['kind'],
@@ -758,12 +758,31 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
 
   const executeRpcForGrant = async (
     token: string | null | undefined,
-    kind: 'health' | 'reveal' | 'open_desktop_app' | 'wake',
+    kind: 'health' | 'reveal' | 'open_desktop_app' | 'wake' | 'sleep',
     payload?: Record<string, unknown>,
   ): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> => {
     const grant = deps.grantStore.validate(token);
     if (!grant) {
       return { ok: false, status: 403, error: 'INVALID_PRESENT_TOKEN: Scoped present token required.' };
+    }
+
+    if (kind === 'sleep') {
+      activeStudios.delete(grant.targetPort);
+      if (deps.stopStudioBackend) {
+        await deps
+          .stopStudioBackend({ port: grant.targetPort, scriptPath: grant.scriptPath })
+          .catch(() => undefined);
+      }
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          ok: true,
+          port: grant.targetPort,
+          stopped: Boolean(deps.stopStudioBackend),
+          canWake: Boolean(grant.scriptPath && deps.wakeStudioBackend),
+        },
+      };
     }
 
     const probeHealthy = async (): Promise<{ ok: boolean; status: number; error?: string }> => {
@@ -911,10 +930,17 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       };
     }
 
-    if (kind !== 'health' && kind !== 'reveal' && kind !== 'open_desktop_app' && kind !== 'wake') {
+    if (
+      kind !== 'health' &&
+      kind !== 'reveal' &&
+      kind !== 'open_desktop_app' &&
+      kind !== 'wake' &&
+      kind !== 'sleep'
+    ) {
       const err = {
         ok: false,
-        error: 'Invalid hi0_present_rpc kind (expected "health", "reveal", "open_desktop_app", "hydrate", or "wake").',
+        error:
+          'Invalid hi0_present_rpc kind (expected "health", "reveal", "open_desktop_app", "hydrate", "wake", or "sleep").',
       };
       return {
         isError: true,
@@ -1077,12 +1103,13 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       return true;
     }
 
-    // 2. Scoped JSON RPC helper endpoints: health / reveal / open-desktop / wake
+    // 2. Scoped JSON RPC helper endpoints: health / reveal / open-desktop / wake / sleep
     if (
       url.pathname !== '/api/mcp-app-proxy/health' &&
       url.pathname !== '/api/mcp-app-proxy/reveal' &&
       url.pathname !== '/api/mcp-app-proxy/open-desktop' &&
-      url.pathname !== '/api/mcp-app-proxy/wake'
+      url.pathname !== '/api/mcp-app-proxy/wake' &&
+      url.pathname !== '/api/mcp-app-proxy/sleep'
     ) {
       return false;
     }
@@ -1125,6 +1152,12 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
 
     if (url.pathname === '/api/mcp-app-proxy/wake') {
       const result = await executeRpcForGrant(token, 'wake');
+      writeCorsJson(req, res, result.ok ? 200 : result.status, result);
+      return true;
+    }
+
+    if (url.pathname === '/api/mcp-app-proxy/sleep') {
+      const result = await executeRpcForGrant(token, 'sleep');
       writeCorsJson(req, res, result.ok ? 200 : result.status, result);
       return true;
     }

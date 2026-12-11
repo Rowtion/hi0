@@ -21,8 +21,8 @@ const elTitle = document.getElementById('p-title') as HTMLDivElement;
 const elSub = document.getElementById('p-sub') as HTMLSpanElement;
 const elBtnFiles = document.getElementById('p-btn-files') as HTMLButtonElement;
 const elFilesMenu = document.getElementById('p-files-menu') as HTMLDivElement;
-const elBtnReload = document.getElementById('p-btn-reload') as HTMLButtonElement;
 const elBtnOpen = document.getElementById('p-btn-open') as HTMLButtonElement;
+const elBtnClose = document.getElementById('p-btn-close') as HTMLButtonElement;
 const elBody = document.getElementById('p-body') as HTMLDivElement;
 const elFrame = document.getElementById('p-frame') as HTMLIFrameElement;
 const elFallback = document.getElementById('p-fallback') as HTMLDivElement;
@@ -32,6 +32,7 @@ const app = new App({ name: 'Hi0 Studio', version: '0.3.0' }, {});
 let currentStudio: ActiveStudioPayload | null = null;
 let studioOnline = false;
 let viewportAsleep = false;
+let userClosed = false;
 let wakingStudio = false;
 let sleepTimer: number | null = null;
 let offlineReason = '';
@@ -133,10 +134,32 @@ async function probeStudio(studio: ActiveStudioPayload): Promise<void> {
   render();
 }
 
+async function closeStudioManually(): Promise<void> {
+  const s = currentStudio;
+  if (!s || !s.hasApp) return;
+  cancelViewportSleep();
+  userClosed = true;
+  viewportAsleep = false;
+  studioOnline = false;
+  loadedUrl = '';
+  elFrame.src = 'about:blank';
+  offlineReason = 'Closed · backend stopped';
+  render();
+  if (s.token) {
+    await callPresentProxyRpc({
+      httpUrl: s.httpUrl,
+      token: s.token,
+      kind: 'sleep',
+      app,
+      canCallServerTools,
+    });
+  }
+}
+
 async function wakeOrResumeStudio(): Promise<void> {
   const s = currentStudio;
   if (!s || !s.hasApp || wakingStudio) return;
-  if (viewportAsleep && studioOnline && s.frameUrl) {
+  if (viewportAsleep && studioOnline && !userClosed && s.frameUrl) {
     viewportAsleep = false;
     loadedUrl = '';
     render();
@@ -144,7 +167,7 @@ async function wakeOrResumeStudio(): Promise<void> {
   }
   if (!s.token) return;
   wakingStudio = true;
-  offlineReason = 'Waking Studio backend…';
+  offlineReason = 'Starting Studio…';
   render();
   try {
     const res = await callPresentProxyRpc({
@@ -156,13 +179,14 @@ async function wakeOrResumeStudio(): Promise<void> {
     });
     if (currentStudio?.id !== s.id) return;
     if (res.ok) {
+      userClosed = false;
       viewportAsleep = false;
       studioOnline = true;
       offlineReason = '';
       loadedUrl = '';
     } else {
       studioOnline = false;
-      offlineReason = res.error || 'Studio backend offline — showing snapshot';
+      offlineReason = res.error || 'Studio offline — showing snapshot';
     }
   } finally {
     wakingStudio = false;
@@ -207,11 +231,11 @@ if (typeof IntersectionObserver !== 'undefined') {
 function render(): void {
   const s = currentStudio;
   elTitle.textContent = s?.title?.trim() || 'Hi0 Studio';
-  const sub = toastText || s?.subtitle?.trim() || '';
-  elSub.textContent = sub;
-  elSub.style.display = sub && sub !== elTitle.textContent ? 'inline' : 'none';
+  // Keep top bar crisp: show only transient action toasts, never redundant subtitle noise
+  elSub.textContent = toastText;
+  elSub.style.display = toastText ? 'inline' : 'none';
 
-  const showLive = Boolean(s?.hasApp && s.frameUrl && studioOnline && !viewportAsleep);
+  const showLive = Boolean(s?.hasApp && s.frameUrl && studioOnline && !viewportAsleep && !userClosed);
 
   elDot.className = 'dot';
   if (showLive) {
@@ -223,9 +247,9 @@ function render(): void {
   const filesCount = s?.files?.length ?? 0;
   elBtnFiles.style.display = filesCount > 0 ? 'inline-flex' : 'none';
   elBtnFiles.textContent = `Files (${filesCount})`;
-  elBtnReload.style.display = s?.hasApp ? 'inline-flex' : 'none';
   const openHref = s?.openUrl || s?.frameUrl;
-  elBtnOpen.style.display = canOpenLinks && openHref ? 'inline-flex' : 'none';
+  elBtnOpen.style.display = canOpenLinks && openHref && showLive ? 'inline-flex' : 'none';
+  elBtnClose.style.display = showLive ? 'inline-flex' : 'none';
   renderFilesMenu();
 
   const targetHeight = Math.max(360, Math.min(780, s?.height ?? 620));
@@ -241,14 +265,18 @@ function render(): void {
   }
 
   if (!showLive && s) {
-    const canWakeOrResume = Boolean(s.hasApp && s.token && (viewportAsleep || s.canWake || !studioOnline));
+    const canWakeOrResume = Boolean(
+      s.hasApp && s.token && (viewportAsleep || userClosed || s.canWake || !studioOnline),
+    );
     renderFallbackSnapshot(elFallback, s, {
       offlineReason: s.hasApp
-        ? viewportAsleep
-          ? 'Paused while off-screen to save GPU & memory'
-          : offlineReason || 'Studio paused — click Wake to resume'
+        ? userClosed
+          ? 'Closed · backend stopped'
+          : viewportAsleep
+            ? 'Paused off-screen to save GPU & memory'
+            : offlineReason || 'Paused · click to reopen'
         : undefined,
-      sleeping: viewportAsleep,
+      sleeping: viewportAsleep || userClosed,
       waking: wakingStudio,
       onWakeStudio: canWakeOrResume ? () => void wakeOrResumeStudio() : undefined,
       onRevealFile: s.token
@@ -292,6 +320,7 @@ async function hydrateStudio(presentationId: string): Promise<void> {
       ...(meta.canWake ? { canWake: true } : {}),
     };
     viewportAsleep = false;
+    userClosed = false;
     loadedUrl = '';
     studioOnline = Boolean(currentStudio.hasApp && currentStudio.frameUrl);
     offlineReason = '';
@@ -323,6 +352,7 @@ function ingestToolResult(result: unknown): void {
     ...(presentMeta?.canWake ? { canWake: true } : {}),
   };
   viewportAsleep = false;
+  userClosed = false;
   loadedUrl = '';
   studioOnline = Boolean(currentStudio.hasApp && currentStudio.frameUrl);
   offlineReason = '';
@@ -347,23 +377,14 @@ document.addEventListener('click', (e) => {
     renderFilesMenu();
   }
 });
-elBtnReload.addEventListener('click', () => {
-  if (!currentStudio?.frameUrl) return;
-  viewportAsleep = false;
-  loadedUrl = '';
-  if (!studioOnline && currentStudio.token) {
-    void wakeOrResumeStudio();
-  } else if (currentStudio.token) {
-    void probeStudio(currentStudio);
-  } else {
-    elFrame.src = currentStudio.frameUrl;
-  }
-});
 elBtnOpen.addEventListener('click', () => {
   const openHref = currentStudio?.openUrl || currentStudio?.frameUrl;
   if (openHref) {
     void app.openLink({ url: openHref });
   }
+});
+elBtnClose.addEventListener('click', () => {
+  void closeStudioManually();
 });
 
 wireStudioIframeBridge({

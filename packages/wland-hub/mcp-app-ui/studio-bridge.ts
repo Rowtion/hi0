@@ -59,7 +59,7 @@ export function basenameOf(p: string): string {
 export async function callPresentProxyRpc(params: {
   httpUrl?: string;
   token?: string;
-  kind: 'health' | 'reveal' | 'open_desktop_app' | 'wake';
+  kind: 'health' | 'reveal' | 'open_desktop_app' | 'wake' | 'sleep';
   payload?: Record<string, unknown>;
   app: App;
   canCallServerTools: boolean;
@@ -75,6 +75,7 @@ export async function callPresentProxyRpc(params: {
         reveal: '/api/mcp-app-proxy/reveal',
         open_desktop_app: '/api/mcp-app-proxy/open-desktop',
         wake: '/api/mcp-app-proxy/wake',
+        sleep: '/api/mcp-app-proxy/sleep',
       };
       const init: RequestInit =
         kind === 'health'
@@ -464,10 +465,10 @@ export function renderFallbackSnapshot(
       wakeBtn.className = 'fb-ql-btn fb-ql-btn--primary';
       wakeBtn.disabled = Boolean(opts.waking);
       wakeBtn.textContent = opts.waking
-        ? 'Waking Studio…'
+        ? 'Opening Studio…'
         : opts.sleeping
-          ? 'Resume Interactive Studio'
-          : 'Wake Studio';
+          ? 'Reopen Studio'
+          : 'Open Studio';
       wakeBtn.addEventListener('click', () => opts.onWakeStudio?.());
       bar.appendChild(wakeBtn);
     }

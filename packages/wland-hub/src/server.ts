@@ -4015,6 +4015,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         preUrl.pathname === '/api/mcp-app-proxy/reveal' ||
         preUrl.pathname === '/api/mcp-app-proxy/open-desktop' ||
         preUrl.pathname === '/api/mcp-app-proxy/wake' ||
+        preUrl.pathname === '/api/mcp-app-proxy/sleep' ||
         preUrl.pathname.startsWith('/api/mcp-app-proxy/frame/'))
     ) {
       await mcpPresent.handleHttpProxyRequest(req, res, preUrl);

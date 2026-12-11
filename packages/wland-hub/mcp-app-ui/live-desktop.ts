@@ -79,7 +79,7 @@ const elWindows = document.getElementById('window-pills') as HTMLDivElement;
 const elBtnTakeover = document.getElementById('btn-takeover') as HTMLButtonElement;
 const elBtnStudioFiles = document.getElementById('btn-studio-files') as HTMLButtonElement;
 const elStudioFilesMenu = document.getElementById('studio-files-menu') as HTMLDivElement;
-const elBtnStudioReload = document.getElementById('btn-studio-reload') as HTMLButtonElement;
+const elBtnStudioClose = document.getElementById('btn-studio-close') as HTMLButtonElement;
 const elBtnOpen = document.getElementById('btn-open') as HTMLButtonElement;
 const elStage = document.getElementById('stage') as HTMLDivElement;
 const elCanvas = document.getElementById('screen') as HTMLCanvasElement;
@@ -350,13 +350,14 @@ function renderChrome(): void {
     const filesCount = activeStudio.files?.length ?? 0;
     elBtnStudioFiles.style.display = filesCount > 0 ? 'inline-flex' : 'none';
     elBtnStudioFiles.textContent = `Files (${filesCount})`;
-    elBtnStudioReload.style.display = activeStudio.hasApp ? 'inline-flex' : 'none';
+    const studioLiveNow = Boolean(activeStudio.hasApp && studioOnline);
+    elBtnStudioClose.style.display = studioLiveNow ? 'inline-flex' : 'none';
     const openHref = activeStudio.openUrl || activeStudio.frameUrl || currentGrant?.httpUrl;
-    elBtnOpen.style.display = canOpenLinks && openHref ? 'inline-flex' : 'none';
+    elBtnOpen.style.display = canOpenLinks && openHref && studioLiveNow ? 'inline-flex' : 'none';
     renderFilesMenu();
   } else {
     elBtnStudioFiles.style.display = 'none';
-    elBtnStudioReload.style.display = 'none';
+    elBtnStudioClose.style.display = 'none';
     filesMenuOpen = false;
     elStudioFilesMenu.style.display = 'none';
 
@@ -947,13 +948,21 @@ document.addEventListener('click', (e) => {
   }
 });
 
-elBtnStudioReload.addEventListener('click', () => {
-  if (!activeStudio?.frameUrl) return;
+elBtnStudioClose.addEventListener('click', () => {
+  if (!activeStudio?.hasApp) return;
+  studioOnline = false;
   studioLoadedUrl = '';
+  elStudioFrame.src = 'about:blank';
+  studioOfflineReason = 'Closed · backend stopped';
+  renderChrome();
   if (activeStudio.token) {
-    void probeStudioBackend(activeStudio);
-  } else {
-    elStudioFrame.src = activeStudio.frameUrl;
+    void callPresentProxyRpc({
+      httpUrl: getHubHttpOrigin(),
+      token: activeStudio.token,
+      kind: 'sleep',
+      app,
+      canCallServerTools,
+    });
   }
 });
 
