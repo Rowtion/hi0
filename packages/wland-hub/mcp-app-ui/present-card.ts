@@ -21,6 +21,7 @@ const elTitle = document.getElementById('p-title') as HTMLDivElement;
 const elSub = document.getElementById('p-sub') as HTMLSpanElement;
 const elBtnFiles = document.getElementById('p-btn-files') as HTMLButtonElement;
 const elFilesMenu = document.getElementById('p-files-menu') as HTMLDivElement;
+const elBtnReopen = document.getElementById('p-btn-reopen') as HTMLButtonElement;
 const elBtnOpen = document.getElementById('p-btn-open') as HTMLButtonElement;
 const elBtnClose = document.getElementById('p-btn-close') as HTMLButtonElement;
 const elBody = document.getElementById('p-body') as HTMLDivElement;
@@ -96,7 +97,7 @@ function renderFilesMenu(): void {
     row.appendChild(sz);
     row.addEventListener('click', () => {
       filesMenuOpen = false;
-      renderFilesMenu();
+      render();
       if (!currentStudio?.token) return;
       void callPresentProxyRpc({
         httpUrl: currentStudio.httpUrl,
@@ -231,9 +232,11 @@ if (typeof IntersectionObserver !== 'undefined') {
 function render(): void {
   const s = currentStudio;
   elTitle.textContent = s?.title?.trim() || 'Hi0 Studio';
-  // Keep top bar crisp: show only transient action toasts, never redundant subtitle noise
-  elSub.textContent = toastText;
-  elSub.style.display = toastText ? 'inline' : 'none';
+  // Keep top bar crisp: show transient toast, or subtle status when closed/starting
+  const barStatus =
+    toastText || (userClosed ? (wakingStudio ? 'Starting…' : 'Closed') : '');
+  elSub.textContent = barStatus;
+  elSub.style.display = barStatus ? 'inline' : 'none';
 
   const showLive = Boolean(s?.hasApp && s.frameUrl && studioOnline && !viewportAsleep && !userClosed);
 
@@ -249,10 +252,25 @@ function render(): void {
   elBtnFiles.title = `Files (${filesCount})`;
   elBtnFiles.setAttribute('aria-label', `Files (${filesCount})`);
   const openHref = s?.openUrl || s?.frameUrl;
+  elBtnReopen.style.display = userClosed && s?.hasApp && s?.token ? 'inline-flex' : 'none';
+  elBtnReopen.disabled = wakingStudio;
   elBtnOpen.style.display = canOpenLinks && openHref && showLive ? 'inline-flex' : 'none';
   elBtnClose.style.display = showLive ? 'inline-flex' : 'none';
   renderFilesMenu();
 
+  elShell.classList.toggle('is-closed', userClosed);
+
+  if (userClosed) {
+    // Fold cleanly into a single 36px strip (expanding slightly only while Files menu is open)
+    const closedHeight = filesMenuOpen && filesCount > 0 ? Math.min(260, 52 + filesCount * 32) : 36;
+    elShell.style.height = `${closedHeight}px`;
+    elBody.style.display = 'none';
+    elFrame.style.display = 'none';
+    elFallback.style.display = 'none';
+    return;
+  }
+
+  elBody.style.display = 'flex';
   const targetHeight = Math.max(360, Math.min(780, s?.height ?? 620));
   elShell.style.height = showLive ? `${targetHeight}px` : 'auto';
   elBody.style.height = showLive ? `${targetHeight - 36}px` : 'auto';
@@ -267,17 +285,15 @@ function render(): void {
 
   if (!showLive && s) {
     const canWakeOrResume = Boolean(
-      s.hasApp && s.token && (viewportAsleep || userClosed || s.canWake || !studioOnline),
+      s.hasApp && s.token && (viewportAsleep || s.canWake || !studioOnline),
     );
     renderFallbackSnapshot(elFallback, s, {
       offlineReason: s.hasApp
-        ? userClosed
-          ? 'Closed · backend stopped'
-          : viewportAsleep
-            ? 'Paused off-screen to save GPU & memory'
-            : offlineReason || 'Paused · click to reopen'
+        ? viewportAsleep
+          ? 'Paused off-screen to save GPU & memory'
+          : offlineReason || 'Paused · click to reopen'
         : undefined,
-      sleeping: viewportAsleep || userClosed,
+      sleeping: viewportAsleep,
       waking: wakingStudio,
       onWakeStudio: canWakeOrResume ? () => void wakeOrResumeStudio() : undefined,
       onRevealFile: s.token
@@ -368,15 +384,18 @@ function ingestToolResult(result: unknown): void {
 elBtnFiles.addEventListener('click', (e) => {
   e.stopPropagation();
   filesMenuOpen = !filesMenuOpen;
-  renderFilesMenu();
+  render();
 });
 document.addEventListener('click', (e) => {
   if (!filesMenuOpen) return;
   const t = e.target as Node | null;
   if (t && !elFilesMenu.contains(t) && t !== elBtnFiles) {
     filesMenuOpen = false;
-    renderFilesMenu();
+    render();
   }
+});
+elBtnReopen.addEventListener('click', () => {
+  void wakeOrResumeStudio();
 });
 elBtnOpen.addEventListener('click', () => {
   const openHref = currentStudio?.openUrl || currentStudio?.frameUrl;

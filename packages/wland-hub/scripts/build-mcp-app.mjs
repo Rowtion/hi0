@@ -641,6 +641,12 @@ const presentHtml = `<!doctype html>
   .btn-icon svg { width: 14px; height: 14px; display: block; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
   .p-body { position: relative; width: 100%; display: flex; flex-direction: column; overflow: hidden; }
   ${sharedStudioCss}
+  .p-body .studio-fallback {
+    flex: 0 0 auto;
+    overflow: visible;
+    padding: 18px 18px 20px;
+  }
+  .p-shell.is-closed .bar { border-bottom-color: transparent; }
 </style>
 </head>
 <body>
@@ -656,6 +662,7 @@ const presentHtml = `<!doctype html>
         <button id="p-btn-files" class="btn btn-icon" type="button" style="display:none" title="Deliverable files" aria-label="Deliverable files"><svg viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
         <div id="p-files-menu" class="files-menu"></div>
       </div>
+      <button id="p-btn-reopen" class="btn btn-icon" type="button" style="display:none" title="Reopen Studio" aria-label="Reopen Studio"><svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg></button>
       <button id="p-btn-open" class="btn btn-icon" type="button" style="display:none" title="Open in browser" aria-label="Open in browser"><svg viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button>
       <button id="p-btn-close" class="btn btn-icon" type="button" style="display:none" title="Close Studio" aria-label="Close Studio"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
     </div>
