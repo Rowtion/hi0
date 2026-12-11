@@ -126,6 +126,12 @@ export async function callPresentProxyRpc(params: {
   }
 }
 
+export interface StudioHistoryState {
+  supported: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
 export interface StudioBridgeHostCallbacks {
   app: App;
   getIframe: () => HTMLIFrameElement | null;
@@ -136,6 +142,7 @@ export interface StudioBridgeHostCallbacks {
   canUpdateModelContext: () => boolean;
   canSendMessage: () => boolean;
   onSwitchToDesktop?: () => void;
+  onHistoryChange?: (history: StudioHistoryState) => void;
   onToast?: (msg: string) => void;
 }
 
@@ -154,6 +161,17 @@ export function postBridgeInit(
   }
 }
 
+export function postBridgeCommand(
+  iframe: HTMLIFrameElement | null,
+  command: 'undo' | 'redo',
+): void {
+  try {
+    iframe?.contentWindow?.postMessage({ type: 'hi0:bridge:cmd', command }, '*');
+  } catch {
+    // Ignore cross-frame post failure
+  }
+}
+
 export function wireStudioIframeBridge(cb: StudioBridgeHostCallbacks): () => void {
   const onMessage = (ev: MessageEvent) => {
     const iframe = cb.getIframe();
@@ -163,12 +181,24 @@ export function wireStudioIframeBridge(cb: StudioBridgeHostCallbacks): () => voi
       id?: string;
       action?: string;
       payload?: Record<string, unknown>;
+      supported?: boolean;
+      canUndo?: boolean;
+      canRedo?: boolean;
     } | null;
     if (!msg || typeof msg !== 'object') return;
 
     const studio = cb.getStudio();
     if (msg.type === 'hi0:bridge:ready') {
       postBridgeInit(iframe, cb.getTheme(), studio?.files);
+      return;
+    }
+
+    if (msg.type === 'hi0:bridge:history') {
+      cb.onHistoryChange?.({
+        supported: Boolean(msg.supported),
+        canUndo: Boolean(msg.canUndo),
+        canRedo: Boolean(msg.canRedo),
+      });
       return;
     }
 
@@ -195,7 +225,7 @@ export function wireStudioIframeBridge(cb: StudioBridgeHostCallbacks): () => voi
         app: cb.app,
         canCallServerTools: cb.canCallServerTools(),
       }).then((r) => {
-        if (r.ok) cb.onToast?.(`Revealed ${basenameOf(path)} in Finder`);
+        if (!r.ok) cb.onToast?.(r.error || 'Reveal failed');
         reply(r);
       });
       return;

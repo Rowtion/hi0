@@ -8,17 +8,22 @@ import {
   basenameOf,
   callPresentProxyRpc,
   formatBytes,
+  postBridgeCommand,
   postBridgeInit,
   renderFallbackSnapshot,
   wireStudioIframeBridge,
   type ActiveStudioPayload,
   type PresentAppMeta,
+  type StudioHistoryState,
 } from './studio-bridge.js';
 
 const elShell = document.getElementById('present-shell') as HTMLDivElement;
 const elDot = document.getElementById('p-dot') as HTMLSpanElement;
 const elTitle = document.getElementById('p-title') as HTMLDivElement;
 const elSub = document.getElementById('p-sub') as HTMLSpanElement;
+const elHistoryGroup = document.getElementById('p-history-group') as HTMLDivElement;
+const elBtnUndo = document.getElementById('p-btn-undo') as HTMLButtonElement;
+const elBtnRedo = document.getElementById('p-btn-redo') as HTMLButtonElement;
 const elBtnFiles = document.getElementById('p-btn-files') as HTMLButtonElement;
 const elFilesMenu = document.getElementById('p-files-menu') as HTMLDivElement;
 const elBtnReopen = document.getElementById('p-btn-reopen') as HTMLButtonElement;
@@ -39,6 +44,7 @@ let sleepTimer: number | null = null;
 let offlineReason = '';
 let loadedUrl = '';
 let filesMenuOpen = false;
+let historyState: StudioHistoryState = { supported: false, canUndo: false, canRedo: false };
 let toastText = '';
 let toastTimer: number | null = null;
 let currentTheme: 'dark' | 'light' = 'dark';
@@ -107,7 +113,7 @@ function renderFilesMenu(): void {
         app,
         canCallServerTools,
       }).then((r) => {
-        showToast(r.ok ? `Revealed ${basenameOf(f.path)} in Finder` : r.error || 'Reveal failed');
+        if (!r.ok) showToast(r.error || 'Reveal failed');
       });
     });
     elFilesMenu.appendChild(row);
@@ -142,6 +148,7 @@ async function closeStudioManually(): Promise<void> {
   userClosed = true;
   viewportAsleep = false;
   studioOnline = false;
+  historyState = { supported: false, canUndo: false, canRedo: false };
   loadedUrl = '';
   elFrame.src = 'about:blank';
   offlineReason = 'Closed · backend stopped';
@@ -248,6 +255,9 @@ function render(): void {
   }
 
   const filesCount = s?.files?.length ?? 0;
+  elHistoryGroup.style.display = showLive && historyState.supported ? 'inline-flex' : 'none';
+  elBtnUndo.disabled = !historyState.canUndo;
+  elBtnRedo.disabled = !historyState.canRedo;
   elBtnFiles.style.display = filesCount > 0 ? 'inline-flex' : 'none';
   elBtnFiles.title = `Files (${filesCount})`;
   elBtnFiles.setAttribute('aria-label', `Files (${filesCount})`);
@@ -306,7 +316,7 @@ function render(): void {
               app,
               canCallServerTools,
             }).then((r) => {
-              showToast(r.ok ? `Revealed ${basenameOf(path)} in Finder` : r.error || 'Reveal failed');
+              if (!r.ok) showToast(r.error || 'Reveal failed');
             });
           }
         : undefined,
@@ -370,6 +380,7 @@ function ingestToolResult(result: unknown): void {
   };
   viewportAsleep = false;
   userClosed = false;
+  historyState = { supported: false, canUndo: false, canRedo: false };
   loadedUrl = '';
   studioOnline = Boolean(currentStudio.hasApp && currentStudio.frameUrl);
   offlineReason = '';
@@ -381,6 +392,29 @@ function ingestToolResult(result: unknown): void {
   }
 }
 
+elBtnUndo.addEventListener('click', () => {
+  if (!historyState.canUndo) return;
+  postBridgeCommand(elFrame, 'undo');
+});
+elBtnRedo.addEventListener('click', () => {
+  if (!historyState.canRedo) return;
+  postBridgeCommand(elFrame, 'redo');
+});
+window.addEventListener('keydown', (e) => {
+  if (!historyState.supported || userClosed || viewportAsleep) return;
+  const mod = e.metaKey || e.ctrlKey;
+  if (!mod || e.altKey) return;
+  const key = e.key.toLowerCase();
+  if (key === 'z' && !e.shiftKey) {
+    if (!historyState.canUndo) return;
+    e.preventDefault();
+    postBridgeCommand(elFrame, 'undo');
+  } else if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey && e.ctrlKey)) {
+    if (!historyState.canRedo) return;
+    e.preventDefault();
+    postBridgeCommand(elFrame, 'redo');
+  }
+});
 elBtnFiles.addEventListener('click', (e) => {
   e.stopPropagation();
   filesMenuOpen = !filesMenuOpen;
@@ -416,6 +450,10 @@ wireStudioIframeBridge({
   canOpenLinks: () => canOpenLinks,
   canUpdateModelContext: () => canUpdateModelContext,
   canSendMessage: () => canSendMessage,
+  onHistoryChange: (next) => {
+    historyState = next;
+    render();
+  },
   onToast: showToast,
 });
 

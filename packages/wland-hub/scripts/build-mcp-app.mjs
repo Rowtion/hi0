@@ -413,7 +413,10 @@ const html = `<!doctype html>
     transition: background-color 120ms ease, color 120ms ease;
   }
   .btn-icon:hover { background: var(--btn-bg); color: var(--fg); }
+  .btn-icon:disabled { opacity: 0.28; cursor: default; pointer-events: none; }
   .btn-icon svg { width: 14px; height: 14px; display: block; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .bar-group { display: inline-flex; align-items: center; gap: 2px; }
+  .bar-sep { width: 1px; height: 13px; background: var(--border); margin: 0 4px; flex: none; }
   .btn-primary { background: var(--fg); color: var(--bg); border-color: transparent; }
   .btn-primary:hover { filter: brightness(0.92); background: var(--fg); }
   .btn-accent { background: var(--warn); color: #111827; border-color: transparent; font-weight: 600; }
@@ -583,7 +586,10 @@ const presentHtml = `<!doctype html>
     transition: background-color 120ms ease, color 120ms ease;
   }
   .btn-icon:hover { background: var(--btn-bg); color: var(--fg); }
+  .btn-icon:disabled { opacity: 0.28; cursor: default; pointer-events: none; }
   .btn-icon svg { width: 14px; height: 14px; display: block; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .bar-group { display: inline-flex; align-items: center; gap: 2px; }
+  .bar-sep { width: 1px; height: 13px; background: var(--border); margin: 0 4px; flex: none; }
   .p-body { position: relative; width: 100%; display: flex; flex-direction: column; overflow: hidden; }
   ${presentStudioCss}
   .p-body .studio-fallback {
@@ -603,6 +609,11 @@ const presentHtml = `<!doctype html>
       <span id="p-sub" class="p-sub" style="display:none"></span>
     </div>
     <div class="bar-right">
+      <div id="p-history-group" class="bar-group" style="display:none">
+        <button id="p-btn-undo" class="btn btn-icon" type="button" disabled title="Undo (⌘Z)" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg></button>
+        <button id="p-btn-redo" class="btn btn-icon" type="button" disabled title="Redo (⇧⌘Z)" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg></button>
+        <span class="bar-sep" aria-hidden="true"></span>
+      </div>
       <div class="files-anchor">
         <button id="p-btn-files" class="btn btn-icon" type="button" style="display:none" title="Deliverable files" aria-label="Deliverable files"><svg viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
         <div id="p-files-menu" class="files-menu"></div>

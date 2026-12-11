@@ -121,7 +121,8 @@ html, body {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: space-between;
+  gap: 8px;
   min-height: 0;
   z-index: 12;
 }
@@ -130,6 +131,50 @@ html, body {
   position: absolute;
   top: 12px;
   left: 12px;
+  right: 12px;
+}
+
+.hi0-stage-history {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--hi0-capsule);
+  border: 1px solid var(--hi0-border);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--hi0-shadow-pill);
+}
+
+.hi0-stage-history button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--hi0-fg);
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.hi0-stage-history button:hover:not(:disabled) { background: var(--hi0-sunken); }
+.hi0-stage-history button:disabled { opacity: 0.28; cursor: default; }
+.hi0-stage-history svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .hi0-stage-canvas {
@@ -730,20 +775,51 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
 
     var stageViewButtons = {};
     var activeStageView = spec.stageView || (Array.isArray(spec.stageViews) && spec.stageViews[0] ? spec.stageViews[0].value : '');
-    if (Array.isArray(spec.stageViews) && spec.stageViews.length > 0) {
+    var isStandalone = Boolean(
+      (window.hi0 && window.hi0.isStandalone) ||
+      (function () { try { return window.parent === window; } catch (_) { return false; } })()
+    );
+    var hasStageViews = Array.isArray(spec.stageViews) && spec.stageViews.length > 0;
+    var standaloneUndoBtn = null;
+    var standaloneRedoBtn = null;
+    if (hasStageViews || isStandalone) {
       var topbar = el('div', 'hi0-stage-topbar');
-      var viewBar = el('div', 'hi0-stage-views');
-      spec.stageViews.forEach(function (v) {
-        var b = el('button', '', v.label || v.value);
-        b.type = 'button';
-        b.setAttribute('aria-pressed', v.value === activeStageView ? 'true' : 'false');
-        b.addEventListener('click', function () {
-          setStageView(v.value, true);
+      if (hasStageViews) {
+        var viewBar = el('div', 'hi0-stage-views');
+        spec.stageViews.forEach(function (v) {
+          var b = el('button', '', v.label || v.value);
+          b.type = 'button';
+          b.setAttribute('aria-pressed', v.value === activeStageView ? 'true' : 'false');
+          b.addEventListener('click', function () {
+            if (v.value === activeStageView) return;
+            if (historyCommitTimer !== null) commitHistoryNow();
+            setStageView(v.value, true, true);
+          });
+          stageViewButtons[v.value] = b;
+          viewBar.appendChild(b);
         });
-        stageViewButtons[v.value] = b;
-        viewBar.appendChild(b);
-      });
-      topbar.appendChild(viewBar);
+        topbar.appendChild(viewBar);
+      }
+      if (isStandalone) {
+        var histBar = el('div', 'hi0-stage-history');
+        standaloneUndoBtn = el('button', '');
+        standaloneUndoBtn.type = 'button';
+        standaloneUndoBtn.disabled = true;
+        standaloneUndoBtn.title = 'Undo (⌘Z)';
+        standaloneUndoBtn.setAttribute('aria-label', 'Undo');
+        standaloneUndoBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>';
+        standaloneUndoBtn.addEventListener('click', function () { undo(); });
+        standaloneRedoBtn = el('button', '');
+        standaloneRedoBtn.type = 'button';
+        standaloneRedoBtn.disabled = true;
+        standaloneRedoBtn.title = 'Redo (⇧⌘Z)';
+        standaloneRedoBtn.setAttribute('aria-label', 'Redo');
+        standaloneRedoBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg>';
+        standaloneRedoBtn.addEventListener('click', function () { redo(); });
+        histBar.appendChild(standaloneUndoBtn);
+        histBar.appendChild(standaloneRedoBtn);
+        topbar.appendChild(histBar);
+      }
       stage.appendChild(topbar);
     }
 
@@ -790,6 +866,91 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
     var syncFns = {};
     var metricsWrap = null;
 
+    // Built-in Undo/Redo history stack (tracks state + stageView with slider drag coalescing)
+    var MAX_HISTORY = 50;
+    var undoStack = [];
+    var redoStack = [];
+    var historyCommitTimer = null;
+
+    function cloneSnapshot() {
+      return { state: Object.assign({}, state), stageView: activeStageView };
+    }
+    function snapshotsEqual(a, b) {
+      if (!a || !b || a.stageView !== b.stageView) return false;
+      var ak = Object.keys(a.state);
+      var bk = Object.keys(b.state);
+      if (ak.length !== bk.length) return false;
+      for (var j = 0; j < ak.length; j++) {
+        if (a.state[ak[j]] !== b.state[ak[j]]) return false;
+      }
+      return true;
+    }
+    var committedSnapshot = cloneSnapshot();
+
+    function syncHistoryUI() {
+      var canUndo = undoStack.length > 0;
+      var canRedo = redoStack.length > 0;
+      if (standaloneUndoBtn) standaloneUndoBtn.disabled = !canUndo;
+      if (standaloneRedoBtn) standaloneRedoBtn.disabled = !canRedo;
+      if (window.hi0 && typeof window.hi0.setHistoryState === 'function') {
+        window.hi0.setHistoryState({ supported: true, canUndo: canUndo, canRedo: canRedo });
+      }
+    }
+
+    function commitHistoryNow() {
+      if (historyCommitTimer !== null) {
+        clearTimeout(historyCommitTimer);
+        historyCommitTimer = null;
+      }
+      var cur = cloneSnapshot();
+      if (snapshotsEqual(cur, committedSnapshot)) return;
+      undoStack.push(committedSnapshot);
+      if (undoStack.length > MAX_HISTORY) undoStack.shift();
+      redoStack = [];
+      committedSnapshot = cur;
+      syncHistoryUI();
+    }
+
+    function scheduleHistoryCommit() {
+      if (historyCommitTimer !== null) clearTimeout(historyCommitTimer);
+      historyCommitTimer = setTimeout(commitHistoryNow, 320);
+    }
+
+    function applySnapshot(snap) {
+      if (!snap) return;
+      Object.keys(snap.state).forEach(function (k) {
+        state[k] = snap.state[k];
+        if (syncFns[k]) syncFns[k](snap.state[k]);
+      });
+      var viewChanged = snap.stageView !== activeStageView;
+      if (viewChanged) {
+        setStageView(snap.stageView, true, false);
+      }
+      emitChange(null);
+    }
+
+    function undo() {
+      commitHistoryNow();
+      if (undoStack.length === 0) return false;
+      var prev = undoStack.pop();
+      redoStack.push(committedSnapshot);
+      committedSnapshot = prev;
+      applySnapshot(prev);
+      syncHistoryUI();
+      return true;
+    }
+
+    function redo() {
+      commitHistoryNow();
+      if (redoStack.length === 0) return false;
+      var next = redoStack.pop();
+      undoStack.push(committedSnapshot);
+      committedSnapshot = next;
+      applySnapshot(next);
+      syncHistoryUI();
+      return true;
+    }
+
     function emitChange(changedKey) {
       if (typeof spec.onChange === 'function') {
         spec.onChange(Object.assign({}, state), changedKey, api);
@@ -834,8 +995,11 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
           b.type = 'button';
           b.dataset.value = String(val);
           b.addEventListener('click', function () {
+            if (state[c.id] === val) return;
+            if (historyCommitTimer !== null) commitHistoryNow();
             state[c.id] = val;
             syncFns[c.id] && syncFns[c.id](val);
+            commitHistoryNow();
             emitChange(c.id);
           });
           btns.push({ val: val, btn: b });
@@ -871,7 +1035,11 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
           var v = Number(input.value);
           state[c.id] = v;
           readout.textContent = fmt(v);
+          scheduleHistoryCommit();
           emitChange(c.id);
+        });
+        input.addEventListener('change', function () {
+          commitHistoryNow();
         });
         syncFns[c.id](state[c.id]);
         field.appendChild(sLbl);
@@ -898,8 +1066,11 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
           b.setAttribute('aria-label', label);
           b.style.setProperty('--sw-color', color);
           b.addEventListener('click', function () {
+            if (String(state[c.id] || '').toLowerCase() === String(color).toLowerCase()) return;
+            if (historyCommitTimer !== null) commitHistoryNow();
             state[c.id] = color;
             syncFns[c.id] && syncFns[c.id](color);
+            commitHistoryNow();
             emitChange(c.id);
           });
           swBtns.push({ color: String(color).toLowerCase(), btn: b });
@@ -915,7 +1086,11 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
             var val = picker.value.toUpperCase();
             state[c.id] = val;
             syncFns[c.id] && syncFns[c.id](val);
+            scheduleHistoryCommit();
             emitChange(c.id);
+          });
+          picker.addEventListener('change', function () {
+            commitHistoryNow();
           });
           swWrap.appendChild(picker);
         }
@@ -943,8 +1118,10 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
           sw.setAttribute('aria-checked', v ? 'true' : 'false');
         };
         sw.addEventListener('click', function () {
+          if (historyCommitTimer !== null) commitHistoryNow();
           state[c.id] = !state[c.id];
           syncFns[c.id](state[c.id]);
+          commitHistoryNow();
           emitChange(c.id);
         });
         syncFns[c.id](Boolean(state[c.id]));
@@ -966,7 +1143,9 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
           if (v != null) sel.value = String(v);
         };
         sel.addEventListener('change', function () {
+          if (historyCommitTimer !== null) commitHistoryNow();
           state[c.id] = sel.value;
+          commitHistoryNow();
           emitChange(c.id);
         });
         syncFns[c.id](state[c.id]);
@@ -1022,11 +1201,12 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
     studio.appendChild(rail);
     root.appendChild(studio);
 
-    function setStageView(val, notify) {
+    function setStageView(val, notify, recordHistory) {
       activeStageView = val;
       Object.keys(stageViewButtons).forEach(function (k) {
         stageViewButtons[k].setAttribute('aria-pressed', k === val ? 'true' : 'false');
       });
+      if (recordHistory) commitHistoryNow();
       if (notify && typeof spec.onStageView === 'function') {
         spec.onStageView(val, Object.assign({}, state), api);
       }
@@ -1042,10 +1222,16 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
           state[k] = patch[k];
           if (syncFns[k]) syncFns[k](patch[k]);
         });
+        commitHistoryNow();
         if (notify) emitChange(null);
       },
+      undo: undo,
+      redo: redo,
+      canUndo: function () { return undoStack.length > 0; },
+      canRedo: function () { return redoStack.length > 0; },
+      pushHistory: commitHistoryNow,
       getStageView: function () { return activeStageView; },
-      setStageView: function (val) { setStageView(val, false); },
+      setStageView: function (val) { setStageView(val, false, false); },
       setCaption: setCaption,
       setMetrics: renderMetrics,
       setStatus: function (text, tone) {
@@ -1058,6 +1244,26 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
         if (b) b.disabled = Boolean(busy);
       },
     };
+
+    if (window.hi0 && typeof window.hi0.onCommand === 'function') {
+      window.hi0.onCommand(function (cmd) {
+        if (cmd === 'undo') undo();
+        else if (cmd === 'redo') redo();
+      });
+    }
+    window.addEventListener('keydown', function (e) {
+      var tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : '';
+      if (tag === 'TEXTAREA' || (tag === 'INPUT' && e.target.type !== 'range' && e.target.type !== 'color')) return;
+      var mod = e.metaKey || e.ctrlKey;
+      if (!mod || e.altKey) return;
+      var key = String(e.key || '').toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (undo()) e.preventDefault();
+      } else if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey && e.ctrlKey)) {
+        if (redo()) e.preventDefault();
+      }
+    });
+    syncHistoryUI();
 
     return api;
   }

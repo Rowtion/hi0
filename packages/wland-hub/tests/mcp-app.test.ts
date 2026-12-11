@@ -358,6 +358,8 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
     assert.ok(presentContent.text.startsWith('<!doctype html>'));
     assert.ok(Buffer.byteLength(presentContent.text, 'utf8') < 10 * 1024 * 1024);
     assert.match(presentContent.text, /sandbox="allow-scripts allow-forms allow-downloads"/i);
+    assert.match(presentContent.text, /id="p-btn-undo"/);
+    assert.match(presentContent.text, /id="p-btn-redo"/);
     assert.doesNotMatch(presentContent.text, /allow-same-origin/i);
     assert.doesNotMatch(presentContent.text, /<script[^>]+src=/i);
     assert.ok(
@@ -995,6 +997,8 @@ test('hi0_present Open Deliverable Studio: inline card, frame proxy, window.hi0 
       const htmlText = await okHtmlRes.text();
       assert.ok(htmlText.includes(`<base href="/api/mcp-app-proxy/frame/${presentMeta.token}/">`));
       assert.ok(htmlText.includes('window.hi0=hi0'));
+      assert.ok(htmlText.includes('setHistoryState'));
+      assert.ok(htmlText.includes('onCommand'));
       assert.ok(htmlText.includes('<h1>Agent Studio</h1>'));
 
       const okBinRes = await fetch(`${hub.url}/api/mcp-app-proxy/frame/${presentMeta.token}/model.glb`);
@@ -1014,6 +1018,7 @@ test('hi0_present Open Deliverable Studio: inline card, frame proxy, window.hi0 
       assert.match(kitJsRes.headers.get('content-type') ?? '', /^text\/javascript\b/i);
       const kitJs = await kitJsRes.text();
       assert.ok(kitJs.includes('window.hi0.kit'));
+      assert.ok(kitJs.includes('setHistoryState') && kitJs.includes('onCommand'));
 
       const okApiRes = await fetch(`${hub.url}/api/mcp-app-proxy/frame/${presentMeta.token}/api/update`, {
         method: 'POST',

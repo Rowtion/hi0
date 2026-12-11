@@ -81,12 +81,10 @@ const ui = window.hi0.kit.mount('#root', {
   ],
   actions: [
     { id: 'export', label: 'Export PNG & SVG', primary: true },
-    { id: 'reset', label: 'Reset' },
   ],
   onChange(state) { renderStage(state); },
   onStageView(ratio, state) { renderStage({ ...state, ratio }); },
   async onAction(id, state, api) {
-    if (id === 'reset') { api.setState({ mode: 'dark', scale: 74, accent: '#3B9EFF', grid: true }, true); return; }
     api.setBusy('export', true); api.setStatus('Exporting…');
     const r = await fetch('./api/export', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(state) }).then(x => x.json());
     api.setBusy('export', false);
