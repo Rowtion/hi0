@@ -981,3 +981,41 @@ test('hi0_present inline preview, Hybrid Hi0 App HTTP proxy, hi0_present_rpc fal
     rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test('DevPortProxyManager.requestGuestJson falls back cleanly on legacy 501 CONNECT guest_launcher', async () => {
+  let tunnelAttempts = 0;
+  let fallbackCalls = 0;
+  const proxy = new DevPortProxyManager({
+    getLauncherPort: () => null,
+    getHubPort: () => 17700,
+    openTunnel: async () => {
+      tunnelAttempts += 1;
+      throw new Error("Tunnel handshake rejected: HTTP/1.0 501 Unsupported method ('CONNECT')");
+    },
+    requestGuestJsonFallback: async (guestPort, opts) => {
+      fallbackCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        data: { ok: true, guestPort, method: opts.method, path: opts.path, body: opts.body },
+      };
+    },
+  });
+
+  const r1 = await proxy.requestGuestJson(8765, { method: 'GET', path: '/health' });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.status, 200);
+  assert.deepEqual(r1.data, { ok: true, guestPort: 8765, method: 'GET', path: '/health', body: undefined });
+  assert.equal(tunnelAttempts, 1);
+  assert.equal(fallbackCalls, 1);
+
+  // Subsequent request within 30s TTL skips redundant failed CONNECT handshake
+  const r2 = await proxy.requestGuestJson(8765, {
+    method: 'POST',
+    path: '/api/action',
+    body: { controlId: 'yaw', value: 45 },
+  });
+  assert.equal(r2.ok, true);
+  assert.equal(tunnelAttempts, 1);
+  assert.equal(fallbackCalls, 2);
+});

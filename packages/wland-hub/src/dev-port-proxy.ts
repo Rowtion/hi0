@@ -188,6 +188,27 @@ function buildForwardedRawHeaders(
   return `${lines.join('\r\n')}\r\n\r\n`;
 }
 
+export interface GuestJsonRequestOptions {
+  method: 'GET' | 'POST';
+  path: string;
+  body?: Record<string, unknown>;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+}
+
+export interface GuestJsonResponse {
+  ok: boolean;
+  status: number;
+  data?: unknown;
+  text?: string;
+  error?: string;
+}
+
+export function isLegacyTunnelUnsupportedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /\b(501|404|405)\b|unsupported method/i.test(msg);
+}
+
 export interface DevPortProxyManagerOptions {
   getLauncherPort: () => number | null;
   getHubPort: () => number;
@@ -196,6 +217,17 @@ export interface DevPortProxyManagerOptions {
   fetchGuestPorts?: () => Promise<DiscoveredGuestPort[]>;
   /** Optional tunnel opener override for unit tests. */
   openTunnel?: (guestPort: number) => Promise<{ socket: net.Socket; initialData: Buffer }>;
+  /** Optional fallback JSON request path when a legacy container image lacks `CONNECT /dev/tunnel`. */
+  requestGuestJsonFallback?: (
+    guestPort: number,
+    options: {
+      method: 'GET' | 'POST';
+      path: string;
+      body?: Record<string, unknown>;
+      timeoutMs: number;
+      maxResponseBytes: number;
+    },
+  ) => Promise<GuestJsonResponse>;
 }
 
 interface ActiveHostForward {
@@ -213,10 +245,12 @@ export class DevPortProxyManager {
   private readonly openTunnelOverride?: (
     guestPort: number,
   ) => Promise<{ socket: net.Socket; initialData: Buffer }>;
+  private readonly requestGuestJsonFallback?: DevPortProxyManagerOptions['requestGuestJsonFallback'];
 
   private readonly aliases = new Map<string, number>();
   private readonly forwards = new Map<number, ActiveHostForward>();
   private cachedPorts: { at: number; ports: DiscoveredGuestPort[] } | null = null;
+  private legacyTunnelFallbackUntil = 0;
 
   constructor(options: DevPortProxyManagerOptions) {
     this.getLauncherPort = options.getLauncherPort;
@@ -224,6 +258,7 @@ export class DevPortProxyManager {
     this.configFilePath = options.configFilePath;
     this.fetchGuestPortsOverride = options.fetchGuestPorts;
     this.openTunnelOverride = options.openTunnel;
+    this.requestGuestJsonFallback = options.requestGuestJsonFallback;
     this.loadPersistedAliases();
   }
 
@@ -728,23 +763,36 @@ export class DevPortProxyManager {
    */
   async requestGuestJson(
     guestPort: number,
-    options: {
-      method: 'GET' | 'POST';
-      path: string;
-      body?: Record<string, unknown>;
-      timeoutMs?: number;
-      maxResponseBytes?: number;
-    },
-  ): Promise<{ ok: boolean; status: number; data?: unknown; text?: string; error?: string }> {
+    options: GuestJsonRequestOptions,
+  ): Promise<GuestJsonResponse> {
     if (!isValidDevPort(guestPort)) {
       return { ok: false, status: 400, error: `Invalid or reserved guest port: ${guestPort}` };
     }
     const timeoutMs = Math.max(500, Math.min(30_000, options.timeoutMs ?? 12_000));
     const maxBytes = Math.max(1024, Math.min(4 * 1024 * 1024, options.maxResponseBytes ?? 2 * 1024 * 1024));
+    if (this.requestGuestJsonFallback && Date.now() < this.legacyTunnelFallbackUntil) {
+      return await this.requestGuestJsonFallback(guestPort, {
+        method: options.method,
+        path: options.path,
+        body: options.body,
+        timeoutMs,
+        maxResponseBytes: maxBytes,
+      });
+    }
     let tunnel: { socket: net.Socket; initialData: Buffer };
     try {
       tunnel = await this.openTunnel(guestPort);
     } catch (err) {
+      if (this.requestGuestJsonFallback && isLegacyTunnelUnsupportedError(err)) {
+        this.legacyTunnelFallbackUntil = Date.now() + 30_000;
+        return await this.requestGuestJsonFallback(guestPort, {
+          method: options.method,
+          path: options.path,
+          body: options.body,
+          timeoutMs,
+          maxResponseBytes: maxBytes,
+        });
+      }
       return { ok: false, status: 502, error: (err as Error).message };
     }
 

@@ -97,7 +97,16 @@ let backendBusy = false;
 let canCallServerTools = true;
 let canOpenLinks = false;
 let controlValues: Record<string, unknown> = {};
+let controlsDomKey = '';
+let latestActionSeq = 0;
+let probeInFlight = false;
 const debounceTimers = new Map<string, number>();
+
+interface ControlBinding {
+  syncValue: (val: unknown) => void;
+  setDisabled: (offline: boolean, busy: boolean) => void;
+}
+const controlBindings = new Map<string, ControlBinding>();
 
 function applyHostContext(hostCtx: McpUiHostContext | undefined): void {
   if (!hostCtx) return;
@@ -286,6 +295,7 @@ async function callBackendRpc(
 
 async function triggerBackendAction(controlId: string, value: unknown): Promise<void> {
   if (!backendOnline || !backendMeta?.token) return;
+  const seq = ++latestActionSeq;
   backendBusy = true;
   renderChrome();
   try {
@@ -294,6 +304,7 @@ async function triggerBackendAction(controlId: string, value: unknown): Promise<
       value,
       values: { ...controlValues },
     });
+    if (seq !== latestActionSeq) return;
     if (!res.ok) {
       currentSnapshot = {
         ...currentSnapshot,
@@ -327,8 +338,10 @@ async function triggerBackendAction(controlId: string, value: unknown): Promise<
       };
     }
   } finally {
-    backendBusy = false;
-    renderChrome();
+    if (seq === latestActionSeq) {
+      backendBusy = false;
+      renderChrome();
+    }
   }
 }
 
@@ -349,15 +362,49 @@ function scheduleControlAction(controlId: string, value: unknown, delayMs: numbe
   debounceTimers.set(controlId, timer);
 }
 
+function computeControlsSchemaKey(controls: PresentControl[]): string {
+  return JSON.stringify(
+    controls.map((c) => ({
+      id: c.id,
+      type: c.type,
+      label: c.label,
+      min: c.min,
+      max: c.max,
+      step: c.step,
+      unit: c.unit,
+      primary: c.primary,
+      options: c.options,
+    })),
+  );
+}
+
 function renderControls(): void {
   const controls = currentSnapshot.controls ?? [];
-  elControlsWrap.innerHTML = '';
   if (controls.length === 0) {
+    elControlsWrap.innerHTML = '';
     elControlsWrap.style.display = 'none';
+    controlsDomKey = '';
+    controlBindings.clear();
     return;
   }
   elControlsWrap.style.display = 'flex';
-  const disabled = !backendOnline;
+  const offline = !backendOnline;
+  const nextKey = computeControlsSchemaKey(controls);
+
+  if (nextKey === controlsDomKey && controlBindings.size > 0) {
+    for (const ctrl of controls) {
+      const binding = controlBindings.get(ctrl.id);
+      if (!binding) continue;
+      const val = controlValues[ctrl.id] !== undefined ? controlValues[ctrl.id] : ctrl.value;
+      binding.syncValue(val);
+      binding.setDisabled(offline, backendBusy);
+    }
+    return;
+  }
+
+  controlsDomKey = nextKey;
+  controlBindings.clear();
+  elControlsWrap.innerHTML = '';
 
   const buttonRow = document.createElement('div');
   buttonRow.className = 'ctrl-buttons';
@@ -372,9 +419,15 @@ function renderControls(): void {
       btn.type = 'button';
       btn.className = ctrl.primary ? 'btn btn-primary' : 'btn';
       btn.textContent = ctrl.label;
-      btn.disabled = disabled || backendBusy;
+      btn.disabled = offline || backendBusy;
       btn.addEventListener('click', () => {
         scheduleControlAction(ctrl.id, true, 0);
+      });
+      controlBindings.set(ctrl.id, {
+        syncValue: () => {},
+        setDisabled: (isOffline, isBusy) => {
+          btn.disabled = isOffline || isBusy;
+        },
       });
       buttonRow.appendChild(btn);
       continue;
@@ -404,7 +457,7 @@ function renderControls(): void {
       input.max = String(ctrl.max ?? 100);
       input.step = String(ctrl.step ?? 1);
       input.value = String(numVal);
-      input.disabled = disabled;
+      input.disabled = offline;
       input.addEventListener('input', () => {
         const next = Number(input.value);
         controlValues[ctrl.id] = next;
@@ -417,13 +470,27 @@ function renderControls(): void {
         scheduleControlAction(ctrl.id, next, 0);
       });
 
+      controlBindings.set(ctrl.id, {
+        syncValue: (nextVal) => {
+          if (document.activeElement === input) return;
+          const n = typeof nextVal === 'number' && Number.isFinite(nextVal) ? nextVal : Number(nextVal);
+          if (Number.isFinite(n)) {
+            input.value = String(n);
+            valSpan.textContent = `${n}${ctrl.unit ?? ''}`;
+          }
+        },
+        setDisabled: (isOffline) => {
+          input.disabled = isOffline;
+        },
+      });
+
       row.appendChild(head);
       row.appendChild(input);
     } else if (ctrl.type === 'select') {
       row.classList.add('ctrl-row-inline');
       const select = document.createElement('select');
       select.className = 'ctrl-select';
-      select.disabled = disabled;
+      select.disabled = offline;
       for (const opt of ctrl.options ?? []) {
         const o = document.createElement('option');
         o.value = opt.value;
@@ -435,6 +502,17 @@ function renderControls(): void {
         controlValues[ctrl.id] = select.value;
         scheduleControlAction(ctrl.id, select.value, 0);
       });
+      controlBindings.set(ctrl.id, {
+        syncValue: (nextVal) => {
+          if (document.activeElement === select) return;
+          if (nextVal !== undefined && nextVal !== null) {
+            select.value = String(nextVal);
+          }
+        },
+        setDisabled: (isOffline) => {
+          select.disabled = isOffline;
+        },
+      });
       row.appendChild(labelEl);
       row.appendChild(select);
     } else if (ctrl.type === 'toggle') {
@@ -443,10 +521,18 @@ function renderControls(): void {
       input.type = 'checkbox';
       input.className = 'ctrl-check';
       input.checked = Boolean(val);
-      input.disabled = disabled;
+      input.disabled = offline;
       input.addEventListener('change', () => {
         controlValues[ctrl.id] = input.checked;
         scheduleControlAction(ctrl.id, input.checked, 0);
+      });
+      controlBindings.set(ctrl.id, {
+        syncValue: (nextVal) => {
+          input.checked = Boolean(nextVal);
+        },
+        setDisabled: (isOffline) => {
+          input.disabled = isOffline;
+        },
       });
       row.appendChild(labelEl);
       row.appendChild(input);
@@ -456,10 +542,19 @@ function renderControls(): void {
       input.type = 'text';
       input.className = 'ctrl-text';
       input.value = typeof val === 'string' ? val : '';
-      input.disabled = disabled;
+      input.disabled = offline;
       input.addEventListener('change', () => {
         controlValues[ctrl.id] = input.value;
         scheduleControlAction(ctrl.id, input.value, 0);
+      });
+      controlBindings.set(ctrl.id, {
+        syncValue: (nextVal) => {
+          if (document.activeElement === input) return;
+          if (typeof nextVal === 'string') input.value = nextVal;
+        },
+        setDisabled: (isOffline) => {
+          input.disabled = isOffline;
+        },
       });
       row.appendChild(labelEl);
       row.appendChild(input);
@@ -574,15 +669,39 @@ function renderChrome(): void {
 }
 
 async function probeBackend(): Promise<void> {
+  if (probeInFlight) return;
   if (!backendMeta?.token) {
     backendOnline = false;
     renderChrome();
     return;
   }
-  const res = await callBackendRpc('health');
-  backendOnline = res.ok;
-  renderChrome();
+  probeInFlight = true;
+  try {
+    const res = await callBackendRpc('health');
+    backendOnline = res.ok;
+    if (res.ok) {
+      if (currentSnapshot.statusText?.startsWith('Offline:')) {
+        currentSnapshot = { ...currentSnapshot, statusText: '' };
+      }
+    } else if (res.error) {
+      currentSnapshot = {
+        ...currentSnapshot,
+        statusText: `Offline: ${res.error}`,
+      };
+    }
+  } finally {
+    probeInFlight = false;
+    renderChrome();
+  }
 }
+
+elBadge.style.cursor = 'pointer';
+elBadge.title = 'Click to refresh backend connection';
+elBadge.addEventListener('click', () => {
+  if (backendMeta?.token && currentSnapshot.hasBackend) {
+    void probeBackend();
+  }
+});
 
 function ingestToolResult(result: unknown): void {
   if (!result || typeof result !== 'object') return;
@@ -643,6 +762,9 @@ async function bootstrap(): Promise<void> {
     canCallServerTools = Boolean(caps?.serverTools !== undefined);
     canOpenLinks = Boolean(caps?.openLinks !== undefined);
     renderChrome();
+    if (backendMeta?.token && currentSnapshot.hasBackend && !backendOnline) {
+      void probeBackend();
+    }
   } catch {
     renderChrome();
   }

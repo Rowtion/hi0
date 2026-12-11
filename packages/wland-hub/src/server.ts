@@ -3535,6 +3535,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
   let liveWindows: DesktopWindowSummary[] = [];
   let actualPort: number | null = null;
 
+  const execGuestShell = options.vm?.execShell?.bind(options.vm);
   const devPortProxy =
     options.devPortProxy ??
     new DevPortProxyManager({
@@ -3545,6 +3546,91 @@ export async function createHubServer(options: HubServerOptions = {}) {
       getHubPort: () => actualPort ?? port,
       configFilePath: options.baseDataDir
         ? resolveDevPortsConfigPath(options.baseDataDir)
+        : undefined,
+      requestGuestJsonFallback: execGuestShell
+        ? async (guestPort, reqOpts) => {
+            const specB64 = Buffer.from(
+              JSON.stringify({
+                port: guestPort,
+                method: reqOpts.method,
+                path: reqOpts.path,
+                body: reqOpts.body,
+                timeoutSec: Math.max(0.5, Math.min(30, reqOpts.timeoutMs / 1000)),
+                maxBytes: reqOpts.maxResponseBytes,
+              }),
+              'utf8',
+            ).toString('base64');
+            const pyScript = [
+              'import base64, json, sys, urllib.error, urllib.request',
+              'cfg = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))',
+              'url = f"http://127.0.0.1:{cfg[\'port\']}{cfg[\'path\']}"',
+              'data = json.dumps(cfg["body"]).encode("utf-8") if cfg["method"] == "POST" and cfg.get("body") is not None else None',
+              'hdrs = {"Accept": "application/json"}',
+              'if data is not None:',
+              '    hdrs["Content-Type"] = "application/json; charset=utf-8"',
+              'req = urllib.request.Request(url, data=data, headers=hdrs, method=cfg["method"])',
+              'lim = int(cfg["maxBytes"])',
+              'try:',
+              '    with urllib.request.urlopen(req, timeout=float(cfg["timeoutSec"])) as r:',
+              '        raw = r.read(lim + 1)',
+              '        print(json.dumps({"status": r.status, "tooLarge": len(raw) > lim, "bodyB64": base64.b64encode(raw[:lim]).decode("ascii")}))',
+              'except urllib.error.HTTPError as e:',
+              '    raw = e.read(lim)',
+              '    print(json.dumps({"status": e.code, "bodyB64": base64.b64encode(raw).decode("ascii")}))',
+              'except Exception as e:',
+              '    print(json.dumps({"status": 502, "error": str(e)}))',
+            ].join('\n');
+            const scriptB64 = Buffer.from(pyScript, 'utf8').toString('base64');
+            const execRes = await execGuestShell(
+              `python3 -c 'import base64;exec(base64.b64decode("${scriptB64}"))' '${specB64}'`,
+              { timeoutMs: reqOpts.timeoutMs + 2_000 },
+            );
+            const rawOut = (execRes.stdout || '').trim();
+            if (!rawOut) {
+              return {
+                ok: false,
+                status: 502,
+                error: (execRes.stderr || 'Guest shell fallback returned no output').trim(),
+              };
+            }
+            try {
+              const env = JSON.parse(rawOut) as {
+                status?: number;
+                tooLarge?: boolean;
+                bodyB64?: string;
+                error?: string;
+              };
+              if (env.tooLarge) {
+                return { ok: false, status: 502, error: 'Guest backend response exceeded size limit' };
+              }
+              if (env.error) {
+                return { ok: false, status: env.status ?? 502, error: env.error };
+              }
+              const status = typeof env.status === 'number' ? env.status : 502;
+              const text = env.bodyB64
+                ? Buffer.from(env.bodyB64, 'base64').toString('utf8')
+                : '';
+              let parsed: unknown;
+              if (text.trim()) {
+                try {
+                  parsed = JSON.parse(text);
+                } catch {
+                  parsed = undefined;
+                }
+              }
+              return {
+                ok: status >= 200 && status < 300,
+                status,
+                ...(parsed !== undefined ? { data: parsed } : { text }),
+              };
+            } catch (parseErr) {
+              return {
+                ok: false,
+                status: 502,
+                error: `Failed to parse guest fallback response: ${(parseErr as Error).message}`,
+              };
+            }
+          }
         : undefined,
     });
   devPortProxyRef = devPortProxy;
