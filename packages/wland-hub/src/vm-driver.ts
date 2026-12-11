@@ -21,6 +21,7 @@ import { HI0_HOSTFS_FUSE_BOOTSTRAP_PY } from './hostfs-fuse-bootstrap.js';
 import {
   HI0_EGRESS_FIREWALL_APPLY_PY,
   normalizeNetworkEgressPolicy,
+  type NetworkEgressApplyOptions,
   type NetworkEgressApplyStatus,
   type NetworkEgressPolicy,
 } from './network-egress.js';
@@ -90,6 +91,82 @@ const FORCE_CLOSE_CHROMIUM_PY = [
 ].join('\n');
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Spawn a child process and pipe a UTF-8 script/payload via stdin so large
+ * scripts (such as `HI0_EGRESS_FIREWALL_APPLY_PY`) never approach Windows
+ * `CreateProcessW`'s 32,767-character command-line limit when invoking `wsl.exe`.
+ */
+function runProcessWithStdin(
+  command: string,
+  args: readonly string[],
+  options: { env?: NodeJS.ProcessEnv; stdin: string; timeoutMs: number; maxBufferBytes: number },
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(command, args, {
+      env: options.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let settled = false;
+    let timedOut = false;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) {
+        rejectPromise(err);
+      } else {
+        resolvePromise({
+          stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+          stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        });
+      }
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child);
+      finish(new Error(`Command timed out after ${options.timeoutMs}ms`));
+    }, options.timeoutMs);
+    timer.unref?.();
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stdoutBytes < options.maxBufferBytes) {
+        const remaining = options.maxBufferBytes - stdoutBytes;
+        stdoutChunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk);
+      }
+      stdoutBytes += chunk.length;
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrBytes < options.maxBufferBytes) {
+        const remaining = options.maxBufferBytes - stderrBytes;
+        stderrChunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk);
+      }
+      stderrBytes += chunk.length;
+    });
+    child.on('error', (err) => finish(err));
+    child.on('close', (code) => {
+      if (timedOut) return;
+      const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim();
+      if (code !== 0) {
+        finish(new Error(stderrText || `Command exited with code ${code ?? 'null'}`));
+        return;
+      }
+      finish();
+    });
+
+    child.stdin?.on('error', () => {
+      // Ignore async EPIPE if the child exits before draining all stdin
+    });
+    child.stdin?.end(options.stdin, 'utf8');
+  });
+}
 
 export interface GuestAppInfo {
   id: string;
@@ -1294,7 +1371,10 @@ export abstract class BaseHttpGuestVmDriver {
     }
   }
 
-  async applyNetworkEgressPolicy(policy: NetworkEgressPolicy): Promise<NetworkEgressApplyStatus> {
+  async applyNetworkEgressPolicy(
+    policy: NetworkEgressPolicy,
+    applyOptions?: NetworkEgressApplyOptions,
+  ): Promise<NetworkEgressApplyStatus> {
     const normalized = normalizeNetworkEgressPolicy(policy);
     if (this.localMode) {
       return {
@@ -1316,14 +1396,22 @@ export abstract class BaseHttpGuestVmDriver {
       };
     }
     try {
-      const spec = this.buildGuestPythonSpawnSpec(
-        ['-c', HI0_EGRESS_FIREWALL_APPLY_PY, JSON.stringify(normalized)],
-        { cwd: '/workspace', user: 'root', interactive: false },
-      );
-      const { stdout } = await execFileAsync(spec.command, spec.args, {
+      const payloadArg = JSON.stringify({
+        ...normalized,
+        ...(applyOptions?.refreshIfChanged ? { refreshIfChanged: true } : {}),
+      });
+      // Pipe the Python firewall script over stdin (`python3 - <payload>`) rather than `-c <script>`
+      // so Windows WSL 2 invocations never hit Win32's 32,767-char CreateProcessW command-line limit.
+      const spec = this.buildGuestPythonSpawnSpec(['-', payloadArg], {
+        cwd: '/workspace',
+        user: 'root',
+        interactive: true,
+      });
+      const { stdout } = await runProcessWithStdin(spec.command, spec.args, {
         env: spec.env,
-        timeout: 15_000,
-        maxBuffer: 1024 * 1024,
+        stdin: HI0_EGRESS_FIREWALL_APPLY_PY,
+        timeoutMs: 15_000,
+        maxBufferBytes: 1024 * 1024,
       });
       const lastLine = stdout
         .trim()
@@ -1331,15 +1419,36 @@ export abstract class BaseHttpGuestVmDriver {
         .filter((l) => l.trim().startsWith('{'))
         .pop();
       const parsed = lastLine ? (JSON.parse(lastLine) as Record<string, unknown>) : {};
+      const applyMethod =
+        parsed.applyMethod === 'restore' || parsed.applyMethod === 'staging' || parsed.applyMethod === 'unchanged'
+          ? parsed.applyMethod
+          : undefined;
       return {
         ok: Boolean(parsed.ok ?? parsed.firewallActive),
         firewallActive: Boolean(parsed.firewallActive),
         mode: normalized.mode,
         allowedDomains: normalized.allowedDomains,
         ...(typeof parsed.resolvedIpCount === 'number' ? { resolvedIpCount: parsed.resolvedIpCount } : {}),
+        ...(typeof parsed.resolvedIpv4Count === 'number' ? { resolvedIpv4Count: parsed.resolvedIpv4Count } : {}),
+        ...(typeof parsed.resolvedIpv6Count === 'number' ? { resolvedIpv6Count: parsed.resolvedIpv6Count } : {}),
+        ...(Array.isArray(parsed.unresolvedDomains)
+          ? {
+              unresolvedDomains: parsed.unresolvedDomains.filter(
+                (d): d is string => typeof d === 'string',
+              ),
+            }
+          : {}),
+        ...(typeof parsed.filteredNonGlobalCount === 'number'
+          ? { filteredNonGlobalCount: parsed.filteredNonGlobalCount }
+          : {}),
+        ...(typeof parsed.ipv6Active === 'boolean' ? { ipv6Active: parsed.ipv6Active } : {}),
+        ...(typeof parsed.ipv6Error === 'string' && parsed.ipv6Error ? { ipv6Error: parsed.ipv6Error } : {}),
         ...(Array.isArray(parsed.blockedCidrs)
           ? { blockedCidrs: parsed.blockedCidrs.filter((c): c is string => typeof c === 'string') }
           : {}),
+        ...(applyMethod ? { applyMethod } : {}),
+        ...(typeof parsed.unchanged === 'boolean' ? { unchanged: parsed.unchanged } : {}),
+        ...(typeof parsed.warning === 'string' && parsed.warning ? { warning: parsed.warning } : {}),
         ...(typeof parsed.error === 'string' && parsed.error ? { error: parsed.error } : {}),
         appliedAt: Date.now(),
       };

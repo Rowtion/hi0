@@ -83,8 +83,10 @@ import { searchCodeModeRecipes } from './code-mode-recipes.js';
 import { HI0_SDK_QUICK_REFERENCE } from './code-mode-sdk.js';
 import { formatCompactWindows, type CompactWindowEntry } from './compact-snapshot.js';
 import {
+  NetworkEgressRefresher,
   normalizeAllowedDomains,
   normalizeNetworkEgressMode,
+  type NetworkEgressApplyOptions,
   type NetworkEgressApplyStatus,
   type NetworkEgressMode,
   type NetworkEgressPolicy,
@@ -265,7 +267,10 @@ export type VmController = McpVmController & {
     error?: string;
   }>;
   setResourceQuota?: (quota: { cpus?: number; memoryGb?: number }) => void;
-  applyNetworkEgressPolicy?: (policy: NetworkEgressPolicy) => Promise<NetworkEgressApplyStatus>;
+  applyNetworkEgressPolicy?: (
+    policy: NetworkEgressPolicy,
+    applyOptions?: NetworkEgressApplyOptions,
+  ) => Promise<NetworkEgressApplyStatus>;
   cpus?: number;
   memory?: string;
   vmName?: string;
@@ -308,6 +313,8 @@ export interface HubServerOptions {
   appUpdater?: MacAppUpdater;
   /** Optional update checker override for deterministic tests. */
   checkForUpdate?: typeof checkForHi0Update;
+  /** Optional periodic DNS refresh interval (ms) for `allowlist` egress mode (default 60s). */
+  egressRefreshIntervalMs?: number;
   openInFinder?: (args: string[]) => Promise<void>;
   /**
    * Online private preview mode (`HI0_DEMO_MODE=1`): locks resource quotas,
@@ -1247,8 +1254,24 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
   }
 
-  async function applyAndRecordEgressPolicy(policy: NetworkEgressPolicy): Promise<NetworkEgressApplyStatus> {
-    syncWorkspaceEgressPolicyFile(policy);
+  const egressRefresher = new NetworkEgressRefresher({
+    intervalMs: options.egressRefreshIntervalMs,
+    onRefresh: async (policy) => {
+      if (demoMode) return;
+      await applyAndRecordEgressPolicy(policy, { refreshIfChanged: true });
+    },
+  });
+
+  async function applyAndRecordEgressPolicy(
+    policy: NetworkEgressPolicy,
+    applyOptions?: NetworkEgressApplyOptions,
+  ): Promise<NetworkEgressApplyStatus> {
+    if (!applyOptions?.refreshIfChanged) {
+      syncWorkspaceEgressPolicyFile(policy);
+    }
+    if (!demoMode && options.vm?.applyNetworkEgressPolicy) {
+      egressRefresher.sync(policy);
+    }
     if (!options.vm?.applyNetworkEgressPolicy) {
       lastEgressStatus = {
         ok: true,
@@ -1259,7 +1282,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       };
       return lastEgressStatus;
     }
-    const status = await options.vm.applyNetworkEgressPolicy(policy).catch((err) => ({
+    const status = await options.vm.applyNetworkEgressPolicy(policy, applyOptions).catch((err) => ({
       ok: false,
       firewallActive: false,
       mode: policy.mode,
@@ -5924,6 +5947,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           options.bootstrap?.setVmReconfiguring?.(true);
           abortActiveCodeModeRuns();
           if (uninstallOpts.removeRuntime) {
+            egressRefresher.sync({ mode: 'all', allowedDomains: [] });
             shadow?.disconnect();
             await Promise.allSettled([
               dockerRelay.stop(),
@@ -7488,6 +7512,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
   if (!demoMode && dockerRelay.isEnabled()) {
     void dockerRelay.ensureStarted().catch(() => false);
   }
+  if (!demoMode && options.vm?.applyNetworkEgressPolicy) {
+    egressRefresher.sync({
+      mode: systemPreferences.network.mode,
+      allowedDomains: systemPreferences.network.allowedDomains,
+    });
+  }
 
   return {
     host,
@@ -7496,6 +7526,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     arbiter,
     requestHumanHandoff,
     async close() {
+      egressRefresher.stop();
       demoDirector?.stop();
       abortActiveCodeModeRuns();
       codeModeDispatcher?.close();
