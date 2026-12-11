@@ -351,7 +351,7 @@ function renderChrome(): void {
     elBtnStudioFiles.style.display = filesCount > 0 ? 'inline-flex' : 'none';
     elBtnStudioFiles.textContent = `Files (${filesCount})`;
     elBtnStudioReload.style.display = activeStudio.hasApp ? 'inline-flex' : 'none';
-    const openHref = activeStudio.openUrl || currentGrant?.httpUrl;
+    const openHref = activeStudio.openUrl || activeStudio.frameUrl || currentGrant?.httpUrl;
     elBtnOpen.style.display = canOpenLinks && openHref ? 'inline-flex' : 'none';
     renderFilesMenu();
   } else {
@@ -959,8 +959,8 @@ elBtnStudioReload.addEventListener('click', () => {
 
 elBtnOpen.addEventListener('click', () => {
   const href =
-    stageMode === 'studio' && activeStudio?.openUrl
-      ? activeStudio.openUrl
+    stageMode === 'studio'
+      ? activeStudio?.openUrl || activeStudio?.frameUrl || currentGrant?.httpUrl
       : currentGrant?.httpUrl;
   if (href) {
     void app.openLink({ url: href });

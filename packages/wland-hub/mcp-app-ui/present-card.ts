@@ -224,7 +224,8 @@ function render(): void {
   elBtnFiles.style.display = filesCount > 0 ? 'inline-flex' : 'none';
   elBtnFiles.textContent = `Files (${filesCount})`;
   elBtnReload.style.display = s?.hasApp ? 'inline-flex' : 'none';
-  elBtnOpen.style.display = canOpenLinks && s?.openUrl ? 'inline-flex' : 'none';
+  const openHref = s?.openUrl || s?.frameUrl;
+  elBtnOpen.style.display = canOpenLinks && openHref ? 'inline-flex' : 'none';
   renderFilesMenu();
 
   const targetHeight = Math.max(360, Math.min(780, s?.height ?? 620));
@@ -359,8 +360,9 @@ elBtnReload.addEventListener('click', () => {
   }
 });
 elBtnOpen.addEventListener('click', () => {
-  if (currentStudio?.openUrl) {
-    void app.openLink({ url: currentStudio.openUrl });
+  const openHref = currentStudio?.openUrl || currentStudio?.frameUrl;
+  if (openHref) {
+    void app.openLink({ url: openHref });
   }
 });
 

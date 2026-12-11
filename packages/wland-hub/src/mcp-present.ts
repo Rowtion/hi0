@@ -357,12 +357,23 @@ function buildInjectedBridgeScript(baseHref: string): string {
   const bridgeJs = `(function(){
 if(window.hi0&&window.hi0.__bridge)return;
 var pending={};var seq=0;var themeListeners=[];
+var standalone=(function(){try{return window.parent===window;}catch(_){return false;}})();
+var frameMatch=/^\\/api\\/mcp-app-proxy\\/frame\\/([^\\/]+)/.exec(location.pathname||'');
+var standaloneToken=frameMatch?decodeURIComponent(frameMatch[1]):'';
+var defaultTheme=(standalone&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';
 var hi0={
   __bridge:true,
-  theme:'dark',
+  theme:defaultTheme,
   files:[],
   onThemeChange:function(fn){if(typeof fn==='function'){themeListeners.push(fn);fn(hi0.theme);}},
   _call:function(action,payload){
+    if(standalone&&standaloneToken&&(action==='reveal'||action==='open_desktop_app')){
+      var ep=action==='reveal'?'/api/mcp-app-proxy/reveal':'/api/mcp-app-proxy/open-desktop';
+      return fetch(ep,{method:'POST',headers:{'Content-Type':'application/json','X-Hi0-Present-Token':standaloneToken},body:JSON.stringify(payload||{})}).then(function(r){return r.json().catch(function(){return {ok:r.ok};});}).catch(function(e){return {ok:false,error:String(e)};});
+    }
+    if(standalone&&action==='open_link'&&payload&&payload.url){
+      try{window.open(String(payload.url),'_blank','noopener');return Promise.resolve({ok:true});}catch(e){return Promise.resolve({ok:false,error:String(e)});}
+    }
     return new Promise(function(resolve){
       var id='h'+(++seq)+'_'+Date.now();
       pending[id]=resolve;
@@ -665,17 +676,6 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         ...(canWake ? { canWake: true } : {}),
       };
       hasApp = true;
-      if (!openUrl) {
-        try {
-          const parsedHub = new URL(httpUrl);
-          if (parsedHub.hostname === '127.0.0.1' || parsedHub.hostname === 'localhost') {
-            const label = rawAlias || String(resolvedPort);
-            openUrl = `http://${label}.hi0.localhost${parsedHub.port ? `:${parsedHub.port}` : ''}${normalizedEntry}`;
-          }
-        } catch {
-          // Leave openUrl unset
-        }
-      }
     }
 
     const kind: 'app' | 'card' = hasApp ? 'app' : 'card';
