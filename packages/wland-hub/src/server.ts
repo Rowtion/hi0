@@ -165,6 +165,7 @@ import {
   HI0_MCP_APP_RESOURCE_URI,
   isHi0McpAppHiddenTool,
   isHi0McpAppViewTool,
+  isLiveViewerEntrypointCall,
   McpViewerGrantStore,
   readHi0McpAppResource,
 } from './mcp-app.js';
@@ -3640,6 +3641,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       buildViewerMeta: mcpAppLive.buildViewerMeta,
       buildResourceDescriptor: () => buildMcpAppResourceDescriptor(getMcpAppHttpOrigin()),
       readAppResource: () => readHi0McpAppResource(getMcpAppHttpOrigin()),
+      handleEntrypointLaunch: mcpAppLive.handleEntrypointLaunch,
       handleHiddenToolCall: mcpAppLive.handleHiddenToolCall,
       revokeSession: (sid) => mcpViewerGrants.revokeSession(sid),
     },
@@ -5237,6 +5239,17 @@ export async function createHubServer(options: HubServerOptions = {}) {
           return;
         }
 
+        const wantsMcpApps = req.headers['x-hi0-mcp-apps'] === '1';
+        if (wantsMcpApps && isLiveViewerEntrypointCall(toolName, input)) {
+          const effectiveUser = userHeader || clientHeader || 'mcp-stdio';
+          const launchRes = await mcpAppLive.handleEntrypointLaunch({
+            sessionKey: sessionHeader || effectiveUser,
+            userId: effectiveUser,
+          });
+          sendJson(res, 200, { ok: !launchRes.isError, mcpAppResult: launchRes });
+          return;
+        }
+
         if (!ALL_MCP_TOOL_NAMES.includes(toolName as McpToolName)) {
           const snap = arbiter.getSnapshot();
           sendJson(res, 400, {
@@ -5257,7 +5270,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
           sessionId: sessionHeader,
           trustedInternalAdmin: isAnonymousLocalOwnerCall,
         });
-        const wantsMcpApps = req.headers['x-hi0-mcp-apps'] === '1';
         if (wantsMcpApps && isHi0McpAppViewTool(toolName)) {
           const effectiveUser = userHeader || clientHeader || 'mcp-stdio';
           sendJson(res, 200, {

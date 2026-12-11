@@ -353,19 +353,23 @@ test('MCP stdio server negotiates SEP-1865 MCP Apps, reads ui://hi0/live-desktop
     assert.equal(uiRes.result?.contents?.[0]?.mimeType, 'text/html;profile=mcp-app');
     assert.ok(uiRes.result?.contents?.[0]?.text.startsWith('<!doctype html>'));
 
-    const shotRes = (await rpc(4, 'tools/call', {
-      name: 'hi0_screenshot',
+    const execLaunchRes = (await rpc(4, 'tools/call', {
+      name: 'hi0_execute',
       arguments: {},
     })) as {
       result?: {
+        isError: boolean;
         content: Array<{ type: string; text?: string }>;
+        structuredContent?: { mode?: string };
         _meta?: { 'hi0/viewer'?: { token: string; wsUrl: string } };
       };
     };
-    const token = shotRes.result?._meta?.['hi0/viewer']?.token;
+    assert.equal(execLaunchRes.result?.isError, false);
+    assert.equal(execLaunchRes.result?.structuredContent?.mode, 'live_viewer');
+    const token = execLaunchRes.result?._meta?.['hi0/viewer']?.token;
     assert.ok(token && token.length >= 32);
     assert.equal(
-      JSON.stringify(shotRes.result?.content).includes(token),
+      JSON.stringify(execLaunchRes.result?.content).includes(token),
       false,
       'Stdio bridge must strip _meta before serializing content text',
     );

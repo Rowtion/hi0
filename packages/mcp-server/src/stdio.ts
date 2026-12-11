@@ -219,6 +219,15 @@ function isConcurrentReadOnlyRequest(msg: JsonRpcRequest): boolean {
     ) {
       return true;
     }
+    if (toolName === 'hi0_execute') {
+      const args =
+        msg.params?.arguments && typeof msg.params.arguments === 'object'
+          ? (msg.params.arguments as Record<string, unknown>)
+          : {};
+      if (args.code === undefined || (typeof args.code === 'string' && !args.code.trim())) {
+        return true;
+      }
+    }
     if (toolName === 'workspace_files') {
       const args =
         msg.params?.arguments && typeof msg.params.arguments === 'object'

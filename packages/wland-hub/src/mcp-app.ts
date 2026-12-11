@@ -125,11 +125,19 @@ const APP_ONLY_TOOL_DEFINITIONS: readonly McpAppToolListItem[] = [
   },
 ];
 
-const INLINE_VIEW_TOOLS = new Set(['hi0_execute', 'human_takeover', 'ui_screenshot']);
-const ENTRYPOINT_VIEW_TOOLS = new Set(['hi0_screenshot']);
+const INLINE_VIEW_TOOLS = new Set(['human_takeover']);
+const ENTRYPOINT_VIEW_TOOLS = new Set(['hi0_execute', 'ui_screenshot']);
 
 export function isHi0McpAppViewTool(name: string): boolean {
   return ENTRYPOINT_VIEW_TOOLS.has(name) || INLINE_VIEW_TOOLS.has(name);
+}
+
+export function isLiveViewerEntrypointCall(
+  toolName: string,
+  args: Record<string, unknown>,
+): boolean {
+  if (toolName !== 'hi0_execute') return false;
+  return args.code === undefined || (typeof args.code === 'string' && args.code.trim().length === 0);
 }
 
 export function buildToolListForClient(
@@ -145,6 +153,16 @@ export function buildToolListForClient(
     if (!supportsMcpApps) return item;
 
     if (ENTRYPOINT_VIEW_TOOLS.has(t.name)) {
+      if (t.name === 'hi0_execute' && Array.isArray(t.inputSchema.required)) {
+        const nextReq = (t.inputSchema.required as unknown[]).filter((k) => k !== 'code');
+        const nextSchema: Record<string, unknown> = { ...t.inputSchema };
+        if (nextReq.length > 0) {
+          nextSchema.required = nextReq;
+        } else {
+          delete nextSchema.required;
+        }
+        item.inputSchema = nextSchema;
+      }
       item.title = 'Hi0 Computer';
       item._meta = {
         ui: { resourceUri: HI0_MCP_APP_RESOURCE_URI },
@@ -827,9 +845,30 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     ws.on('error', cleanup);
   };
 
+  const handleEntrypointLaunch = async (ctx: {
+    sessionKey: string;
+    userId: string;
+  }): Promise<{
+    isError: boolean;
+    content: Array<Record<string, unknown>>;
+    structuredContent: Record<string, unknown>;
+    _meta: Record<string, unknown>;
+  }> => {
+    const state = await buildStateSnapshot();
+    const viewerMeta = buildViewerMeta(ctx.sessionKey, ctx.userId);
+    const payload = { ok: true, mode: 'live_viewer', state };
+    return {
+      isError: false,
+      content: [{ type: 'text', text: JSON.stringify(payload) }],
+      structuredContent: payload,
+      _meta: { 'hi0/viewer': viewerMeta },
+    };
+  };
+
   return {
     buildViewerMeta,
     buildStateSnapshot,
+    handleEntrypointLaunch,
     handleHiddenToolCall,
     attachWebSocket,
     activeViewerCount: () => activeSockets.size,

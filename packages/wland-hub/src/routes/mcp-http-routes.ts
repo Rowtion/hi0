@@ -15,6 +15,7 @@ import {
   HI0_MCP_APP_RESOURCE_URI,
   isHi0McpAppHiddenTool,
   isHi0McpAppViewTool,
+  isLiveViewerEntrypointCall,
   MCP_APP_EXTENSION_ID,
   MCP_APP_MIME_TYPE,
   type Hi0McpAppHiddenToolName,
@@ -65,6 +66,12 @@ export interface McpHttpRouteDeps {
         _meta: Record<string, unknown>;
       }>;
     } | null;
+    handleEntrypointLaunch: (ctx: { sessionKey: string; userId: string }) => Promise<{
+      isError: boolean;
+      content: Array<Record<string, unknown>>;
+      structuredContent: Record<string, unknown>;
+      _meta?: Record<string, unknown>;
+    }>;
     handleHiddenToolCall: (
       toolName: Hi0McpAppHiddenToolName,
       args: Record<string, unknown>,
@@ -604,6 +611,23 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
             jsonrpc: '2.0',
             id,
             result: hiddenRes,
+          });
+          return true;
+        }
+
+        if (
+          deps.mcpApp &&
+          sessionMeta?.supportsMcpApps &&
+          isLiveViewerEntrypointCall(toolName, args)
+        ) {
+          const launchRes = await deps.mcpApp.handleEntrypointLaunch({
+            sessionKey: sessionId || resolvedUserId,
+            userId: resolvedUserId,
+          });
+          deps.sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: launchRes,
           });
           return true;
         }

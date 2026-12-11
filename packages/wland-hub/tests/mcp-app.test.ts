@@ -207,6 +207,7 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
         tools: Array<{
           name: string;
           title?: string;
+          inputSchema?: { required?: string[] };
           _meta?: Record<string, unknown>;
         }>;
       };
@@ -214,12 +215,13 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
     const toolsByName = new Map(uiToolsBody.result.tools.map((t) => [t.name, t]));
     assert.equal(toolsByName.size, 7);
 
-    const shotTool = toolsByName.get('hi0_screenshot');
-    assert.equal(shotTool?.title, 'Hi0 Computer');
-    assert.deepEqual(shotTool?._meta?.ui, { resourceUri: HI0_MCP_APP_RESOURCE_URI });
-    assert.equal(shotTool?._meta?.['ui/resourceUri'], HI0_MCP_APP_RESOURCE_URI);
+    const execTool = toolsByName.get('hi0_execute');
+    assert.equal(execTool?.title, 'Hi0 Computer');
+    assert.equal(execTool?.inputSchema?.required?.includes('code') ?? false, false);
+    assert.deepEqual(execTool?._meta?.ui, { resourceUri: HI0_MCP_APP_RESOURCE_URI });
+    assert.equal(execTool?._meta?.['ui/resourceUri'], HI0_MCP_APP_RESOURCE_URI);
     const agyEntrypoints = (
-      shotTool?._meta?.['com.google.antigravity/ui'] as {
+      execTool?._meta?.['com.google.antigravity/ui'] as {
         entrypoints?: Array<{ type: string; title: string }>;
       }
     )?.entrypoints;
@@ -228,12 +230,10 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
       ['aux_pane', 'global'],
     );
 
-    assert.deepEqual(toolsByName.get('hi0_execute')?._meta?.ui, {
-      resourceUri: HI0_MCP_APP_RESOURCE_URI,
-    });
     assert.deepEqual(toolsByName.get('human_takeover')?._meta?.ui, {
       resourceUri: HI0_MCP_APP_RESOURCE_URI,
     });
+    assert.equal(toolsByName.get('hi0_screenshot')?._meta, undefined);
     assert.equal(toolsByName.get('hi0_search')?._meta, undefined);
 
     for (const hiddenName of ['hi0_app_frame', 'hi0_app_control', 'hi0_app_input']) {
@@ -293,29 +293,33 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
     assert.doesNotMatch(appContent.text, /<script[^>]+src=/i);
     assert.ok(appContent._meta?.ui?.csp?.connectDomains?.includes(`http://127.0.0.1:${hub.port}`));
 
-    // 4. UI-bound tool call delivers scoped viewer grant ONLY in _meta, NEVER in content
-    const shotRes = await fetch(`${hub.url}/mcp?user=antigravity-test`, {
+    // 4. Entrypoint launch hi0_execute({}) delivers scoped viewer grant ONLY in _meta, NEVER in content
+    const launchRes = await fetch(`${hub.url}/mcp?user=antigravity-test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': uiSid },
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: 14,
         method: 'tools/call',
-        params: { name: 'hi0_screenshot', arguments: {} },
+        params: { name: 'hi0_execute', arguments: {} },
       }),
     });
-    const shotBody = (await shotRes.json()) as {
+    const launchBody = (await launchRes.json()) as {
       result: {
+        isError: boolean;
         content: Array<{ type: string; text?: string }>;
+        structuredContent?: { mode?: string };
         _meta?: { 'hi0/viewer'?: { wsUrl: string; httpUrl: string; token: string } };
       };
     };
-    const viewerMeta = shotBody.result._meta?.['hi0/viewer'];
+    assert.equal(launchBody.result.isError, false);
+    assert.equal(launchBody.result.structuredContent?.mode, 'live_viewer');
+    const viewerMeta = launchBody.result._meta?.['hi0/viewer'];
     assert.ok(viewerMeta?.token && viewerMeta.token.length >= 32);
     assert.equal(viewerMeta.wsUrl, `ws://127.0.0.1:${hub.port}/ws/mcp-viewer`);
     assert.equal(viewerMeta.httpUrl, `http://127.0.0.1:${hub.port}`);
     assert.equal(
-      JSON.stringify(shotBody.result.content).includes(viewerMeta.token),
+      JSON.stringify(launchBody.result.content).includes(viewerMeta.token),
       false,
       'Viewer grant token must never leak into model-visible content',
     );
