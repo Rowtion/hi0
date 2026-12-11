@@ -60,7 +60,7 @@ export interface DemoCopy {
 }
 
 export function getDemoCopy(locale: LocaleId): DemoCopy {
-  const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
+  const isZh = locale === 'zh-Hans';
   if (isZh) {
     return {
       isZh: true,

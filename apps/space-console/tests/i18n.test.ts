@@ -20,7 +20,7 @@ const LOCALES_DIR = join(__dirname, '../src/i18n/locales');
 const NAMESPACES = ['core', 'desktop', 'settings', 'chat', 'apps'] as const;
 const FLAG_EMOJI_RE = /[\u{1F1E6}-\u{1F1FF}]{2}/u;
 const HAN_CHAR_RE = /[\u4e00-\u9fff]/;
-const NON_HAN_LOCALES = new Set<LocaleId>(['en', 'ko', 'fr', 'de', 'es', 'it', 'pt-BR', 'ru']);
+const NON_HAN_LOCALES = new Set<LocaleId>(['en']);
 const PLURAL_SUFFIX_RE = /_(zero|one|two|few|many|other)$/;
 
 function readNamespace(locale: LocaleId, ns: (typeof NAMESPACES)[number]): Record<string, string> {
@@ -32,11 +32,11 @@ function extractPlaceholders(value: string): string[] {
   return [...value.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]).sort();
 }
 
-test('SUPPORTED_LOCALES defines the 11 canonical BCP 47 locales with pure autonyms and zero flags', () => {
-  assert.equal(SUPPORTED_LOCALES.length, 11);
+test('SUPPORTED_LOCALES defines the 2 canonical BCP 47 locales (zh-Hans, en) with pure autonyms and zero flags', () => {
+  assert.equal(SUPPORTED_LOCALES.length, 2);
   assert.deepEqual(
     SUPPORTED_LOCALES.map((l) => l.id),
-    ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'it', 'pt-BR', 'ru'],
+    ['zh-Hans', 'en'],
   );
   const seenAutonyms = new Set<string>();
   for (const loc of SUPPORTED_LOCALES) {
@@ -47,30 +47,23 @@ test('SUPPORTED_LOCALES defines the 11 canonical BCP 47 locales with pure autony
   }
 });
 
-test('normalizeLocale maps canonical, legacy region-tagged, and underscore locales cleanly', () => {
+test('normalizeLocale maps Chinese variants to zh-Hans, English variants to en, and unsupported locales to null', () => {
   assert.equal(normalizeLocale('zh-Hans'), 'zh-Hans');
   assert.equal(normalizeLocale('zh-CN'), 'zh-Hans');
   assert.equal(normalizeLocale('zh_SG'), 'zh-Hans');
-  assert.equal(normalizeLocale('zh-TW'), 'zh-Hant');
-  assert.equal(normalizeLocale('zh-HK'), 'zh-Hant');
-  assert.equal(normalizeLocale('zh-MO'), 'zh-Hant');
-  assert.equal(normalizeLocale('zh-Hant-TW'), 'zh-Hant');
+  assert.equal(normalizeLocale('zh-TW'), 'zh-Hans');
+  assert.equal(normalizeLocale('zh-HK'), 'zh-Hans');
+  assert.equal(normalizeLocale('zh-Hant'), 'zh-Hans');
+  assert.equal(normalizeLocale('en'), 'en');
   assert.equal(normalizeLocale('en-US'), 'en');
   assert.equal(normalizeLocale('en-GB'), 'en');
-  assert.equal(normalizeLocale('ja-JP'), 'ja');
-  assert.equal(normalizeLocale('ko-KR'), 'ko');
-  assert.equal(normalizeLocale('fr-CA'), 'fr');
-  assert.equal(normalizeLocale('de-CH'), 'de');
-  assert.equal(normalizeLocale('es-MX'), 'es');
-  assert.equal(normalizeLocale('it-IT'), 'it');
-  assert.equal(normalizeLocale('pt'), 'pt-BR');
-  assert.equal(normalizeLocale('pt-PT'), 'pt-BR');
-  assert.equal(normalizeLocale('ru-RU'), 'ru');
+  assert.equal(normalizeLocale('ja-JP'), null);
+  assert.equal(normalizeLocale('fr-FR'), null);
   assert.equal(normalizeLocale('xx-YY'), null);
   assert.equal(normalizeLocale(null), null);
 });
 
-test('all 11 locales have 100% key parity, placeholder parity, and neutrality compliance across all 5 namespaces', () => {
+test('both locales have 100% key parity, placeholder parity, and neutrality compliance across all 5 namespaces', () => {
   for (const ns of NAMESPACES) {
     const master = readNamespace('zh-Hans', ns);
     const masterKeys = Object.keys(master);
@@ -85,7 +78,6 @@ test('all 11 locales have 100% key parity, placeholder parity, and neutrality co
 
       const extra = dictKeys.filter((k) => {
         if (k in master) return false;
-        // Allow valid CLDR plural sibling keys if the base key or _other exists in master
         const base = k.replace(PLURAL_SUFFIX_RE, '');
         return !(base in master || `${base}_other` in master);
       });
@@ -122,7 +114,7 @@ test('all 11 locales have 100% key parity, placeholder parity, and neutrality co
   }
 });
 
-test('runtime setLocale dynamically loads all 11 locales and switches translations cleanly', async () => {
+test('runtime setLocale switches between zh-Hans and en cleanly', async () => {
   const original = getLocale();
   try {
     for (const { id } of SUPPORTED_LOCALES) {
@@ -137,22 +129,15 @@ test('runtime setLocale dynamically loads all 11 locales and switches translatio
     await setLocale('en', { persist: false });
     assert.equal(t('common.save'), 'Save');
     assert.equal(t('onboarding.step.welcome'), 'Welcome to Hi0 Computer');
+    assert.ok(tp('common.save', 1).length > 0);
 
-    await setLocale('ja', { persist: false });
+    await setLocale('zh-Hans', { persist: false });
     assert.equal(t('common.save'), '保存');
 
-    await setLocale('ru', { persist: false });
-    assert.equal(t('common.save'), 'Сохранить');
-    assert.ok(tp('common.save', 1).length > 0);
+    // Unsupported persisted locale gracefully falls back to DEFAULT_LOCALE ('en')
+    const fallback = await setLocale('ja', { persist: false });
+    assert.equal(fallback, DEFAULT_LOCALE);
   } finally {
     await setLocale(original || DEFAULT_LOCALE, { persist: false });
   }
-});
-
-test('generated-tokens.css switches CJK font stacks cleanly for zh-Hant, ja, and ko', () => {
-  const css = readFileSync(join(__dirname, '../src/styles/generated-tokens.css'), 'utf8');
-  assert.match(css, /:root:lang\(zh-Hant\)\s*\{[^}]*"PingFang TC"[^}]*"Noto Sans CJK TC"/s);
-  assert.match(css, /:root:lang\(ja\)\s*\{[^}]*"Hiragino Sans"[^}]*"Noto Sans CJK JP"/s);
-  assert.match(css, /:root:lang\(ko\)\s*\{[^}]*"Apple SD Gothic Neo"[^}]*"Noto Sans CJK KR"/s);
-  assert.doesNotMatch(css, /\.arc-ui\s*\{[^}]*PingFang SC/s);
 });

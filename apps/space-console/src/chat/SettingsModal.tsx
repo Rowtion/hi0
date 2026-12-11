@@ -452,7 +452,7 @@ export function SettingsModal({
 
                       {!demoMode
                         ? (() => {
-                            const isZh = locale === 'zh-Hans' || locale === 'zh-Hant';
+                            const isZh = locale === 'zh-Hans';
                             const canSelf = Boolean(updateInfo?.canSelfUpdate || hubSelfUpdate);
                             const upPhase = inAppUpdater?.phase ?? 'idle';
                             const upBusy =

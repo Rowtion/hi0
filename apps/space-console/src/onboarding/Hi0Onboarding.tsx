@@ -1013,7 +1013,7 @@ export function Hi0Onboarding({
         }}
       />
 
-      {/* Top Bar: Pure Brand Mark + 11-Locale W3C Autonym Picker */}
+      {/* Top Bar: Pure Brand Mark + EN/ZH Autonym Picker */}
       <header
         className="hi0-os-ob__top"
         onMouseDown={(ev) => {

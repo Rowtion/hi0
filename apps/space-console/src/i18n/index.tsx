@@ -1,15 +1,6 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import zhHans from './locales/zh-Hans';
-import zhHant from './locales/zh-Hant';
 import en from './locales/en';
-import ja from './locales/ja';
-import ko from './locales/ko';
-import fr from './locales/fr';
-import de from './locales/de';
-import es from './locales/es';
-import it from './locales/it';
-import ptBR from './locales/pt-BR';
-import ru from './locales/ru';
 import {
   DEFAULT_LOCALE,
   FALLBACK_LOCALE,
@@ -39,21 +30,12 @@ export type MessageKey = keyof typeof zhHans;
 
 const STORAGE_KEY = 'hi0.locale';
 
-// Bundle all 11 locales statically into the local desktop app so language switching
+// Bundle both locales statically into the local desktop app so language switching
 // is instant (0ms), works 100% offline, and never hits stale-hash dynamic chunk 404s
 // if dist/ is rebuilt while Hi0 is running.
 const DICTIONARIES: Record<LocaleId, MessageDict> = {
   'zh-Hans': zhHans,
-  'zh-Hant': zhHant,
   en,
-  ja,
-  ko,
-  fr,
-  de,
-  es,
-  it,
-  'pt-BR': ptBR,
-  ru,
 };
 
 const pluralRulesCache = new Map<LocaleId, Intl.PluralRules>();
@@ -149,16 +131,7 @@ export async function setLocale(
 
 const WIN_EXPLORER_LABEL: Record<LocaleId, string> = {
   'zh-Hans': '文件资源管理器',
-  'zh-Hant': '檔案總管',
   en: 'File Explorer',
-  ja: 'エクスプローラー',
-  ko: '파일 탐색기',
-  fr: 'Explorateur',
-  de: 'Explorer',
-  es: 'Explorador',
-  it: 'Esplora file',
-  'pt-BR': 'Explorador de Arquivos',
-  ru: 'Проводник',
 };
 
 function adaptTextForHostOs(text: string, locale: LocaleId): string {
