@@ -1,8 +1,6 @@
 import type { ControlState } from '@hi0/protocol';
 import { t } from '../i18n';
 
-export type ApprovalPolicyMode = 'full-access' | 'strict' | 'permissive';
-export type ApprovalDecision = 'approve' | 'deny';
 export type ApprovalRisk = 'payment' | 'delete' | 'install' | 'outbound' | 'privileged' | string;
 
 export interface ApprovalRequest {
@@ -74,21 +72,6 @@ export function resolveHandoffTargetApp(
   return app || fallbackApp;
 }
 
-export type McpTransport = 'http' | 'stdio';
-
-export interface ExternalMcpServerConfig {
-  id: string;
-  name: string;
-  transport: McpTransport;
-  url?: string;
-  headers?: Record<string, string>;
-  command?: string;
-  args?: string[];
-  enabled: boolean;
-  lastError?: string;
-  toolCount?: number;
-}
-
 export function parseStdioArgs(raw: string): string[] {
   const trimmed = raw.trim();
   if (!trimmed) return [];
@@ -120,28 +103,4 @@ export function parseStdioArgs(raw: string): string[] {
   }
   if (current) parts.push(current);
   return parts;
-}
-
-export type VaultCredentialKind = 'login' | 'token' | 'note';
-
-export interface VaultCredentialSummary {
-  id: string;
-  label: string;
-  domain: string;
-  username: string;
-  kind: VaultCredentialKind;
-  updatedAt: string;
-}
-
-export function getVaultKindLabel(kind: VaultCredentialKind): string {
-  if (kind === 'token') return t('security.vault.kind.token');
-  if (kind === 'note') return t('security.vault.kind.note');
-  return t('security.vault.kind.login');
-}
-
-export function formatVaultSummaryLine(item: Pick<VaultCredentialSummary, 'label' | 'domain' | 'username'>): string {
-  return [item.label, item.domain, item.username]
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .join(' · ');
 }

@@ -2,9 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setLocale } from '../src/i18n';
 import {
-  formatVaultSummaryLine,
   getRiskDisplay,
-  getVaultKindLabel,
   isHandoffVisible,
   parseStdioArgs,
   removePendingApproval,
@@ -73,26 +71,4 @@ test('parseStdioArgs splits quoted arguments and whitespace cleanly', () => {
     parseStdioArgs('-y @modelcontextprotocol/server-filesystem "/tmp/my space"'),
     ['-y', '@modelcontextprotocol/server-filesystem', '/tmp/my space'],
   );
-});
-
-test('vault formatting omits secrets and renders clean summary metadata', () => {
-  assert.equal(
-    formatVaultSummaryLine({
-      label: 'GitHub',
-      domain: 'github.com',
-      username: 'alice',
-    }),
-    'GitHub · github.com · alice',
-  );
-  assert.equal(
-    formatVaultSummaryLine({
-      label: 'OpenAI Key',
-      domain: 'api.openai.com',
-      username: '',
-    }),
-    'OpenAI Key · api.openai.com',
-  );
-  assert.equal(getVaultKindLabel('login'), '登录');
-  assert.equal(getVaultKindLabel('token'), '令牌');
-  assert.equal(getVaultKindLabel('note'), '备注');
 });

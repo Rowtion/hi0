@@ -975,7 +975,7 @@ export function SystemStoreIcon({ size = 34 }: { size?: number }) {
   );
 }
 
-export function SystemGuideIcon({ size = 34 }: { size?: number }) {
+function SystemGuideIcon({ size = 34 }: { size?: number }) {
   const uid = useId();
   const shineId = `${uid}-shine`;
   return (
@@ -1125,7 +1125,7 @@ export function renderFirstPartyTitlebarIconSvg(
   return scoped;
 }
 
-export function SystemActivityIcon({ size = 34 }: { size?: number }) {
+function SystemActivityIcon({ size = 34 }: { size?: number }) {
   const uid = useId();
   const pulseId = `${uid}-pulse`;
   return (

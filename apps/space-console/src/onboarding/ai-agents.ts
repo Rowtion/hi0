@@ -17,9 +17,9 @@ import qoderColorIconUrl from '../assets/ai-icons/qoder-color.svg';
 import qwenColorIconUrl from '../assets/ai-icons/qwen-color.svg';
 import deepseekColorIconUrl from '../assets/ai-icons/deepseek-color.svg';
 import eveIconUrl from '../assets/ai-icons/eve.svg';
-import { t, type LocaleId, type MessageKey } from '../i18n';
+import type { MessageKey } from '../i18n';
 
-export const BUILTIN_AGENT_IDS = [
+const BUILTIN_AGENT_IDS = [
   'eve',
   'claude-code',
   'codex',
@@ -214,16 +214,6 @@ export const BUILTIN_AGENT_META: Record<BuiltinClientId, BuiltinAgentMeta> = {
     connectHintKey: 'onboarding.agents.connectHint.restart',
   },
 };
-
-export function getAgentOpenTip(id: BuiltinClientId, locale?: LocaleId): string {
-  const meta = BUILTIN_AGENT_META[id];
-  return t(meta.openTipKey, { name: meta.name }, locale);
-}
-
-export function getAgentConnectHint(id: BuiltinClientId, locale?: LocaleId): string {
-  const meta = BUILTIN_AGENT_META[id];
-  return t(meta.connectHintKey, { name: meta.name }, locale);
-}
 
 const BUILTIN_AGENT_ID_SET = new Set<string>(BUILTIN_AGENT_IDS);
 

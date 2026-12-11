@@ -23,7 +23,8 @@
     },
     "packages/wland-hub": {
       "entry": [
-        "src/hi0-cli.ts"
+        "src/hi0-cli.ts",
+        "src/jpeg-worker.ts"
       ]
     }
   }

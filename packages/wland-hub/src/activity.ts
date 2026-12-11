@@ -236,7 +236,7 @@ function truncateInline(value: string, maxLen: number): string {
  * into a concise, human-readable label for Dynamic Island L4 steps without chopping filenames
  * behind repetitive `file:///workspace/out/` prefixes.
  */
-export function formatLaunchArgForSummary(raw: string): string {
+function formatLaunchArgForSummary(raw: string): string {
   const clean = raw.replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   if (/^file:\/\//i.test(clean)) {
@@ -755,95 +755,6 @@ export function diffWorkspaceTree(
   }
   changed.sort((a, b) => b.mtimeMs - a.mtimeMs);
   return changed.slice(0, 24).map((item) => item.path);
-}
-
-export function listRecentWorkspaceOutputs(
-  workspaceDir: string | undefined,
-  limit = 20,
-  options?: {
-    ownerByPath?: ReadonlyMap<string, OutputOwnerInfo>;
-    resolveUserById?: (userId: string) => OutputOwnerInfo | null;
-  },
-): WorkspaceOutputItem[] {
-  if (!workspaceDir) return [];
-  const items: WorkspaceOutputItem[] = [];
-  let scanned = 0;
-
-  const walk = (
-    absDir: string,
-    area: 'out' | 'downloads' | 'user',
-    rootSeg: string,
-    relSub: string,
-    depth: number,
-    implicitOwner?: OutputOwnerInfo | null,
-  ) => {
-    if (depth > MAX_SCAN_DEPTH || scanned >= MAX_SCAN_ENTRIES || !existsSync(absDir)) return;
-    let entries;
-    try {
-      entries = readdirSync(absDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const ent of entries) {
-      if (scanned >= MAX_SCAN_ENTRIES) break;
-      if (ent.name.startsWith('.')) continue;
-      if (ent.isDirectory() && IGNORED_OUTPUT_DIRS.has(ent.name)) continue;
-      const absPath = join(absDir, ent.name);
-      const relPath = posix.join('/workspace', rootSeg, relSub, ent.name);
-      scanned += 1;
-      try {
-        const st = statSync(absPath);
-        if (ent.isDirectory()) {
-          walk(absPath, area, rootSeg, posix.join(relSub, ent.name), depth + 1, implicitOwner);
-        } else if (ent.isFile()) {
-          const owner = options?.ownerByPath?.get(relPath) ?? implicitOwner ?? null;
-          items.push({
-            path: relPath,
-            name: ent.name,
-            area,
-            size: st.size,
-            mtimeMs: Math.round(st.mtimeMs),
-            isDirectory: false,
-            ...(owner
-              ? {
-                  ownerUserId: owner.userId,
-                  ownerDisplayName: owner.displayName,
-                  ownerColor: owner.color,
-                }
-              : {}),
-          });
-        }
-      } catch {
-        // Ignore transient files
-      }
-    }
-  };
-
-  walk(join(workspaceDir, 'out'), 'out', 'out', '', 0);
-  walk(join(workspaceDir, 'downloads'), 'downloads', 'downloads', '', 0);
-
-  // Also scan per-user home directories under /workspace/users/<userId>/
-  const usersDir = join(workspaceDir, 'users');
-  if (existsSync(usersDir)) {
-    try {
-      for (const userEnt of readdirSync(usersDir, { withFileTypes: true })) {
-        if (!userEnt.isDirectory() || userEnt.name.startsWith('.')) continue;
-        const uid = userEnt.name;
-        const owner =
-          options?.resolveUserById?.(uid) ?? {
-            userId: uid,
-            displayName: uid,
-            color: '#64748b',
-          };
-        walk(join(usersDir, uid), 'user', posix.join('users', uid), '', 0, owner);
-      }
-    } catch {
-      // Ignore scan errors
-    }
-  }
-
-  items.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return items.slice(0, limit);
 }
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tiff', '.tif']);
