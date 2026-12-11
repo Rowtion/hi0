@@ -40,6 +40,23 @@ class _StudioNamespace:
         _hi0_subprocess.run(["pkill", "-f", script_path], check=False)
         time.sleep(0.2)
 
+        # Enforce container-side LRU cap (max 3 concurrent studio backends)
+        reg_path = "/tmp/hi0-studios-registry.json"
+        reg = {}
+        try:
+            if os.path.exists(reg_path):
+                with open(reg_path, "r", encoding="utf-8") as rf:
+                    reg = json.load(rf) or {}
+        except Exception:
+            reg = {}
+        reg = {k: v for k, v in reg.items() if isinstance(v, dict) and v.get("scriptPath") != script_path}
+        while len(reg) >= 3:
+            oldest_k = min(reg.keys(), key=lambda k: float(reg[k].get("ts") or 0))
+            victim = reg.pop(oldest_k, None) or {}
+            v_sp = victim.get("scriptPath")
+            if v_sp:
+                _hi0_subprocess.run(["pkill", "-f", str(v_sp)], check=False)
+
         cmd = [executable or "python3"] + list(args or []) + [script_path]
         run_env = os.environ.copy()
         if env:
@@ -53,6 +70,13 @@ class _StudioNamespace:
                 env=run_env,
                 start_new_session=True,
             )
+
+        reg[safe] = {"port": port_i, "scriptPath": script_path, "pid": proc.pid, "ts": time.time()}
+        try:
+            with open(reg_path, "w", encoding="utf-8") as wf:
+                json.dump(reg, wf)
+        except Exception:
+            pass
 
         probe_paths = [health_path or "/health"]
         if probe_paths[0] != "/":

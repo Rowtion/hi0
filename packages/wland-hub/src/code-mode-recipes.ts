@@ -18,13 +18,15 @@ export interface CodeModeRecipe {
 export const CODE_MODE_RECIPES: readonly CodeModeRecipe[] = [
   {
     id: 'deliverable_studio',
-    title: 'Open Deliverable Studio (Custom Agent HTML/JS UI + Real Container Software Backend)',
+    title: 'Deliverable Studio (Hi0 Studio Kit Grammar + Free Stage + Real Container Software)',
     keywords: [
       'studio',
+      'kit',
       'hybrid',
       'present',
       'interactive',
       'app',
+      'poster',
       '3d',
       'blender',
       'cad',
@@ -43,6 +45,7 @@ export const CODE_MODE_RECIPES: readonly CodeModeRecipe[] = [
       'forecast',
       'scenario',
       'workbench',
+      '海报',
       '建模',
       '调色',
       '修图',
@@ -55,36 +58,48 @@ export const CODE_MODE_RECIPES: readonly CodeModeRecipe[] = [
       '验收',
     ],
     summary:
-      'Turn ANY deliverable into an interactive Studio right beside the chat so the user can inspect and fine-tune it directly. You have 100% creative freedom over the UI (HTML/CSS/JS/Canvas/WebGL/SVG) AND full access to real software inside Hi0 Computer (Blender 5.1 at /opt/hi0-apps/opt/blender/blender, FFmpeg, GIMP, Inkscape, LibreOffice, Python, Node). Serve your custom HTML at `GET /` and backend APIs at `./api/...` using `hi0.studio.serve_http(name, port, script_code, executable?, args?, env?)`, then call `hi0_present(title=..., app={"port": port, "path": "/"}, imagePath=..., files=[...])`. Hi0 automatically injects `window.hi0` into your HTML (`revealFile(path)`, `askAI(text, label)`, `sendMessage(text)`, `openDesktopApp(app, args)`, `switchToDesktop()`, `theme`, `onThemeChange(fn)`). Note for Blender 5.1 ARM64: keep `bpy` single-threaded (`HTTPServer`), place `BEVEL`/`SOLIDIFY` before `EDGE_SPLIT`, and set `scene.cycles.use_denoising = False`.',
+      'Turn ANY deliverable into an immediately intuitive Studio beside the chat. Use the built-in offline **Hi0 Studio Kit** (`./__hi0/studio.css` + `./__hi0/studio.js`) for a consistent Quick Look capsule layout (Left: free Stage canvas for SVG/Canvas/WebGL/Video/Charts + floating view switcher & caption pill; Right: 3–6 standardized controls via `window.hi0.kit.mount` — `segmented`, `slider`, `swatches`, `toggle`, `select`, `metrics`; Bottom-right: one unmistakable Primary Export CTA + 1-line status). Back it with real container software (Blender 5.1 at /opt/hi0-apps/opt/blender/blender, FFmpeg, GIMP, Inkscape, LibreOffice, Python) via `hi0.studio.serve_http(name, port, script_code)`, then pass `app={"port": port, "path": "/", "scriptPath": res["scriptPath"]}` to `hi0_present` so Scale-to-Zero idle sleep + 0.3s Click-to-Wake work automatically. Hi0 injects `window.hi0` (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`, `onThemeChange`). Note for Blender 5.1 ARM64: keep `bpy` single-threaded (`HTTPServer`), place `BEVEL`/`SOLIDIFY` before `EDGE_SPLIT`, and set `scene.cycles.use_denoising = False`.',
     language: 'python',
     example: `server_code = r'''#!/usr/bin/env python3
-import json, os
+import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-STATE = {"accent": "#3b82f6", "scale": 1.0}
-HTML = """<!doctype html><html><head><meta charset="utf-8"><style>
-body{margin:0;background:#0b0d12;color:#f1f5f9;font:13px -apple-system,sans-serif;display:flex;height:100vh}
-main{flex:1;display:flex;align-items:center;justify-content:center}
-aside{width:260px;padding:16px;border-left:1px solid rgba(255,255,255,.1);display:flex;flex-direction:column;gap:12px}
-button{padding:8px 10px;border-radius:7px;border:1px solid rgba(255,255,255,.15);background:#171b24;color:#fff;cursor:pointer}
-</style></head><body>
-<main><canvas id="stage" width="640" height="420"></canvas></main>
-<aside>
-  <label>Scale <input id="scale" type="range" min="0.5" max="2" step="0.05" value="1"></label>
-  <button id="export">Export & Reveal in Finder</button>
-  <button id="ask">Ask AI to Refine</button>
-</aside>
+STATE = {"mode": "dark", "scale": 74, "accent": "#3B9EFF", "grid": True}
+HTML = """<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="./__hi0/studio.css">
+</head><body><div id="root"></div>
+<script src="./__hi0/studio.js"></script>
 <script>
-// Relative ./api/... routes straight through Hi0's token-scoped proxy to your container backend!
-document.getElementById('scale').oninput = async (e) => {
-  const r = await fetch('./api/update', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({scale:+e.target.value})}).then(x=>x.json());
-  // Render updated result on canvas...
-};
-document.getElementById('export').onclick = async () => {
-  const r = await fetch('./api/export', {method:'POST'}).then(x=>x.json());
-  if (r.path && window.hi0) window.hi0.revealFile(r.path);
-};
-document.getElementById('ask').onclick = () => window.hi0?.askAI('Refine current deliverable', 'Deliverable');
+const ui = window.hi0.kit.mount('#root', {
+  title: 'Deliverable Studio',
+  badge: '16:9',
+  stageViews: [{ value: '16:9', label: '16:9' }, { value: '4:5', label: '4:5' }],
+  caption: { title: 'Live Preview', meta: '3840×2160 · PNG' },
+  controls: [
+    { id: 'mode', type: 'segmented', label: 'Theme', value: 'dark', options: [{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Paper' }] },
+    { id: 'scale', type: 'slider', label: 'Title Size', min: 40, max: 100, step: 1, value: 74, unit: 'px' },
+    { id: 'accent', type: 'swatches', label: 'Accent', value: '#3B9EFF', options: ['#3B9EFF', '#7C5CFC', '#2DD4BF', '#F5A524'] },
+    { id: 'grid', type: 'toggle', label: 'Show Grid', value: true },
+  ],
+  actions: [
+    { id: 'export', label: 'Export PNG & SVG', primary: true },
+    { id: 'reset', label: 'Reset' },
+  ],
+  onChange(state) { renderStage(state); },
+  onStageView(ratio, state) { renderStage({ ...state, ratio }); },
+  async onAction(id, state, api) {
+    if (id === 'reset') { api.setState({ mode: 'dark', scale: 74, accent: '#3B9EFF', grid: true }, true); return; }
+    api.setBusy('export', true); api.setStatus('Exporting…');
+    const r = await fetch('./api/export', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(state) }).then(x => x.json());
+    api.setBusy('export', false);
+    if (r.ok) { api.setStatus('Saved & revealed in Finder', 'ok'); window.hi0?.revealFile(r.path); }
+    else { api.setStatus(r.error || 'Export failed', 'err'); }
+  },
+});
+function renderStage(s) {
+  ui.stageEl.innerHTML = '<div class="hi0-stage-frame" style="padding:32px 44px;font-size:' + (s.scale * 0.4) + 'px">Live deliverable</div>';
+}
+renderStage(ui.getState());
 </script></body></html>"""
 
 class Handler(BaseHTTPRequestHandler):
@@ -93,16 +108,14 @@ class Handler(BaseHTTPRequestHandler):
         raw = body.encode('utf-8') if isinstance(body, str) else body
         self.send_response(code); self.send_header('Content-Type', ct); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
     def do_GET(self):
-        if self.path == '/health': self._send(200, 'application/json', json.dumps({'ok': True}))
+        if self.path == '/health': self._send(200, 'application/json', '{"ok":true}')
         elif self.path in ('/', '/index.html'): self._send(200, 'text/html; charset=utf-8', HTML)
         else: self._send(404, 'text/plain', 'Not found')
     def do_POST(self):
         n = int(self.headers.get('Content-Length', '0') or 0)
         body = json.loads(self.rfile.read(n).decode('utf-8') or '{}')
-        if self.path == '/api/update':
-            STATE.update(body); self._send(200, 'application/json', json.dumps({'ok': True, 'state': STATE}))
-        elif self.path == '/api/export':
-            out = '/workspace/out/deliverable.json'
+        if self.path == '/api/export':
+            STATE.update(body); out = '/workspace/out/deliverable.json'
             with open(out, 'w') as f: json.dump(STATE, f)
             self._send(200, 'application/json', json.dumps({'ok': True, 'path': out}))
         else: self._send(404, 'text/plain', 'Not found')
@@ -112,7 +125,7 @@ HTTPServer(('127.0.0.1', 8770), Handler).serve_forever()
 
 res = hi0.studio.serve_http("my-studio", port=8770, script_code=server_code)
 hi0.result(res)
-# Next tool call -> hi0_present(title="...", app={"port": 8770, "path": "/"}, imagePath="/workspace/out/preview.jpg", files=[...])`,
+# Next tool call -> hi0_present(title="...", app={"port": 8770, "path": "/", "scriptPath": res["scriptPath"]}, imagePath="/workspace/out/preview.jpg", files=[...])`,
   },
   {
     id: 'spreadsheet_calc',

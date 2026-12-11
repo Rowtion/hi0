@@ -20,6 +20,7 @@ export interface PresentAppMeta {
   port?: number;
   entryPath?: string;
   healthPath?: string;
+  canWake?: boolean;
 }
 
 export interface ActiveStudioPayload {
@@ -33,6 +34,7 @@ export interface ActiveStudioPayload {
   token?: string;
   httpUrl?: string;
   port?: number;
+  canWake?: boolean;
   previewDataUrl?: string;
   previewNote?: string;
   markdown?: string;
@@ -57,7 +59,7 @@ export function basenameOf(p: string): string {
 export async function callPresentProxyRpc(params: {
   httpUrl?: string;
   token?: string;
-  kind: 'health' | 'reveal' | 'open_desktop_app';
+  kind: 'health' | 'reveal' | 'open_desktop_app' | 'wake';
   payload?: Record<string, unknown>;
   app: App;
   canCallServerTools: boolean;
@@ -72,6 +74,7 @@ export async function callPresentProxyRpc(params: {
         health: '/api/mcp-app-proxy/health',
         reveal: '/api/mcp-app-proxy/reveal',
         open_desktop_app: '/api/mcp-app-proxy/open-desktop',
+        wake: '/api/mcp-app-proxy/wake',
       };
       const init: RequestInit =
         kind === 'health'
@@ -368,36 +371,54 @@ export function renderSafeMarkdown(container: HTMLElement, md: string): void {
 export function renderFallbackSnapshot(
   container: HTMLElement,
   studio: ActiveStudioPayload,
-  opts: { offlineReason?: string; onRevealFile?: (path: string) => void },
+  opts: {
+    offlineReason?: string;
+    sleeping?: boolean;
+    waking?: boolean;
+    onWakeStudio?: () => void;
+    onRevealFile?: (path: string) => void;
+  },
 ): void {
   container.innerHTML = '';
 
   const inner = document.createElement('div');
   inner.className = 'fb-inner';
 
-  if (studio.subtitle) {
-    const sub = document.createElement('div');
-    sub.className = 'fb-subtitle';
-    sub.textContent = studio.subtitle;
-    inner.appendChild(sub);
-  }
-
-  if (opts.offlineReason) {
-    const note = document.createElement('div');
-    note.className = 'fb-note';
-    note.textContent = opts.offlineReason;
-    inner.appendChild(note);
-  }
-
   if (studio.previewDataUrl) {
     const imgWrap = document.createElement('div');
-    imgWrap.className = 'fb-img-wrap';
+    imgWrap.className = opts.onWakeStudio ? 'fb-img-wrap fb-img-wrap--wakeable' : 'fb-img-wrap';
     const img = document.createElement('img');
     img.className = 'fb-img';
     img.src = studio.previewDataUrl;
     img.alt = studio.title || 'Preview';
     imgWrap.appendChild(img);
+    if (opts.onWakeStudio) {
+      imgWrap.addEventListener('click', () => opts.onWakeStudio?.());
+    }
     inner.appendChild(imgWrap);
+  }
+
+  // Quick Look floating caption pill (title + concise subtitle/status)
+  if (studio.title || studio.subtitle || opts.offlineReason) {
+    const cap = document.createElement('div');
+    cap.className = 'fb-ql-caption';
+    if (studio.title) {
+      const name = document.createElement('div');
+      name.className = 'fb-ql-caption-title';
+      name.textContent = studio.title;
+      cap.appendChild(name);
+    }
+    const metaText = opts.offlineReason || studio.subtitle || '';
+    if (metaText) {
+      const meta = document.createElement('div');
+      meta.className = 'fb-ql-caption-meta';
+      const dot = document.createElement('span');
+      dot.className = opts.sleeping ? 'fb-ql-dot fb-ql-dot--sleep' : 'fb-ql-dot';
+      meta.appendChild(dot);
+      meta.appendChild(document.createTextNode(metaText));
+      cap.appendChild(meta);
+    }
+    inner.appendChild(cap);
   }
 
   if (studio.metrics && studio.metrics.length > 0) {
@@ -432,26 +453,43 @@ export function renderFallbackSnapshot(
     inner.appendChild(md);
   }
 
-  if (studio.files && studio.files.length > 0) {
-    const row = document.createElement('div');
-    row.className = 'fb-files';
-    for (const f of studio.files) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'fb-file-chip';
-      btn.title = opts.onRevealFile ? `Reveal ${f.path} in Finder` : f.path;
-      const sz = formatBytes(f.sizeBytes);
-      btn.textContent = sz
-        ? `${f.title || basenameOf(f.path)} · ${sz} ↗`
-        : `${f.title || basenameOf(f.path)} ↗`;
-      if (opts.onRevealFile && studio.token) {
-        btn.addEventListener('click', () => opts.onRevealFile?.(f.path));
-      } else {
-        btn.disabled = true;
-      }
-      row.appendChild(btn);
+  // Quick Look floating bottom action capsule (Wake Studio + Finder file pills)
+  const hasFiles = Boolean(studio.files && studio.files.length > 0);
+  if (opts.onWakeStudio || hasFiles) {
+    const bar = document.createElement('div');
+    bar.className = 'fb-ql-actions';
+    if (opts.onWakeStudio) {
+      const wakeBtn = document.createElement('button');
+      wakeBtn.type = 'button';
+      wakeBtn.className = 'fb-ql-btn fb-ql-btn--primary';
+      wakeBtn.disabled = Boolean(opts.waking);
+      wakeBtn.textContent = opts.waking
+        ? 'Waking Studio…'
+        : opts.sleeping
+          ? 'Resume Interactive Studio'
+          : 'Wake Studio';
+      wakeBtn.addEventListener('click', () => opts.onWakeStudio?.());
+      bar.appendChild(wakeBtn);
     }
-    inner.appendChild(row);
+    if (studio.files) {
+      for (const f of studio.files) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fb-ql-btn';
+        btn.title = opts.onRevealFile ? `Reveal ${f.path} in Finder` : f.path;
+        const sz = formatBytes(f.sizeBytes);
+        btn.textContent = sz
+          ? `${f.title || basenameOf(f.path)} · ${sz} ↗`
+          : `${f.title || basenameOf(f.path)} ↗`;
+        if (opts.onRevealFile && studio.token) {
+          btn.addEventListener('click', () => opts.onRevealFile?.(f.path));
+        } else {
+          btn.disabled = true;
+        }
+        bar.appendChild(btn);
+      }
+    }
+    inner.appendChild(bar);
   }
 
   container.appendChild(inner);

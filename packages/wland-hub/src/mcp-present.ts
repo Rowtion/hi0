@@ -4,16 +4,20 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import type { DevPortProxyManager } from './dev-port-proxy.js';
 import { isValidDevPort } from './dev-port-proxy.js';
+import { HI0_STUDIO_KIT_CSS, HI0_STUDIO_KIT_JS } from './studio-kit.js';
 
 export const HI0_MCP_PRESENT_RESOURCE_URI = 'ui://hi0/present-card.html';
 export const HI0_MCP_PRESENT_TOOL_NAME = 'hi0_present';
 export const HI0_MCP_PRESENT_RPC_TOOL_NAME = 'hi0_present_rpc';
 
 const DEFAULT_PRESENT_GRANT_TTL_MS = 2 * 60 * 60 * 1000;
+const DEFAULT_STUDIO_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_MAX_ACTIVE_STUDIOS = 3;
 const MAX_PRESENT_GRANTS = 128;
 const MAX_INLINE_IMAGE_BYTES = 480 * 1024; // Keeps CallToolResult safely under Antigravity's 1 MiB cap
 const MAX_PROXY_REQ_BODY_BYTES = 4 * 1024 * 1024;
 const SAFE_APP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const SAFE_STUDIO_SCRIPT_RE = /^\/workspace\/[a-zA-Z0-9._/-]+\.(?:py|mjs|js)$/;
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -31,6 +35,7 @@ export interface PresentBackendGrant {
   targetPort: number;
   entryPath: string;
   healthPath: string;
+  scriptPath?: string;
   expiresAt: number;
 }
 
@@ -42,6 +47,7 @@ export interface PresentAppMeta {
   port: number;
   entryPath: string;
   healthPath: string;
+  canWake?: boolean;
 }
 
 export interface ActivePresentationSnapshot {
@@ -54,6 +60,7 @@ export interface ActivePresentationSnapshot {
   frameUrl?: string;
   token?: string;
   port?: number;
+  canWake?: boolean;
   previewDataUrl?: string;
   previewNote?: string;
   markdown?: string;
@@ -91,6 +98,7 @@ export class McpPresentGrantStore {
     targetPort: number;
     entryPath: string;
     healthPath: string;
+    scriptPath?: string;
   }): PresentBackendGrant {
     const now = Date.now();
     this.pruneExpired(now);
@@ -116,6 +124,7 @@ export class McpPresentGrantStore {
       targetPort: params.targetPort,
       entryPath: params.entryPath,
       healthPath: params.healthPath,
+      ...(params.scriptPath ? { scriptPath: params.scriptPath } : {}),
       expiresAt: now + this.ttlMs,
     };
     this.grantsByToken.set(token, grant);
@@ -154,7 +163,7 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
   name: HI0_MCP_PRESENT_TOOL_NAME,
   title: 'Hi0 Studio',
   description:
-    'Present a deliverable or mount ANY custom interactive Deliverable Studio web app authored by the Agent beside the conversation (in the unified Hi0 Computer right side pane on Antigravity, or inline on chat-only hosts). Pass `app: { port, path }` pointing to any local HTTP server inside the Hi0 container (HTML/CSS/JS/WebGL/Canvas/SVG backed by Blender, FFmpeg, GIMP, Inkscape, LibreOffice, Python, etc.) — the page automatically receives the `window.hi0` host bridge (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`). Always include `imagePath` and `files` so history stays viewable offline.',
+    'Present a deliverable or mount an interactive Deliverable Studio card inline in the conversation (and simultaneously sync it to the Hi0 Computer right-side pane). Pass `app: { port, path, scriptPath }` pointing to your container HTTP server — Hi0 serves the offline Hi0 Studio Kit (`./__hi0/studio.css` & `./__hi0/studio.js`, Quick Look capsule layout + 6 standard controls via `window.hi0.kit.mount`) and injects `window.hi0` (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`). Passing `scriptPath` enables Scale-to-Zero idle sleep with 0.3s Click-to-Wake. Always include `imagePath` and `files` so history stays viewable offline.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -163,7 +172,7 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
       app: {
         type: 'object',
         description:
-          'Container HTTP server serving your custom Deliverable Studio UI (HTML/CSS/JS + live backend APIs on relative paths like `./api/...`).',
+          'Container HTTP server serving your Deliverable Studio UI (recommended: load `./__hi0/studio.css` + `./__hi0/studio.js` for unified Stage + Inspector + Action Dock grammar, with live backend APIs on `./api/...`).',
         properties: {
           port: { type: 'number', description: 'Container TCP port (1024-65535).' },
           alias: { type: 'string', description: 'Optional registered DevPortProxy alias.' },
@@ -171,6 +180,11 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
           healthPath: {
             type: 'string',
             description: 'Optional GET liveness path (default "/health", falls back to entry path).',
+          },
+          scriptPath: {
+            type: 'string',
+            description:
+              'Optional container script path under /workspace/ (e.g. from `hi0.studio.serve_http()["scriptPath"]`) enabling automatic Scale-to-Zero idle stop and one-click Wake Studio.',
           },
         },
         additionalProperties: false,
@@ -226,12 +240,12 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
 export const HI0_PRESENT_RPC_TOOL_DEFINITION = {
   name: HI0_MCP_PRESENT_RPC_TOOL_NAME,
   description:
-    'Internal MCP App bridge: proxy Deliverable Studio hydration, health checks, host Finder reveal, and desktop app handoff.',
+    'Internal MCP App bridge: proxy Deliverable Studio hydration, health checks, Scale-to-Zero wake, host Finder reveal, and desktop app handoff.',
   inputSchema: {
     type: 'object',
     properties: {
       presentToken: { type: 'string' },
-      kind: { type: 'string', enum: ['health', 'reveal', 'open_desktop_app', 'hydrate'] },
+      kind: { type: 'string', enum: ['health', 'reveal', 'open_desktop_app', 'hydrate', 'wake'] },
       payload: { type: 'object' },
     },
     required: ['kind'],
@@ -241,6 +255,27 @@ export const HI0_PRESENT_RPC_TOOL_DEFINITION = {
     ui: { visibility: ['app'] },
   },
 } as const;
+
+export function sanitizeStudioScriptPath(
+  workspaceDir: string | undefined,
+  raw: unknown,
+): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return undefined;
+  const normalized = trimmed.startsWith('/workspace/')
+    ? trimmed
+    : trimmed.startsWith('/')
+      ? ''
+      : `/workspace/${trimmed.replace(/^\.\/+/, '')}`;
+  if (!normalized || normalized.includes('..') || !SAFE_STUDIO_SCRIPT_RE.test(normalized)) {
+    return undefined;
+  }
+  if (workspaceDir && !resolveConfinedWorkspaceFile(workspaceDir, normalized)) {
+    return undefined;
+  }
+  return normalized;
+}
 
 export function sanitizeBackendPath(raw: unknown, fallback: string): string | null {
   if (raw === undefined || raw === null || raw === '') return fallback;
@@ -401,6 +436,15 @@ export interface McpPresentControllerDeps {
   readJsonBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   revealWorkspaceFile?: (absoluteHostPath: string) => Promise<void>;
   launchDesktopApp?: (app: string, args: string[]) => Promise<{ ok: boolean; error?: string }>;
+  stopStudioBackend?: (target: { port: number; scriptPath?: string }) => Promise<void>;
+  wakeStudioBackend?: (target: {
+    port: number;
+    scriptPath: string;
+    healthPath: string;
+    entryPath: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  idleTimeoutMs?: number;
+  maxActiveStudios?: number;
   onPresentationUpdated?: (snapshot: ActivePresentationSnapshot) => void;
 }
 
@@ -409,8 +453,60 @@ const MAX_STORED_PRESENTATIONS = 64;
 export function createMcpPresentController(deps: McpPresentControllerDeps) {
   let latestPresentation: ActivePresentationSnapshot | null = null;
   const presentationsById = new Map<string, PresentAppMeta>();
+  const activeStudios = new Map<number, { port: number; scriptPath?: string; lastActivityAt: number }>();
+  const idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_STUDIO_IDLE_TIMEOUT_MS;
+  const maxActiveStudios = Math.max(1, deps.maxActiveStudios ?? DEFAULT_MAX_ACTIVE_STUDIOS);
+
+  const touchStudioPort = (port: number, scriptPath?: string): void => {
+    const existing = activeStudios.get(port);
+    activeStudios.set(port, {
+      port,
+      scriptPath: scriptPath || existing?.scriptPath,
+      lastActivityAt: Date.now(),
+    });
+  };
+
+  const enforceStudioLruCap = (keepPort: number): void => {
+    if (activeStudios.size <= maxActiveStudios) return;
+    const candidates = [...activeStudios.values()]
+      .filter((s) => s.port !== keepPort)
+      .sort((a, b) => a.lastActivityAt - b.lastActivityAt);
+    while (activeStudios.size > maxActiveStudios && candidates.length > 0) {
+      const victim = candidates.shift()!;
+      activeStudios.delete(victim.port);
+      if (deps.stopStudioBackend) {
+        void deps.stopStudioBackend({ port: victim.port, scriptPath: victim.scriptPath }).catch(() => undefined);
+      }
+    }
+  };
+
+  const sweepIdleStudios = (now = Date.now()): number => {
+    if (!deps.stopStudioBackend || idleTimeoutMs <= 0) return 0;
+    let stopped = 0;
+    for (const [port, entry] of activeStudios) {
+      if (now - entry.lastActivityAt >= idleTimeoutMs) {
+        activeStudios.delete(port);
+        stopped += 1;
+        void deps.stopStudioBackend({ port: entry.port, scriptPath: entry.scriptPath }).catch(() => undefined);
+      }
+    }
+    return stopped;
+  };
+
+  const sweepTimer =
+    deps.stopStudioBackend && idleTimeoutMs > 0
+      ? setInterval(() => {
+          sweepIdleStudios();
+        }, Math.min(60_000, Math.max(1_000, Math.floor(idleTimeoutMs / 2))))
+      : null;
+  sweepTimer?.unref?.();
+
+  const dispose = (): void => {
+    if (sweepTimer) clearInterval(sweepTimer);
+  };
 
   const getLatestPresentation = (): ActivePresentationSnapshot | null => latestPresentation;
+  const listActiveStudios = () => [...activeStudios.values()];
 
   const rememberPresentationMeta = (id: string, meta: PresentAppMeta): void => {
     if (presentationsById.size >= MAX_STORED_PRESENTATIONS) {
@@ -507,6 +603,7 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         alias?: unknown;
         path?: unknown;
         healthPath?: unknown;
+        scriptPath?: unknown;
       };
       const entryPath = sanitizeBackendPath(a.path, '/');
       const healthPath = sanitizeBackendPath(a.healthPath, '/health');
@@ -541,13 +638,19 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         };
       }
 
+      const scriptPath = sanitizeStudioScriptPath(workspaceDir, a.scriptPath);
+      const canWake = Boolean(scriptPath && deps.wakeStudioBackend);
+
       const grant = deps.grantStore.issue({
         sessionKey: ctx.sessionKey,
         userId: ctx.userId,
         targetPort: resolvedPort,
         entryPath,
         healthPath,
+        ...(scriptPath ? { scriptPath } : {}),
       });
+      touchStudioPort(resolvedPort, scriptPath);
+      enforceStudioLruCap(resolvedPort);
       const httpUrl = deps.getHttpOrigin().replace(/\/+$/, '');
       const normalizedEntry = entryPath.startsWith('/') ? entryPath : `/${entryPath}`;
       const frameUrl = `${httpUrl}/api/mcp-app-proxy/frame/${grant.token}${normalizedEntry}`;
@@ -559,6 +662,7 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         port: resolvedPort,
         entryPath: normalizedEntry,
         healthPath,
+        ...(canWake ? { canWake: true } : {}),
       };
       hasApp = true;
       if (!openUrl) {
@@ -584,7 +688,14 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       title,
       ...(subtitle ? { subtitle } : {}),
       ...(height ? { height } : {}),
-      ...(presentMeta ? { frameUrl: presentMeta.frameUrl, token: presentMeta.token, port: presentMeta.port } : {}),
+      ...(presentMeta
+        ? {
+            frameUrl: presentMeta.frameUrl,
+            token: presentMeta.token,
+            port: presentMeta.port,
+            ...(presentMeta.canWake ? { canWake: true } : {}),
+          }
+        : {}),
       ...(imageSnap.previewDataUrl ? { previewDataUrl: imageSnap.previewDataUrl } : {}),
       ...(imageSnap.previewNote ? { previewNote: imageSnap.previewNote } : {}),
       ...(markdown ? { markdown } : {}),
@@ -607,6 +718,7 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       title,
       ...(subtitle ? { subtitle } : {}),
       ...(height ? { height } : {}),
+      ...(presentMeta?.canWake ? { canWake: true } : {}),
       ...(imageSnap.previewDataUrl ? { previewDataUrl: imageSnap.previewDataUrl } : {}),
       ...(imageSnap.previewNote ? { previewNote: imageSnap.previewNote } : {}),
       ...(markdown ? { markdown } : {}),
@@ -646,12 +758,64 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
 
   const executeRpcForGrant = async (
     token: string | null | undefined,
-    kind: 'health' | 'reveal' | 'open_desktop_app',
+    kind: 'health' | 'reveal' | 'open_desktop_app' | 'wake',
     payload?: Record<string, unknown>,
   ): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> => {
     const grant = deps.grantStore.validate(token);
     if (!grant) {
       return { ok: false, status: 403, error: 'INVALID_PRESENT_TOKEN: Scoped present token required.' };
+    }
+
+    const probeHealthy = async (): Promise<{ ok: boolean; status: number; error?: string }> => {
+      const healthRes = await deps.devPortProxy.requestGuestHttp(grant.targetPort, {
+        method: 'GET',
+        path: grant.healthPath,
+        timeoutMs: 3_500,
+        maxResponseBytes: 512 * 1024,
+      });
+      if (healthRes.ok) return { ok: true, status: 200 };
+      if (healthRes.status === 404 && grant.entryPath !== grant.healthPath) {
+        const entryRes = await deps.devPortProxy.requestGuestHttp(grant.targetPort, {
+          method: 'GET',
+          path: grant.entryPath,
+          timeoutMs: 3_500,
+          maxResponseBytes: 512 * 1024,
+        });
+        if (entryRes.ok) return { ok: true, status: 200 };
+      }
+      return {
+        ok: false,
+        status: healthRes.status || 502,
+        error: healthRes.error || `App backend unavailable (HTTP ${healthRes.status})`,
+      };
+    };
+
+    if (kind === 'wake') {
+      const alreadyUp = await probeHealthy();
+      if (alreadyUp.ok) {
+        touchStudioPort(grant.targetPort, grant.scriptPath);
+        enforceStudioLruCap(grant.targetPort);
+        return { ok: true, status: 200, data: { ok: true, port: grant.targetPort, woke: false } };
+      }
+      if (!grant.scriptPath || !deps.wakeStudioBackend) {
+        return {
+          ok: false,
+          status: 503,
+          error: 'Studio backend offline (no wake script registered).',
+        };
+      }
+      const woke = await deps.wakeStudioBackend({
+        port: grant.targetPort,
+        scriptPath: grant.scriptPath,
+        healthPath: grant.healthPath,
+        entryPath: grant.entryPath,
+      });
+      if (!woke.ok) {
+        return { ok: false, status: 502, error: woke.error || 'Failed to wake Studio backend.' };
+      }
+      touchStudioPort(grant.targetPort, grant.scriptPath);
+      enforceStudioLruCap(grant.targetPort);
+      return { ok: true, status: 200, data: { ok: true, port: grant.targetPort, woke: true } };
     }
 
     if (kind === 'reveal') {
@@ -694,30 +858,15 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     }
 
     // Health check: try configured healthPath first; if 404 (e.g. plain static HTTP server), fall back to entryPath
-    const healthRes = await deps.devPortProxy.requestGuestHttp(grant.targetPort, {
-      method: 'GET',
-      path: grant.healthPath,
-      timeoutMs: 3_500,
-      maxResponseBytes: 512 * 1024,
-    });
-    if (healthRes.ok) {
+    const health = await probeHealthy();
+    if (health.ok) {
+      touchStudioPort(grant.targetPort, grant.scriptPath);
       return { ok: true, status: 200, data: { ok: true, port: grant.targetPort } };
-    }
-    if (healthRes.status === 404 && grant.entryPath !== grant.healthPath) {
-      const entryRes = await deps.devPortProxy.requestGuestHttp(grant.targetPort, {
-        method: 'GET',
-        path: grant.entryPath,
-        timeoutMs: 3_500,
-        maxResponseBytes: 512 * 1024,
-      });
-      if (entryRes.ok) {
-        return { ok: true, status: 200, data: { ok: true, port: grant.targetPort } };
-      }
     }
     return {
       ok: false,
-      status: healthRes.status || 502,
-      error: healthRes.error || `App backend unavailable (HTTP ${healthRes.status})`,
+      status: health.status,
+      error: health.error,
     };
   };
 
@@ -762,10 +911,10 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       };
     }
 
-    if (kind !== 'health' && kind !== 'reveal' && kind !== 'open_desktop_app') {
+    if (kind !== 'health' && kind !== 'reveal' && kind !== 'open_desktop_app' && kind !== 'wake') {
       const err = {
         ok: false,
-        error: 'Invalid hi0_present_rpc kind (expected "health", "reveal", "open_desktop_app", or "hydrate").',
+        error: 'Invalid hi0_present_rpc kind (expected "health", "reveal", "open_desktop_app", "hydrate", or "wake").',
       };
       return {
         isError: true,
@@ -845,6 +994,22 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         return true;
       }
 
+      // Built-in offline Hi0 Studio Kit assets served straight from Hub (zero container round-trip)
+      if (subPath === '/__hi0/studio.css' || subPath.endsWith('/__hi0/studio.css')) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/css; charset=utf-8');
+        res.end(HI0_STUDIO_KIT_CSS, 'utf8');
+        return true;
+      }
+      if (subPath === '/__hi0/studio.js' || subPath.endsWith('/__hi0/studio.js')) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+        res.end(HI0_STUDIO_KIT_JS, 'utf8');
+        return true;
+      }
+
+      touchStudioPort(grant.targetPort, grant.scriptPath);
+
       const methodRaw = (req.method ?? 'GET').toUpperCase();
       if (
         methodRaw !== 'GET' &&
@@ -912,11 +1077,12 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       return true;
     }
 
-    // 2. Scoped JSON RPC helper endpoints: health / reveal / open-desktop
+    // 2. Scoped JSON RPC helper endpoints: health / reveal / open-desktop / wake
     if (
       url.pathname !== '/api/mcp-app-proxy/health' &&
       url.pathname !== '/api/mcp-app-proxy/reveal' &&
-      url.pathname !== '/api/mcp-app-proxy/open-desktop'
+      url.pathname !== '/api/mcp-app-proxy/open-desktop' &&
+      url.pathname !== '/api/mcp-app-proxy/wake'
     ) {
       return false;
     }
@@ -957,6 +1123,12 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       return true;
     }
 
+    if (url.pathname === '/api/mcp-app-proxy/wake') {
+      const result = await executeRpcForGrant(token, 'wake');
+      writeCorsJson(req, res, result.ok ? 200 : result.status, result);
+      return true;
+    }
+
     let body: Record<string, unknown>;
     try {
       body = await deps.readJsonBody(req);
@@ -973,6 +1145,9 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
 
   return {
     getLatestPresentation,
+    listActiveStudios,
+    sweepIdleStudios,
+    dispose,
     handlePresentToolCall,
     handlePresentRpcToolCall,
     handleHttpProxyRequest,

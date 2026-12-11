@@ -15,11 +15,14 @@ import {
   MCP_APP_MIME_TYPE,
 } from '../src/mcp-app.js';
 import {
+  createMcpPresentController,
   HI0_MCP_PRESENT_RESOURCE_URI,
   HI0_MCP_PRESENT_RPC_TOOL_NAME,
   HI0_MCP_PRESENT_TOOL_NAME,
   HI0_PRESENT_TOOL_DEFINITION,
   injectHi0BridgeIntoHtml,
+  McpPresentGrantStore,
+  sanitizeStudioScriptPath,
 } from '../src/mcp-present.js';
 import { searchCodeModeRecipes } from '../src/code-mode-recipes.js';
 import { HI0_PYTHON_STUDIO_SDK_SOURCE } from '../src/studio-sdk-runtime.js';
@@ -247,15 +250,11 @@ test('MCP Apps SEP-1865 negotiation, token isolation, WS viewer stream, and take
     assert.deepEqual(toolsByName.get('human_takeover')?._meta?.ui, {
       resourceUri: HI0_MCP_APP_RESOURCE_URI,
     });
+    // Dual-layer synergy: hi0_present renders inline living card while syncing to right-side pane via WS
     assert.deepEqual(toolsByName.get(HI0_MCP_PRESENT_TOOL_NAME)?._meta?.ui, {
-      resourceUri: HI0_MCP_APP_RESOURCE_URI,
+      resourceUri: HI0_MCP_PRESENT_RESOURCE_URI,
     });
-    assert.deepEqual(
-      toolsByName.get(HI0_MCP_PRESENT_TOOL_NAME)?._meta?.['com.google.antigravity/ui'],
-      {
-        entrypoints: [{ type: 'aux_pane', title: 'Hi0 Computer' }],
-      },
-    );
+    assert.equal(toolsByName.get(HI0_MCP_PRESENT_TOOL_NAME)?._meta?.['com.google.antigravity/ui'], undefined);
     assert.equal(toolsByName.get('hi0_screenshot')?._meta, undefined);
     assert.equal(toolsByName.get('hi0_search')?._meta, undefined);
 
@@ -885,9 +884,8 @@ test('hi0_present Open Deliverable Studio: frame proxy, window.hi0 injection, WS
       assert.ok(presentBody.result.structuredContent.id.startsWith('pres_'));
       assert.ok(presentBody.result.structuredContent.previewDataUrl?.startsWith('data:image/svg+xml;base64,'));
       assert.ok((presentBody.result.structuredContent.files?.[0]?.sizeBytes ?? 0) > 20);
-      assert.equal(presentBody.result._meta?.ui?.resourceUri, HI0_MCP_APP_RESOURCE_URI);
-      assert.equal(presentBody.result._meta?.['ui/resourceUri'], HI0_MCP_APP_RESOURCE_URI);
-      assert.ok(presentBody.result._meta?.['hi0/viewer']?.token);
+      assert.equal(presentBody.result._meta?.ui?.resourceUri, HI0_MCP_PRESENT_RESOURCE_URI);
+      assert.equal(presentBody.result._meta?.['ui/resourceUri'], HI0_MCP_PRESENT_RESOURCE_URI);
 
       // Verify hi0_present is logged in /api/activity for observability
       const actRes = await fetch(`${hub.url}/api/activity`);
@@ -995,6 +993,19 @@ test('hi0_present Open Deliverable Studio: frame proxy, window.hi0 injection, WS
       assert.equal(okBinRes.status, 200);
       assert.equal(okBinRes.headers.get('content-type'), 'model/gltf-binary');
       assert.deepEqual(Buffer.from(await okBinRes.arrayBuffer()), binaryAsset);
+
+      // Built-in offline Hi0 Studio Kit CSS + JS served straight from Hub under /__hi0/
+      const kitCssRes = await fetch(`${hub.url}/api/mcp-app-proxy/frame/${presentMeta.token}/__hi0/studio.css`);
+      assert.equal(kitCssRes.status, 200);
+      assert.match(kitCssRes.headers.get('content-type') ?? '', /^text\/css\b/i);
+      const kitCss = await kitCssRes.text();
+      assert.ok(kitCss.includes('.hi0-studio') && kitCss.includes('.hi0-caption'));
+
+      const kitJsRes = await fetch(`${hub.url}/api/mcp-app-proxy/frame/${presentMeta.token}/__hi0/studio.js`);
+      assert.equal(kitJsRes.status, 200);
+      assert.match(kitJsRes.headers.get('content-type') ?? '', /^text\/javascript\b/i);
+      const kitJs = await kitJsRes.text();
+      assert.ok(kitJs.includes('window.hi0.kit'));
 
       const okApiRes = await fetch(`${hub.url}/api/mcp-app-proxy/frame/${presentMeta.token}/api/update`, {
         method: 'POST',
@@ -1151,4 +1162,99 @@ test('DevPortProxyManager falls back cleanly on legacy 501 CONNECT for both JSON
     { input: HI0_PYTHON_STUDIO_SDK_SOURCE, encoding: 'utf8' },
   );
   assert.equal(pyCheck.trim(), 'OK');
+});
+
+test('Scale-to-Zero studio lifecycle: confined scriptPath, LRU eviction, idle sweep, and Click-to-Wake', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'hi0-studio-s2z-'));
+  mkdirSync(join(wsDir, '.hi0-studios', 's1'), { recursive: true });
+  mkdirSync(join(wsDir, '.hi0-studios', 's2'), { recursive: true });
+  mkdirSync(join(wsDir, '.hi0-studios', 's3'), { recursive: true });
+  writeFileSync(join(wsDir, '.hi0-studios', 's1', 'server.py'), '# s1\n');
+  writeFileSync(join(wsDir, '.hi0-studios', 's2', 'server.py'), '# s2\n');
+  writeFileSync(join(wsDir, '.hi0-studios', 's3', 'server.py'), '# s3\n');
+
+  try {
+    // Path confinement checks
+    assert.equal(
+      sanitizeStudioScriptPath(wsDir, '/workspace/.hi0-studios/s1/server.py'),
+      '/workspace/.hi0-studios/s1/server.py',
+    );
+    assert.equal(sanitizeStudioScriptPath(wsDir, '../../etc/passwd'), undefined);
+    assert.equal(sanitizeStudioScriptPath(wsDir, '/tmp/evil.py'), undefined);
+    assert.equal(sanitizeStudioScriptPath(wsDir, '/workspace/.hi0-studios/s1/server.py;rm'), undefined);
+
+    const stoppedPorts: number[] = [];
+    const wokenPorts: number[] = [];
+    const runningPorts = new Set<number>([8801, 8802, 8803]);
+
+    const grantStore = new McpPresentGrantStore();
+    const ctrl = createMcpPresentController({
+      devPortProxy: {
+        resolveGuestBackendPort: async ({ port }) => port ?? null,
+        requestGuestJson: async () => ({ ok: false, status: 502 }),
+        requestGuestHttp: async (port) =>
+          runningPorts.has(port)
+            ? { ok: true, status: 200, contentType: 'application/json', body: Buffer.from('{"ok":true}') }
+            : { ok: false, status: 502, contentType: 'text/plain', body: Buffer.from('offline'), error: 'offline' },
+      },
+      grantStore,
+      getWorkspaceDir: () => wsDir,
+      getHttpOrigin: () => 'http://127.0.0.1:17700',
+      readJsonBody: async () => ({}),
+      idleTimeoutMs: 60_000,
+      maxActiveStudios: 2,
+      stopStudioBackend: async ({ port }) => {
+        stoppedPorts.push(port);
+        runningPorts.delete(port);
+      },
+      wakeStudioBackend: async ({ port, scriptPath }) => {
+        assert.ok(scriptPath.startsWith('/workspace/.hi0-studios/'));
+        wokenPorts.push(port);
+        runningPorts.add(port);
+        return { ok: true };
+      },
+    });
+
+    try {
+      const r1 = await ctrl.handlePresentToolCall(
+        { title: 'Studio 1', app: { port: 8801, scriptPath: '/workspace/.hi0-studios/s1/server.py' } },
+        { sessionKey: 'sess-1', userId: 'u1' },
+      );
+      const token1 = (r1._meta?.['hi0/present'] as { token: string; canWake?: boolean }).token;
+      assert.equal((r1._meta?.['hi0/present'] as { canWake?: boolean }).canWake, true);
+
+      await new Promise((r) => setTimeout(r, 10));
+      await ctrl.handlePresentToolCall(
+        { title: 'Studio 2', app: { port: 8802, scriptPath: '/workspace/.hi0-studios/s2/server.py' } },
+        { sessionKey: 'sess-1', userId: 'u1' },
+      );
+      assert.equal(stoppedPorts.length, 0);
+
+      await new Promise((r) => setTimeout(r, 10));
+      // 3rd studio triggers LRU eviction of oldest studio (8801)
+      await ctrl.handlePresentToolCall(
+        { title: 'Studio 3', app: { port: 8803, scriptPath: '/workspace/.hi0-studios/s3/server.py' } },
+        { sessionKey: 'sess-1', userId: 'u1' },
+      );
+      assert.deepEqual(stoppedPorts, [8801]);
+      assert.equal(runningPorts.has(8801), false);
+
+      // Click-to-Wake revives evicted Studio 1 (and evicts next oldest 8802 to preserve LRU cap!)
+      const wakeRes = await ctrl.handlePresentRpcToolCall({ presentToken: token1, kind: 'wake' });
+      assert.equal(wakeRes.isError, false);
+      assert.equal((wakeRes.structuredContent.data as { woke?: boolean })?.woke, true);
+      assert.deepEqual(wokenPorts, [8801]);
+      assert.equal(runningPorts.has(8801), true);
+      assert.deepEqual(stoppedPorts, [8801, 8802]);
+
+      // Idle sweep stops all remaining studios when clock advances past idleTimeoutMs
+      const swept = ctrl.sweepIdleStudios(Date.now() + 120_000);
+      assert.equal(swept, 2);
+      assert.equal(ctrl.listActiveStudios().length, 0);
+    } finally {
+      ctrl.dispose();
+    }
+  } finally {
+    rmSync(wsDir, { recursive: true, force: true });
+  }
 });

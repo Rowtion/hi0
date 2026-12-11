@@ -665,12 +665,10 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           const startedAt = Date.now();
           const sessionKey = sessionId || resolvedUserId;
           const hostProfile = sessionMeta?.mcpAppHostProfile ?? 'none';
-          const resourceUri =
-            hostProfile === 'antigravity' ? HI0_MCP_APP_RESOURCE_URI : HI0_MCP_PRESENT_RESOURCE_URI;
           const presentRes = await deps.mcpApp.handlePresentToolCall(args, {
             sessionKey,
             userId: resolvedUserId,
-            resourceUri,
+            resourceUri: HI0_MCP_PRESENT_RESOURCE_URI,
           });
           const elapsedMs = Date.now() - startedAt;
           const sc = presentRes.structuredContent as {
@@ -694,20 +692,10 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
               ? { resultPreview: `${sc.hasApp ? 'Studio' : 'Card'} · ${sc.title}` }
               : {}),
           });
-          const resultPayload =
-            hostProfile === 'antigravity'
-              ? {
-                  ...presentRes,
-                  _meta: {
-                    ...(presentRes._meta ?? {}),
-                    'hi0/viewer': deps.mcpApp.buildViewerMeta(sessionKey, resolvedUserId),
-                  },
-                }
-              : presentRes;
           deps.sendJson(res, 200, {
             jsonrpc: '2.0',
             id,
-            result: resultPayload,
+            result: presentRes,
           });
           return true;
         }

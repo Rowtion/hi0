@@ -31,6 +31,9 @@ const app = new App({ name: 'Hi0 Studio', version: '0.3.0' }, {});
 
 let currentStudio: ActiveStudioPayload | null = null;
 let studioOnline = false;
+let viewportAsleep = false;
+let wakingStudio = false;
+let sleepTimer: number | null = null;
 let offlineReason = '';
 let loadedUrl = '';
 let filesMenuOpen = false;
@@ -130,6 +133,77 @@ async function probeStudio(studio: ActiveStudioPayload): Promise<void> {
   render();
 }
 
+async function wakeOrResumeStudio(): Promise<void> {
+  const s = currentStudio;
+  if (!s || !s.hasApp || wakingStudio) return;
+  if (viewportAsleep && studioOnline && s.frameUrl) {
+    viewportAsleep = false;
+    loadedUrl = '';
+    render();
+    return;
+  }
+  if (!s.token) return;
+  wakingStudio = true;
+  offlineReason = 'Waking Studio backend…';
+  render();
+  try {
+    const res = await callPresentProxyRpc({
+      httpUrl: s.httpUrl,
+      token: s.token,
+      kind: 'wake',
+      app,
+      canCallServerTools,
+    });
+    if (currentStudio?.id !== s.id) return;
+    if (res.ok) {
+      viewportAsleep = false;
+      studioOnline = true;
+      offlineReason = '';
+      loadedUrl = '';
+    } else {
+      studioOnline = false;
+      offlineReason = res.error || 'Studio backend offline — showing snapshot';
+    }
+  } finally {
+    wakingStudio = false;
+    render();
+  }
+}
+
+function scheduleViewportSleep(): void {
+  if (sleepTimer !== null) return;
+  sleepTimer = window.setTimeout(() => {
+    sleepTimer = null;
+    if (!currentStudio?.hasApp || !studioOnline || viewportAsleep) return;
+    viewportAsleep = true;
+    loadedUrl = '';
+    elFrame.src = 'about:blank';
+    render();
+  }, 15_000);
+}
+
+function cancelViewportSleep(): void {
+  if (sleepTimer !== null) {
+    window.clearTimeout(sleepTimer);
+    sleepTimer = null;
+  }
+}
+
+if (typeof IntersectionObserver !== 'undefined') {
+  const io = new IntersectionObserver(
+    (entries) => {
+      const visible = entries.some((e) => e.isIntersecting);
+      if (visible) {
+        cancelViewportSleep();
+      } else {
+        scheduleViewportSleep();
+      }
+    },
+    { threshold: 0.01, rootMargin: '120px' },
+  );
+  io.observe(elShell);
+}
+
 function render(): void {
   const s = currentStudio;
   elTitle.textContent = s?.title?.trim() || 'Hi0 Studio';
@@ -137,8 +211,10 @@ function render(): void {
   elSub.textContent = sub;
   elSub.style.display = sub && sub !== elTitle.textContent ? 'inline' : 'none';
 
+  const showLive = Boolean(s?.hasApp && s.frameUrl && studioOnline && !viewportAsleep);
+
   elDot.className = 'dot';
-  if (s?.hasApp && studioOnline) {
+  if (showLive) {
     elDot.classList.add('dot-live');
   } else {
     elDot.classList.add('dot-offline');
@@ -151,7 +227,6 @@ function render(): void {
   elBtnOpen.style.display = canOpenLinks && s?.openUrl ? 'inline-flex' : 'none';
   renderFilesMenu();
 
-  const showLive = Boolean(s?.hasApp && s.frameUrl && studioOnline);
   const targetHeight = Math.max(360, Math.min(780, s?.height ?? 620));
   elShell.style.height = showLive ? `${targetHeight}px` : 'auto';
   elBody.style.height = showLive ? `${targetHeight - 36}px` : 'auto';
@@ -165,8 +240,16 @@ function render(): void {
   }
 
   if (!showLive && s) {
+    const canWakeOrResume = Boolean(s.hasApp && s.token && (viewportAsleep || s.canWake || !studioOnline));
     renderFallbackSnapshot(elFallback, s, {
-      offlineReason: s.hasApp ? offlineReason : undefined,
+      offlineReason: s.hasApp
+        ? viewportAsleep
+          ? 'Paused while off-screen to save GPU & memory'
+          : offlineReason || 'Studio paused — click Wake to resume'
+        : undefined,
+      sleeping: viewportAsleep,
+      waking: wakingStudio,
+      onWakeStudio: canWakeOrResume ? () => void wakeOrResumeStudio() : undefined,
       onRevealFile: s.token
         ? (path) => {
             void callPresentProxyRpc({
@@ -205,7 +288,9 @@ async function hydrateStudio(presentationId: string): Promise<void> {
       ...(meta.token ? { token: meta.token } : {}),
       ...(meta.httpUrl ? { httpUrl: meta.httpUrl } : {}),
       ...(meta.port ? { port: meta.port } : {}),
+      ...(meta.canWake ? { canWake: true } : {}),
     };
+    viewportAsleep = false;
     loadedUrl = '';
     studioOnline = Boolean(currentStudio.hasApp && currentStudio.frameUrl);
     offlineReason = '';
@@ -234,7 +319,9 @@ function ingestToolResult(result: unknown): void {
     ...(presentMeta?.token ? { token: presentMeta.token } : {}),
     ...(presentMeta?.httpUrl ? { httpUrl: presentMeta.httpUrl } : {}),
     ...(presentMeta?.port ? { port: presentMeta.port } : {}),
+    ...(presentMeta?.canWake ? { canWake: true } : {}),
   };
+  viewportAsleep = false;
   loadedUrl = '';
   studioOnline = Boolean(currentStudio.hasApp && currentStudio.frameUrl);
   offlineReason = '';
@@ -261,8 +348,11 @@ document.addEventListener('click', (e) => {
 });
 elBtnReload.addEventListener('click', () => {
   if (!currentStudio?.frameUrl) return;
+  viewportAsleep = false;
   loadedUrl = '';
-  if (currentStudio.token) {
+  if (!studioOnline && currentStudio.token) {
+    void wakeOrResumeStudio();
+  } else if (currentStudio.token) {
     void probeStudio(currentStudio);
   } else {
     elFrame.src = currentStudio.frameUrl;

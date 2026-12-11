@@ -412,7 +412,28 @@ function renderChrome(): void {
     }
     if (!showLiveFrame) {
       renderFallbackSnapshot(elStudioFallback, activeStudio, {
-        offlineReason: activeStudio.hasApp ? studioOfflineReason || 'Studio server offline — showing snapshot' : undefined,
+        offlineReason: activeStudio.hasApp ? studioOfflineReason || 'Studio server paused — click Wake to resume' : undefined,
+        onWakeStudio:
+          activeStudio.hasApp && activeStudio.token
+            ? () => {
+                void callPresentProxyRpc({
+                  httpUrl: getHubHttpOrigin(),
+                  token: activeStudio?.token,
+                  kind: 'wake',
+                  app,
+                  canCallServerTools,
+                }).then((r) => {
+                  if (r.ok) {
+                    studioOnline = true;
+                    studioOfflineReason = '';
+                    studioLoadedUrl = '';
+                    renderChrome();
+                  } else {
+                    showToast(r.error || 'Wake failed');
+                  }
+                });
+              }
+            : undefined,
         onRevealFile: activeStudio.token
           ? (path) => {
               void callPresentProxyRpc({

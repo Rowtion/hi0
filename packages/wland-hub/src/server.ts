@@ -3772,6 +3772,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const mcpViewerGrants = new McpViewerGrantStore();
   const mcpPresentGrants = new McpPresentGrantStore();
   const launchGuestApp = options.vm?.launchApp?.bind(options.vm);
+  const execStudioShell = options.vm?.execShell?.bind(options.vm);
   const mcpPresent = createMcpPresentController({
     devPortProxy,
     grantStore: mcpPresentGrants,
@@ -3786,6 +3787,80 @@ export async function createHubServer(options: HubServerOptions = {}) {
     launchDesktopApp: launchGuestApp
       ? async (appId, launchArgs) => {
           return await launchGuestApp(appId, launchArgs.length > 0 ? launchArgs : undefined);
+        }
+      : undefined,
+    stopStudioBackend: execStudioShell
+      ? async ({ port: targetPort, scriptPath }) => {
+          const payloadB64 = Buffer.from(
+            JSON.stringify({ port: targetPort, scriptPath: scriptPath ?? '' }),
+            'utf8',
+          ).toString('base64');
+          const py = [
+            'import base64,json,os,signal,subprocess',
+            `cfg=json.loads(base64.b64decode("${payloadB64}").decode())`,
+            'sp=cfg.get("scriptPath") or ""',
+            'pt=int(cfg.get("port") or 0)',
+            'killed=0',
+            'if sp:',
+            '  r=subprocess.run(["pkill","-f",sp],check=False)',
+            '  killed += (1 if r.returncode==0 else 0)',
+            'if not killed and pt >= 1024:',
+            '  out=subprocess.run(["sh","-c",f"ss -ltnp sport = :{pt} 2>/dev/null"],capture_output=True,text=True,check=False).stdout',
+            '  import re',
+            '  for m in re.findall(r"pid=(\\d+)",out):',
+            '    try: os.kill(int(m),signal.SIGTERM)',
+            '    except Exception: pass',
+          ].join('\n');
+          const cmd = `python3 -c ${JSON.stringify(py)}`;
+          await execStudioShell(cmd, { cwd: '/workspace', timeoutMs: 8_000 }).catch(() => undefined);
+          console.log(`[hi0-mcp] scale-to-zero stopped studio port=${targetPort}`);
+        }
+      : undefined,
+    wakeStudioBackend: execStudioShell
+      ? async ({ port: targetPort, scriptPath, healthPath, entryPath }) => {
+          const payloadB64 = Buffer.from(
+            JSON.stringify({ port: targetPort, scriptPath, healthPath, entryPath }),
+            'utf8',
+          ).toString('base64');
+          const py = [
+            'import base64,json,os,subprocess,time,urllib.request,urllib.error',
+            `cfg=json.loads(base64.b64decode("${payloadB64}").decode())`,
+            'sp=cfg["scriptPath"]; pt=int(cfg["port"])',
+            'if not os.path.isfile(sp):',
+            '  print(json.dumps({"ok":False,"error":"Studio script missing"})); raise SystemExit(0)',
+            'interp="node" if sp.endswith((".js",".mjs")) else "python3"',
+            'logp=f"/tmp/hi0-studio-wake-{pt}.log"',
+            'with open(logp,"wb") as lf:',
+            '  proc=subprocess.Popen([interp,sp],cwd=os.path.dirname(sp),stdin=subprocess.DEVNULL,stdout=lf,stderr=lf,start_new_session=True)',
+            'paths=[cfg.get("healthPath") or "/health"]',
+            'ep=cfg.get("entryPath") or "/"',
+            'if ep not in paths: paths.append(ep)',
+            'deadline=time.time()+10.0; ready=False',
+            'while time.time()<deadline:',
+            '  if proc.poll() is not None: break',
+            '  for p in paths:',
+            '    try:',
+            '      with urllib.request.urlopen(f"http://127.0.0.1:{pt}{p}",timeout=1.0) as r:',
+            '        if 200<=r.status<400: ready=True; break',
+            '    except urllib.error.HTTPError as e:',
+            '      if e.code==404 and p!=ep: continue',
+            '    except Exception: break',
+            '  if ready: break',
+            '  time.sleep(0.15)',
+            'print(json.dumps({"ok":ready,"error":None if ready else "Studio failed to wake"}))',
+          ].join('\n');
+          try {
+            const out = await execStudioShell(`python3 -c ${JSON.stringify(py)}`, {
+              cwd: '/workspace',
+              timeoutMs: 14_000,
+            });
+            const lastLine = (out.stdout || '').trim().split('\n').pop() || '';
+            const parsed = JSON.parse(lastLine) as { ok?: boolean; error?: string };
+            console.log(`[hi0-mcp] scale-to-zero wake port=${targetPort} ok=${Boolean(parsed.ok)}`);
+            return { ok: Boolean(parsed.ok), error: parsed.error || undefined };
+          } catch (err) {
+            return { ok: false, error: (err as Error).message };
+          }
         }
       : undefined,
     onPresentationUpdated: (snapshot) => {
@@ -3939,6 +4014,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       (preUrl.pathname === '/api/mcp-app-proxy/health' ||
         preUrl.pathname === '/api/mcp-app-proxy/reveal' ||
         preUrl.pathname === '/api/mcp-app-proxy/open-desktop' ||
+        preUrl.pathname === '/api/mcp-app-proxy/wake' ||
         preUrl.pathname.startsWith('/api/mcp-app-proxy/frame/'))
     ) {
       await mcpPresent.handleHttpProxyRequest(req, res, preUrl);
@@ -5561,14 +5637,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
           }
           const startedAt = Date.now();
           const sessionKey = sessionHeader || auth.user.id;
-          const resourceUri =
-            mcpAppHostProfile === 'antigravity'
-              ? HI0_MCP_APP_RESOURCE_URI
-              : HI0_MCP_PRESENT_RESOURCE_URI;
           const presentRes = await mcpPresent.handlePresentToolCall(input, {
             sessionKey,
             userId: auth.user.id,
-            resourceUri,
+            resourceUri: HI0_MCP_PRESENT_RESOURCE_URI,
           });
           const elapsedMs = Date.now() - startedAt;
           const sc = presentRes.structuredContent as {
@@ -5593,17 +5665,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
               ? { resultPreview: `${sc.hasApp ? 'Studio' : 'Card'} · ${sc.title}` }
               : {}),
           });
-          const resultPayload =
-            mcpAppHostProfile === 'antigravity'
-              ? {
-                  ...presentRes,
-                  _meta: {
-                    ...(presentRes._meta ?? {}),
-                    'hi0/viewer': mcpAppLive.buildViewerMeta(sessionKey, auth.user.id),
-                  },
-                }
-              : presentRes;
-          sendJson(res, 200, { ok: !presentRes.isError, mcpAppResult: resultPayload });
+          sendJson(res, 200, { ok: !presentRes.isError, mcpAppResult: presentRes });
           return;
         }
 
@@ -8069,6 +8131,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       resolveHandbackWaiters({ handedBack: false, cancelled: true, clipboardCleared: false });
       cancelAllPendingFolderLinkRequests('Hub server closing', false);
       shellRuns.dispose();
+      mcpPresent.dispose();
       mcpRuntime.close();
       await devPortProxy.close();
       await dockerRelay.stop();

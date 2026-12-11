@@ -239,19 +239,11 @@ export function buildToolListForClient(
   });
 
   if (profile !== 'none') {
-    const presentTool: McpAppToolListItem =
-      profile === 'antigravity'
-        ? {
-            ...(HI0_PRESENT_TOOL_DEFINITION as unknown as McpAppToolListItem),
-            _meta: {
-              ui: { resourceUri: HI0_MCP_APP_RESOURCE_URI },
-              'ui/resourceUri': HI0_MCP_APP_RESOURCE_URI,
-              'com.google.antigravity/ui': {
-                entrypoints: [{ type: 'aux_pane', title: 'Hi0 Computer' }],
-              },
-            },
-          }
-        : (HI0_PRESENT_TOOL_DEFINITION as unknown as McpAppToolListItem);
+    // Dual-layer synergy: `hi0_present` ALWAYS renders an inline living artifact card
+    // (`ui://hi0/present-card.html`) so deliverables stay pinned in the conversation timeline,
+    // while `onPresentationUpdated` simultaneously pushes the same Studio to the full-height
+    // right-side `Hi0 Computer` pane (`[ Studio | Desktop ]`).
+    const presentTool = HI0_PRESENT_TOOL_DEFINITION as unknown as McpAppToolListItem;
     mapped.push(
       presentTool,
       ...APP_ONLY_TOOL_DEFINITIONS,
