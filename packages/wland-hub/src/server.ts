@@ -817,7 +817,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
       activeExternalAgentTools === 0 &&
       arbiter.getSnapshot().state === 'AGENT_CONTROL'
     ) {
-      shadow?.disconnect();
+      if ((mcpAppLiveRef?.activeViewerCount() ?? 0) === 0) {
+        shadow?.disconnect();
+      }
       arbiter.takeover(lastHumanClientId, { locked: false, idleYield: true });
       traceRecorderRef?.markTurnBoundary();
       broadcastControlEvent(makeStateEvent());
@@ -1377,6 +1379,23 @@ export async function createHubServer(options: HubServerOptions = {}) {
     });
   }
 
+  function syncOsUsersWithHostMcpClients(): ReturnType<HostMcpRegistry['listClients']> {
+    const clients = getHostMcpRegistry().listClients();
+    for (const c of clients) {
+      if (c.connected) {
+        if (!osUsers.get(c.userId)) {
+          osUsers.resolveOrCreate(c.userId, 'mcp-host');
+        }
+      } else {
+        const u = osUsers.get(c.userId);
+        if (u && u.role === 'agent' && u.source === 'mcp-host' && !u.lastSeenAt && u.actionCount === 0) {
+          osUsers.remove(u.id);
+        }
+      }
+    }
+    return clients;
+  }
+
   let uninstallInFlight = false;
 
   function buildUninstallerDeps(): UninstallerDeps {
@@ -1466,7 +1485,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const shadow = options.vm
     ? new ShadowCompositor({
         upstreamWsUrl: upstreamDisplayWsUrl,
-        isBusy: () => activeExternalAgentTools > 0,
+        isBusy: () => activeExternalAgentTools > 0 || (mcpAppLiveRef?.activeViewerCount() ?? 0) > 0,
       })
     : undefined;
 
@@ -1807,7 +1826,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
         kind: 'review',
         reason: takeoverReason,
       });
-      shadow?.disconnect();
+      if ((mcpAppLiveRef?.activeViewerCount() ?? 0) === 0) {
+        shadow?.disconnect();
+      }
       seq += 1;
       broadcastControlEvent({
         type: 'takeover.requested',
@@ -1994,7 +2015,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
         yieldToHumanIdle: () => {
           clearExternalAgentIdleTimer();
           if (arbiter.getSnapshot().state === 'AGENT_CONTROL') {
-            shadow?.disconnect();
+            if ((mcpAppLiveRef?.activeViewerCount() ?? 0) === 0) {
+              shadow?.disconnect();
+            }
             arbiter.takeover(lastHumanClientId, { locked: false, idleYield: true });
             broadcastControlEvent(makeStateEvent());
           }
@@ -4622,20 +4645,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/mcp/clients') {
-      const clients = getHostMcpRegistry().listClients();
-      // Keep OsUser records synchronized with live host MCP config state
-      for (const c of clients) {
-        if (c.connected) {
-          if (!osUsers.get(c.userId)) {
-            osUsers.resolveOrCreate(c.userId, 'mcp-host');
-          }
-        } else {
-          const u = osUsers.get(c.userId);
-          if (u && u.role === 'agent' && u.source === 'mcp-host' && !u.lastSeenAt && u.actionCount === 0) {
-            osUsers.remove(u.id);
-          }
-        }
-      }
+      const clients = syncOsUsersWithHostMcpClients();
       sendJson(res, 200, {
         ok: true,
         clients,
@@ -7628,6 +7638,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
     );
   }
 
+  if (!demoMode && (options.vm || options.hostHomeDir)) {
+    try {
+      syncOsUsersWithHostMcpClients();
+    } catch {
+      // Non-fatal if host home config cannot be inspected during startup
+    }
+  }
   if (!demoMode && dockerRelay.isEnabled()) {
     void dockerRelay.ensureStarted().catch(() => false);
   }

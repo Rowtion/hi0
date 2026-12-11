@@ -520,24 +520,118 @@ export class ShadowCompositor {
     return this.commitSeq;
   }
 
+  private windowCropScratch: Uint8Array<ArrayBuffer> | null = null;
+
   /**
-   * Capture a compact JPEG ONLY if the headless compositor is already connected and synced.
-   * Never wakes an idle compositor or resets the idle-disconnect timer.
+   * Capture a compact JPEG of ONLY the active (or requested) Wayland window (plus any visible
+   * child dialogs attached to it), returning its exact desktop offset `(offsetX, offsetY)` so
+   * pointer events map 1:1 with zero coordinate drift. Returns `null` when no visible windows exist.
    */
-  captureConnectedJpeg(
-    quality = 72,
-  ): { data: Buffer; width: number; height: number; commitSeq: number } | null {
+  captureActiveWindowJpeg(options?: {
+    windowKey?: string | null;
+    quality?: number;
+    matteTheme?: 'dark' | 'light';
+  }): {
+    data: Buffer;
+    width: number;
+    height: number;
+    offsetX: number;
+    offsetY: number;
+    windowId: string;
+    title: string;
+    appId: string;
+    commitSeq: number;
+  } | null {
     if (!this.headless || !this.synced) return null;
     try {
-      const visible = this.headless.windows().filter((w) => !w.minimized && !w.hidden);
+      this.headless.tick();
+      const stageSnap = this.getStageSnapshot();
+      const visible = (stageSnap?.windows ?? []).filter(
+        (w) => !w.minimized && w.width > 0 && w.height > 0,
+      );
       if (visible.length === 0) return null;
+
+      let target =
+        (options?.windowKey ? visible.find((w) => w.key === options.windowKey) : undefined) ??
+        visible.find((w) => w.focused) ??
+        visible[visible.length - 1];
+      if (!target) return null;
+
+      // If the focused window is a small transient child dialog, keep its parent in frame too
+      const related = visible.filter(
+        (w) =>
+          w.key === target.key ||
+          w.parentKey === target.key ||
+          (target.parentKey && w.key === target.parentKey),
+      );
+
       const raw = this.headless.screenshot({ scale: 1 });
-      const clampedQ = Math.max(40, Math.min(90, Math.round(quality)));
-      const data = encodeJPEG(raw, clampedQ);
+      let x0 = raw.width;
+      let y0 = raw.height;
+      let x1 = 0;
+      let y1 = 0;
+      for (const w of related) {
+        if (w.x < x0) x0 = w.x;
+        if (w.y < y0) y0 = w.y;
+        if (w.x + w.width > x1) x1 = w.x + w.width;
+        if (w.y + w.height > y1) y1 = w.y + w.height;
+      }
+      x0 = Math.max(0, Math.min(raw.width - 1, Math.floor(x0)));
+      y0 = Math.max(0, Math.min(raw.height - 1, Math.floor(y0)));
+      x1 = Math.max(x0 + 1, Math.min(raw.width, Math.ceil(x1)));
+      y1 = Math.max(y0 + 1, Math.min(raw.height, Math.ceil(y1)));
+
+      const cw = x1 - x0;
+      const ch = y1 - y0;
+      const needed = cw * ch * 4;
+      if (!this.windowCropScratch || this.windowCropScratch.length < needed) {
+        this.windowCropScratch = new Uint8Array(new ArrayBuffer(needed));
+      }
+      const out = this.windowCropScratch.subarray(0, needed);
+      const src = raw.data;
+      const isLight = options?.matteTheme === 'light';
+      const bgR = isLight ? 245 : 17;
+      const bgG = isLight ? 247 : 19;
+      const bgB = isLight ? 250 : 24;
+
+      for (let row = 0; row < ch; row += 1) {
+        let srcOff = ((y0 + row) * raw.width + x0) * 4;
+        let dstOff = row * cw * 4;
+        for (let col = 0; col < cw; col += 1) {
+          const a = src[srcOff + 3];
+          if (a === 255) {
+            out[dstOff] = src[srcOff];
+            out[dstOff + 1] = src[srcOff + 1];
+            out[dstOff + 2] = src[srcOff + 2];
+            out[dstOff + 3] = 255;
+          } else if (a === 0) {
+            out[dstOff] = bgR;
+            out[dstOff + 1] = bgG;
+            out[dstOff + 2] = bgB;
+            out[dstOff + 3] = 255;
+          } else {
+            const inv = 255 - a;
+            out[dstOff] = (src[srcOff] * a + bgR * inv) >> 8;
+            out[dstOff + 1] = (src[srcOff + 1] * a + bgG * inv) >> 8;
+            out[dstOff + 2] = (src[srcOff + 2] * a + bgB * inv) >> 8;
+            out[dstOff + 3] = 255;
+          }
+          srcOff += 4;
+          dstOff += 4;
+        }
+      }
+
+      const clampedQ = Math.max(40, Math.min(92, Math.round(options?.quality ?? 78)));
+      const data = encodeJPEG({ width: cw, height: ch, data: out }, clampedQ);
       return {
         data,
-        width: raw.width,
-        height: raw.height,
+        width: cw,
+        height: ch,
+        offsetX: x0,
+        offsetY: y0,
+        windowId: target.key,
+        title: target.title || target.appId || target.key,
+        appId: target.appId,
         commitSeq: this.commitSeq,
       };
     } catch {

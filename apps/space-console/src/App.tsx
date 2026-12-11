@@ -3038,6 +3038,7 @@ export function App() {
         vmGpu={vmGpu}
         resetting={resetting}
         onResetVm={() => void handleResetVm()}
+        agentRevision={agentRevision}
         onAgentChanged={() => setAgentRevision((r) => r + 1)}
         agentControlActive={agentActive}
         theme={theme}

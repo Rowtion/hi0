@@ -43,6 +43,7 @@ export interface Hi0ActivityAppProps {
   demoMode?: boolean;
   resetting?: boolean;
   onResetVm?: () => void;
+  agentRevision?: number;
   onAgentChanged?: () => void;
   initialTarget?: string | null;
   onOpenOutput: (path: string) => void;
@@ -251,6 +252,7 @@ export function Hi0ActivityApp({
   demoMode = false,
   resetting = false,
   onResetVm,
+  agentRevision = 0,
   onAgentChanged,
   initialTarget,
   onOpenOutput,
@@ -308,7 +310,7 @@ export function Hi0ActivityApp({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [usersRev]);
+  }, [usersRev, agentRevision]);
 
   const agents = useMemo(
     () => selectRegisteredActivityAgents(osUsers, entries, hostClients),

@@ -62,6 +62,8 @@ const APP_ONLY_TOOL_DEFINITIONS: readonly McpAppToolListItem[] = [
       properties: {
         sinceSeq: { type: 'number' },
         quality: { type: 'number' },
+        theme: { type: 'string', enum: ['dark', 'light'] },
+        windowId: { type: 'string' },
       },
       additionalProperties: false,
     },
@@ -406,7 +408,13 @@ interface ViewerWindowBadge {
   id: string;
   title: string;
   appId?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
   focused?: boolean;
+  maximized?: boolean;
+  order?: number;
 }
 
 export interface McpAppStateSnapshot {
@@ -447,11 +455,18 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     const stageSnap = deps.shadow?.getStageSnapshot();
     const windows: ViewerWindowBadge[] = (stageSnap?.windows ?? [])
       .filter((w) => !w.minimized)
+      .sort((a, b) => a.order - b.order)
       .map((w) => ({
         id: w.key,
         title: w.title || w.appId || w.key,
         appId: w.appId,
+        x: w.x,
+        y: w.y,
+        width: w.width,
+        height: w.height,
         focused: Boolean(w.focused),
+        maximized: Boolean(w.maximized),
+        order: w.order,
       }));
 
     return {
@@ -594,13 +609,24 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
         };
       }
 
-      const frame = deps.shadow?.captureConnectedJpeg(quality) ?? null;
+      const theme = args.theme === 'light' ? 'light' : 'dark';
+      const requestedWindowId = typeof args.windowId === 'string' && args.windowId ? args.windowId : null;
+      const frame =
+        deps.shadow?.captureActiveWindowJpeg({
+          windowKey: requestedWindowId,
+          quality,
+          matteTheme: theme,
+        }) ?? null;
       const payload = {
         ok: true,
         unchanged: false,
+        hasWindow: Boolean(frame),
         commitSeq: frame?.commitSeq ?? currentSeq,
-        width: frame?.width ?? state.width,
-        height: frame?.height ?? state.height,
+        width: frame?.width ?? 0,
+        height: frame?.height ?? 0,
+        offsetX: frame?.offsetX ?? 0,
+        offsetY: frame?.offsetY ?? 0,
+        windowId: frame?.windowId ?? null,
         ...(frame ? { dataBase64: frame.data.toString('base64'), mimeType: 'image/jpeg' } : {}),
         state,
       };
@@ -664,8 +690,11 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
   const attachWebSocket = (ws: WebSocket, grant: McpViewerGrant): void => {
     activeSockets.add(ws);
     const clientId = `mcp-app:${grant.userId}`;
-    let lastSentSeq = -1;
+    let lastFrameSig = '';
     let lastStateSig = '';
+    let matteTheme: 'dark' | 'light' = 'dark';
+    let selectedWindowId: string | null = null;
+    let lastReconnectAttemptAt = 0;
     let pumping = false;
     let closed = false;
 
@@ -678,36 +707,62 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
       }
     };
 
-    const pushStateIfChanged = async (force = false) => {
-      if (closed || ws.readyState !== ws.OPEN) return;
+    const pushStateIfChanged = async (force = false): Promise<McpAppStateSnapshot | null> => {
+      if (closed || ws.readyState !== ws.OPEN) return null;
       const state = await buildStateSnapshot();
       const sig = JSON.stringify(state);
-      if (!force && sig === lastStateSig) return;
-      lastStateSig = sig;
-      sendJsonMsg({ type: 'state', state });
+      if (force || sig !== lastStateSig) {
+        lastStateSig = sig;
+        sendJsonMsg({ type: 'state', state });
+      }
+      return state;
     };
 
-    const pumpTick = async () => {
+    const pumpTick = async (forceFrame = false) => {
       if (closed || pumping || ws.readyState !== ws.OPEN) return;
       pumping = true;
       try {
-        await pushStateIfChanged(false);
+        const state = await pushStateIfChanged(false);
         if (!deps.shadow) return;
         if (!deps.shadow.isConnected()) {
-          return;
+          const now = Date.now();
+          if (state?.vmRunning && now - lastReconnectAttemptAt >= 1500) {
+            lastReconnectAttemptAt = now;
+            await deps.shadow.ensureConnected(2000).catch(() => null);
+          }
+          if (!deps.shadow.isConnected()) return;
+        }
+        const visibleWins = state?.windows ?? [];
+        if (selectedWindowId && !visibleWins.some((w) => w.id === selectedWindowId)) {
+          selectedWindowId = null;
         }
         const seq = deps.shadow.getCommitSeq();
-        if (seq !== lastSentSeq && ws.bufferedAmount < 512 * 1024) {
-          const captured = deps.shadow.captureConnectedJpeg(74);
-          if (captured && !closed && ws.readyState === ws.OPEN) {
-            lastSentSeq = captured.commitSeq;
-            sendJsonMsg({
-              type: 'frame_meta',
-              commitSeq: captured.commitSeq,
-              width: captured.width,
-              height: captured.height,
-            });
-            ws.send(captured.data, { binary: true });
+        const winKey = visibleWins
+          .map((w) => `${w.id}@${w.x},${w.y},${w.width}x${w.height}:${w.focused ? 1 : 0}`)
+          .join('|');
+        const frameSig = `${seq}:${selectedWindowId ?? ''}:${winKey}:${matteTheme}`;
+        if ((forceFrame || frameSig !== lastFrameSig) && ws.bufferedAmount < 512 * 1024) {
+          const captured = deps.shadow.captureActiveWindowJpeg({
+            windowKey: selectedWindowId,
+            quality: 78,
+            matteTheme,
+          });
+          if (!closed && ws.readyState === ws.OPEN) {
+            lastFrameSig = frameSig;
+            if (captured) {
+              sendJsonMsg({
+                type: 'frame_meta',
+                commitSeq: captured.commitSeq,
+                width: captured.width,
+                height: captured.height,
+                offsetX: captured.offsetX,
+                offsetY: captured.offsetY,
+                windowId: captured.windowId,
+              });
+              ws.send(captured.data, { binary: true });
+            } else {
+              sendJsonMsg({ type: 'no_window' });
+            }
           }
         }
       } finally {
@@ -717,14 +772,15 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
 
     void (async () => {
       if (deps.shadow && !deps.shadow.isConnected()) {
+        lastReconnectAttemptAt = Date.now();
         await deps.shadow.ensureConnected(2500).catch(() => null);
       }
       await pushStateIfChanged(true);
-      await pumpTick();
+      await pumpTick(true);
     })();
 
     const interval = setInterval(() => {
-      void pumpTick();
+      void pumpTick(false);
     }, 33);
     interval.unref?.();
 
@@ -737,9 +793,21 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
         return;
       }
       const type = typeof msg.type === 'string' ? msg.type : '';
-      if (type === 'takeover' || type === 'handback' || type === 'focus_window') {
-        const windowId = typeof msg.windowId === 'string' ? msg.windowId : undefined;
-        void applyControlAction(type, clientId, windowId).then(() => pushStateIfChanged(true));
+      if (type === 'theme') {
+        const nextTheme = msg.theme === 'light' ? 'light' : 'dark';
+        if (nextTheme !== matteTheme) {
+          matteTheme = nextTheme;
+          void pumpTick(true);
+        }
+      } else if (type === 'focus_window') {
+        const windowId = typeof msg.windowId === 'string' && msg.windowId ? msg.windowId : undefined;
+        selectedWindowId = windowId ?? null;
+        void applyControlAction('focus_window', clientId, windowId).then(async () => {
+          await pushStateIfChanged(true);
+          await pumpTick(true);
+        });
+      } else if (type === 'takeover' || type === 'handback') {
+        void applyControlAction(type, clientId).then(() => pushStateIfChanged(true));
       } else if (type === 'input') {
         void dispatchTakeoverGatedInput(msg, clientId).then((r) => {
           if (!r.ok) {

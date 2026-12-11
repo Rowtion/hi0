@@ -18,7 +18,13 @@ interface WindowBadge {
   id: string;
   title: string;
   appId?: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
   focused?: boolean;
+  maximized?: boolean;
+  order?: number;
 }
 
 interface ViewerStateSnapshot {
@@ -39,9 +45,13 @@ interface ViewerStateSnapshot {
 interface FrameToolPayload {
   ok?: boolean;
   unchanged?: boolean;
+  hasWindow?: boolean;
   commitSeq?: number;
   width?: number;
   height?: number;
+  offsetX?: number;
+  offsetY?: number;
+  windowId?: string | null;
   dataBase64?: string;
   mimeType?: string;
   state?: ViewerStateSnapshot;
@@ -60,7 +70,7 @@ const elEmpty = document.getElementById('empty-state') as HTMLDivElement;
 const elEmptyLabel = document.getElementById('empty-label') as HTMLSpanElement;
 const elHandoffBar = document.getElementById('handoff-bar') as HTMLDivElement;
 const elHandoffReason = document.getElementById('handoff-reason') as HTMLSpanElement;
-const elBtnHandoffTakeover = document.getElementById('btn-handoff-takeover') as HTMLButtonElement;
+const elBtnHandoffDone = document.getElementById('btn-handoff-done') as HTMLButtonElement;
 const elImeSink = document.getElementById('ime-sink') as HTMLInputElement;
 const ctx2d = elCanvas.getContext('2d', { alpha: false });
 
@@ -83,8 +93,12 @@ let wsReconnectTimer: number | null = null;
 let pollTimer: number | null = null;
 let pollInFlight = false;
 let lastCommitSeq = -1;
-let frameWidth = 1280;
-let frameHeight = 800;
+let frameWidth = 0;
+let frameHeight = 0;
+let frameOffsetX = 0;
+let frameOffsetY = 0;
+let activeWindowId: string | null = null;
+let selectedWindowId: string | null = null;
 let hasFrame = false;
 let decodingFrame = false;
 let pendingBlob: Blob | null = null;
@@ -93,11 +107,20 @@ let lastMoveSentAt = 0;
 let imeComposing = false;
 let canCallServerTools = true;
 let canOpenLinks = false;
+let currentTheme: 'dark' | 'light' = 'dark';
 
 function applyHostContext(hostCtx: McpUiHostContext | undefined): void {
   if (!hostCtx) return;
   if (hostCtx.theme) {
     applyDocumentTheme(hostCtx.theme);
+    const nextTheme: 'dark' | 'light' = hostCtx.theme === 'light' ? 'light' : 'dark';
+    if (nextTheme !== currentTheme) {
+      currentTheme = nextTheme;
+      document.documentElement.dataset.hi0Theme = currentTheme;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'theme', theme: currentTheme }));
+      }
+    }
   }
   if (hostCtx.styles?.variables) {
     applyHostStyleVariables(hostCtx.styles.variables);
@@ -111,9 +134,25 @@ function isInteractive(): boolean {
   );
 }
 
+function clearCanvas(): void {
+  hasFrame = false;
+  frameWidth = 0;
+  frameHeight = 0;
+  frameOffsetX = 0;
+  frameOffsetY = 0;
+  activeWindowId = null;
+  if (ctx2d && elCanvas.width > 0 && elCanvas.height > 0) {
+    ctx2d.clearRect(0, 0, elCanvas.width, elCanvas.height);
+  }
+}
+
 function renderChrome(): void {
   const st = currentState.controlState;
-  const live = hasFrame || Boolean(currentState.waylandReady);
+  const wins = currentState.windows ?? [];
+  const activeWin =
+    (activeWindowId ? wins.find((w) => w.id === activeWindowId) : undefined) ??
+    wins.find((w) => w.focused) ??
+    wins[0];
   const interactive = isInteractive();
 
   elDot.className = 'dot';
@@ -126,31 +165,35 @@ function renderChrome(): void {
   } else if (st === 'PAUSED') {
     elDot.classList.add('dot-paused');
     elStatusLabel.textContent = 'Paused';
-  } else if (live) {
+  } else if (hasFrame || wins.length > 0) {
     elDot.classList.add('dot-live');
-    elStatusLabel.textContent = 'Live';
+    elStatusLabel.textContent = activeWin?.title?.trim() || activeWin?.appId || 'Live';
   } else {
     elDot.classList.add('dot-offline');
-    elStatusLabel.textContent = currentState.vmRunning ? 'Starting' : 'Idle';
+    elStatusLabel.textContent = currentState.vmRunning ? 'Idle' : 'Hi0 Computer';
   }
 
-  const focusedWin = (currentState.windows ?? []).find((w) => w.focused) ?? (currentState.windows ?? [])[0];
-  const sub = currentState.activePhase?.trim() || focusedWin?.title?.trim() || '';
+  const sub =
+    st === 'HUMAN_TAKEOVER' && currentState.locked
+      ? activeWin?.title?.trim() || ''
+      : currentState.activePhase?.trim() || '';
   elSubLabel.textContent = sub;
-  elSubLabel.style.display = sub ? 'inline' : 'none';
+  elSubLabel.style.display = sub && sub !== elStatusLabel.textContent ? 'inline' : 'none';
 
-  // Window pills (only when multiple windows are open)
-  const wins = (currentState.windows ?? []).slice(0, 5);
+  // Window switcher pills (only when multiple windows are open)
+  const pillWins = wins.slice(0, 5);
   elWindows.innerHTML = '';
-  if (wins.length > 1) {
+  if (pillWins.length > 1) {
     elWindows.style.display = 'flex';
-    for (const w of wins) {
+    const currentId = activeWindowId ?? activeWin?.id ?? null;
+    for (const w of pillWins) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `win-pill${w.focused ? ' active' : ''}`;
-      btn.textContent = (w.title || w.appId || w.id).slice(0, 18);
+      btn.className = `win-pill${w.id === currentId ? ' active' : ''}`;
+      btn.textContent = (w.title || w.appId || w.id).slice(0, 16);
       btn.title = w.title || w.id;
       btn.addEventListener('click', () => {
+        selectedWindowId = w.id;
         void sendControlAction('focus_window', w.id);
       });
       elWindows.appendChild(btn);
@@ -160,7 +203,7 @@ function renderChrome(): void {
   }
 
   // Primary takeover / handback button
-  elBtnTakeover.style.display = live || interactive ? 'inline-flex' : 'none';
+  elBtnTakeover.style.display = hasFrame || interactive || wins.length > 0 ? 'inline-flex' : 'none';
   if (interactive) {
     elBtnTakeover.textContent = 'Hand Back';
     elBtnTakeover.className = st === 'AWAITING_HUMAN' ? 'btn btn-accent' : 'btn btn-primary';
@@ -176,7 +219,7 @@ function renderChrome(): void {
   elStage.classList.toggle('takeover', interactive);
   elStage.classList.toggle('awaiting', st === 'AWAITING_HUMAN');
 
-  // Floating handoff bar when awaiting human action (canvas is already interactive)
+  // Floating handoff bar when awaiting human action
   if (st === 'AWAITING_HUMAN') {
     elHandoffBar.style.display = 'flex';
     elHandoffReason.textContent = currentState.takeoverReason?.trim() || 'Human confirmation needed';
@@ -184,12 +227,16 @@ function renderChrome(): void {
     elHandoffBar.style.display = 'none';
   }
 
-  // Empty overlay
+  // Empty state when no GUI window is open
   if (hasFrame) {
+    elCanvas.style.display = 'block';
     elEmpty.style.display = 'none';
   } else {
+    elCanvas.style.display = 'none';
     elEmpty.style.display = 'flex';
-    elEmptyLabel.textContent = currentState.vmRunning ? 'Waiting for first frame' : 'Hi0 Computer';
+    elEmptyLabel.textContent =
+      currentState.activePhase?.trim() ||
+      (currentState.vmRunning ? 'No active window' : 'Hi0 Computer');
   }
 }
 
@@ -200,8 +247,9 @@ function mergeState(next?: Partial<ViewerStateSnapshot> | null): void {
     ...next,
     windows: Array.isArray(next.windows) ? next.windows : currentState.windows,
   };
-  if (typeof next.width === 'number' && next.width > 0) frameWidth = next.width;
-  if (typeof next.height === 'number' && next.height > 0) frameHeight = next.height;
+  if (Array.isArray(next.windows) && next.windows.length === 0) {
+    clearCanvas();
+  }
   if (next.viewer) {
     adoptGrant(next.viewer);
   }
@@ -319,7 +367,12 @@ function startPollingFallback(): void {
     try {
       const res = await app.callServerTool({
         name: 'hi0_app_frame',
-        arguments: { sinceSeq: lastCommitSeq, quality: 72 },
+        arguments: {
+          sinceSeq: lastCommitSeq,
+          quality: 78,
+          theme: currentTheme,
+          ...(selectedWindowId ? { windowId: selectedWindowId } : {}),
+        },
       });
       const payload = extractFramePayload(res);
       if (payload) {
@@ -329,8 +382,17 @@ function startPollingFallback(): void {
           if (payload.commitSeq !== lastCommitSeq) changed = true;
           lastCommitSeq = payload.commitSeq;
         }
-        if (typeof payload.dataBase64 === 'string' && payload.dataBase64.length > 0) {
-          await renderBlobFrame(base64ToBlob(payload.dataBase64, payload.mimeType || 'image/jpeg'));
+        if (payload.hasWindow === false) {
+          clearCanvas();
+          renderChrome();
+        } else {
+          if (typeof payload.offsetX === 'number') frameOffsetX = payload.offsetX;
+          if (typeof payload.offsetY === 'number') frameOffsetY = payload.offsetY;
+          if (typeof payload.windowId === 'string') activeWindowId = payload.windowId;
+          if (typeof payload.dataBase64 === 'string' && payload.dataBase64.length > 0) {
+            await renderBlobFrame(base64ToBlob(payload.dataBase64, payload.mimeType || 'image/jpeg'));
+            renderChrome();
+          }
         }
       }
     } catch {
@@ -375,6 +437,7 @@ function connectWebSocket(grant: ViewerGrantMeta): void {
         window.clearTimeout(wsConnectTimer);
         wsConnectTimer = null;
       }
+      socket.send(JSON.stringify({ type: 'theme', theme: currentTheme }));
       renderChrome();
     };
 
@@ -389,11 +452,23 @@ function connectWebSocket(grant: ViewerGrantMeta): void {
             type?: string;
             state?: ViewerStateSnapshot;
             commitSeq?: number;
+            offsetX?: number;
+            offsetY?: number;
+            windowId?: string | null;
           };
           if (msg.type === 'state' && msg.state) {
             mergeState(msg.state);
-          } else if (msg.type === 'frame_meta' && typeof msg.commitSeq === 'number') {
-            lastCommitSeq = msg.commitSeq;
+          } else if (msg.type === 'frame_meta') {
+            if (typeof msg.commitSeq === 'number') lastCommitSeq = msg.commitSeq;
+            if (typeof msg.offsetX === 'number') frameOffsetX = msg.offsetX;
+            if (typeof msg.offsetY === 'number') frameOffsetY = msg.offsetY;
+            if (typeof msg.windowId === 'string') {
+              activeWindowId = msg.windowId;
+              renderChrome();
+            }
+          } else if (msg.type === 'no_window') {
+            clearCanvas();
+            renderChrome();
           }
         } catch {
           // Ignore malformed message
@@ -415,7 +490,6 @@ function connectWebSocket(grant: ViewerGrantMeta): void {
         startPollingFallback();
         return;
       }
-      // Try reconnecting once after a short delay, else degrade cleanly to polling
       wsReconnectTimer = window.setTimeout(() => {
         if (currentGrant?.wsUrl && currentGrant?.token) {
           connectWebSocket(currentGrant);
@@ -485,26 +559,6 @@ function handleToolResult(result: unknown): void {
   if (viewerMeta) {
     adoptGrant(viewerMeta);
   }
-
-  // Render an immediate static frame if the tool result already carried an inline screenshot
-  if (!hasFrame && Array.isArray(obj.content)) {
-    for (const part of obj.content) {
-      if (
-        part &&
-        typeof part === 'object' &&
-        (part as Record<string, unknown>).type === 'image' &&
-        typeof (part as Record<string, unknown>).data === 'string'
-      ) {
-        const mime =
-          typeof (part as Record<string, unknown>).mimeType === 'string'
-            ? ((part as Record<string, unknown>).mimeType as string)
-            : 'image/jpeg';
-        void renderBlobFrame(base64ToBlob((part as Record<string, unknown>).data as string, mime));
-        break;
-      }
-    }
-  }
-
   const sc = obj.structuredContent as Partial<ViewerStateSnapshot> | undefined;
   if (sc && typeof sc === 'object' && typeof sc.controlState === 'string') {
     mergeState(sc);
@@ -566,7 +620,6 @@ async function sendInputEvent(input: Record<string, unknown>): Promise<void> {
 function mapClientToDesktopCoords(clientX: number, clientY: number): { x: number; y: number } | null {
   const rect = elCanvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0 || frameWidth <= 0 || frameHeight <= 0) return null;
-  // Compute actual painted region inside object-fit: contain canvas box
   const scale = Math.min(rect.width / frameWidth, rect.height / frameHeight);
   const drawW = frameWidth * scale;
   const drawH = frameHeight * scale;
@@ -576,8 +629,8 @@ function mapClientToDesktopCoords(clientX: number, clientY: number): { x: number
   const ry = (clientY - offsetY) / drawH;
   if (rx < 0 || rx > 1 || ry < 0 || ry > 1) return null;
   return {
-    x: Math.round(rx * frameWidth),
-    y: Math.round(ry * frameHeight),
+    x: Math.round(frameOffsetX + rx * frameWidth),
+    y: Math.round(frameOffsetY + ry * frameHeight),
   };
 }
 
@@ -593,7 +646,7 @@ elBtnTakeover.addEventListener('click', () => {
   void sendControlAction(isInteractive() ? 'handback' : 'takeover');
 });
 
-elBtnHandoffTakeover.addEventListener('click', () => {
+elBtnHandoffDone.addEventListener('click', () => {
   void sendControlAction('handback');
 });
 
@@ -742,26 +795,24 @@ async function bootstrap(): Promise<void> {
     canOpenLinks = Boolean(caps?.openLinks !== undefined);
     renderChrome();
 
-    // If no viewer grant arrived via ontoolresult within 250ms (e.g. side-pane / global launch),
-    // fetch initial frame + scoped viewer grant via app-only hi0_app_frame tool.
     window.setTimeout(async () => {
       if (transportMode !== 'idle' || !canCallServerTools) return;
       try {
         const res = await app.callServerTool({
           name: 'hi0_app_frame',
-          arguments: { sinceSeq: -1, quality: 72 },
+          arguments: { sinceSeq: -1, quality: 78, theme: currentTheme },
         });
         const payload = extractFramePayload(res);
         if (payload?.state) mergeState(payload.state);
-        if (payload?.viewer) {
-          adoptGrant(payload.viewer);
-        }
-        if (typeof payload?.commitSeq === 'number') {
-          lastCommitSeq = payload.commitSeq;
-        }
+        if (payload?.viewer) adoptGrant(payload.viewer);
+        if (typeof payload?.commitSeq === 'number') lastCommitSeq = payload.commitSeq;
+        if (typeof payload?.offsetX === 'number') frameOffsetX = payload.offsetX;
+        if (typeof payload?.offsetY === 'number') frameOffsetY = payload.offsetY;
+        if (typeof payload?.windowId === 'string') activeWindowId = payload.windowId;
         if (typeof payload?.dataBase64 === 'string' && payload.dataBase64.length > 0) {
           await renderBlobFrame(base64ToBlob(payload.dataBase64, payload.mimeType || 'image/jpeg'));
         }
+        renderChrome();
         if (transportMode === 'idle') {
           if (currentGrant?.wsUrl && currentGrant?.token) {
             connectWebSocket(currentGrant);
@@ -772,7 +823,7 @@ async function bootstrap(): Promise<void> {
       } catch {
         // Leave clean empty state if server unreachable
       }
-    }, 250);
+    }, 200);
   } catch {
     renderChrome();
   }

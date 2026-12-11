@@ -125,6 +125,7 @@ export interface NativeAppManagerProps {
   vmGpu?: RuntimeGpuInfo | null;
   resetting?: boolean;
   onResetVm?: () => void;
+  agentRevision?: number;
   onAgentChanged?: () => void;
   agentControlActive?: boolean;
   theme?: 'light' | 'dark';
@@ -156,6 +157,7 @@ export function NativeAppManager({
   vmGpu = null,
   resetting = false,
   onResetVm,
+  agentRevision = 0,
   onAgentChanged,
   agentControlActive = false,
   onFocus,
@@ -218,6 +220,7 @@ export function NativeAppManager({
                   demoMode={demoMode}
                   resetting={resetting}
                   onResetVm={onResetVm}
+                  agentRevision={agentRevision}
                   onAgentChanged={onAgentChanged}
                   initialTarget={st.targetPath}
                   onOpenOutput={(p) => (onOpenOutput ? onOpenOutput(p) : onOpenFileInApp('preview', p))}

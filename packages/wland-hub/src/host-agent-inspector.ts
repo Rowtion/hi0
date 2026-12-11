@@ -430,9 +430,9 @@ export function inspectHostAgentClient(
       scanSkillFolders(join(home, '.agents', 'skills'), 'shared', home, skills, seenPaths);
       scanSkillFolders(join(home, '.gemini', 'antigravity', 'builtin', 'skills'), 'builtin', home, skills, seenPaths);
       scanPluginSkills(join(home, '.gemini', 'config', 'plugins'), home, skills, seenPaths);
-      const agyLegacy = join(home, '.gemini', 'antigravity', 'mcp_config.json');
       const agyV2 = join(home, '.gemini', 'config', 'mcp_config.json');
-      mcpServers = readJsonMcpServers(existsSync(agyLegacy) ? agyLegacy : agyV2);
+      const agyLegacy = join(home, '.gemini', 'antigravity', 'mcp_config.json');
+      mcpServers = readJsonMcpServers(existsSync(agyV2) ? agyV2 : agyLegacy);
       break;
     }
     case 'windsurf': {

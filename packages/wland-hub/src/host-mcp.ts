@@ -500,11 +500,11 @@ const CLIENT_DEFS: readonly HostMcpClientDef[] = [
     openApps: ['Antigravity', 'Antigravity IDE'],
     winExecutables: (home) => winProgramPaths(home, ['Antigravity\\Antigravity.exe', 'Antigravity IDE\\Antigravity.exe']),
     resolveConfigPath: (home, checkExists) => {
-      const legacy = join(home, '.gemini', 'antigravity', 'mcp_config.json');
       const v2 = join(home, '.gemini', 'config', 'mcp_config.json');
-      if (checkExists(legacy)) return legacy;
+      const legacy = join(home, '.gemini', 'antigravity', 'mcp_config.json');
       if (checkExists(v2)) return v2;
-      return legacy;
+      if (checkExists(legacy)) return legacy;
+      return v2;
     },
     detectPaths: (home) => [
       join(home, '.gemini', 'antigravity'),

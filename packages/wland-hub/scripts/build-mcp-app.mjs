@@ -32,22 +32,27 @@ const html = `<!doctype html>
 <title>Hi0 Computer</title>
 <style>
   :root {
-    --bg: var(--color-background-primary, #ffffff);
-    --bg-elev: var(--color-background-secondary, #f5f5f7);
-    --fg: var(--color-text-primary, #111318);
-    --fg-muted: var(--color-text-secondary, #636978);
-    --border: var(--color-border-primary, rgba(17, 19, 24, 0.12));
-    --accent: #0a84ff;
-    --warn: #d97706;
-    --live: #16a34a;
-    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
-  }
-  [data-theme="dark"] {
     --bg: var(--color-background-primary, #111318);
-    --bg-elev: var(--color-background-secondary, #1a1d24);
+    --bar-bg: var(--color-background-secondary, #161922);
+    --stage-bg: #111318;
     --fg: var(--color-text-primary, #f4f5f7);
     --fg-muted: var(--color-text-secondary, #9ca3af);
-    --border: var(--color-border-primary, rgba(255, 255, 255, 0.12));
+    --border: var(--color-border-primary, rgba(255, 255, 255, 0.1));
+    --btn-bg: rgba(255, 255, 255, 0.08);
+    --btn-bg-hover: rgba(255, 255, 255, 0.15);
+    --warn: #f59e0b;
+    --live: #22c55e;
+    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+  }
+  [data-hi0-theme="light"] {
+    --bg: var(--color-background-primary, #ffffff);
+    --bar-bg: var(--color-background-secondary, #f5f7fa);
+    --stage-bg: #f5f7fa;
+    --fg: var(--color-text-primary, #0f172a);
+    --fg-muted: var(--color-text-secondary, #64748b);
+    --border: var(--color-border-primary, rgba(15, 23, 42, 0.1));
+    --btn-bg: rgba(15, 23, 42, 0.06);
+    --btn-bg-hover: rgba(15, 23, 42, 0.12);
   }
   * { box-sizing: border-box; }
   html, body {
@@ -55,6 +60,7 @@ const html = `<!doctype html>
     padding: 0;
     width: 100%;
     height: 100%;
+    min-height: 440px;
     background: var(--bg);
     color: var(--fg);
     font-family: var(--font);
@@ -63,28 +69,30 @@ const html = `<!doctype html>
     -webkit-font-smoothing: antialiased;
   }
   .shell {
+    position: fixed;
+    inset: 0;
     display: flex;
     flex-direction: column;
     width: 100%;
     height: 100%;
-    min-height: 360px;
+    overflow: hidden;
     background: var(--bg);
   }
   .bar {
-    height: 38px;
-    flex: 0 0 38px;
+    flex: 0 0 34px;
+    height: 34px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     padding: 0 10px;
-    background: var(--bg-elev);
+    background: var(--bar-bg);
     border-bottom: 1px solid var(--border);
   }
   .bar-left, .bar-right {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     min-width: 0;
   }
   .status-chip {
@@ -93,6 +101,9 @@ const html = `<!doctype html>
     gap: 6px;
     font-weight: 600;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 220px;
   }
   .dot {
     width: 7px;
@@ -101,11 +112,11 @@ const html = `<!doctype html>
     background: var(--fg-muted);
     flex: 0 0 auto;
   }
-  .dot-live { background: var(--live); }
-  .dot-takeover { background: var(--warn); box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.22); }
+  .dot-live { background: var(--live); box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18); }
+  .dot-takeover { background: var(--warn); box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25); }
   .dot-awaiting { background: var(--warn); animation: pulse 1.3s ease-in-out infinite; }
   .dot-paused { background: #64748b; }
-  .dot-offline { background: var(--fg-muted); opacity: 0.55; }
+  .dot-offline { background: var(--fg-muted); opacity: 0.5; }
   @keyframes pulse {
     0%, 100% { opacity: 1; transform: scale(1); }
     50% { opacity: 0.45; transform: scale(0.85); }
@@ -115,7 +126,7 @@ const html = `<!doctype html>
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 240px;
+    max-width: 220px;
   }
   .window-pills {
     display: none;
@@ -136,7 +147,7 @@ const html = `<!doctype html>
     white-space: nowrap;
   }
   .win-pill.active {
-    background: var(--bg);
+    background: var(--btn-bg-hover);
     color: var(--fg);
     font-weight: 500;
   }
@@ -145,37 +156,40 @@ const html = `<!doctype html>
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
-    height: 24px;
-    padding: 0 10px;
+    height: 22px;
+    padding: 0 9px;
     border-radius: 6px;
     border: 1px solid var(--border);
-    background: var(--bg);
+    background: var(--btn-bg);
     color: var(--fg);
     font: inherit;
+    font-size: 11px;
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
   }
-  .btn:hover { filter: brightness(0.96); }
+  .btn:hover { background: var(--btn-bg-hover); }
   .btn-primary {
     background: var(--fg);
     color: var(--bg);
     border-color: transparent;
   }
+  .btn-primary:hover { filter: brightness(0.92); background: var(--fg); }
   .btn-accent {
     background: var(--warn);
-    color: #ffffff;
+    color: #111827;
     border-color: transparent;
+    font-weight: 600;
   }
+  .btn-accent:hover { filter: brightness(0.95); background: var(--warn); }
   .stage {
     position: relative;
-    flex: 1 1 auto;
-    min-height: 320px;
+    flex: 1 1 0;
+    min-height: 0;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #0d1016;
+    background: var(--stage-bg);
     overflow: hidden;
     user-select: none;
   }
@@ -187,7 +201,7 @@ const html = `<!doctype html>
     width: 100%;
     height: 100%;
     object-fit: contain;
-    display: block;
+    display: none;
   }
   .empty-state {
     position: absolute;
@@ -195,8 +209,8 @@ const html = `<!doctype html>
     display: flex;
     align-items: center;
     justify-content: center;
-    color: rgba(255, 255, 255, 0.55);
-    font-size: 13px;
+    color: var(--fg-muted);
+    font-size: 12px;
     font-weight: 500;
     pointer-events: none;
   }
@@ -205,16 +219,17 @@ const html = `<!doctype html>
     left: 12px;
     right: 12px;
     bottom: 12px;
+    z-index: 20;
     display: none;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 8px 10px;
+    padding: 7px 10px 7px 12px;
     border-radius: 10px;
-    background: rgba(17, 19, 24, 0.88);
+    background: rgba(16, 20, 30, 0.9);
     color: #f8fafc;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    backdrop-filter: blur(10px);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    backdrop-filter: blur(12px);
   }
   .handoff-reason {
     overflow: hidden;
@@ -251,7 +266,7 @@ const html = `<!doctype html>
     <div id="empty-state" class="empty-state"><span id="empty-label">Hi0 Computer</span></div>
     <div id="handoff-bar" class="handoff-bar">
       <span id="handoff-reason" class="handoff-reason"></span>
-      <button id="btn-handoff-takeover" class="btn btn-accent" type="button">Hand Back</button>
+      <button id="btn-handoff-done" class="btn btn-accent" type="button">Hand Back</button>
     </div>
     <input id="ime-sink" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-hidden="true" />
   </div>
