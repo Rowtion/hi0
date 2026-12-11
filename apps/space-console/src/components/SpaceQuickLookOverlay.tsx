@@ -7,7 +7,6 @@ import {
   Copy,
   Download,
   ExternalLink,
-  FileText,
   FolderOpen,
   X,
 } from 'lucide-react';
@@ -36,7 +35,6 @@ export interface SpaceQuickLookOverlayProps {
   demoMode?: boolean;
   onClose: () => void;
   onSelectPath?: (relPath: string) => void;
-  onEditInNotes?: (relPath: string) => void;
 }
 
 const QL_SPRING = { type: 'spring' as const, stiffness: 420, damping: 32, mass: 0.78 };
@@ -66,7 +64,6 @@ export function SpaceQuickLookOverlay({
   demoMode = false,
   onClose,
   onSelectPath,
-  onEditInNotes,
 }: SpaceQuickLookOverlayProps) {
   const { locale } = useI18n();
   const isZh = locale.startsWith('zh');
@@ -426,24 +423,6 @@ export function SpaceQuickLookOverlay({
               </>
             ) : (
               <>
-                {onEditInNotes &&
-                (activeMeta.kind === 'markdown' ||
-                  activeMeta.kind === 'code' ||
-                  activeMeta.kind === 'data') ? (
-                  <button
-                    type="button"
-                    className="hi0-ql-tool-btn"
-                    data-tone="primary"
-                    onClick={() => {
-                      const target = normalizeWorkspaceRel(activeMeta.rel);
-                      onClose();
-                      onEditInNotes(target);
-                    }}
-                  >
-                    <FileText size={13} aria-hidden="true" />
-                    <span>{isZh ? '编辑' : 'Edit'}</span>
-                  </button>
-                ) : null}
                 <button
                   type="button"
                   className="hi0-ql-tool-btn"

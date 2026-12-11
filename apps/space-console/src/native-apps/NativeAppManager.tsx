@@ -16,14 +16,8 @@ const Hi0ActivityApp = lazy(() =>
 const Hi0FilesApp = lazy(() =>
   import('./Hi0FilesApp').then((m) => ({ default: m.Hi0FilesApp })),
 );
-const Hi0NotesApp = lazy(() =>
-  import('./Hi0NotesApp').then((m) => ({ default: m.Hi0NotesApp })),
-);
-const Hi0ShellApp = lazy(() =>
-  import('./Hi0ShellApp').then((m) => ({ default: m.Hi0ShellApp })),
-);
 
-export type NativeAppId = 'files' | 'notes' | 'preview' | 'activity' | 'shell';
+export type NativeAppId = 'files' | 'preview' | 'activity';
 
 export interface NativeAppWindowState {
   id: NativeAppId;
@@ -51,16 +45,6 @@ const APP_META: Record<
       height: Math.min(640, vh - 136),
     }),
   },
-  notes: {
-    titleKey: 'apps.notes',
-    iconId: 'notes',
-    defaultRect: (vw, vh) => ({
-      x: Math.max(24, Math.round((vw - 880) / 2)),
-      y: Math.max(58, Math.round((vh - 560) / 2)),
-      width: Math.min(880, vw - 48),
-      height: Math.min(560, vh - 148),
-    }),
-  },
   preview: {
     titleKey: 'apps.preview',
     iconId: 'preview',
@@ -81,26 +65,15 @@ const APP_META: Record<
       height: Math.min(660, vh - 136),
     }),
   },
-  shell: {
-    titleKey: 'apps.shell',
-    iconId: 'terminal',
-    defaultRect: (vw, vh) => ({
-      x: Math.max(24, Math.round((vw - 840) / 2) + 24),
-      y: Math.max(58, Math.round((vh - 480) / 2) + 20),
-      width: Math.min(840, vw - 48),
-      height: Math.min(480, vh - 144),
-    }),
-  },
 };
 
 /**
  * Maps runtime app IDs to host-native React apps.
- * Note: Terminal (`foot`) intentionally returns `null` so it always launches the real
- * Wayland native Foot PTY inside Hi0's unified window chrome (zero fake HTTP shell).
+ * Note: Terminal (`foot`) and desktop editors intentionally return `null` so they always launch
+ * the real Wayland native applications inside Hi0's unified window chrome.
  */
 export function mapRuntimeIdToNativeApp(runtimeAppId: string): NativeAppId | null {
   if (runtimeAppId === 'nautilus' || runtimeAppId === 'files') return 'files';
-  if (runtimeAppId === 'gnome-text-editor' || runtimeAppId === 'notes') return 'notes';
   if (runtimeAppId === 'eog' || runtimeAppId === 'loupe' || runtimeAppId === 'papers' || runtimeAppId === 'preview') {
     return 'preview';
   }
@@ -117,10 +90,6 @@ export interface NativeAppManagerProps {
   recentOutputs: LiveWorkspaceOutput[];
   activityEntries?: LiveActivityEntry[];
   liveHierarchies?: LiveActivityHierarchy[];
-  shellRuns?: import('./Hi0ShellApp').LiveShellRun[];
-  shellAutoOpen?: boolean;
-  onShellAutoOpenChange?: (next: boolean) => void;
-  onCancelShellRun?: (runId: string) => Promise<void> | void;
   vmResources?: RuntimeResourcesInfo | null;
   vmGpu?: RuntimeGpuInfo | null;
   resetting?: boolean;
@@ -135,7 +104,7 @@ export interface NativeAppManagerProps {
   onMinimize: (id: NativeAppId) => void;
   onClose: (id: NativeAppId) => void;
   onOpenFileInApp: (
-    id: 'notes' | 'preview' | 'files',
+    id: 'preview' | 'files',
     relPath: string,
     siblings?: LiveWorkspaceOutput[],
   ) => void;
@@ -149,10 +118,6 @@ export function NativeAppManager({
   recentOutputs,
   activityEntries = [],
   liveHierarchies = [],
-  shellRuns = [],
-  shellAutoOpen = false,
-  onShellAutoOpenChange,
-  onCancelShellRun,
   vmResources = null,
   vmGpu = null,
   resetting = false,
@@ -176,22 +141,21 @@ export function NativeAppManager({
         const st = windows[id];
         if (!st?.open || st.minimized) return null;
         // During AGENT_CONTROL, keep the horizontal Agent Stage unobstructed by stepping back
-        // non-observability host windows (activity and transparent Agent Shell stay accessible).
-        if (agentControlActive && id !== 'activity' && id !== 'shell') return null;
+        // non-observability host windows (activity window stays accessible).
+        if (agentControlActive && id !== 'activity') return null;
         const meta = APP_META[id];
         const localizedMetaTitle = t(meta.titleKey);
-        const title = localizedMetaTitle;
         const icon = (
           <AppIcon app={{ id: meta.iconId, title: localizedMetaTitle, kind: 'builtin', installed: true }} size={18} />
         );
         const resolvedZIndex =
-          agentControlActive && (id === 'activity' || id === 'shell')
-            ? Math.max(st.zIndex, id === 'shell' ? 4246 : 4245)
+          agentControlActive && id === 'activity'
+            ? Math.max(st.zIndex, 4245)
             : st.zIndex;
         return (
           <Hi0NativeWindow
             key={id}
-            title={title}
+            title={localizedMetaTitle}
             icon={icon}
             focused={focusedId === id}
             zIndex={resolvedZIndex}
@@ -208,8 +172,6 @@ export function NativeAppManager({
                   recentOutputs={recentOutputs}
                   onOpenInPreview={(p, siblings) => onOpenFileInApp('preview', p, siblings)}
                 />
-              ) : id === 'notes' ? (
-                <Hi0NotesApp openFilePath={st.targetPath} />
               ) : id === 'activity' ? (
                 <Hi0ActivityApp
                   entries={activityEntries}
@@ -225,14 +187,6 @@ export function NativeAppManager({
                   initialTarget={st.targetPath}
                   onOpenOutput={(p) => (onOpenOutput ? onOpenOutput(p) : onOpenFileInApp('preview', p))}
                   onOpenInFiles={(dir) => onOpenFileInApp('files', dir)}
-                />
-              ) : id === 'shell' ? (
-                <Hi0ShellApp
-                  runs={shellRuns}
-                  selectedRunId={st.targetPath ?? null}
-                  autoOpen={shellAutoOpen}
-                  onAutoOpenChange={(next) => onShellAutoOpenChange?.(next)}
-                  onCancelRun={(runId) => onCancelShellRun?.(runId)}
                 />
               ) : null}
             </Suspense>

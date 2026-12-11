@@ -66,7 +66,6 @@ import {
   type NativeAppWindowState,
 } from './native-apps/NativeAppManager';
 import { classifyWorkspaceFile } from './native-apps/file-types';
-import type { LiveShellRun } from './native-apps/Hi0ShellApp';
 import type { ThemePreference } from './onboarding/Hi0Onboarding';
 import type { HostMcpClientStatus } from './onboarding/ai-agents';
 import type { IslandCustomAgentUser } from './components/DynamicIslandConnectView';
@@ -453,32 +452,13 @@ export function App() {
   }, []);
   const getTopWindowZ = useCallback(() => windowZRef.current, []);
 
-  // First-Party Native System Apps state (文件管理器, 备忘录, 预览, 活动, 终端运行原生 Foot PTY)
+  // First-Party Native System Apps state (产出文件白板, 快速预览, 活动窗口; 终端运行原生 Foot PTY)
   const [focusedNativeApp, setFocusedNativeApp] = useState<NativeAppId | null>(null);
   const [nativeApps, setNativeApps] = useState<Record<NativeAppId, NativeAppWindowState>>({
     files: { id: 'files', open: false, minimized: false, zIndex: 100 },
-    notes: { id: 'notes', open: false, minimized: false, zIndex: 100 },
     preview: { id: 'preview', open: false, minimized: false, zIndex: 100 },
     activity: { id: 'activity', open: false, minimized: false, zIndex: 100 },
-    shell: { id: 'shell', open: false, minimized: false, zIndex: 100 },
   });
-  const [shellRuns, setShellRuns] = useState<LiveShellRun[]>([]);
-  const [shellAutoOpen, setShellAutoOpen] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('hi0.shell.autoOpen') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const shellAutoOpenRef = useRef(shellAutoOpen);
-  useEffect(() => {
-    shellAutoOpenRef.current = shellAutoOpen;
-    try {
-      localStorage.setItem('hi0.shell.autoOpen', shellAutoOpen ? '1' : '0');
-    } catch {
-      // ignore storage errors
-    }
-  }, [shellAutoOpen]);
 
   const [quickLookPath, setQuickLookPath] = useState<string | null>(null);
   const [quickLookSiblings, setQuickLookSiblings] = useState<LiveWorkspaceOutput[] | null>(null);
@@ -521,8 +501,6 @@ export function App() {
     },
     [allocateWindowZ],
   );
-  const openNativeAppRef = useRef(openNativeApp);
-  openNativeAppRef.current = openNativeApp;
 
   const focusNativeApp = useCallback(
     (id: NativeAppId) => {
@@ -1058,11 +1036,7 @@ export function App() {
                 recentClients: Array<{ name: string; lastSeenAt: number }>;
                 pendingFolderLinkRequests?: PendingHostFolderLinkRequest[];
                 liveHierarchies?: LiveActivityHierarchy[];
-                shellRuns?: LiveShellRun[];
               }
-            | { type: 'shell.start'; run: LiveShellRun }
-            | { type: 'shell.chunk'; runId: string; stream: 'stdout' | 'stderr'; chunk: string }
-            | { type: 'shell.done'; run: LiveShellRun }
             | { type: 'activity.start'; entry: LiveActivityEntry; liveHierarchy?: LiveActivityHierarchy }
             | { type: 'activity.chunk'; actionId: string; stream: 'stdout' | 'stderr'; chunk: string }
             | {
@@ -1120,24 +1094,6 @@ export function App() {
             if (Array.isArray(msg.liveHierarchies)) {
               setLiveHierarchies(msg.liveHierarchies);
             }
-            if (Array.isArray(msg.shellRuns)) {
-              setShellRuns(msg.shellRuns);
-            }
-          } else if (msg.type === 'shell.start') {
-            setShellRuns((prev) => [msg.run, ...prev.filter((r) => r.runId !== msg.run.runId)].slice(0, 40));
-            if (shellAutoOpenRef.current) {
-              openNativeAppRef.current('shell', msg.run.runId);
-            }
-          } else if (msg.type === 'shell.chunk') {
-            setShellRuns((prev) =>
-              prev.map((r) =>
-                r.runId === msg.runId
-                  ? { ...r, output: `${r.output}${msg.chunk}`.slice(-65_536) }
-                  : r,
-              ),
-            );
-          } else if (msg.type === 'shell.done') {
-            setShellRuns((prev) => [msg.run, ...prev.filter((r) => r.runId !== msg.run.runId)].slice(0, 40));
           } else if (msg.type === 'space.folder_link.requested') {
             setPendingFolderLinks((prev) => [
               ...prev.filter((r) => r.id !== msg.request.id),
@@ -1881,13 +1837,11 @@ export function App() {
 
   const openNativeDockIds = useMemo(() => {
     const ids = new Set<string>();
-    if (nativeApps.notes.open) ids.add('gnome-text-editor');
     if (nativeApps.preview.open) ids.add('eog');
     if (nativeApps.activity.open) ids.add('__hi0_activity__');
     return ids;
   }, [
     nativeApps.activity.open,
-    nativeApps.notes.open,
     nativeApps.preview.open,
   ]);
 
@@ -2605,12 +2559,6 @@ export function App() {
                 openNativeApp('activity');
               }
             }}
-            shellRunsCount={shellRuns.length}
-            runningShellCount={shellRuns.filter((r) => r.status === 'running').length}
-            onOpenShellWindow={() => {
-              setActivityDrawerOpen(false);
-              openNativeApp('shell', shellRuns.find((r) => r.status === 'running')?.runId ?? shellRuns[0]?.runId ?? null);
-            }}
             toasts={toasts}
             onDismissToast={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
           />
@@ -3017,7 +2965,7 @@ export function App() {
         </div>
       ) : null}
 
-      {/* First-Party Native System Apps (Files, Notes, Preview, Activity, Agent, Shell) */}
+      {/* First-Party Native System Apps (Outputs Board, Quick Look Preview, Activity) */}
       <NativeAppManager
         demoMode={demoMode}
         windows={nativeApps}
@@ -3026,14 +2974,6 @@ export function App() {
         recentOutputs={recentOutputs}
         activityEntries={activityEntries}
         liveHierarchies={liveHierarchies}
-        shellRuns={shellRuns}
-        shellAutoOpen={shellAutoOpen}
-        onShellAutoOpenChange={setShellAutoOpen}
-        onCancelShellRun={async (runId) => {
-          await fetch(`/api/shell/runs/${encodeURIComponent(runId)}/cancel`, {
-            method: 'POST',
-          }).catch(() => null);
-        }}
         vmResources={vmResources}
         vmGpu={vmGpu}
         resetting={resetting}
@@ -3065,7 +3005,6 @@ export function App() {
           quickLookAutoOpenedRef.current = false;
           setQuickLookPath(rel);
         }}
-        onEditInNotes={(rel) => openNativeApp('notes', rel)}
       />
 
       {/* System Settings Window (General + Appearance & Wallpaper) */}

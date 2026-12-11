@@ -243,9 +243,6 @@ export interface AgentActivityDrawerProps {
   onRenamedSession?: (traceId: string, nextTitle: string) => void;
   onViewOutputs?: () => void;
   onExpandWindow?: (initialView?: 'stream' | 'gallery') => void;
-  shellRunsCount?: number;
-  runningShellCount?: number;
-  onOpenShellWindow?: () => void;
   /** Quiet system notifications unified cleanly beneath the Dynamic Island */
   toasts?: ReadonlyArray<{
     id: string;
