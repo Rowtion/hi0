@@ -95,6 +95,132 @@ hi0.result(res)
 #   controls=[...section="design"|"material"|"light"|"render"...], state=..., metrics=res["metrics"], files=res["files"])`,
   },
   {
+    id: 'hybrid_media_studio',
+    title: 'Hybrid Media & Color Grading Studio (Resident Pillow/NumPy/FFmpeg/GIMP + 120 FPS Split Wipe & RGB Histogram)',
+    keywords: [
+      'photo',
+      'image',
+      'color',
+      'grade',
+      'grading',
+      'lut',
+      'retouch',
+      'gimp',
+      'ffmpeg',
+      'filter',
+      'film',
+      'portrait',
+      'before',
+      'after',
+      'crop',
+      '调色',
+      '修图',
+      '照片',
+      '滤镜',
+      '胶片',
+      '对比',
+      '图片',
+      '影棚',
+    ],
+    summary:
+      'For ANY interactive photo retouching, film color grading, or visual before/after comparison request: call `hi0.studio.serve_media(name, port, processor_code, source_path, initial_state=...)` with a clean `process_media(img, state, ctx)` function returning a graded `PIL.Image` (uses in-RAM preview for <40ms live sliders + full-res export on `export_media` + GIMP GUI launch on `open_gimp_gui`). Pair with `hi0_present(layout="studio_media", imagePath=res["previewPath"], beforeImagePath=res["beforePath"], mediaMeta=res["mediaMeta"], backend={"port": port, "healthPath": "/health", "actionPath": "/api/action"}, controls=[...section="looks"|"color"|"detail"|"export"...], files=res["files"])` for 120 FPS interactive Before/After split-wipe curtain, live RGB histogram, crop guides, and Finder reveal.',
+    language: 'python',
+    example: `processor_code = '''
+import numpy as np
+from PIL import Image, ImageEnhance
+
+def process_media(img, state, ctx):
+    arr = np.asarray(img, dtype=np.float32) / 255.0
+    exp = float(state.get("exposure", 0.0))
+    temp = float(state.get("temp", 0.0))
+    arr = np.clip(arr * (2.0 ** exp), 0.0, 1.0)
+    arr[..., 0] = np.clip(arr[..., 0] * (1.0 + temp * 0.14), 0.0, 1.0)
+    arr[..., 2] = np.clip(arr[..., 2] * (1.0 - temp * 0.14), 0.0, 1.0)
+    out = Image.fromarray((arr * 255.0).astype(np.uint8), mode="RGB")
+    out = ImageEnhance.Contrast(out).enhance(float(state.get("contrast", 1.08)))
+    out = ImageEnhance.Color(out).enhance(float(state.get("saturation", 1.05)))
+    ctx.set_subtitle(f"CineGrade · {state.get('look', 'portra')} · Exp {exp:+.2f} EV")
+    return out
+'''
+
+res = hi0.studio.serve_media(
+    "cine-grade",
+    port=8772,
+    processor_code=processor_code,
+    source_path="/workspace/out/source.png",
+    initial_state={"look": "portra", "exposure": 0.1, "contrast": 1.08, "saturation": 1.05, "temp": 0.15},
+)
+hi0.deliver(res["exportPngPath"], "Graded Full-Res Image (.png)")
+hi0.result(res)
+# Next tool call -> hi0_present(layout="studio_media", title="...", imagePath=res["previewPath"],
+#   beforeImagePath=res["beforePath"], mediaMeta=res["mediaMeta"],
+#   backend={"port": 8772, "healthPath": "/health", "actionPath": "/api/action"},
+#   controls=[...section="looks"|"color"|"detail"|"export"..., buttons "export_media", "open_gimp_gui"], files=res["files"])`,
+  },
+  {
+    id: 'hybrid_data_studio',
+    title: 'Hybrid Financial & Data Studio (Resident Python/pandas/openpyxl + LibreOffice Calc + Interactive Charts & Table)',
+    keywords: [
+      'dashboard',
+      'financial',
+      'runway',
+      'arr',
+      'mrr',
+      'saas',
+      'forecast',
+      'scenario',
+      'sensitivity',
+      'budget',
+      'analytics',
+      'roi',
+      'cohort',
+      'kpi',
+      '财务',
+      '预测',
+      '看板',
+      '测算',
+      '敏感性',
+      '现金流',
+      '增长',
+      '分析',
+      '报表',
+    ],
+    summary:
+      'For ANY interactive financial model, SaaS runway simulator, pricing/sensitivity calculator, or live analytics workbench: call `hi0.studio.serve_data(name, port, model_code, initial_state=...)` with a clean `compute_model(state, ctx)` function calling `ctx.set_metrics([...])`, `ctx.set_chart({"type":"area"|"line"|"bar"|"stacked_bar", "title":"...", "xLabels":[...], "yPrefix":"$", "series":[{"id":"...","label":"...","color":"#3b82f6","values":[...]}]})`, `ctx.set_table({"columns":[...], "rows":[...]})`, and optional `ctx.set_workbook_sheets([...])` for styled `.xlsx` + `.csv` export (`export_xlsx`) and LibreOffice Calc launch (`open_calc_gui`). Pair with `hi0_present(layout="studio_data", chart=res["chart"], table=res["table"], metrics=res["metrics"], backend={"port": port, "healthPath": "/health", "actionPath": "/api/action"}, controls=[...section="model"|"drivers"|"chart"|"export"...], files=res["files"])`.',
+    language: 'python',
+    example: `model_code = '''
+def compute_model(state, ctx):
+    arr0 = float(state.get("start_arr_k", 480)) * 1000.0
+    growth = float(state.get("mom_growth", 9.0)) / 100.0
+    burn = float(state.get("monthly_burn_k", 85)) * 1000.0
+    cash = float(state.get("cash_k", 1800)) * 1000.0
+    labels, arr_s, cash_s, rows = [], [], [], []
+    arr = arr0
+    for m in range(1, 25):
+        arr *= (1.0 + growth)
+        rev = arr / 12.0
+        net = rev * 0.82 - burn
+        cash = max(0.0, cash + net)
+        lbl = f"M{m}"
+        labels.append(lbl); arr_s.append(round(arr)); cash_s.append(round(cash))
+        rows.append({"month": lbl, "arr": round(arr), "mrr": round(rev), "net_cf": round(net), "cash": round(cash)})
+    ctx.set_metrics([
+        {"label": "M24 ARR", "value": f"\${arr/1e6:.2f}M", "delta": f"+{(arr/arr0-1)*100:.0f}%"},
+        {"label": "Ending Cash", "value": f"\${cash/1e6:.2f}M", "delta": "Default Alive" if cash > 0 else "Risk"},
+    ])
+    ctx.set_chart({"type": "area", "title": "24-Month ARR & Cash Projection", "xLabels": labels, "yPrefix": "$",
+        "series": [{"id": "arr", "label": "ARR", "color": "#3b82f6", "values": arr_s}, {"id": "cash", "label": "Cash", "color": "#10b981", "values": cash_s}]})
+    ctx.set_table({"columns": [{"key": "month", "label": "Month"}, {"key": "arr", "label": "ARR", "format": "currency"}, {"key": "net_cf", "label": "Net CF", "format": "currency"}, {"key": "cash", "label": "Cash", "format": "currency"}], "rows": rows})
+'''
+
+res = hi0.studio.serve_data("saas-runway", port=8774, model_code=model_code, initial_state={"start_arr_k": 480, "mom_growth": 9.0, "monthly_burn_k": 85, "cash_k": 1800})
+hi0.deliver(res["xlsxPath"], "Financial Model (.xlsx)")
+hi0.result(res)
+# Next tool call -> hi0_present(layout="studio_data", title="...", chart=res["chart"], table=res["table"], metrics=res["metrics"],
+#   backend={"port": 8774, "healthPath": "/health", "actionPath": "/api/action"},
+#   controls=[...section="model"|"drivers"|"chart"|"export"..., buttons "export_xlsx", "open_calc_gui"], files=res["files"])`,
+  },
+  {
     id: 'spreadsheet_calc',
     title: 'Spreadsheets & Financial Models (LibreOffice Calc + openpyxl)',
     keywords: ['calc', 'excel', 'xlsx', 'spreadsheet', 'table', 'chart', 'formula', 'model', 'csv', '表格', '财务', '模型', '收入', '图表'],

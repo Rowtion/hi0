@@ -11,6 +11,20 @@ import {
   type ViewportLightingPreset,
   type ViewportShadingMode,
 } from './glb-viewport.js';
+import {
+  MediaViewport,
+  type MediaCompareMode,
+  type MediaCropGuide,
+  type MediaViewportMeta,
+  type MediaZoomPreset,
+} from './media-viewport.js';
+import {
+  DataViewport,
+  type DataChartType,
+  type DataViewMode,
+  type StudioChartData,
+  type StudioTableData,
+} from './data-viewport.js';
 
 interface PresentMetric {
   label: string;
@@ -34,12 +48,13 @@ interface PresentControlOption {
 }
 
 type StudioTab = 'design' | 'material' | 'light' | 'render';
+type PresentLayout = 'card' | 'studio_3d' | 'studio_media' | 'studio_data';
 
 interface PresentControl {
   id: string;
   label: string;
   type: 'slider' | 'select' | 'toggle' | 'button' | 'text' | 'cards' | 'swatches' | 'segmented';
-  section?: StudioTab;
+  section?: string;
   value?: number | string | boolean;
   min?: number;
   max?: number;
@@ -62,11 +77,15 @@ interface PresentBackendMeta {
 interface PresentSnapshot {
   ok?: boolean;
   kind?: 'preview' | 'hybrid_app';
-  layout?: 'card' | 'studio_3d';
+  layout?: PresentLayout;
   title?: string;
   subtitle?: string;
   previewDataUrl?: string;
+  beforePreviewDataUrl?: string;
   modelBase64?: string;
+  mediaMeta?: MediaViewportMeta;
+  chart?: StudioChartData;
+  table?: StudioTableData;
   previewNote?: string;
   markdown?: string;
   metrics?: PresentMetric[];
@@ -80,9 +99,14 @@ interface PresentSnapshot {
 
 interface BackendActionReply {
   imageBase64?: string;
+  beforeImageBase64?: string;
   mimeType?: string;
   previewDataUrl?: string;
+  beforePreviewDataUrl?: string;
   modelBase64?: string;
+  mediaMeta?: MediaViewportMeta;
+  chart?: StudioChartData;
+  table?: StudioTableData;
   viewMode?: '3d' | 'render';
   subtitle?: string;
   markdown?: string;
@@ -127,12 +151,18 @@ const elStTitle = document.getElementById('st-title') as HTMLDivElement;
 const elStBadgeWrap = document.getElementById('st-badge-wrap') as HTMLSpanElement;
 const elStDot = document.getElementById('st-dot') as HTMLSpanElement;
 const elStBadge = document.getElementById('st-badge') as HTMLSpanElement;
+const elStTools3d = document.getElementById('st-tools-3d') as HTMLDivElement;
+const elStToolsMedia = document.getElementById('st-tools-media') as HTMLDivElement;
+const elStToolsData = document.getElementById('st-tools-data') as HTMLDivElement;
 const elStView3d = document.getElementById('st-view-3d') as HTMLButtonElement;
 const elStViewRender = document.getElementById('st-view-render') as HTMLButtonElement;
 const elStShadeStudio = document.getElementById('st-shade-studio') as HTMLButtonElement;
 const elStShadeClay = document.getElementById('st-shade-clay') as HTMLButtonElement;
 const elStShadeWire = document.getElementById('st-shade-wire') as HTMLButtonElement;
 const elStBtnSpin = document.getElementById('st-btn-spin') as HTMLButtonElement;
+const elStMvHold = document.getElementById('st-mv-hold') as HTMLButtonElement;
+const elStMvHist = document.getElementById('st-mv-hist') as HTMLButtonElement;
+const elStDvAskAi = document.getElementById('st-dv-ask-ai') as HTMLButtonElement;
 const elStBtnUndo = document.getElementById('st-btn-undo') as HTMLButtonElement;
 const elStBtnRedo = document.getElementById('st-btn-redo') as HTMLButtonElement;
 const elStPartCount = document.getElementById('st-part-count') as HTMLSpanElement;
@@ -143,6 +173,8 @@ const elStRenderImg = document.getElementById('st-render-img') as HTMLImageEleme
 const elStGizmo = document.getElementById('st-gizmo') as HTMLCanvasElement;
 const elStDimPill = document.getElementById('st-dim-pill') as HTMLDivElement;
 const elStFpsPill = document.getElementById('st-fps-pill') as HTMLDivElement;
+const elStMediaStage = document.getElementById('st-media-stage') as HTMLDivElement;
+const elStDataStage = document.getElementById('st-data-stage') as HTMLDivElement;
 const elStBusy = document.getElementById('st-busy') as HTMLDivElement;
 const elStInspectorBody = document.getElementById('st-inspector-body') as HTMLDivElement;
 const elStStatusText = document.getElementById('st-status-text') as HTMLDivElement;
@@ -162,10 +194,13 @@ let controlsDomKey = '';
 let studioDomKey = '';
 let latestActionSeq = 0;
 let probeInFlight = false;
+let activeLayout: PresentLayout = 'card';
 let studioMode = false;
 let activeStudioTab: StudioTab = 'design';
 let outlinerOpen = true;
 let glbViewport: GlbViewport | null = null;
+let mediaViewport: MediaViewport | null = null;
+let dataViewport: DataViewport | null = null;
 let glbCanvasHost: HTMLCanvasElement | null = null;
 let glbInitFailed = false;
 let has3dLoaded = false;
@@ -204,17 +239,124 @@ function basenameOf(p: string): string {
   return parts[parts.length - 1] || p;
 }
 
-function isStudio3dSnapshot(snap: PresentSnapshot): boolean {
-  if (snap.layout === 'studio_3d') return true;
-  return Boolean(
+function resolveStudioLayout(snap: PresentSnapshot): PresentLayout {
+  if (snap.layout === 'studio_3d' || snap.layout === 'studio_media' || snap.layout === 'studio_data') {
+    return snap.layout;
+  }
+  if (snap.chart || snap.table) return 'studio_data';
+  if (snap.beforePreviewDataUrl) return 'studio_media';
+  if (
     snap.controls?.some(
       (c) =>
         c.section !== undefined ||
         c.type === 'cards' ||
         c.type === 'swatches' ||
         c.type === 'segmented',
-    ),
-  );
+    )
+  ) {
+    return 'studio_3d';
+  }
+  return 'card';
+}
+
+function normalizeControlSection(raw: string | undefined, type: PresentControl['type']): StudioTab {
+  switch (raw) {
+    case 'design':
+    case 'looks':
+    case 'model':
+      return 'design';
+    case 'material':
+    case 'color':
+    case 'drivers':
+      return 'material';
+    case 'light':
+    case 'detail':
+    case 'chart':
+      return 'light';
+    case 'render':
+    case 'export':
+      return 'render';
+    default:
+      return type === 'button' ? 'render' : 'design';
+  }
+}
+
+const STUDIO_TAB_LABELS: Record<'studio_3d' | 'studio_media' | 'studio_data', Record<StudioTab, string>> = {
+  studio_3d: { design: 'Design', material: 'Material', light: 'Light', render: 'Export' },
+  studio_media: { design: 'Looks', material: 'Color', light: 'Detail', render: 'Export' },
+  studio_data: { design: 'Model', material: 'Drivers', light: 'Chart', render: 'Export' },
+};
+
+function ensureMediaViewport(): MediaViewport {
+  if (!mediaViewport) {
+    mediaViewport = new MediaViewport({
+      container: elStMediaStage,
+      onStateChange: () => {
+        if (activeLayout === 'studio_media') syncMediaToolbar();
+      },
+    });
+  }
+  return mediaViewport;
+}
+
+function ensureDataViewport(): DataViewport {
+  if (!dataViewport) {
+    dataViewport = new DataViewport({
+      container: elStDataStage,
+      onSelectRow: (row, idx) => {
+        if (activeLayout !== 'studio_data') return;
+        const showAsk = Boolean(row && canUpdateModelContext);
+        elStDvAskAi.style.display = showAsk ? 'inline-flex' : 'none';
+        if (row) {
+          const firstVal = Object.values(row)[0];
+          elStDvAskAi.textContent = `Ask AI: ${String(firstVal ?? `Row ${idx + 1}`).slice(0, 14)}`;
+          currentSnapshot = {
+            ...currentSnapshot,
+            statusText: `Selected row "${String(firstVal ?? idx + 1)}" · click Ask AI to discuss`,
+          };
+          elStStatusText.textContent = currentSnapshot.statusText ?? 'Ready';
+        }
+      },
+      onStateChange: () => {
+        if (activeLayout === 'studio_data') syncDataToolbar();
+      },
+    });
+  }
+  return dataViewport;
+}
+
+function syncMediaToolbar(): void {
+  const mv = mediaViewport;
+  if (!mv) return;
+  const cmp = mv.getCompareMode();
+  const crop = mv.getCropGuide();
+  const zoom = mv.getZoomPreset();
+  const hasBefore = mv.hasBeforeImage();
+  for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mv-cmp]'))) {
+    b.classList.toggle('active', b.dataset.mvCmp === cmp);
+    if (b.dataset.mvCmp !== 'after') b.disabled = !hasBefore;
+  }
+  elStMvHold.disabled = !hasBefore;
+  for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mv-crop]'))) {
+    b.classList.toggle('active', b.dataset.mvCrop === crop);
+  }
+  for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mv-zoom]'))) {
+    b.classList.toggle('active', b.dataset.mvZoom === zoom);
+  }
+  elStMvHist.classList.toggle('active', mv.getShowHistogram());
+}
+
+function syncDataToolbar(): void {
+  const dv = dataViewport;
+  if (!dv) return;
+  const view = dv.getViewMode();
+  const cType = dv.getActiveChartType();
+  for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-dv-view]'))) {
+    b.classList.toggle('active', b.dataset.dvView === view);
+  }
+  for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-dv-chart]'))) {
+    b.classList.toggle('active', b.dataset.dvChart === cType);
+  }
 }
 
 function updateHudStats(): void {
@@ -224,16 +366,33 @@ function updateHudStats(): void {
   const text = parts.join(' · ');
 
   if (studioMode) {
-    const show = has3dLoaded && activeVisualMode === '3d';
-    elStFpsPill.textContent = text;
-    elStFpsPill.style.display = show && text ? 'block' : 'none';
-    const [dx, dy, dz] = lastDimsMm;
-    const hasDims = dx > 0 || dy > 0 || dz > 0;
-    elStDimPill.textContent = hasDims ? `${dx} × ${dy} × ${dz} mm` : '';
-    elStDimPill.style.display = show && hasDims ? 'block' : 'none';
-    elStStatusRight.textContent = hasDims
-      ? `${dx}×${dy}×${dz}mm · ${formatTriCount(lastModelTriangles)}`
-      : text;
+    if (activeLayout === 'studio_3d') {
+      const show = has3dLoaded && activeVisualMode === '3d';
+      elStFpsPill.textContent = text;
+      elStFpsPill.style.display = show && text ? 'block' : 'none';
+      const [dx, dy, dz] = lastDimsMm;
+      const hasDims = dx > 0 || dy > 0 || dz > 0;
+      elStDimPill.textContent = hasDims ? `${dx} × ${dy} × ${dz} mm` : '';
+      elStDimPill.style.display = show && hasDims ? 'block' : 'none';
+      elStStatusRight.textContent = hasDims
+        ? `${dx}×${dy}×${dz}mm · ${formatTriCount(lastModelTriangles)}`
+        : text;
+    } else if (activeLayout === 'studio_media') {
+      elStFpsPill.style.display = 'none';
+      elStDimPill.style.display = 'none';
+      const mm = currentSnapshot.mediaMeta;
+      elStStatusRight.textContent =
+        mm?.width && mm?.height
+          ? `${mm.width}×${mm.height}${mm.format ? ` · ${mm.format.toUpperCase()}` : ''} · 120 FPS`
+          : 'Media Studio · 120 FPS';
+    } else if (activeLayout === 'studio_data') {
+      elStFpsPill.style.display = 'none';
+      elStDimPill.style.display = 'none';
+      const rows = currentSnapshot.table?.rows.length ?? 0;
+      const series = currentSnapshot.chart?.series.length ?? 0;
+      elStStatusRight.textContent =
+        rows || series ? `${series} series · ${rows} rows` : 'Data Studio';
+    }
     return;
   }
 
@@ -537,6 +696,16 @@ async function triggerBackendAction(
             : 'image/png';
         nextPreviewUrl = `data:${mime};base64,${reply.imageBase64}`;
       }
+      let nextBeforeUrl = currentSnapshot.beforePreviewDataUrl;
+      if (typeof reply.beforePreviewDataUrl === 'string' && reply.beforePreviewDataUrl.startsWith('data:image/')) {
+        nextBeforeUrl = reply.beforePreviewDataUrl;
+      } else if (typeof reply.beforeImageBase64 === 'string' && reply.beforeImageBase64.length > 0) {
+        const mime =
+          typeof reply.mimeType === 'string' && reply.mimeType.startsWith('image/')
+            ? reply.mimeType
+            : 'image/jpeg';
+        nextBeforeUrl = `data:${mime};base64,${reply.beforeImageBase64}`;
+      }
       if (typeof reply.modelBase64 === 'string' && reply.modelBase64.length > 0) {
         if (loadGlbBase64(reply.modelBase64, true) && reply.viewMode !== 'render') {
           activeVisualMode = '3d';
@@ -553,6 +722,10 @@ async function triggerBackendAction(
       currentSnapshot = {
         ...currentSnapshot,
         ...(nextPreviewUrl ? { previewDataUrl: nextPreviewUrl } : {}),
+        ...(nextBeforeUrl ? { beforePreviewDataUrl: nextBeforeUrl } : {}),
+        ...(reply.mediaMeta && typeof reply.mediaMeta === 'object' ? { mediaMeta: reply.mediaMeta } : {}),
+        ...(reply.chart && typeof reply.chart === 'object' ? { chart: reply.chart } : {}),
+        ...(reply.table && typeof reply.table === 'object' ? { table: reply.table } : {}),
         ...(typeof reply.subtitle === 'string' ? { subtitle: reply.subtitle } : {}),
         ...(typeof reply.markdown === 'string' ? { markdown: reply.markdown } : {}),
         ...(Array.isArray(reply.metrics) ? { metrics: reply.metrics } : {}),
@@ -1005,16 +1178,13 @@ function renderStudioOutliner(): void {
 function renderStudioInspector(forceRebuild = false): void {
   const controls = currentSnapshot.controls ?? [];
   const offline = !backendOnline;
-  const tabControls = controls.filter((c) => {
-    const sec: StudioTab = c.section ?? (c.type === 'button' ? 'render' : 'design');
-    return sec === activeStudioTab;
-  });
+  const tabControls = controls.filter((c) => normalizeControlSection(c.section, c.type) === activeStudioTab);
 
   const filesKey = JSON.stringify(currentSnapshot.files ?? []);
-  const metricsKey = JSON.stringify(currentSnapshot.metrics ?? []);
-  const schemaKey = `${activeStudioTab}:${computeControlsSchemaKey(tabControls)}:${activeStudioTab === 'render' ? filesKey : ''}:${activeStudioTab === 'design' ? metricsKey : ''}`;
+  const metricsKey = activeLayout === 'studio_data' ? '' : JSON.stringify(currentSnapshot.metrics ?? []);
+  const schemaKey = `${activeLayout}:${activeStudioTab}:${computeControlsSchemaKey(tabControls)}:${activeStudioTab === 'render' ? filesKey : ''}:${activeStudioTab === 'design' ? metricsKey : ''}`;
 
-  if (!forceRebuild && schemaKey === studioDomKey && activeStudioTab !== 'light') {
+  if (!forceRebuild && schemaKey === studioDomKey && !(activeLayout === 'studio_3d' && activeStudioTab === 'light')) {
     for (const ctrl of tabControls) {
       const binding = studioBindings.get(ctrl.id);
       if (!binding) continue;
@@ -1029,8 +1199,8 @@ function renderStudioInspector(forceRebuild = false): void {
   studioBindings.clear();
   elStInspectorBody.innerHTML = '';
 
-  // Built-in instant 120 FPS Host-GPU Studio Lighting Rig on Light tab
-  if (activeStudioTab === 'light') {
+  // Built-in instant 120 FPS Host-GPU Studio Lighting Rig on Light tab (3D Studio only)
+  if (activeLayout === 'studio_3d' && activeStudioTab === 'light') {
     const rigLabel = document.createElement('div');
     rigLabel.className = 'st-section-label';
     rigLabel.textContent = 'Viewport Environment (120 FPS)';
@@ -1103,8 +1273,8 @@ function renderStudioInspector(forceRebuild = false): void {
     elStInspectorBody.appendChild(el);
   }
 
-  // Mini engineering metrics on Design tab
-  if (activeStudioTab === 'design' && (currentSnapshot.metrics?.length ?? 0) > 0) {
+  // Mini engineering metrics on Design tab (skipped in studio_data where KPIs live in top strip)
+  if (activeLayout !== 'studio_data' && activeStudioTab === 'design' && (currentSnapshot.metrics?.length ?? 0) > 0) {
     const mGrid = document.createElement('div');
     mGrid.className = 'st-metrics-mini';
     for (const m of (currentSnapshot.metrics ?? []).slice(0, 4)) {
@@ -1165,7 +1335,12 @@ function renderStudioChrome(): void {
   elCardRoot.classList.add('hidden');
   elStudioRoot.classList.add('active');
 
-  elStTitle.textContent = currentSnapshot.title?.trim() || 'Hi0 3D Studio';
+  const is3d = activeLayout === 'studio_3d';
+  const isMedia = activeLayout === 'studio_media';
+  const isData = activeLayout === 'studio_data';
+  const defaultTitle = isMedia ? 'Hi0 Media Studio' : isData ? 'Hi0 Data Studio' : 'Hi0 3D Studio';
+
+  elStTitle.textContent = currentSnapshot.title?.trim() || defaultTitle;
   elStDot.className = 'dot';
   if (backendOnline) {
     elStDot.classList.add('dot-live');
@@ -1175,27 +1350,80 @@ function renderStudioChrome(): void {
     elStBadge.textContent = 'Snapshot';
   }
 
-  elStOutliner.classList.toggle('collapsed', !outlinerOpen);
-  elStOutliner.classList.toggle('force-open', outlinerOpen);
-
-  const hasImg = Boolean(currentSnapshot.previewDataUrl);
-  const show3d = has3dLoaded && activeVisualMode === '3d';
-  elStCanvas.style.display = show3d ? 'block' : 'none';
-  elStGizmo.style.display = show3d ? 'block' : 'none';
-  elStRenderImg.style.display = !show3d && hasImg ? 'block' : 'none';
-  if (hasImg && currentSnapshot.previewDataUrl && elStRenderImg.src !== currentSnapshot.previewDataUrl) {
-    elStRenderImg.src = currentSnapshot.previewDataUrl;
+  // Update inspector tab titles for active studio modality
+  const tabLabels =
+    STUDIO_TAB_LABELS[
+      isMedia ? 'studio_media' : isData ? 'studio_data' : 'studio_3d'
+    ];
+  for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>('.st-tab'))) {
+    const key = b.dataset.tab as StudioTab | undefined;
+    if (key && tabLabels[key]) b.textContent = tabLabels[key];
   }
 
-  elStView3d.classList.toggle('active', show3d);
-  elStViewRender.classList.toggle('active', !show3d);
-  elStViewRender.style.display = hasImg ? 'inline-block' : 'none';
+  elStTools3d.style.display = is3d ? 'flex' : 'none';
+  elStToolsMedia.style.display = isMedia ? 'flex' : 'none';
+  elStToolsData.style.display = isData ? 'flex' : 'none';
 
-  const shade: ViewportShadingMode = glbViewport?.getShadingMode() ?? 'studio';
-  elStShadeStudio.classList.toggle('active', shade === 'studio');
-  elStShadeClay.classList.toggle('active', shade === 'clay');
-  elStShadeWire.classList.toggle('active', shade === 'wire');
-  elStBtnSpin.classList.toggle('active', Boolean(glbViewport?.getAutoSpin()));
+  elStBtnOutliner.style.display = is3d ? 'inline-flex' : 'none';
+  elStOutliner.style.display = is3d ? 'flex' : 'none';
+  if (is3d) {
+    elStOutliner.classList.toggle('collapsed', !outlinerOpen);
+    elStOutliner.classList.toggle('force-open', outlinerOpen);
+  }
+
+  // Stage switching
+  elStMediaStage.style.display = isMedia ? 'block' : 'none';
+  elStDataStage.style.display = isData ? 'block' : 'none';
+
+  if (is3d) {
+    const hasImg = Boolean(currentSnapshot.previewDataUrl);
+    const show3d = has3dLoaded && activeVisualMode === '3d';
+    elStCanvas.style.display = show3d ? 'block' : 'none';
+    elStGizmo.style.display = show3d ? 'block' : 'none';
+    elStRenderImg.style.display = !show3d && hasImg ? 'block' : 'none';
+    if (hasImg && currentSnapshot.previewDataUrl && elStRenderImg.src !== currentSnapshot.previewDataUrl) {
+      elStRenderImg.src = currentSnapshot.previewDataUrl;
+    }
+
+    elStView3d.classList.toggle('active', show3d);
+    elStViewRender.classList.toggle('active', !show3d);
+    elStViewRender.style.display = hasImg ? 'inline-block' : 'none';
+
+    const shade: ViewportShadingMode = glbViewport?.getShadingMode() ?? 'studio';
+    elStShadeStudio.classList.toggle('active', shade === 'studio');
+    elStShadeClay.classList.toggle('active', shade === 'clay');
+    elStShadeWire.classList.toggle('active', shade === 'wire');
+    elStBtnSpin.classList.toggle('active', Boolean(glbViewport?.getAutoSpin()));
+
+    if (show3d) glbViewport?.requestRender();
+    renderStudioOutliner();
+  } else {
+    elStCanvas.style.display = 'none';
+    elStGizmo.style.display = 'none';
+    elStRenderImg.style.display = 'none';
+  }
+
+  if (isMedia) {
+    const mv = ensureMediaViewport();
+    mv.setImages(
+      currentSnapshot.previewDataUrl,
+      currentSnapshot.beforePreviewDataUrl,
+      currentSnapshot.mediaMeta,
+    );
+    mv.requestRender();
+    syncMediaToolbar();
+  }
+
+  if (isData) {
+    const dv = ensureDataViewport();
+    dv.setData({
+      metrics: currentSnapshot.metrics,
+      chart: currentSnapshot.chart ?? null,
+      table: currentSnapshot.table ?? null,
+    });
+    dv.requestRender();
+    syncDataToolbar();
+  }
 
   elStBtnUndo.disabled = !backendOnline || undoStack.length === 0;
   elStBtnRedo.disabled = !backendOnline || redoStack.length === 0;
@@ -1205,8 +1433,6 @@ function renderStudioChrome(): void {
     currentSnapshot.statusText?.trim() || currentSnapshot.subtitle?.trim() || 'Ready';
 
   updateHudStats();
-  if (show3d) glbViewport?.requestRender();
-  renderStudioOutliner();
   renderStudioInspector(false);
 }
 
@@ -1398,7 +1624,8 @@ function ingestToolResult(result: unknown): void {
   const sc = obj.structuredContent as PresentSnapshot | undefined;
   if (sc && typeof sc === 'object') {
     currentSnapshot = { ...sc };
-    studioMode = isStudio3dSnapshot(sc);
+    activeLayout = resolveStudioLayout(sc);
+    studioMode = activeLayout !== 'card';
     const nextValues: Record<string, unknown> = { ...(sc.state ?? {}) };
     for (const c of sc.controls ?? []) {
       if (nextValues[c.id] === undefined && c.value !== undefined) {
@@ -1490,6 +1717,83 @@ for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data
   });
 }
 
+// Media Studio toolbar listeners
+for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mv-cmp]'))) {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.mvCmp as MediaCompareMode;
+    ensureMediaViewport().setCompareMode(mode);
+    syncMediaToolbar();
+  });
+}
+for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mv-crop]'))) {
+  btn.addEventListener('click', () => {
+    const crop = btn.dataset.mvCrop as MediaCropGuide;
+    ensureMediaViewport().setCropGuide(crop);
+    syncMediaToolbar();
+  });
+}
+for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mv-zoom]'))) {
+  btn.addEventListener('click', () => {
+    const zoom = btn.dataset.mvZoom as MediaZoomPreset;
+    ensureMediaViewport().setZoomPreset(zoom);
+    syncMediaToolbar();
+  });
+}
+elStMvHist.addEventListener('click', () => {
+  const mv = ensureMediaViewport();
+  mv.setShowHistogram(!mv.getShowHistogram());
+  syncMediaToolbar();
+});
+const setHoldOrig = (on: boolean) => {
+  elStMvHold.classList.toggle('active', on);
+  ensureMediaViewport().setHoldBefore(on);
+};
+elStMvHold.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  setHoldOrig(true);
+});
+elStMvHold.addEventListener('pointerup', () => setHoldOrig(false));
+elStMvHold.addEventListener('pointerleave', () => setHoldOrig(false));
+elStMvHold.addEventListener('pointercancel', () => setHoldOrig(false));
+
+// Data Studio toolbar listeners
+for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-dv-view]'))) {
+  btn.addEventListener('click', () => {
+    const view = btn.dataset.dvView as DataViewMode;
+    ensureDataViewport().setViewMode(view);
+    syncDataToolbar();
+  });
+}
+for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-dv-chart]'))) {
+  btn.addEventListener('click', () => {
+    const cType = btn.dataset.dvChart as DataChartType;
+    ensureDataViewport().setChartType(cType);
+    syncDataToolbar();
+  });
+}
+elStDvAskAi.addEventListener('click', () => {
+  const sel = dataViewport?.getSelectedRow();
+  if (!sel || !canUpdateModelContext) return;
+  const summary = JSON.stringify({
+    studio: currentSnapshot.title,
+    selectedRowIndex: sel.index,
+    selectedRow: sel.row,
+    assumptions: controlValues,
+  });
+  void app
+    .updateModelContext({
+      content: [{ type: 'text', text: `Selected data row in Hi0 Studio: ${summary}` }],
+    })
+    .then(() => {
+      currentSnapshot = {
+        ...currentSnapshot,
+        statusText: `Attached row #${sel.index + 1} context to your next chat message`,
+      };
+      renderChrome();
+    })
+    .catch(() => undefined);
+});
+
 for (const tabBtn of Array.from(document.querySelectorAll<HTMLButtonElement>('.st-tab'))) {
   tabBtn.addEventListener('click', () => {
     const tab = tabBtn.dataset.tab as StudioTab;
@@ -1555,7 +1859,10 @@ app.ontoolinput = (input) => {
   const args = (input as { arguments?: Record<string, unknown> } | undefined)?.arguments;
   if (args && typeof args.title === 'string' && !currentSnapshot.title) {
     currentSnapshot = { ...currentSnapshot, title: args.title };
-    if (args.layout === 'studio_3d') studioMode = true;
+    if (args.layout === 'studio_3d' || args.layout === 'studio_media' || args.layout === 'studio_data') {
+      activeLayout = args.layout;
+      studioMode = true;
+    }
     renderChrome();
   }
 };

@@ -533,6 +533,487 @@ if __name__ == "__main__":
 '''
 
 
+_MEDIA_STUDIO_HARNESS = r'''#!/usr/bin/env python3
+"""Auto-generated Hi0 Resident Media & Color Grading Studio Server (Pillow/NumPy/FFmpeg/GIMP)."""
+import base64
+import io
+import json
+import math
+import os
+import subprocess
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+
+STUDIO_NAME = __HI0_STUDIO_NAME__
+STUDIO_PORT = __HI0_STUDIO_PORT__
+SOURCE_PATH = __HI0_SOURCE_PATH__
+PREVIEW_MAX_PX = int(__HI0_PREVIEW_MAX_PX__)
+OUT_DIR = "/workspace/out"
+os.makedirs(OUT_DIR, exist_ok=True)
+
+BEFORE_PATH = os.path.join(OUT_DIR, f"{STUDIO_NAME}-before.jpg")
+PREVIEW_PATH = os.path.join(OUT_DIR, f"{STUDIO_NAME}-graded.jpg")
+EXPORT_PNG_PATH = os.path.join(OUT_DIR, f"{STUDIO_NAME}-export.png")
+EXPORT_JPG_PATH = os.path.join(OUT_DIR, f"{STUDIO_NAME}-export.jpg")
+
+STATE = json.loads(__HI0_INITIAL_STATE_JSON__)
+
+FULL_SRC_IMG = None
+PREVIEW_SRC_IMG = None
+MEDIA_META = {"width": 0, "height": 0, "format": "JPG"}
+CACHED_AFTER_B64 = ""
+CACHED_BEFORE_B64 = ""
+CACHED_METRICS = []
+CACHED_SUBTITLE = f"Media Studio · {STUDIO_NAME}"
+CACHED_STATUS = "Ready"
+LAST_MS = 0.0
+
+
+class MediaContext:
+    def __init__(self, source_path, out_path, is_full_res=False):
+        self.source_path = source_path
+        self.out_path = out_path
+        self.is_full_res = is_full_res
+        self.metrics = None
+        self.subtitle = None
+        self.status = None
+
+    def set_metrics(self, items):
+        self.metrics = list(items)
+
+    def set_subtitle(self, text):
+        self.subtitle = str(text)
+
+    def set_status(self, text):
+        self.status = str(text)
+
+    def run_cmd(self, args, timeout=30):
+        return subprocess.run(args, check=True, capture_output=True, text=True, timeout=timeout)
+
+
+# ---------- User-provided process_media(img, state, ctx) ----------
+__HI0_PROCESSOR_CODE__
+# ------------------------------------------------------------------
+
+
+def _encode_jpeg_under_cap(img, max_bytes=340 * 1024, start_q=90):
+    rgb = img.convert("RGB")
+    q = start_q
+    raw = b""
+    while q >= 62:
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=q, optimize=True, progressive=True)
+        raw = buf.getvalue()
+        if len(raw) <= max_bytes:
+            break
+        q -= 6
+    return raw
+
+
+def _init_source():
+    global FULL_SRC_IMG, PREVIEW_SRC_IMG, MEDIA_META, CACHED_BEFORE_B64
+    img = Image.open(SOURCE_PATH).convert("RGB")
+    FULL_SRC_IMG = img
+    MEDIA_META = {
+        "width": img.width,
+        "height": img.height,
+        "format": os.path.splitext(SOURCE_PATH)[1].lstrip(".").upper() or "PNG",
+    }
+    prev = img.copy()
+    if max(prev.width, prev.height) > PREVIEW_MAX_PX:
+        prev.thumbnail((PREVIEW_MAX_PX, PREVIEW_MAX_PX), Image.Resampling.LANCZOS)
+    PREVIEW_SRC_IMG = prev
+    before_bytes = _encode_jpeg_under_cap(prev, max_bytes=320 * 1024, start_q=88)
+    with open(BEFORE_PATH, "wb") as f:
+        f.write(before_bytes)
+    CACHED_BEFORE_B64 = base64.b64encode(before_bytes).decode("ascii")
+
+
+def _rebuild_preview():
+    global CACHED_AFTER_B64, CACHED_METRICS, CACHED_SUBTITLE, CACHED_STATUS, LAST_MS
+    t0 = time.perf_counter()
+    ctx = MediaContext(SOURCE_PATH, PREVIEW_PATH, is_full_res=False)
+    out = process_media(PREVIEW_SRC_IMG.copy(), STATE, ctx)
+    if isinstance(out, Image.Image):
+        raw = _encode_jpeg_under_cap(out, max_bytes=340 * 1024, start_q=90)
+        with open(PREVIEW_PATH, "wb") as f:
+            f.write(raw)
+    else:
+        with open(PREVIEW_PATH, "rb") as f:
+            raw = f.read()
+    LAST_MS = round((time.perf_counter() - t0) * 1000.0, 1)
+    CACHED_AFTER_B64 = base64.b64encode(raw).decode("ascii")
+    CACHED_METRICS = ctx.metrics if ctx.metrics is not None else [
+        {"label": "Resolution", "value": f"{MEDIA_META['width']}×{MEDIA_META['height']}"},
+        {"label": "Grade Time", "value": f"{LAST_MS:.0f} ms"},
+    ]
+    CACHED_SUBTITLE = ctx.subtitle or f"{MEDIA_META['width']}×{MEDIA_META['height']} · {LAST_MS:.0f} ms"
+    CACHED_STATUS = ctx.status or f"Graded in {LAST_MS:.0f} ms ({len(raw) // 1024} KB)"
+
+
+def _export_full_res():
+    t0 = time.perf_counter()
+    ctx = MediaContext(SOURCE_PATH, EXPORT_PNG_PATH, is_full_res=True)
+    out = process_media(FULL_SRC_IMG.copy(), STATE, ctx)
+    if isinstance(out, Image.Image):
+        rgb = out.convert("RGB")
+        rgb.save(EXPORT_PNG_PATH, format="PNG", optimize=True)
+        rgb.save(EXPORT_JPG_PATH, format="JPEG", quality=95, optimize=True)
+    elif os.path.exists(EXPORT_PNG_PATH):
+        Image.open(EXPORT_PNG_PATH).convert("RGB").save(EXPORT_JPG_PATH, format="JPEG", quality=95, optimize=True)
+    ms = round((time.perf_counter() - t0) * 1000.0, 0)
+    return os.path.getsize(EXPORT_PNG_PATH), os.path.getsize(EXPORT_JPG_PATH), ms
+
+
+def _list_files():
+    out = []
+    for p, title in [
+        (EXPORT_PNG_PATH, f"{STUDIO_NAME}-export.png (Lossless)"),
+        (EXPORT_JPG_PATH, f"{STUDIO_NAME}-export.jpg (Print JPG)"),
+        (PREVIEW_PATH, f"{STUDIO_NAME}-graded.jpg (Preview)"),
+        (BEFORE_PATH, f"{STUDIO_NAME}-before.jpg (Original)"),
+    ]:
+        if os.path.exists(p):
+            out.append({"path": p, "title": title, "sizeBytes": os.path.getsize(p)})
+    return out
+
+
+class _MediaHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, status, obj):
+        raw = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        if self.path == "/health":
+            self._send(200, {
+                "ok": True,
+                "engine": "hi0-media-pillow",
+                "studio": STUDIO_NAME,
+                "mediaMeta": MEDIA_META,
+                "metrics": CACHED_METRICS,
+                "subtitle": CACHED_SUBTITLE,
+                "files": _list_files(),
+                "paths": {
+                    "before": BEFORE_PATH,
+                    "preview": PREVIEW_PATH,
+                    "exportPng": EXPORT_PNG_PATH,
+                    "exportJpg": EXPORT_JPG_PATH,
+                },
+            })
+            return
+        self._send(404, {"ok": False, "error": "Not found"})
+
+    def do_POST(self):
+        if self.path != "/api/action":
+            self._send(404, {"ok": False, "error": "Not found"})
+            return
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+        vals = body.get("values") or {}
+        if isinstance(vals, dict):
+            STATE.update(vals)
+        cid = body.get("controlId")
+        val = body.get("value")
+        if cid == "__restore__" and isinstance(val, dict):
+            STATE.update(val)
+        elif cid and cid not in ("export_media", "export_full_res", "open_gimp_gui"):
+            STATE[cid] = val
+
+        if cid in ("export_media", "export_full_res"):
+            png_sz, jpg_sz, ms = _export_full_res()
+            self._send(200, {
+                "ok": True,
+                "subtitle": CACHED_SUBTITLE,
+                "metrics": CACHED_METRICS,
+                "files": _list_files(),
+                "statusText": f"Exported full-res PNG ({png_sz // 1024} KB) + JPG ({jpg_sz // 1024} KB) in {ms:.0f} ms",
+            })
+            return
+
+        if cid == "open_gimp_gui":
+            _export_full_res()
+            try:
+                req = urllib.request.Request(
+                    "http://127.0.0.1:48081/launch",
+                    data=json.dumps({"app": "gimp", "args": [EXPORT_PNG_PATH]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    _ = r.read()
+                msg = f"Opened {EXPORT_PNG_PATH} in GIMP"
+            except Exception as exc:
+                msg = f"Saved {EXPORT_PNG_PATH} (GIMP launch failed: {exc})"
+            self._send(200, {"ok": True, "files": _list_files(), "statusText": msg})
+            return
+
+        _rebuild_preview()
+        self._send(200, {
+            "ok": True,
+            "imageBase64": CACHED_AFTER_B64,
+            "mimeType": "image/jpeg",
+            "mediaMeta": MEDIA_META,
+            "subtitle": CACHED_SUBTITLE,
+            "metrics": CACHED_METRICS,
+            "state": dict(STATE),
+            "files": _list_files(),
+            "statusText": CACHED_STATUS,
+        })
+
+
+if __name__ == "__main__":
+    _init_source()
+    _rebuild_preview()
+    _export_full_res()
+    print(f"[hi0-media-studio:{STUDIO_NAME}] ready on :{STUDIO_PORT} {MEDIA_META}", flush=True)
+    HTTPServer(("127.0.0.1", STUDIO_PORT), _MediaHandler).serve_forever()
+'''
+
+
+_DATA_STUDIO_HARNESS = r'''#!/usr/bin/env python3
+"""Auto-generated Hi0 Resident Data & Financial Model Studio Server (Python + openpyxl + LibreOffice Calc)."""
+import csv
+import json
+import math
+import os
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+STUDIO_NAME = __HI0_STUDIO_NAME__
+STUDIO_PORT = __HI0_STUDIO_PORT__
+OUT_DIR = "/workspace/out"
+os.makedirs(OUT_DIR, exist_ok=True)
+
+XLSX_PATH = os.path.join(OUT_DIR, f"{STUDIO_NAME}.xlsx")
+CSV_PATH = os.path.join(OUT_DIR, f"{STUDIO_NAME}.csv")
+
+STATE = json.loads(__HI0_INITIAL_STATE_JSON__)
+
+CACHED_CHART = None
+CACHED_TABLE = None
+CACHED_METRICS = []
+CACHED_SUBTITLE = f"Data Studio · {STUDIO_NAME}"
+CACHED_STATUS = "Ready"
+CACHED_SHEETS = None
+LAST_MS = 0.0
+
+
+class DataContext:
+    def __init__(self):
+        self.chart = None
+        self.table = None
+        self.metrics = None
+        self.subtitle = None
+        self.status = None
+        self.sheets = None
+
+    def set_chart(self, chart_obj):
+        self.chart = dict(chart_obj)
+
+    def set_table(self, table_obj):
+        self.table = dict(table_obj)
+
+    def set_metrics(self, items):
+        self.metrics = list(items)
+
+    def set_subtitle(self, text):
+        self.subtitle = str(text)
+
+    def set_status(self, text):
+        self.status = str(text)
+
+    def set_workbook_sheets(self, sheets):
+        """Optional list of {'name': str, 'headers': list, 'rows': list[list]} for styled .xlsx export."""
+        self.sheets = list(sheets)
+
+
+# ---------- User-provided compute_model(state, ctx) ----------
+__HI0_MODEL_CODE__
+# -------------------------------------------------------------
+
+
+def _recompute():
+    global CACHED_CHART, CACHED_TABLE, CACHED_METRICS, CACHED_SUBTITLE, CACHED_STATUS, CACHED_SHEETS, LAST_MS
+    t0 = time.perf_counter()
+    ctx = DataContext()
+    compute_model(STATE, ctx)
+    LAST_MS = round((time.perf_counter() - t0) * 1000.0, 1)
+    CACHED_CHART = ctx.chart
+    CACHED_TABLE = ctx.table
+    CACHED_METRICS = ctx.metrics or []
+    CACHED_SUBTITLE = ctx.subtitle or f"Python model · {LAST_MS:.1f} ms"
+    CACHED_STATUS = ctx.status or f"Python recomputed in {LAST_MS:.1f} ms"
+    CACHED_SHEETS = ctx.sheets
+
+
+def _save_workbook():
+    # Write CSV from active table
+    if CACHED_TABLE and CACHED_TABLE.get("columns"):
+        cols = CACHED_TABLE["columns"]
+        with open(CSV_PATH, "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow([c.get("label", c["key"]) for c in cols])
+            for row in CACHED_TABLE.get("rows", []):
+                w.writerow([row.get(c["key"], "") for c in cols])
+
+    # Write styled XLSX via openpyxl if available
+    try:
+        import openpyxl
+        from openpyxl.styles import Alignment, Font, PatternFill
+
+        wb = openpyxl.Workbook()
+        sheets_to_write = CACHED_SHEETS
+        if not sheets_to_write and CACHED_TABLE and CACHED_TABLE.get("columns"):
+            cols = CACHED_TABLE["columns"]
+            sheets_to_write = [{
+                "name": "Model",
+                "headers": [c.get("label", c["key"]) for c in cols],
+                "rows": [[row.get(c["key"], "") for c in cols] for row in CACHED_TABLE.get("rows", [])],
+            }]
+
+        if sheets_to_write:
+            for idx, sheet in enumerate(sheets_to_write):
+                ws = wb.active if idx == 0 else wb.create_sheet()
+                ws.title = str(sheet.get("name", f"Sheet{idx + 1}"))[:31]
+                headers = sheet.get("headers") or []
+                if headers:
+                    ws.append(headers)
+                    hdr_fill = PatternFill("solid", fgColor="141824")
+                    hdr_font = Font(bold=True, color="F8FAFC")
+                    for cell in ws[1]:
+                        cell.fill = hdr_fill
+                        cell.font = hdr_font
+                        cell.alignment = Alignment(horizontal="center")
+                    ws.freeze_panes = "A2"
+                for r in sheet.get("rows") or []:
+                    ws.append(list(r))
+                for col_cells in ws.columns:
+                    max_len = max((len(str(c.value or "")) for c in col_cells), default=8)
+                    ws.column_dimensions[col_cells[0].column_letter].width = min(32, max(11, max_len + 3))
+        wb.save(XLSX_PATH)
+    except Exception:
+        pass
+
+    x_sz = os.path.getsize(XLSX_PATH) if os.path.exists(XLSX_PATH) else 0
+    c_sz = os.path.getsize(CSV_PATH) if os.path.exists(CSV_PATH) else 0
+    return x_sz, c_sz
+
+
+def _list_files():
+    out = []
+    for p, title in [
+        (XLSX_PATH, f"{STUDIO_NAME}.xlsx (Excel Model)"),
+        (CSV_PATH, f"{STUDIO_NAME}.csv (Data Table)"),
+    ]:
+        if os.path.exists(p):
+            out.append({"path": p, "title": title, "sizeBytes": os.path.getsize(p)})
+    return out
+
+
+class _DataHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, status, obj):
+        raw = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        if self.path == "/health":
+            self._send(200, {
+                "ok": True,
+                "engine": "hi0-data-python",
+                "studio": STUDIO_NAME,
+                "chart": CACHED_CHART,
+                "table": CACHED_TABLE,
+                "metrics": CACHED_METRICS,
+                "subtitle": CACHED_SUBTITLE,
+                "files": _list_files(),
+                "paths": {"xlsx": XLSX_PATH, "csv": CSV_PATH},
+            })
+            return
+        self._send(404, {"ok": False, "error": "Not found"})
+
+    def do_POST(self):
+        if self.path != "/api/action":
+            self._send(404, {"ok": False, "error": "Not found"})
+            return
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+        vals = body.get("values") or {}
+        if isinstance(vals, dict):
+            STATE.update(vals)
+        cid = body.get("controlId")
+        val = body.get("value")
+        if cid == "__restore__" and isinstance(val, dict):
+            STATE.update(val)
+        elif cid and cid not in ("export_xlsx", "export_data", "open_calc_gui"):
+            STATE[cid] = val
+
+        if cid in ("export_xlsx", "export_data"):
+            x_sz, c_sz = _save_workbook()
+            self._send(200, {
+                "ok": True,
+                "subtitle": CACHED_SUBTITLE,
+                "metrics": CACHED_METRICS,
+                "files": _list_files(),
+                "statusText": f"Exported .xlsx ({max(1, x_sz // 1024)} KB) + .csv ({max(1, c_sz // 1024)} KB)",
+            })
+            return
+
+        if cid == "open_calc_gui":
+            _save_workbook()
+            try:
+                req = urllib.request.Request(
+                    "http://127.0.0.1:48081/launch",
+                    data=json.dumps({"app": "libreoffice-calc", "args": [XLSX_PATH]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    _ = r.read()
+                msg = f"Opened {XLSX_PATH} in LibreOffice Calc"
+            except Exception as exc:
+                msg = f"Saved {XLSX_PATH} (Calc launch failed: {exc})"
+            self._send(200, {"ok": True, "files": _list_files(), "statusText": msg})
+            return
+
+        _recompute()
+        self._send(200, {
+            "ok": True,
+            "chart": CACHED_CHART,
+            "table": CACHED_TABLE,
+            "metrics": CACHED_METRICS,
+            "subtitle": CACHED_SUBTITLE,
+            "state": dict(STATE),
+            "files": _list_files(),
+            "statusText": CACHED_STATUS,
+        })
+
+
+if __name__ == "__main__":
+    _recompute()
+    _save_workbook()
+    print(f"[hi0-data-studio:{STUDIO_NAME}] ready on :{STUDIO_PORT}", flush=True)
+    HTTPServer(("127.0.0.1", STUDIO_PORT), _DataHandler).serve_forever()
+'''
+
+
 class _StudioNamespace:
     def serve_http(self, name, port, script_code, executable=None, args=None, env=None, health_timeout=45.0):
         """Write, detach, and health-verify a resident Hybrid App HTTP server inside the container."""
@@ -645,6 +1126,87 @@ class _StudioNamespace:
             "glbPath": paths.get("glb"),
             "blendPath": paths.get("blend"),
             "stlPath": paths.get("stl"),
+        }
+
+    def serve_media(
+        self,
+        name,
+        port,
+        processor_code,
+        source_path,
+        initial_state=None,
+        preview_max_px=1200,
+        health_timeout=45.0,
+    ):
+        """Launch a resident Media & Color Grading Studio server from a process_media(img, state, ctx) function."""
+        if not source_path or not os.path.exists(source_path):
+            raise RuntimeError(f"Source media file not found: {source_path}")
+        safe = _hi0_re.sub(r"[^a-zA-Z0-9_-]", "-", str(name or "media-studio")).strip("-")[:40] or "media-studio"
+        rendered = (
+            _MEDIA_STUDIO_HARNESS
+            .replace("__HI0_STUDIO_NAME__", json.dumps(safe))
+            .replace("__HI0_STUDIO_PORT__", str(int(port)))
+            .replace("__HI0_SOURCE_PATH__", json.dumps(os.path.abspath(source_path)))
+            .replace("__HI0_PREVIEW_MAX_PX__", str(int(preview_max_px)))
+            .replace(
+                "__HI0_INITIAL_STATE_JSON__",
+                json.dumps(json.dumps(dict(initial_state or {}), ensure_ascii=False), ensure_ascii=False),
+            )
+            .replace("__HI0_PROCESSOR_CODE__", str(processor_code))
+        )
+        res = self.serve_http(safe, port, rendered, executable="python3", health_timeout=health_timeout)
+        health = res["health"]
+        paths = health.get("paths") or {}
+        return {
+            "ok": True,
+            "name": safe,
+            "port": int(port),
+            "engine": health.get("engine"),
+            "mediaMeta": health.get("mediaMeta"),
+            "metrics": health.get("metrics"),
+            "subtitle": health.get("subtitle"),
+            "files": health.get("files"),
+            "beforePath": paths.get("before"),
+            "previewPath": paths.get("preview"),
+            "exportPngPath": paths.get("exportPng"),
+            "exportJpgPath": paths.get("exportJpg"),
+        }
+
+    def serve_data(
+        self,
+        name,
+        port,
+        model_code,
+        initial_state=None,
+        health_timeout=30.0,
+    ):
+        """Launch a resident Data & Financial Modeling Studio server from a compute_model(state, ctx) function."""
+        safe = _hi0_re.sub(r"[^a-zA-Z0-9_-]", "-", str(name or "data-studio")).strip("-")[:40] or "data-studio"
+        rendered = (
+            _DATA_STUDIO_HARNESS
+            .replace("__HI0_STUDIO_NAME__", json.dumps(safe))
+            .replace("__HI0_STUDIO_PORT__", str(int(port)))
+            .replace(
+                "__HI0_INITIAL_STATE_JSON__",
+                json.dumps(json.dumps(dict(initial_state or {}), ensure_ascii=False), ensure_ascii=False),
+            )
+            .replace("__HI0_MODEL_CODE__", str(model_code))
+        )
+        res = self.serve_http(safe, port, rendered, executable="python3", health_timeout=health_timeout)
+        health = res["health"]
+        paths = health.get("paths") or {}
+        return {
+            "ok": True,
+            "name": safe,
+            "port": int(port),
+            "engine": health.get("engine"),
+            "chart": health.get("chart"),
+            "table": health.get("table"),
+            "metrics": health.get("metrics"),
+            "subtitle": health.get("subtitle"),
+            "files": health.get("files"),
+            "xlsxPath": paths.get("xlsx"),
+            "csvPath": paths.get("csv"),
         }
 
 

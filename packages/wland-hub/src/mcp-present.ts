@@ -146,19 +146,87 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
       kind: { type: 'string', enum: ['preview', 'hybrid_app'] },
       layout: {
         type: 'string',
-        enum: ['card', 'studio_3d'],
+        enum: ['card', 'studio_3d', 'studio_media', 'studio_data'],
         description:
-          'UI layout: "card" (compact preview/controls card) or "studio_3d" (full 3-pane 3D Studio Workbench with Scene Outliner, Camera Presets, XYZ Gizmo, and 4-tab Inspector).',
+          'UI layout: "card" (compact card), "studio_3d" (3D Studio Workbench for Blender/GLB), "studio_media" (Before/After split wipe + live RGB histogram workbench for GIMP/FFmpeg/Pillow), or "studio_data" (KPI strip + interactive multi-series chart + sortable table workbench for Python/LibreOffice Calc).',
       },
       imagePath: {
         type: 'string',
         description:
-          'Optional workspace image path (e.g. "/workspace/out/render.png" or "out/chart.svg") embedded as an offline-safe preview snapshot.',
+          'Optional workspace image path (e.g. "/workspace/out/render.png" or "out/graded.jpg") embedded as an offline-safe preview snapshot.',
+      },
+      beforeImagePath: {
+        type: 'string',
+        description:
+          'Optional workspace original/before image path for `studio_media` Before/After split-wipe comparison.',
       },
       modelPath: {
         type: 'string',
         description:
           'Optional workspace glTF 2.0 binary (.glb) path (<= 320 KB) embedded for interactive host-GPU 3D orbit viewing even offline.',
+      },
+      mediaMeta: {
+        type: 'object',
+        description: 'Optional media metadata for `studio_media` (width, height, format, colorSpace).',
+        properties: {
+          width: { type: 'number' },
+          height: { type: 'number' },
+          format: { type: 'string' },
+          colorSpace: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      chart: {
+        type: 'object',
+        description: 'Optional structured multi-series chart snapshot for `studio_data`.',
+        properties: {
+          type: { type: 'string', enum: ['area', 'line', 'bar', 'stacked_bar'] },
+          title: { type: 'string' },
+          xLabels: { type: 'array', items: { type: 'string' } },
+          yPrefix: { type: 'string' },
+          ySuffix: { type: 'string' },
+          series: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                label: { type: 'string' },
+                color: { type: 'string' },
+                values: { type: 'array', items: { type: 'number' } },
+                dashed: { type: 'boolean' },
+              },
+              required: ['id', 'label', 'values'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['xLabels', 'series'],
+        additionalProperties: false,
+      },
+      table: {
+        type: 'object',
+        description: 'Optional structured sortable data table snapshot for `studio_data`.',
+        properties: {
+          title: { type: 'string' },
+          columns: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                key: { type: 'string' },
+                label: { type: 'string' },
+                align: { type: 'string', enum: ['left', 'right'] },
+                format: { type: 'string', enum: ['text', 'currency', 'percent', 'number'] },
+              },
+              required: ['key', 'label'],
+              additionalProperties: false,
+            },
+          },
+          rows: { type: 'array', items: { type: 'object' } },
+        },
+        required: ['columns', 'rows'],
+        additionalProperties: false,
       },
       markdown: { type: 'string', description: 'Optional crisp Markdown summary or key findings.' },
       metrics: {
@@ -212,7 +280,22 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
               type: 'string',
               enum: ['slider', 'select', 'toggle', 'button', 'text', 'cards', 'swatches', 'segmented'],
             },
-            section: { type: 'string', enum: ['design', 'material', 'light', 'render'] },
+            section: {
+              type: 'string',
+              enum: [
+                'design',
+                'material',
+                'light',
+                'render',
+                'looks',
+                'color',
+                'detail',
+                'export',
+                'model',
+                'drivers',
+                'chart',
+              ],
+            },
             value: {},
             min: { type: 'number' },
             max: { type: 'number' },
@@ -410,10 +493,111 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       typeof args.imagePath === 'string' && args.imagePath.trim()
         ? loadPreviewImageSnapshot(workspaceDir, args.imagePath.trim())
         : {};
+    const beforeImageSnap =
+      typeof args.beforeImagePath === 'string' && args.beforeImagePath.trim()
+        ? loadPreviewImageSnapshot(workspaceDir, args.beforeImagePath.trim())
+        : {};
     const modelSnap =
       typeof args.modelPath === 'string' && args.modelPath.trim()
         ? loadPreviewModelSnapshot(workspaceDir, args.modelPath.trim())
         : {};
+
+    const mediaMeta =
+      args.mediaMeta && typeof args.mediaMeta === 'object' && !Array.isArray(args.mediaMeta)
+        ? (() => {
+            const mm = args.mediaMeta as Record<string, unknown>;
+            const out: Record<string, unknown> = {};
+            if (typeof mm.width === 'number' && Number.isFinite(mm.width)) out.width = Math.round(mm.width);
+            if (typeof mm.height === 'number' && Number.isFinite(mm.height)) out.height = Math.round(mm.height);
+            if (typeof mm.format === 'string' && mm.format.trim()) out.format = mm.format.trim().slice(0, 24);
+            if (typeof mm.colorSpace === 'string' && mm.colorSpace.trim()) {
+              out.colorSpace = mm.colorSpace.trim().slice(0, 32);
+            }
+            return Object.keys(out).length > 0 ? out : undefined;
+          })()
+        : undefined;
+
+    const chart =
+      args.chart && typeof args.chart === 'object' && !Array.isArray(args.chart)
+        ? (() => {
+            const c = args.chart as Record<string, unknown>;
+            const xLabels = Array.isArray(c.xLabels)
+              ? c.xLabels.slice(0, 64).map((x) => String(x).slice(0, 24))
+              : [];
+            const rawSeries = Array.isArray(c.series) ? c.series : [];
+            const series = rawSeries
+              .filter(
+                (s): s is Record<string, unknown> =>
+                  Boolean(s && typeof s === 'object' && typeof (s as { id?: unknown }).id === 'string' && Array.isArray((s as { values?: unknown }).values)),
+              )
+              .slice(0, 8)
+              .map((s) => ({
+                id: String(s.id).slice(0, 40),
+                label: typeof s.label === 'string' ? s.label.slice(0, 48) : String(s.id).slice(0, 48),
+                ...(typeof s.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(s.color.trim())
+                  ? { color: s.color.trim() }
+                  : {}),
+                values: (s.values as unknown[]).slice(0, 64).map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)),
+                ...(typeof s.dashed === 'boolean' ? { dashed: s.dashed } : {}),
+              }));
+            if (xLabels.length === 0 || series.length === 0) return undefined;
+            const cType =
+              c.type === 'line' || c.type === 'bar' || c.type === 'stacked_bar' || c.type === 'area'
+                ? c.type
+                : 'area';
+            return {
+              type: cType,
+              ...(typeof c.title === 'string' && c.title.trim() ? { title: c.title.trim().slice(0, 80) } : {}),
+              xLabels,
+              ...(typeof c.yPrefix === 'string' ? { yPrefix: c.yPrefix.slice(0, 8) } : {}),
+              ...(typeof c.ySuffix === 'string' ? { ySuffix: c.ySuffix.slice(0, 8) } : {}),
+              series,
+            };
+          })()
+        : undefined;
+
+    const table =
+      args.table && typeof args.table === 'object' && !Array.isArray(args.table)
+        ? (() => {
+            const t = args.table as Record<string, unknown>;
+            const rawCols = Array.isArray(t.columns) ? t.columns : [];
+            const columns = rawCols
+              .filter(
+                (col): col is Record<string, unknown> =>
+                  Boolean(col && typeof col === 'object' && typeof (col as { key?: unknown }).key === 'string'),
+              )
+              .slice(0, 16)
+              .map((col) => ({
+                key: String(col.key).slice(0, 40),
+                label: typeof col.label === 'string' ? col.label.slice(0, 40) : String(col.key).slice(0, 40),
+                ...(col.align === 'left' || col.align === 'right' ? { align: col.align } : {}),
+                ...(col.format === 'text' || col.format === 'currency' || col.format === 'percent' || col.format === 'number'
+                  ? { format: col.format }
+                  : {}),
+              }));
+            const rawRows = Array.isArray(t.rows) ? t.rows : [];
+            const rows = rawRows
+              .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object' && !Array.isArray(r)))
+              .slice(0, 60)
+              .map((r) => {
+                const row: Record<string, string | number | boolean | null> = {};
+                for (const col of columns) {
+                  const v = r[col.key];
+                  if (v === null || v === undefined) row[col.key] = null;
+                  else if (typeof v === 'number' && Number.isFinite(v)) row[col.key] = v;
+                  else if (typeof v === 'boolean') row[col.key] = v;
+                  else row[col.key] = String(v).slice(0, 80);
+                }
+                return row;
+              });
+            if (columns.length === 0) return undefined;
+            return {
+              ...(typeof t.title === 'string' && t.title.trim() ? { title: t.title.trim().slice(0, 80) } : {}),
+              columns,
+              rows,
+            };
+          })()
+        : undefined;
 
     const metrics = Array.isArray(args.metrics)
       ? args.metrics
@@ -546,10 +730,14 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       args.kind === 'hybrid_app' || hasBackend || (controls && controls.length > 0)
         ? 'hybrid_app'
         : 'preview';
-    const layout: 'card' | 'studio_3d' =
-      args.layout === 'studio_3d' ? 'studio_3d' : 'card';
+    const layout: 'card' | 'studio_3d' | 'studio_media' | 'studio_data' =
+      args.layout === 'studio_3d' || args.layout === 'studio_media' || args.layout === 'studio_data'
+        ? args.layout
+        : 'card';
 
-    const previewNote = [imageSnap.previewNote, modelSnap.modelNote].filter(Boolean).join(' · ') || undefined;
+    const previewNote =
+      [imageSnap.previewNote, beforeImageSnap.previewNote, modelSnap.modelNote].filter(Boolean).join(' · ') ||
+      undefined;
 
     const structuredContent: Record<string, unknown> = {
       ok: true,
@@ -558,7 +746,11 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       title,
       ...(subtitle ? { subtitle } : {}),
       ...(imageSnap.previewDataUrl ? { previewDataUrl: imageSnap.previewDataUrl } : {}),
+      ...(beforeImageSnap.previewDataUrl ? { beforePreviewDataUrl: beforeImageSnap.previewDataUrl } : {}),
       ...(modelSnap.modelBase64 ? { modelBase64: modelSnap.modelBase64 } : {}),
+      ...(mediaMeta ? { mediaMeta } : {}),
+      ...(chart ? { chart } : {}),
+      ...(table ? { table } : {}),
       ...(previewNote ? { previewNote } : {}),
       ...(markdown ? { markdown } : {}),
       ...(metrics && metrics.length > 0 ? { metrics } : {}),
@@ -574,10 +766,14 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       ok: true,
       presented: true,
       kind,
+      layout,
       title,
       ...(subtitle ? { subtitle } : {}),
       hasPreviewImage: Boolean(imageSnap.previewDataUrl),
+      hasBeforeImage: Boolean(beforeImageSnap.previewDataUrl),
       has3dModel: Boolean(modelSnap.modelBase64 || presentMeta?.modelPath),
+      hasChart: Boolean(chart),
+      hasTable: Boolean(table),
       ...(previewNote ? { previewNote } : {}),
       hasBackend,
       ...(files && files.length > 0 ? { files: files.map((f) => f.path) } : {}),

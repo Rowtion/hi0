@@ -30,7 +30,7 @@ Always load live, version-matched capabilities directly from the running Hi0 run
 4. **Publish deliverables & Hybrid Hi0 Apps (`hi0.deliver` & `hi0_present`)**
    - Write final outputs into `os.getcwd()` (`/host/<project>` when mounted, otherwise `/workspace/out/`).
    - Call `hi0.deliver(path, "<clear human title in user language>")` for final user-facing files only; for artifacts authored inside a GUI app, save or export them to disk first and then call `hi0.deliver`.
-   - When the user wants an interactive 3D studio, parametric CAD workbench, or tunable visual deliverable (and `hi0_present` is available), call `hi0_search(query="blender 3d studio")`, boot a resident backend via `hi0.studio.serve_blender(...)` or `hi0.studio.serve_http(...)`, and present it inline with `hi0_present(layout="studio_3d"|"card", backend={port, ...}, controls=[...])`.
+   - When the user wants an interactive 3D CAD studio, photo/color grading workbench, live financial/data simulator, or tunable deliverable (and `hi0_present` is available), call `hi0_search` with a matching topic query (`"blender 3d studio"`, `"photo color grade"`, or `"financial model dashboard"`), boot a resident backend via `hi0.studio.serve_blender(...)`, `hi0.studio.serve_media(...)`, `hi0.studio.serve_data(...)`, or `hi0.studio.serve_http(...)`, and present it inline with `hi0_present(layout="studio_3d"|"studio_media"|"studio_data"|"card", backend={port, ...}, controls=[...])`.
    - *Done when* every requested deliverable exists on disk, is registered with `hi0.deliver`, and (for interactive studios) the live backend is healthy and presented via `hi0_present`.
 
 5. **Yield cleanly to the human (`human_takeover`)**

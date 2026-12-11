@@ -1158,6 +1158,366 @@ const presentHtml = `<!doctype html>
     flex: 0 0 auto;
     white-space: nowrap;
   }
+
+  /* Media Studio Viewport (studio_media) */
+  .st-stage-slot {
+    display: none;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .mv-stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    user-select: none;
+    background: #0b0d12;
+  }
+  .mv-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+  }
+  .mv-divider {
+    display: none;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: rgba(255, 255, 255, 0.88);
+    box-shadow: 0 0 12px rgba(0, 0, 0, 0.65);
+    cursor: col-resize;
+    z-index: 6;
+    transform: translateX(-0.5px);
+  }
+  .mv-divider::before {
+    content: '';
+    position: absolute;
+    inset: 0 -10px;
+  }
+  .mv-handle {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    background: rgba(15, 20, 30, 0.86);
+    border: 1.5px solid rgba(255, 255, 255, 0.9);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(8px);
+  }
+  .mv-tag {
+    display: none;
+    position: absolute;
+    top: 12px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(10, 12, 18, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: rgba(248, 250, 252, 0.9);
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    backdrop-filter: blur(8px);
+    pointer-events: none;
+    z-index: 5;
+  }
+  .mv-tag-before { left: 12px; }
+  .mv-tag-after { right: 12px; }
+  .mv-hist-wrap {
+    display: none;
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px 8px 5px;
+    border-radius: 8px;
+    background: rgba(10, 12, 18, 0.8);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    backdrop-filter: blur(10px);
+    pointer-events: none;
+    z-index: 5;
+  }
+  .mv-hist-head {
+    font-family: var(--mono);
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: rgba(148, 163, 184, 0.82);
+  }
+  .mv-hist-canvas {
+    width: 160px;
+    height: 56px;
+    display: block;
+  }
+  .mv-meta-pill {
+    display: none;
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(10, 12, 18, 0.76);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: rgba(226, 232, 240, 0.85);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    backdrop-filter: blur(8px);
+    pointer-events: none;
+    z-index: 5;
+  }
+
+  /* Data & Financial Studio Viewport (studio_data) */
+  .dv-root {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    background: #0c0e14;
+    overflow: hidden;
+  }
+  [data-hi0-theme="light"] .dv-root { background: #f3f5f9; }
+  .dv-kpi-strip {
+    display: none;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    flex: 0 0 auto;
+  }
+  .dv-kpi {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: #12151f;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  [data-hi0-theme="light"] .dv-kpi {
+    background: #ffffff;
+    border-color: rgba(15, 23, 42, 0.09);
+  }
+  .dv-kpi-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .dv-kpi-label {
+    font-size: 10.5px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dv-kpi-delta {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .dv-kpi-delta.pos { color: #34d399; background: rgba(16, 185, 129, 0.14); }
+  .dv-kpi-delta.neg { color: #f87171; background: rgba(239, 68, 68, 0.14); }
+  .dv-kpi-delta.neu { color: #94a3b8; background: rgba(148, 163, 184, 0.14); }
+  .dv-kpi-val {
+    font-family: var(--mono);
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dv-chart-pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-radius: 9px;
+    background: #12151f;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  [data-hi0-theme="light"] .dv-chart-pane {
+    background: #ffffff;
+    border-color: rgba(15, 23, 42, 0.09);
+  }
+  .dv-chart-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px 4px;
+  }
+  .dv-chart-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dv-legend {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .dv-legend-chip {
+    appearance: none;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--fg);
+    font-family: var(--font);
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+  }
+  .dv-legend-chip.muted { opacity: 0.38; }
+  .dv-legend-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: 0 0 7px;
+  }
+  .dv-canvas-wrap {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 110px;
+  }
+  .dv-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: crosshair;
+  }
+  .dv-tooltip {
+    display: none;
+    position: absolute;
+    min-width: 146px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: rgba(10, 13, 20, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+    backdrop-filter: blur(10px);
+    pointer-events: none;
+    z-index: 8;
+  }
+  .dv-tt-head {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    color: #94a3b8;
+    margin-bottom: 5px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .dv-tt-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11px;
+    line-height: 1.55;
+    color: #f1f5f9;
+  }
+  .dv-tt-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: #cbd5e1;
+  }
+  .dv-tt-val {
+    font-family: var(--mono);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .dv-table-pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-radius: 9px;
+    background: #12151f;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  [data-hi0-theme="light"] .dv-table-pane {
+    background: #ffffff;
+    border-color: rgba(15, 23, 42, 0.09);
+  }
+  .dv-table-wrap {
+    flex: 1 1 0;
+    overflow: auto;
+  }
+  .dv-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  .dv-table th {
+    position: sticky;
+    top: 0;
+    background: #171b28;
+    color: var(--fg-muted);
+    font-weight: 600;
+    font-size: 10.5px;
+    text-align: left;
+    padding: 6px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    z-index: 2;
+  }
+  [data-hi0-theme="light"] .dv-table th {
+    background: #f8fafc;
+    border-bottom-color: rgba(15, 23, 42, 0.08);
+  }
+  .dv-table th:hover { color: var(--fg); }
+  .dv-table td {
+    padding: 5px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    color: var(--fg);
+    white-space: nowrap;
+  }
+  [data-hi0-theme="light"] .dv-table td {
+    border-bottom-color: rgba(15, 23, 42, 0.05);
+  }
+  .dv-table th.num, .dv-table td.num {
+    text-align: right;
+    font-family: var(--mono);
+  }
+  .dv-table td.neg { color: #f87171; }
+  .dv-table tbody tr { cursor: pointer; }
+  .dv-table tbody tr:hover { background: rgba(255, 255, 255, 0.04); }
+  .dv-table tbody tr.selected { background: rgba(59, 130, 246, 0.16); }
 </style>
 </head>
 <body>
@@ -1205,7 +1565,7 @@ const presentHtml = `<!doctype html>
       <div id="st-title" class="st-title">Hi0 3D Studio</div>
       <span id="st-badge-wrap" class="badge"><span id="st-dot" class="dot"></span><span id="st-badge">Live</span></span>
     </div>
-    <div class="st-tools">
+    <div id="st-tools-3d" class="st-tools">
       <div id="st-view-seg" class="st-seg">
         <button id="st-view-3d" class="st-seg-btn active" type="button">3D</button>
         <button id="st-view-render" class="st-seg-btn" type="button">Render</button>
@@ -1222,6 +1582,41 @@ const presentHtml = `<!doctype html>
         <button id="st-shade-wire" class="st-seg-btn" type="button">Wire</button>
       </div>
       <button id="st-btn-spin" class="st-icon-btn" type="button">Spin</button>
+    </div>
+    <div id="st-tools-media" class="st-tools" style="display:none">
+      <div class="st-seg">
+        <button class="st-seg-btn active" data-mv-cmp="split" type="button">Split</button>
+        <button class="st-seg-btn" data-mv-cmp="after" type="button">Graded</button>
+        <button class="st-seg-btn" data-mv-cmp="before" type="button">Original</button>
+      </div>
+      <button id="st-mv-hold" class="st-icon-btn" type="button" title="Hold to compare original">Hold Orig</button>
+      <div class="st-seg">
+        <button class="st-seg-btn active" data-mv-crop="off" type="button">Off</button>
+        <button class="st-seg-btn" data-mv-crop="thirds" type="button">3×3</button>
+        <button class="st-seg-btn" data-mv-crop="16:9" type="button">16:9</button>
+        <button class="st-seg-btn" data-mv-crop="4:5" type="button">4:5</button>
+        <button class="st-seg-btn" data-mv-crop="1:1" type="button">1:1</button>
+      </div>
+      <div class="st-seg">
+        <button class="st-seg-btn active" data-mv-zoom="fit" type="button">Fit</button>
+        <button class="st-seg-btn" data-mv-zoom="100" type="button">100%</button>
+        <button class="st-seg-btn" data-mv-zoom="200" type="button">200%</button>
+      </div>
+      <button id="st-mv-hist" class="st-icon-btn active" type="button">RGB</button>
+    </div>
+    <div id="st-tools-data" class="st-tools" style="display:none">
+      <div class="st-seg">
+        <button class="st-seg-btn active" data-dv-view="split" type="button">Split</button>
+        <button class="st-seg-btn" data-dv-view="chart" type="button">Chart</button>
+        <button class="st-seg-btn" data-dv-view="table" type="button">Table</button>
+      </div>
+      <div class="st-seg">
+        <button class="st-seg-btn active" data-dv-chart="area" type="button">Area</button>
+        <button class="st-seg-btn" data-dv-chart="line" type="button">Line</button>
+        <button class="st-seg-btn" data-dv-chart="bar" type="button">Bar</button>
+        <button class="st-seg-btn" data-dv-chart="stacked_bar" type="button">Stack</button>
+      </div>
+      <button id="st-dv-ask-ai" class="st-icon-btn" type="button" style="display:none">Ask AI</button>
     </div>
     <div class="st-actions">
       <button id="st-btn-undo" class="st-icon-btn" type="button" title="Undo" disabled>↶</button>
@@ -1245,6 +1640,8 @@ const presentHtml = `<!doctype html>
       <canvas id="st-gizmo" class="st-gizmo" title="Click axis to snap camera"></canvas>
       <div id="st-dim-pill" class="st-dim-pill"></div>
       <div id="st-fps-pill" class="st-fps-pill"></div>
+      <div id="st-media-stage" class="st-stage-slot"></div>
+      <div id="st-data-stage" class="st-stage-slot"></div>
       <div id="st-busy" class="st-busy">Updating</div>
     </main>
     <aside class="st-inspector">

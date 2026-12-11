@@ -1246,38 +1246,150 @@ test('parseGlb decodes glTF 2.0 binary and hi0_present proxies live/offline 3D G
     assert.equal(revealedArgs[0]?.[0], '-R');
     assert.ok(revealedArgs[0]?.[1]?.endsWith('camera.glb'));
 
-    // Hybrid 3D Blender Studio recipe is discoverable via hi0_search
-    const matchedRecipes = searchCodeModeRecipes('blender 3d 支架');
-    assert.ok(matchedRecipes.some((r) => r.id === 'hybrid_3d_blender_studio'));
+    // Hybrid 3D, Media, and Data Studio recipes are all discoverable via hi0_search
+    const matched3d = searchCodeModeRecipes('blender 3d 支架');
+    assert.ok(matched3d.some((r) => r.id === 'hybrid_3d_blender_studio'));
+    const matchedMedia = searchCodeModeRecipes('photo 调色 before after');
+    assert.ok(matchedMedia.some((r) => r.id === 'hybrid_media_studio'));
+    const matchedData = searchCodeModeRecipes('saas runway 财务预测');
+    assert.ok(matchedData.some((r) => r.id === 'hybrid_data_studio'));
 
-    // hi0_present files schema accepts sizeBytes returned directly from serve_blender /health
+    // hi0_present files schema accepts sizeBytes returned directly from studio /health
     const filesItemProps = HI0_PRESENT_TOOL_DEFINITION.inputSchema.properties.files.items.properties;
     assert.equal(filesItemProps.sizeBytes.type, 'number');
 
-    // hi0.studio.serve_blender renders Python bool/None/unicode initial_state safely via json.loads
+    // hi0_present studio_media inlines beforeImagePath safely and passes mediaMeta
+    const pngTiny = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    writeFileSync(join(wsDir, 'out', 'before.png'), pngTiny);
+    writeFileSync(join(wsDir, 'out', 'after.png'), pngTiny);
+    const mediaPresRes = await fetch(`${hub.url}/mcp?user=antigravity-glb`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: HI0_MCP_PRESENT_TOOL_NAME,
+          arguments: {
+            title: 'CineGrade Studio',
+            layout: 'studio_media',
+            imagePath: '/workspace/out/after.png',
+            beforeImagePath: '/workspace/out/before.png',
+            mediaMeta: { width: 1440, height: 960, format: 'PNG' },
+            controls: [{ id: 'exposure', label: 'Exposure', type: 'slider', section: 'color', value: 0.2 }],
+          },
+        },
+      }),
+    });
+    const mediaBody = (await mediaPresRes.json()) as {
+      result: {
+        isError: boolean;
+        content: Array<{ text?: string }>;
+        structuredContent: {
+          layout?: string;
+          previewDataUrl?: string;
+          beforePreviewDataUrl?: string;
+          mediaMeta?: { width?: number; height?: number };
+        };
+      };
+    };
+    assert.equal(mediaBody.result.isError, false);
+    assert.equal(mediaBody.result.structuredContent.layout, 'studio_media');
+    assert.ok(mediaBody.result.structuredContent.beforePreviewDataUrl?.startsWith('data:image/png;base64,'));
+    assert.equal(mediaBody.result.structuredContent.mediaMeta?.width, 1440);
+    assert.equal(JSON.stringify(mediaBody.result.content).includes('data:image/png;base64,'), false);
+
+    // hi0_present studio_data sanitizes and embeds chart + table offline snapshot
+    const dataPresRes = await fetch(`${hub.url}/mcp?user=antigravity-glb`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: HI0_MCP_PRESENT_TOOL_NAME,
+          arguments: {
+            title: 'Runway Studio',
+            layout: 'studio_data',
+            chart: {
+              type: 'area',
+              title: 'ARR Projection',
+              xLabels: ['M1', 'M2', 'M3'],
+              yPrefix: '$',
+              series: [{ id: 'arr', label: 'ARR', color: '#3b82f6', values: [480000, 520000, 565000] }],
+            },
+            table: {
+              columns: [
+                { key: 'month', label: 'Month' },
+                { key: 'arr', label: 'ARR', format: 'currency' },
+              ],
+              rows: [
+                { month: 'M1', arr: 480000 },
+                { month: 'M2', arr: 520000 },
+              ],
+            },
+            controls: [{ id: 'growth', label: 'MoM Growth', type: 'slider', section: 'drivers', value: 9 }],
+          },
+        },
+      }),
+    });
+    const dataBody = (await dataPresRes.json()) as {
+      result: {
+        isError: boolean;
+        structuredContent: {
+          layout?: string;
+          chart?: { series?: Array<{ id: string }> };
+          table?: { rows?: Array<Record<string, unknown>> };
+        };
+      };
+    };
+    assert.equal(dataBody.result.isError, false);
+    assert.equal(dataBody.result.structuredContent.layout, 'studio_data');
+    assert.equal(dataBody.result.structuredContent.chart?.series?.[0]?.id, 'arr');
+    assert.equal(dataBody.result.structuredContent.table?.rows?.length, 2);
+
+    // All three Python studio harnesses compile cleanly and parse Python bool/None/unicode initial_state via json.loads
     const pyCheck = execFileSync(
       'python3',
       [
         '-c',
         `
-import json, sys, types
+import json, sys
 ns = {"json": json, "os": __import__("os"), "time": __import__("time")}
 exec(sys.stdin.read(), ns)
-harness = ns["_BLENDER_STUDIO_HARNESS"]
 init_state = {"show_phone": False, "wireframe": True, "note": None, "label": '极简 "支架"'}
-rendered = (
-    harness
-    .replace("__HI0_STUDIO_NAME__", json.dumps("stand"))
-    .replace("__HI0_STUDIO_PORT__", "8770")
-    .replace("__HI0_INITIAL_STATE_JSON__", json.dumps(json.dumps(init_state, ensure_ascii=False), ensure_ascii=False))
-    .replace("__HI0_INIT_SAMPLES__", "16")
-    .replace("__HI0_BUILDER_CODE__", "def build_scene(bpy, bmesh, state, ctx): pass")
-)
-compile(rendered, "server.py", "exec")
-state_line = [ln for ln in rendered.splitlines() if ln.startswith("STATE = ")][0]
-parsed_ns = {"json": json}
-exec(state_line, parsed_ns)
-assert parsed_ns["STATE"] == init_state, parsed_ns["STATE"]
+state_lit = json.dumps(json.dumps(init_state, ensure_ascii=False), ensure_ascii=False)
+checks = [
+    ("blender", ns["_BLENDER_STUDIO_HARNESS"]
+        .replace("__HI0_STUDIO_NAME__", json.dumps("stand"))
+        .replace("__HI0_STUDIO_PORT__", "8770")
+        .replace("__HI0_INITIAL_STATE_JSON__", state_lit)
+        .replace("__HI0_INIT_SAMPLES__", "16")
+        .replace("__HI0_BUILDER_CODE__", "def build_scene(bpy, bmesh, state, ctx): pass")),
+    ("media", ns["_MEDIA_STUDIO_HARNESS"]
+        .replace("__HI0_STUDIO_NAME__", json.dumps("grade"))
+        .replace("__HI0_STUDIO_PORT__", "8772")
+        .replace("__HI0_SOURCE_PATH__", json.dumps("/tmp/src.png"))
+        .replace("__HI0_PREVIEW_MAX_PX__", "1200")
+        .replace("__HI0_INITIAL_STATE_JSON__", state_lit)
+        .replace("__HI0_PROCESSOR_CODE__", "def process_media(img, state, ctx): return img")),
+    ("data", ns["_DATA_STUDIO_HARNESS"]
+        .replace("__HI0_STUDIO_NAME__", json.dumps("runway"))
+        .replace("__HI0_STUDIO_PORT__", "8774")
+        .replace("__HI0_INITIAL_STATE_JSON__", state_lit)
+        .replace("__HI0_MODEL_CODE__", "def compute_model(state, ctx): pass")),
+]
+for label, src in checks:
+    compile(src, f"{label}.py", "exec")
+    state_line = [ln for ln in src.splitlines() if ln.startswith("STATE = ")][0]
+    parsed_ns = {"json": json}
+    exec(state_line, parsed_ns)
+    assert parsed_ns["STATE"] == init_state, (label, parsed_ns["STATE"])
 print("OK")
 `,
       ],
