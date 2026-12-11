@@ -9,7 +9,6 @@ import {
   FileSpreadsheet,
   FileText,
   Globe,
-  PanelLeft,
   PlugZap,
   Terminal,
 } from 'lucide-react';
@@ -1565,41 +1564,6 @@ export function Hi0ActivityApp({
         animate={{ width: railCollapsed ? 56 : 212 }}
         transition={reducedMotion ? { duration: 0 } : RAIL_SPRING}
       >
-        <div className="hi0-act-rail__top">
-          <AnimatePresence initial={false}>
-            {!railCollapsed ? (
-              <motion.span
-                key="section-caption"
-                className="hi0-act-rail__section"
-                initial={reducedMotion ? false : { opacity: 0, x: -4 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={reducedMotion ? undefined : { opacity: 0, x: -4 }}
-                transition={{ duration: 0.13 }}
-              >
-                {isZh ? '活动范围' : 'Activity'}
-              </motion.span>
-            ) : null}
-          </AnimatePresence>
-
-          <button
-            type="button"
-            className="hi0-act-rail__toggle"
-            title={
-              railCollapsed
-                ? isZh
-                  ? '展开侧栏 (⌘B)'
-                  : 'Expand sidebar (⌘B)'
-                : isZh
-                  ? '收起侧栏 (⌘B)'
-                  : 'Collapse sidebar (⌘B)'
-            }
-            aria-label={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            onClick={() => setManualCollapsed(!railCollapsed)}
-          >
-            <PanelLeft size={15.5} strokeWidth={1.85} aria-hidden="true" />
-          </button>
-        </div>
-
         <LayoutGroup id="hi0-act-rail-nav">
           <nav className="hi0-act-rail__group">
             {renderRailButton({
@@ -1634,21 +1598,6 @@ export function Hi0ActivityApp({
           </nav>
 
           <div className="hi0-act-rail__footer">
-            <AnimatePresence initial={false}>
-              {!railCollapsed ? (
-                <motion.span
-                  key="sys-caption"
-                  className="hi0-act-rail__section hi0-act-rail__section--sub"
-                  initial={reducedMotion ? false : { opacity: 0, x: -4 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={reducedMotion ? undefined : { opacity: 0, x: -4 }}
-                  transition={{ duration: 0.13 }}
-                >
-                  {isZh ? '运行环境' : 'Runtime'}
-                </motion.span>
-              ) : null}
-            </AnimatePresence>
-
             {renderRailButton({
               key: 'mcp',
               active: topMode === 'mcp',
