@@ -62,6 +62,8 @@ export interface CompactObserveSnapshotMeta {
   url?: string;
   totalNodes: number;
   query?: string;
+  complete?: boolean;
+  truncatedReasons?: string[];
 }
 
 const SHORT_WINDOW_REF_RE = /^@w([1-9]\d*)$/i;
@@ -163,6 +165,10 @@ export function formatCompactObserveSnapshot(
   if (meta.url) headerParts.push(`url=${quoteCompact(meta.url, 120)}`);
   if (meta.query) headerParts.push(`query=${quoteCompact(meta.query, 48)}`);
   headerParts.push(`nodes=${nodes.length}/${meta.totalNodes}`);
+  if (meta.complete === false) {
+    const reasons = meta.truncatedReasons?.length ? `(${meta.truncatedReasons.join(',')})` : '';
+    headerParts.push(`complete=false${reasons}`);
+  }
 
   const lines: string[] = [headerParts.join(' ')];
 

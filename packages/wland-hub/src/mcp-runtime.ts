@@ -3778,6 +3778,8 @@ export function createMcpRuntime(options: {
                 title: atspiWindowTitle,
                 totalNodes: nodes.length,
                 query: reqQuery,
+                complete: res.complete,
+                truncatedReasons: res.truncatedReasons,
               },
               filteredAtspiRaw.map((n) => ({
                 ...n,
@@ -3795,6 +3797,11 @@ export function createMcpRuntime(options: {
               windowId: matchedWin?.key ?? null,
               totalNodes: nodes.length,
               matchedNodes: filteredAtspiRaw.length,
+              ...(typeof res.complete === 'boolean' ? { complete: res.complete } : {}),
+              ...(typeof res.truncated === 'boolean' ? { truncated: res.truncated } : {}),
+              ...(Array.isArray(res.truncatedReasons) && res.truncatedReasons.length > 0
+                ? { truncatedReasons: res.truncatedReasons }
+                : {}),
               ...(reqQuery ? { query: reqQuery } : {}),
               format: 'compact',
               snapshotText,

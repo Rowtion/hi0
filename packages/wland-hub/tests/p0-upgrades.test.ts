@@ -119,6 +119,21 @@ test('P0-2: compact window and observe snapshots drastically cut size and resolv
     compactText.length < jsonPayload.length * 0.6,
     `Expected compact snapshot (${compactText.length} chars) to be <60% of JSON (${jsonPayload.length} chars)`,
   );
+
+  // Truncated snapshots explicitly disclose completeness metadata (adapted from agent-desktop)
+  const truncatedText = formatCompactObserveSnapshot(
+    {
+      snapshotId: 's2',
+      channel: 'atspi',
+      coordinateSpace: 'desktop',
+      appName: 'libreoffice',
+      totalNodes: 80,
+      complete: false,
+      truncatedReasons: ['collapsed_menu_skipped', 'node_limit'],
+    },
+    nodes.slice(0, 2),
+  );
+  assert.match(truncatedText, /complete=false\(collapsed_menu_skipped,node_limit\)/);
 });
 
 test('P0-3: network egress sanitization rejects injection, localhost, and private IPs', () => {

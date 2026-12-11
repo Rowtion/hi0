@@ -5768,6 +5768,7 @@ class AtspiBridge:
             nodes: list[dict] = []
             low_priority_nodes: list[dict] = []
             hidden_query_matches: list[dict] = []
+            truncated_reasons: set[str] = set()
             picked_app = ""
             picked_win = ""
             picked_bounds = None
@@ -5815,12 +5816,12 @@ class AtspiBridge:
                 # and action buttons are discovered evenly instead of one deep menu/list starving maxNodes.
                 queue = deque([(root_win, root_path, 1)])
                 while queue and visited < max_visited:
-                    if not query_needle and len(nodes) >= limit:
-                        break
-                    if query_needle and len(nodes) >= limit:
+                    if len(nodes) >= limit:
+                        truncated_reasons.add("node_limit")
                         break
                     acc, path, depth = queue.popleft()
                     if depth > 32:
+                        truncated_reasons.add("depth_cap")
                         continue
                     visited += 1
                     try:
@@ -5919,6 +5920,11 @@ class AtspiBridge:
                             if 0 < len(first_line) <= 64:
                                 name = first_line
                         val_info = self._safe_value(acc, role)
+                        enriched_actions = list(actions)
+                        if "editable" in state_set and "set_text" not in enriched_actions:
+                            enriched_actions.append("set_text")
+                        if val_info and "set_value" not in enriched_actions:
+                            enriched_actions.append("set_value")
                         if query_needle:
                             if query_needle in f"{role} {name} {text} {desc}".lower():
                                 rec = {
@@ -5927,7 +5933,7 @@ class AtspiBridge:
                                     "name": name,
                                     "description": desc,
                                     "text": text,
-                                    "actions": actions,
+                                    "actions": enriched_actions,
                                     "states": states[:12],
                                     "bounds": bounds,
                                     "screenBounds": screen_bounds,
@@ -5945,7 +5951,7 @@ class AtspiBridge:
                                 "name": name,
                                 "description": desc,
                                 "text": text,
-                                "actions": actions,
+                                "actions": enriched_actions,
                                 "states": states[:12],
                                 "bounds": bounds,
                                 "screenBounds": screen_bounds,
@@ -5969,16 +5975,21 @@ class AtspiBridge:
                     # Skip descending into collapsed menus during unfiltered observe so closed submenus
                     # (e.g. LibreOffice File->New->... with 300+ unmapped enabled items) never drown out the UI.
                     if not query_needle and _is_closed_menu_container(role, state_set, acc):
+                        truncated_reasons.add("collapsed_menu_skipped")
                         continue
 
                     try:
                         cnt = acc.get_child_count()
                     except Exception:
                         cnt = 0
+                    if cnt > 120:
+                        truncated_reasons.add("child_cap")
                     for ci in range(min(cnt, 120)):
                         ch = acc.get_child_at_index(ci)
                         if ch is not None:
                             queue.append((ch, [*path, ci], depth + 1))
+                if queue and visited >= max_visited:
+                    truncated_reasons.add("visit_budget")
 
             all_windows: list[tuple[int, int, str, object, str]] = []
             matched_windows: list[tuple[int, int, str, object, str]] = []
@@ -6094,12 +6105,49 @@ class AtspiBridge:
                     if best_text:
                         rec["name"] = best_text
 
+            sorted_reasons = sorted(truncated_reasons)
+            is_truncated = len(sorted_reasons) > 0
             return {
                 "appName": picked_app or (target_apps[0][2] if target_apps else ""),
                 "windowTitle": picked_win,
                 "windowBounds": picked_bounds,
                 "nodes": nodes,
+                "complete": not is_truncated,
+                "truncated": is_truncated,
+                "nodesObserved": visited,
+                "truncatedReasons": sorted_reasons,
             }
+
+    @staticmethod
+    def _check_actionability(states: list[str], action: str) -> dict | None:
+        """Pre-action gate adapted from vercel-labs/agent-desktop: refuse defunct/disabled/hidden targets instead of returning false ok."""
+        if not states:
+            return None
+        st = set(states)
+        if "defunct" in st:
+            return {
+                "ok": False,
+                "stale": True,
+                "errorCode": "NODE_DEFUNCT",
+                "error": "AT-SPI node is defunct (re-observe required)",
+            }
+        if action in ("click", "activate", "set_text"):
+            if ("enabled" not in st and "sensitive" not in st) or ("disabled" in st):
+                return {
+                    "ok": False,
+                    "errorCode": "NODE_DISABLED",
+                    "error": "Target control is disabled or insensitive",
+                    "states": states[:12],
+                }
+        if action in ("click", "focus"):
+            if "showing" not in st and "visible" not in st:
+                return {
+                    "ok": False,
+                    "errorCode": "NODE_HIDDEN",
+                    "error": "Target control is hidden or not showing",
+                    "states": states[:12],
+                }
+        return None
 
     def act(self, path: list[int], action: str, text: str | None = None) -> dict:
         with self._lock:
@@ -6114,6 +6162,10 @@ class AtspiBridge:
 
             bounds = self._safe_rect(node, Atspi.CoordType.WINDOW)
             screen_bounds = self._safe_rect(node, Atspi.CoordType.SCREEN)
+            live_states = self._safe_states(node)
+            gate_err = self._check_actionability(live_states, action)
+            if gate_err is not None:
+                return {**gate_err, "bounds": bounds, "screenBounds": screen_bounds}
 
             if action == "focus":
                 comp = node.get_component_iface()

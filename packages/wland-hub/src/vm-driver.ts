@@ -264,6 +264,10 @@ export interface AtspiObserveResult {
   windowTitle: string;
   windowBounds: { x: number; y: number; width: number; height: number } | null;
   nodes: AtspiObservedNode[];
+  complete?: boolean;
+  truncated?: boolean;
+  nodesObserved?: number;
+  truncatedReasons?: string[];
   error?: string;
 }
 
@@ -275,6 +279,7 @@ export interface AtspiActResult {
   availableActions?: string[];
   fallbackNeeded?: boolean;
   stale?: boolean;
+  errorCode?: string;
   error?: string;
   bounds?: { x: number; y: number; width: number; height: number } | null;
   screenBounds?: { x: number; y: number; width: number; height: number } | null;

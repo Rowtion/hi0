@@ -1129,6 +1129,33 @@ Exec={py_bin}
         self.assertEqual(res_child.get("method"), "atspi_editable_text")
         self.assertEqual(inner_edit.text, "15")
 
+        # Value & editable controls expose explicit synthesized capabilities in actions
+        self.assertIn("set_value", by_name["Brightness"]["actions"])
+        self.assertTrue(obs.get("complete"))
+        self.assertFalse(obs.get("truncated"))
+        self.assertGreater(obs.get("nodesObserved", 0), 0)
+
+    def test_atspi_actionability_gate_refuses_defunct_disabled_and_hidden_nodes(self) -> None:
+        bridge = guest_launcher.AtspiBridge()
+
+        defunct = bridge._check_actionability(["defunct", "showing", "enabled"], "click")
+        self.assertIsNotNone(defunct)
+        self.assertEqual(defunct["errorCode"], "NODE_DEFUNCT")
+        self.assertTrue(defunct["stale"])
+
+        disabled = bridge._check_actionability(["showing", "visible"], "click")
+        self.assertIsNotNone(disabled)
+        self.assertEqual(disabled["errorCode"], "NODE_DISABLED")
+
+        hidden = bridge._check_actionability(["enabled", "sensitive"], "click")
+        self.assertIsNotNone(hidden)
+        self.assertEqual(hidden["errorCode"], "NODE_HIDDEN")
+
+        ok = bridge._check_actionability(["showing", "visible", "enabled", "sensitive"], "click")
+        self.assertIsNone(ok)
+        # Empty state list (e.g. minimal stubs) stays permissive
+        self.assertIsNone(bridge._check_actionability([], "click"))
+
     def test_normalize_browser_input_url_blocks_dangerous_schemes_and_userinfo(self) -> None:
         self.assertEqual(guest_launcher._normalize_browser_input_url("https://example.com/a"), "https://example.com/a")
         self.assertEqual(guest_launcher._normalize_browser_input_url("about:blank"), "about:blank")
