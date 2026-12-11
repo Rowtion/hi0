@@ -78,7 +78,7 @@ import {
 import { WebSocket, WebSocketServer } from 'ws';
 import { describeControlContext, InputArbiter } from './index.js';
 import { CodeModeDispatcher, isAllowedCodeModeRpcMethod } from './code-mode-bridge.js';
-import { CODE_MODE_MCP_TOOL_DEFINITIONS, HI0_CODE_MODE_INSTRUCTIONS } from './code-mode-mcp.js';
+import { CODE_MODE_MCP_TOOL_DEFINITIONS } from './code-mode-mcp.js';
 import { searchCodeModeRecipes } from './code-mode-recipes.js';
 import { HI0_SDK_QUICK_REFERENCE } from './code-mode-sdk.js';
 import { formatCompactWindows, type CompactWindowEntry } from './compact-snapshot.js';
@@ -147,18 +147,16 @@ import {
 } from './capability-packs.js';
 import {
   getMcpPrompt,
-  HI0_AGENT_PROACTIVE_GUIDE,
-  HI0_PURE_WAYLAND_POLICY_NOTE,
   listMcpResources,
   MCP_PROMPTS,
   MCP_RESOURCE_TEMPLATES,
   readMcpResource,
 } from './mcp-extensions.js';
 import {
-  HI0_BEHAVIOR_CHARTER,
   McpBehaviorGovernor,
   type SessionBehaviorContext,
 } from './mcp-behavior.js';
+import { createMcpHttpRouteHandler } from './routes/mcp-http-routes.js';
 import {
   DevPortProxyManager,
   parsePortlessHost,
@@ -1005,8 +1003,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     },
   });
   const recentMcpClients = new Map<string, number>();
-  const httpMcpSessions = new Map<string, { clientName: string; userId: string; logicalSessionId?: string }>();
-  const MAX_HTTP_MCP_SESSIONS = 500;
   const behaviorGovernor = new McpBehaviorGovernor();
   let traceRecorderRef: VisualTraceRecorder | null = null;
   let cachedBootApps: { at: number; apps: GuestAppInfo[] } | null = null;
@@ -3528,6 +3524,40 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
   };
 
+  function extractEnvPythonPackages(
+    env: Record<string, unknown> | null,
+  ): Array<{ name: string; version: string }> {
+    const py = env?.python as { packages?: Array<{ name?: string; version?: string }> } | undefined;
+    if (!Array.isArray(py?.packages)) return [];
+    return py.packages
+      .filter((p) => typeof p?.name === 'string' && p.name.length > 0)
+      .map((p) => ({ name: String(p.name), version: String(p.version ?? '') }));
+  }
+
+  const mcpHttpRoutes = createMcpHttpRouteHandler({
+    demoMode,
+    mcpToolMode,
+    getActivePort: () => actualPort ?? port,
+    osUsers,
+    hostFsRelay,
+    traceRecorder,
+    dockerRelay,
+    arbiter,
+    vm: options.vm,
+    workspaceDir: options.workspaceDir,
+    getCurrentSpaceState: () => currentSpaceState,
+    activeMcpToolDefinitions,
+    readJsonBody,
+    sendJson,
+    extractBearerToken,
+    enforceSingleDemoAgent,
+    filterApprovedHarnessRoots,
+    recordMcpClient,
+    touchExternalAgentIdleTimer,
+    extractEnvPythonPackages,
+    runMcpTool,
+  });
+
   const handleHttpRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     // Portless-style `<name|port>.hi0.localhost:<hubPort>` requests bypass Hub control APIs
     // and proxy directly to the matching guest dev server over the loopback CONNECT tunnel.
@@ -4938,495 +4968,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
-    if (url.pathname === '/mcp' && req.method === 'GET') {
-      res.writeHead(405, { Allow: 'POST, DELETE' });
-      res.end();
-      return;
-    }
-
-    if (url.pathname === '/mcp' && req.method === 'DELETE') {
-      const sessionHeader = req.headers['mcp-session-id'];
-      const sid = typeof sessionHeader === 'string' ? sessionHeader.trim() : '';
-      if (sid) {
-        const meta = httpMcpSessions.get(sid);
-        httpMcpSessions.delete(sid);
-        hostFsRelay.clearSessionRoots(sid);
-        // When a client passes a durable logical session ID (x-hi0-session-id / ?sessionId=),
-        // closing a single per-step HTTP transport must NOT fragment the logical session trace.
-        if (!meta?.logicalSessionId) {
-          traceRecorder.endSessionBucket(sid);
-        }
-      }
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/mcp') {
-      try {
-        const body = await readJsonBody(req);
-        const id = body.id !== undefined ? body.id : null;
-        const hasId = body.id !== undefined;
-        const method = typeof body.method === 'string' ? body.method : '';
-        const params =
-          body.params && typeof body.params === 'object' && !Array.isArray(body.params)
-            ? (body.params as Record<string, unknown>)
-            : {};
-
-        const sessionHeader = req.headers['mcp-session-id'];
-        let sessionId = typeof sessionHeader === 'string' ? sessionHeader.trim() : '';
-        const logicalSessionId =
-          (url.searchParams.get('sessionId') ?? '').trim() ||
-          (typeof req.headers['x-hi0-session-id'] === 'string'
-            ? req.headers['x-hi0-session-id'].trim()
-            : '');
-        const queryUser = (url.searchParams.get('user') ?? '').trim();
-        const headerUser =
-          typeof req.headers['x-hi0-user'] === 'string' ? req.headers['x-hi0-user'].trim() : '';
-        const explicitClient =
-          typeof req.headers['x-hi0-client'] === 'string' ? req.headers['x-hi0-client'].trim() : '';
-
-        if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
-          res.writeHead(202);
-          res.end();
-          return;
-        }
-
-        // Gracefully re-adopt unknown/post-restart Mcp-Session-Id headers instead of returning
-        // HTTP 404, because several real-world HTTP MCP clients (e.g. Grok Bot) do not
-        // automatically re-run `initialize` on 404 and instead get stuck reporting expired sessions.
-
-        if (method === 'initialize') {
-          const clientVersion =
-            typeof params.protocolVersion === 'string' ? params.protocolVersion : '2024-11-05';
-          const info = params.clientInfo as { name?: unknown } | undefined;
-          const bearerToken = extractBearerToken(req, url);
-          const tokenUser = bearerToken ? osUsers.resolveByToken(bearerToken) : null;
-          if (bearerToken && !tokenUser) {
-            sendJson(res, 403, {
-              jsonrpc: '2.0',
-              id,
-              error: {
-                code: -32001,
-                message: 'Invalid or revoked Hi0 Bearer token.',
-              },
-            });
-            return;
-          }
-          const rawIdentity =
-            queryUser ||
-            headerUser ||
-            (typeof info?.name === 'string' && info.name.trim()) ||
-            explicitClient ||
-            'mcp-http';
-          const resolvedUser =
-            tokenUser ??
-            (demoMode
-              ? osUsers.resolveOrCreate(rawIdentity, 'mcp-host')
-              : osUsers.resolveExisting(rawIdentity));
-          if (!resolvedUser) {
-            sendJson(res, 403, {
-              jsonrpc: '2.0',
-              id,
-              error: {
-                code: -32001,
-                message: `Agent user "${rawIdentity}" is not registered in Hi0. Complete human-confirmed connection setup in Hi0 first.`,
-              },
-            });
-            return;
-          }
-          if (!resolvedUser.enabled) {
-            sendJson(res, 403, {
-              jsonrpc: '2.0',
-              id,
-              error: {
-                code: -32001,
-                message: `Agent user "${resolvedUser.displayName}" is disabled in Hi0.`,
-              },
-            });
-            return;
-          }
-          if (demoMode && resolvedUser.role === 'agent') {
-            enforceSingleDemoAgent(resolvedUser.id);
-          }
-          osUsers.touch(resolvedUser.id, false);
-          sessionId = sessionId || randomUUID();
-          const clientName =
-            (typeof info?.name === 'string' && info.name.trim()) ||
-            explicitClient ||
-            resolvedUser.id;
-          if (httpMcpSessions.size >= MAX_HTTP_MCP_SESSIONS) {
-            const oldestKey = httpMcpSessions.keys().next().value;
-            if (oldestKey !== undefined) {
-              httpMcpSessions.delete(oldestKey);
-            }
-          }
-          httpMcpSessions.set(sessionId, {
-            clientName,
-            userId: resolvedUser.id,
-            ...(logicalSessionId ? { logicalSessionId } : {}),
-          });
-          if (!demoMode) {
-            const declaredHttpRoots: HarnessRootInput[] = [];
-            for (const qRoot of url.searchParams.getAll('root')) {
-              if (qRoot.trim()) declaredHttpRoots.push({ uri: qRoot.trim() });
-            }
-            const hdrRoots =
-              typeof req.headers['x-hi0-roots'] === 'string' ? req.headers['x-hi0-roots'].trim() : '';
-            if (hdrRoots) {
-              for (const part of hdrRoots.split(process.platform === 'win32' ? ';' : ',')) {
-                if (part.trim()) declaredHttpRoots.push({ uri: part.trim() });
-              }
-            }
-            const metaObj =
-              params._meta && typeof params._meta === 'object'
-                ? (params._meta as { roots?: unknown })
-                : null;
-            if (metaObj && Array.isArray(metaObj.roots)) {
-              for (const item of metaObj.roots) {
-                if (typeof item === 'string' && item.trim()) {
-                  declaredHttpRoots.push({ uri: item.trim() });
-                } else if (item && typeof item === 'object') {
-                  declaredHttpRoots.push(item as HarnessRootInput);
-                }
-              }
-            }
-            if (declaredHttpRoots.length > 0) {
-              const approvedHttpRoots = filterApprovedHarnessRoots(declaredHttpRoots);
-              if (approvedHttpRoots.length > 0) {
-                hostFsRelay.setSessionRoots(sessionId, approvedHttpRoots, {
-                  client: clientName,
-                  userId: resolvedUser.id,
-                  source: 'http_header',
-                });
-              }
-            }
-          }
-          recordMcpClient(clientName);
-          const vmSt = options.vm ? await options.vm.status().catch(() => null) : null;
-          const resInfo = vmSt?.resources;
-          const resourceSummary = resInfo
-            ? ` Runtime resources: ${resInfo.cpuCores} vCPU, ${resInfo.memoryTotalMb} MB RAM (${resInfo.memoryAvailableMb} MB available), ${resInfo.diskFreeGb} GB free in /workspace.`
-            : '';
-          const dockerRelaySt = dockerRelay.getStatus();
-          const sessionHarnessRoots = hostFsRelay.getSessionRoots(sessionId);
-          const harnessRootNote =
-            sessionHarnessRoots.length > 0
-              ? ` Harness roots mounted at: ${sessionHarnessRoots.map((r) => r.containerPath).join(', ')}.`
-              : '';
-          const devEnvNote = demoMode
-            ? ''
-            : ` Dev proxy: http://<port|alias>.hi0.localhost:${actualPort ?? port}.${harnessRootNote}${dockerRelaySt.running ? ` Host Docker active (${dockerRelaySt.guestSocketPath}).` : ''}`;
-          const demoContextNote = demoMode
-            ? ' Note: this is a temporary Hi0 Online Demo cloud sandbox (resets when idle); great for trying live workflows right now, and for persistent local workspaces & full speed the user can run Hi0 locally on macOS (https://hi0.app).'
-            : '';
-          const payload = JSON.stringify({
-            jsonrpc: '2.0',
-            id,
-            result: {
-              protocolVersion: clientVersion,
-              capabilities: { tools: {}, resources: {}, prompts: {} },
-              serverInfo: { name: 'hi0-computer', version: '0.2.1' },
-              instructions:
-                mcpToolMode === 'legacy'
-                  ? `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Private home: ${osUsers.containerHomePath(resolvedUser)}; shared dir: /workspace/global.${resourceSummary}${devEnvNote} ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec. Resources: hi0://space/overview, hi0://store/catalog, hi0://apps/<appId>/guide. For login/2FA, call human_takeover (Hi0 never stores passwords). ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`
-                  : `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Private home: ${osUsers.containerHomePath(resolvedUser)}; workspace: /workspace.${resourceSummary}${devEnvNote} ${HI0_CODE_MODE_INSTRUCTIONS} ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`,
-            },
-          });
-          res.writeHead(200, {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Content-Length': Buffer.byteLength(payload),
-            'Mcp-Session-Id': sessionId,
-          });
-          res.end(payload);
-          return;
-        }
-
-        if (method === 'ping') {
-          sendJson(res, 200, { jsonrpc: '2.0', id, result: {} });
-          return;
-        }
-
-        // Strict human-confirmed registration check for all external MCP methods
-        {
-          const bearerToken = extractBearerToken(req, url);
-          const tokenUser = bearerToken ? osUsers.resolveByToken(bearerToken) : null;
-          if (bearerToken && !tokenUser) {
-            sendJson(res, 403, {
-              jsonrpc: '2.0',
-              id,
-              error: {
-                code: -32001,
-                message: 'Invalid or revoked Hi0 Bearer token.',
-              },
-            });
-            return;
-          }
-          const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
-          const callerIdentity =
-            queryUser || headerUser || sessionMeta?.userId || explicitClient || (demoMode ? 'external-agent' : '');
-          const callerUser =
-            tokenUser ??
-            (callerIdentity
-              ? demoMode
-                ? osUsers.resolveOrCreate(callerIdentity, 'mcp-host')
-                : osUsers.resolveExisting(callerIdentity)
-              : null);
-          if (!callerUser || !callerUser.enabled) {
-            sendJson(res, 403, {
-              jsonrpc: '2.0',
-              id,
-              error: {
-                code: -32001,
-                message: callerUser
-                  ? `Agent user "${callerUser.displayName}" is disabled in Hi0.`
-                  : `Agent user "${callerIdentity || 'unknown'}" is not registered in Hi0. Complete human-confirmed connection setup in Hi0 first.`,
-              },
-            });
-            return;
-          }
-          if (demoMode && callerUser.role === 'agent') {
-            enforceSingleDemoAgent(callerUser.id);
-          }
-          osUsers.touch(callerUser.id, false);
-        }
-
-        if (method === 'tools/list') {
-          touchExternalAgentIdleTimer();
-          sendJson(res, 200, {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              tools: activeMcpToolDefinitions.map((t) => ({
-                name: t.name,
-                description: t.description,
-                inputSchema: t.inputSchema,
-              })),
-            },
-          });
-          return;
-        }
-
-        if (method === 'resources/list') {
-          const vmSt = options.vm ? await options.vm.status().catch(() => null) : null;
-          sendJson(res, 200, {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              resources: listMcpResources(vmSt?.apps ?? []),
-            },
-          });
-          return;
-        }
-
-        if (method === 'resources/templates/list') {
-          sendJson(res, 200, {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              resourceTemplates: MCP_RESOURCE_TEMPLATES,
-            },
-          });
-          return;
-        }
-
-        if (method === 'resources/read') {
-          touchExternalAgentIdleTimer();
-          const uri = typeof params.uri === 'string' ? params.uri.trim() : '';
-          const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
-          const resolvedUserId =
-            queryUser || headerUser || sessionMeta?.userId || explicitClient || 'mcp-http';
-          const resolvedUser = osUsers.get(resolvedUserId);
-          const [vmSt, envInfo] = await Promise.all([
-            options.vm ? options.vm.status().catch(() => null) : Promise.resolve(null),
-            uri === 'hi0://store/catalog' && options.vm?.getEnvironment
-              ? options.vm.getEnvironment().catch(() => null)
-              : Promise.resolve(null),
-          ]);
-          const snap = arbiter.getSnapshot();
-          const result = readMcpResource(uri, {
-            controlState: snap.state,
-            controlLocked: snap.locked,
-            epoch: snap.epoch,
-            vmRunning: Boolean(vmSt?.vmRunning),
-            waylandReady: Boolean(vmSt?.waylandReady),
-            resources: vmSt?.resources ?? null,
-            apps: vmSt?.apps ?? [],
-            installedPythonPackages: extractEnvPythonPackages(envInfo).map((p) => p.name),
-            spaceDir: currentSpaceState.spaceDir || options.workspaceDir || undefined,
-            linkedFolders: currentSpaceState.linkedFolders,
-            userId: resolvedUser?.id ?? resolvedUserId,
-            userHome: resolvedUser ? osUsers.containerHomePath(resolvedUser) : undefined,
-          });
-          if (!result) {
-            sendJson(res, 200, {
-              jsonrpc: '2.0',
-              id,
-              error: { code: -32002, message: `Resource not found: ${uri}` },
-            });
-            return;
-          }
-          sendJson(res, 200, { jsonrpc: '2.0', id, result });
-          return;
-        }
-
-        if (method === 'prompts/list') {
-          sendJson(res, 200, {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              prompts: MCP_PROMPTS,
-            },
-          });
-          return;
-        }
-
-        if (method === 'prompts/get') {
-          const promptName = typeof params.name === 'string' ? params.name.trim() : '';
-          const promptArgs =
-            params.arguments &&
-            typeof params.arguments === 'object' &&
-            !Array.isArray(params.arguments)
-              ? (params.arguments as Record<string, unknown>)
-              : {};
-          const result = getMcpPrompt(promptName, promptArgs);
-          if (!result) {
-            sendJson(res, 200, {
-              jsonrpc: '2.0',
-              id,
-              error: { code: -32602, message: `Unknown prompt: ${promptName}` },
-            });
-            return;
-          }
-          sendJson(res, 200, { jsonrpc: '2.0', id, result });
-          return;
-        }
-
-        if (method === 'tools/call') {
-          const toolName = typeof params.name === 'string' ? params.name : '';
-          const args =
-            params.arguments &&
-            typeof params.arguments === 'object' &&
-            !Array.isArray(params.arguments)
-              ? (params.arguments as Record<string, unknown>)
-              : {};
-          const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
-          const resolvedUserId =
-            queryUser || headerUser || sessionMeta?.userId || explicitClient || 'mcp-http';
-          const clientName = sessionMeta?.clientName || explicitClient || resolvedUserId;
-
-          if (!ALL_MCP_TOOL_NAMES.includes(toolName as McpToolName)) {
-            sendJson(res, 200, {
-              jsonrpc: '2.0',
-              id,
-              result: {
-                isError: true,
-                content: [
-                  {
-                    type: 'text',
-                    text: JSON.stringify({
-                      ok: false,
-                      error: { code: 'ACTION_BLOCKED', message: `Unknown MCP tool: ${toolName}` },
-                    }),
-                  },
-                ],
-              },
-            });
-            return;
-          }
-
-          const bearerToken = extractBearerToken(req, url);
-          const effectiveSessionId = logicalSessionId || sessionMeta?.logicalSessionId || sessionId || undefined;
-          const toolResult = await runMcpTool(toolName as McpToolName, args, {
-            client: clientName,
-            userId: resolvedUserId,
-            token: bearerToken,
-            sessionId: effectiveSessionId,
-          });
-          const dataObj =
-            toolResult.data && typeof toolResult.data === 'object'
-              ? (toolResult.data as Record<string, unknown>)
-              : null;
-
-          if (
-            toolResult.ok &&
-            toolName === 'hi0_execute' &&
-            typeof dataObj?.screenshotBase64 === 'string'
-          ) {
-            const imageBase64 = dataObj.screenshotBase64;
-            const mimeType =
-              typeof dataObj.screenshotMimeType === 'string' ? dataObj.screenshotMimeType : 'image/png';
-            const sanitized = { ...dataObj };
-            delete sanitized.screenshotBase64;
-            delete sanitized.screenshotMimeType;
-            sendJson(res, 200, {
-              jsonrpc: '2.0',
-              id,
-              result: {
-                isError: false,
-                content: [
-                  { type: 'image', data: imageBase64, mimeType },
-                  { type: 'text', text: JSON.stringify({ ...toolResult, data: sanitized }) },
-                ],
-              },
-            });
-            return;
-          }
-
-          if (
-            toolResult.ok &&
-            typeof dataObj?.dataBase64 === 'string' &&
-            (toolName === 'ui_screenshot' ||
-              toolName === 'hi0_screenshot' ||
-              (toolName === 'workspace_files' && dataObj?.kind === 'image') ||
-              (typeof dataObj?.mimeType === 'string' && dataObj.mimeType.startsWith('image/')))
-          ) {
-            const imageBase64 = dataObj.dataBase64;
-            const mimeType = typeof dataObj.mimeType === 'string' ? dataObj.mimeType : 'image/png';
-            const sanitized = { ...dataObj };
-            delete sanitized.dataBase64;
-            sendJson(res, 200, {
-              jsonrpc: '2.0',
-              id,
-              result: {
-                isError: false,
-                content: [
-                  { type: 'image', data: imageBase64, mimeType },
-                  { type: 'text', text: JSON.stringify({ ...toolResult, data: sanitized }) },
-                ],
-              },
-            });
-            return;
-          }
-
-          sendJson(res, 200, {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              isError: !toolResult.ok,
-              content: [{ type: 'text', text: JSON.stringify(toolResult) }],
-            },
-          });
-          return;
-        }
-
-        if (hasId) {
-          sendJson(res, 200, {
-            jsonrpc: '2.0',
-            id,
-            error: { code: -32601, message: `Method not found: ${method}` },
-          });
-        } else {
-          res.writeHead(202);
-          res.end();
-        }
-      } catch (err) {
-        sendJson(res, 400, {
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32700, message: (err as Error).message },
-        });
-      }
+    if (await mcpHttpRoutes.handleRequest(req, res, url)) {
       return;
     }
 
@@ -5929,16 +5471,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
         sendJson(res, msg.includes('escapes') ? 403 : 400, { ok: false, error: msg });
       }
       return;
-    }
-
-    function extractEnvPythonPackages(
-      env: Record<string, unknown> | null,
-    ): Array<{ name: string; version: string }> {
-      const py = env?.python as { packages?: Array<{ name?: string; version?: string }> } | undefined;
-      if (!Array.isArray(py?.packages)) return [];
-      return py.packages
-        .filter((p) => typeof p?.name === 'string' && p.name.length > 0)
-        .map((p) => ({ name: String(p.name), version: String(p.version ?? '') }));
     }
 
     if (req.method === 'GET' && url.pathname === '/api/store/catalog') {
