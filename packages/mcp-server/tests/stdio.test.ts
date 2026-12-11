@@ -384,7 +384,7 @@ test('MCP stdio server negotiates SEP-1865 MCP Apps, reads ui://hi0/live-desktop
       };
     };
     assert.equal(presentCallRes.result?.isError, false);
-    assert.equal(presentCallRes.result?.structuredContent?.kind, 'preview');
+    assert.equal(presentCallRes.result?.structuredContent?.kind, 'card');
     assert.ok(
       presentCallRes.result?.structuredContent?.previewDataUrl?.startsWith(
         'data:image/svg+xml;base64,',

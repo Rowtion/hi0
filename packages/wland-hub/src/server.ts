@@ -3597,6 +3597,102 @@ export async function createHubServer(options: HubServerOptions = {}) {
             }
           }
         : undefined,
+      requestGuestHttpFallback: execGuestShell
+        ? async (guestPort, reqOpts) => {
+            const specB64 = Buffer.from(
+              JSON.stringify({
+                port: guestPort,
+                method: reqOpts.method,
+                path: reqOpts.path,
+                headers: reqOpts.headers ?? {},
+                bodyB64: reqOpts.body && reqOpts.body.length > 0 ? reqOpts.body.toString('base64') : null,
+                timeoutSec: Math.max(0.5, Math.min(30, reqOpts.timeoutMs / 1000)),
+                maxBytes: reqOpts.maxResponseBytes,
+              }),
+              'utf8',
+            ).toString('base64');
+            const pyScript = [
+              'import base64, json, sys, urllib.error, urllib.request',
+              'cfg = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))',
+              'url = f"http://127.0.0.1:{cfg[\'port\']}{cfg[\'path\']}"',
+              'data = base64.b64decode(cfg["bodyB64"]) if cfg.get("bodyB64") and cfg["method"] not in ("GET", "HEAD") else None',
+              'hdrs = dict(cfg.get("headers") or {})',
+              'req = urllib.request.Request(url, data=data, headers=hdrs, method=cfg["method"])',
+              'lim = int(cfg["maxBytes"])',
+              'try:',
+              '    with urllib.request.urlopen(req, timeout=float(cfg["timeoutSec"])) as r:',
+              '        raw = r.read(lim + 1) if cfg["method"] != "HEAD" else b""',
+              '        ct = r.headers.get("Content-Type") or "application/octet-stream"',
+              '        print(json.dumps({"status": r.status, "ct": ct, "tooLarge": len(raw) > lim, "bodyB64": base64.b64encode(raw[:lim]).decode("ascii")}))',
+              'except urllib.error.HTTPError as e:',
+              '    raw = e.read(lim) if cfg["method"] != "HEAD" else b""',
+              '    ct = (e.headers.get("Content-Type") if e.headers else None) or "text/plain; charset=utf-8"',
+              '    print(json.dumps({"status": e.code, "ct": ct, "bodyB64": base64.b64encode(raw).decode("ascii")}))',
+              'except Exception as e:',
+              '    print(json.dumps({"status": 502, "ct": "text/plain; charset=utf-8", "error": str(e)}))',
+            ].join('\n');
+            const scriptB64 = Buffer.from(pyScript, 'utf8').toString('base64');
+            const execRes = await execGuestShell(
+              `python3 -c 'import base64;exec(base64.b64decode("${scriptB64}"))' '${specB64}'`,
+              { timeoutMs: reqOpts.timeoutMs + 2_000 },
+            );
+            const rawOut = (execRes.stdout || '').trim();
+            if (!rawOut) {
+              const errMsg = (execRes.stderr || 'Guest shell HTTP fallback returned no output').trim();
+              return {
+                ok: false,
+                status: 502,
+                contentType: 'text/plain; charset=utf-8',
+                body: Buffer.from(errMsg),
+                error: errMsg,
+              };
+            }
+            try {
+              const env = JSON.parse(rawOut) as {
+                status?: number;
+                ct?: string;
+                tooLarge?: boolean;
+                bodyB64?: string;
+                error?: string;
+              };
+              if (env.tooLarge) {
+                return {
+                  ok: false,
+                  status: 502,
+                  contentType: 'text/plain; charset=utf-8',
+                  body: Buffer.from('Guest backend response exceeded size limit'),
+                  error: 'Guest backend response exceeded size limit',
+                };
+              }
+              if (env.error) {
+                return {
+                  ok: false,
+                  status: env.status ?? 502,
+                  contentType: env.ct || 'text/plain; charset=utf-8',
+                  body: Buffer.from(env.error),
+                  error: env.error,
+                };
+              }
+              const status = typeof env.status === 'number' ? env.status : 502;
+              const bodyBuf = env.bodyB64 ? Buffer.from(env.bodyB64, 'base64') : Buffer.alloc(0);
+              return {
+                ok: status >= 200 && status < 400,
+                status,
+                contentType: env.ct || 'application/octet-stream',
+                body: bodyBuf,
+              };
+            } catch (parseErr) {
+              const msg = `Failed to parse guest HTTP fallback response: ${(parseErr as Error).message}`;
+              return {
+                ok: false,
+                status: 502,
+                contentType: 'text/plain; charset=utf-8',
+                body: Buffer.from(msg),
+                error: msg,
+              };
+            }
+          }
+        : undefined,
     });
   devPortProxyRef = devPortProxy;
 
@@ -3675,6 +3771,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
   const mcpViewerGrants = new McpViewerGrantStore();
   const mcpPresentGrants = new McpPresentGrantStore();
+  const launchGuestApp = options.vm?.launchApp?.bind(options.vm);
   const mcpPresent = createMcpPresentController({
     devPortProxy,
     grantStore: mcpPresentGrants,
@@ -3686,6 +3783,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
       : async (absHostPath) => {
           await openInFinder(['-R', absHostPath]);
         },
+    launchDesktopApp: launchGuestApp
+      ? async (appId, launchArgs) => {
+          return await launchGuestApp(appId, launchArgs.length > 0 ? launchArgs : undefined);
+        }
+      : undefined,
+    onPresentationUpdated: (snapshot) => {
+      mcpAppLiveRef?.broadcastPresentation(snapshot);
+    },
   });
   const mcpAppLive = createMcpAppLiveController({
     arbiter,
@@ -3697,6 +3802,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       const running = activityLog.find((ent) => ent.status === 'running');
       return running?.phaseTitle || running?.summary || running?.tool || null;
     },
+    getActivePresentation: () => mcpPresent.getLatestPresentation(),
     performHumanTakeover,
     performHumanHandback: (clientId, clearClipboard) => {
       const snap = arbiter.getSnapshot();
@@ -3767,11 +3873,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
     if (
       preUrl &&
       (preUrl.pathname === '/api/mcp-app-proxy/health' ||
-        preUrl.pathname === '/api/mcp-app-proxy/action' ||
-        preUrl.pathname === '/api/mcp-app-proxy/model' ||
-        preUrl.pathname === '/api/mcp-app-proxy/reveal')
+        preUrl.pathname === '/api/mcp-app-proxy/reveal' ||
+        preUrl.pathname === '/api/mcp-app-proxy/open-desktop' ||
+        preUrl.pathname.startsWith('/api/mcp-app-proxy/frame/'))
     ) {
-      await mcpPresent.handleHttpProxyRequest(req, res, preUrl.pathname);
+      await mcpPresent.handleHttpProxyRequest(req, res, preUrl);
       return;
     }
 

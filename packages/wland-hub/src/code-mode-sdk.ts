@@ -1326,8 +1326,6 @@ hi0 SDK (pre-imported in hi0_execute for both Python and JavaScript):
   hi0.ui.pointer("drag", x=100, y=200, endX=300, endY=400, app?)  # Drag from (x,y) to (endX,endY); also "move"|"click"|"dblclick"|"right_click"|"wheel"|"key"|"stroke"
   hi0.ui.wait(ms)                                      # Pure delay sleeps locally (0 RPC cost!); pass settled=True / text="..." / window="..." for conditional wait
   hi0.files.list/read/write/edit/link_host_folder(...) # Or use native open()/fs directly on os.getcwd() (/host/<project> when mounted, else /workspace)!
-  hi0.studio.serve_blender(name, port, builder_code, initial_state=...)  # Resident Blender 5.1 3D Studio -> hi0_present(layout="studio_3d")
-  hi0.studio.serve_media(name, port, processor_code, source_path, initial_state=...)  # Resident Media/Color Studio -> hi0_present(layout="studio_media")
-  hi0.studio.serve_data(name, port, model_code, initial_state=...)       # Resident Financial/Data Studio -> hi0_present(layout="studio_data")
-  hi0.studio.serve_http(name, port, script_code)       # Launch any custom resident HTTP Hybrid App backend -> hi0_present(backend={port})
+  hi0.studio.serve_http(name, port, script_code, executable?, args?, env?)  # Run ANY bespoke Deliverable Studio server (HTML/JS UI + real container backend) -> hi0_present(app={port, path:"/"})
+  hi0.studio.serve_dir(name, port, root_dir)           # Serve any custom static HTML/WebGL/SVG studio directory -> hi0_present(app={port, path:"/"})
 `.trim();

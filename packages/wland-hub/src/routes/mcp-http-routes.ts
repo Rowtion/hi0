@@ -643,14 +643,26 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
         }
 
         if (toolName === HI0_MCP_PRESENT_TOOL_NAME && deps.mcpApp) {
+          const sessionKey = sessionId || resolvedUserId;
           const presentRes = await deps.mcpApp.handlePresentToolCall(args, {
-            sessionKey: sessionId || resolvedUserId,
+            sessionKey,
             userId: resolvedUserId,
           });
+          const hostProfile = sessionMeta?.mcpAppHostProfile ?? 'none';
+          const resultPayload =
+            hostProfile === 'antigravity'
+              ? {
+                  ...presentRes,
+                  _meta: {
+                    ...(presentRes._meta ?? {}),
+                    'hi0/viewer': deps.mcpApp.buildViewerMeta(sessionKey, resolvedUserId),
+                  },
+                }
+              : presentRes;
           deps.sendJson(res, 200, {
             jsonrpc: '2.0',
             id,
-            result: presentRes,
+            result: resultPayload,
           });
           return true;
         }

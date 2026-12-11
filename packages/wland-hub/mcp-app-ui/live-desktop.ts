@@ -4,6 +4,16 @@ import {
   applyHostStyleVariables,
   type McpUiHostContext,
 } from '@modelcontextprotocol/ext-apps';
+import {
+  basenameOf,
+  callPresentProxyRpc,
+  formatBytes,
+  postBridgeInit,
+  renderFallbackSnapshot,
+  wireStudioIframeBridge,
+  type ActiveStudioPayload,
+  type PresentAppMeta,
+} from './studio-bridge.js';
 
 interface ViewerGrantMeta {
   wsUrl?: string;
@@ -62,8 +72,14 @@ interface FrameToolPayload {
 const elDot = document.getElementById('status-dot') as HTMLSpanElement;
 const elStatusLabel = document.getElementById('status-label') as HTMLSpanElement;
 const elSubLabel = document.getElementById('sub-label') as HTMLSpanElement;
+const elModeSeg = document.getElementById('stage-mode-seg') as HTMLDivElement;
+const elModeStudio = document.getElementById('btn-mode-studio') as HTMLButtonElement;
+const elModeDesktop = document.getElementById('btn-mode-desktop') as HTMLButtonElement;
 const elWindows = document.getElementById('window-pills') as HTMLDivElement;
 const elBtnTakeover = document.getElementById('btn-takeover') as HTMLButtonElement;
+const elBtnStudioFiles = document.getElementById('btn-studio-files') as HTMLButtonElement;
+const elStudioFilesMenu = document.getElementById('studio-files-menu') as HTMLDivElement;
+const elBtnStudioReload = document.getElementById('btn-studio-reload') as HTMLButtonElement;
 const elBtnOpen = document.getElementById('btn-open') as HTMLButtonElement;
 const elStage = document.getElementById('stage') as HTMLDivElement;
 const elCanvas = document.getElementById('screen') as HTMLCanvasElement;
@@ -72,6 +88,9 @@ const elEmptyLabel = document.getElementById('empty-label') as HTMLSpanElement;
 const elHandoffBar = document.getElementById('handoff-bar') as HTMLDivElement;
 const elHandoffReason = document.getElementById('handoff-reason') as HTMLSpanElement;
 const elBtnHandoffDone = document.getElementById('btn-handoff-done') as HTMLButtonElement;
+const elStudioStage = document.getElementById('studio-stage') as HTMLDivElement;
+const elStudioFrame = document.getElementById('studio-frame') as HTMLIFrameElement;
+const elStudioFallback = document.getElementById('studio-fallback') as HTMLDivElement;
 const elImeSink = document.getElementById('ime-sink') as HTMLInputElement;
 const ctx2d = elCanvas.getContext('2d', { alpha: false });
 
@@ -108,7 +127,126 @@ let lastMoveSentAt = 0;
 let imeComposing = false;
 let canCallServerTools = true;
 let canOpenLinks = false;
+let canUpdateModelContext = false;
+let canSendMessage = false;
 let currentTheme: 'dark' | 'light' = 'dark';
+
+let stageMode: 'desktop' | 'studio' = 'desktop';
+let activeStudio: ActiveStudioPayload | null = null;
+let studioOnline = false;
+let studioOfflineReason = '';
+let studioLoadedUrl = '';
+let filesMenuOpen = false;
+let toastText = '';
+let toastTimer: number | null = null;
+
+function showToast(msg: string): void {
+  toastText = msg;
+  renderChrome();
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toastTimer = null;
+    toastText = '';
+    renderChrome();
+  }, 3200);
+}
+
+function getHubHttpOrigin(): string | undefined {
+  if (activeStudio?.httpUrl) return activeStudio.httpUrl;
+  if (currentGrant?.httpUrl) return currentGrant.httpUrl;
+  if (activeStudio?.frameUrl) {
+    try {
+      return new URL(activeStudio.frameUrl).origin;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+async function probeStudioBackend(studio: ActiveStudioPayload): Promise<void> {
+  if (!studio.hasApp || !studio.frameUrl || !studio.token) {
+    studioOnline = false;
+    studioOfflineReason = '';
+    renderChrome();
+    return;
+  }
+  const probeId = studio.id;
+  const res = await callPresentProxyRpc({
+    httpUrl: studio.httpUrl || getHubHttpOrigin(),
+    token: studio.token,
+    kind: 'health',
+    app,
+    canCallServerTools,
+  });
+  if (activeStudio?.id !== probeId) return;
+  studioOnline = res.ok;
+  studioOfflineReason = res.ok ? '' : res.error || 'Studio backend is offline';
+  renderChrome();
+}
+
+function adoptPresentation(next: ActiveStudioPayload, autoSwitch = true): void {
+  const sameId = Boolean(activeStudio?.id && next.id && activeStudio.id === next.id);
+  const httpOrigin = next.httpUrl || getHubHttpOrigin();
+  activeStudio = {
+    ...next,
+    ...(httpOrigin ? { httpUrl: httpOrigin } : {}),
+  };
+  filesMenuOpen = false;
+  if (!sameId) {
+    studioLoadedUrl = '';
+    studioOnline = Boolean(next.hasApp && next.frameUrl);
+    studioOfflineReason = '';
+    if (autoSwitch) {
+      stageMode = 'studio';
+    }
+    if (next.hasApp && next.token) {
+      void probeStudioBackend(activeStudio);
+    }
+  }
+  renderChrome();
+}
+
+function renderFilesMenu(): void {
+  const files = activeStudio?.files ?? [];
+  elStudioFilesMenu.innerHTML = '';
+  if (!filesMenuOpen || files.length === 0) {
+    elStudioFilesMenu.style.display = 'none';
+    return;
+  }
+  elStudioFilesMenu.style.display = 'flex';
+  for (const f of files) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'files-menu-row';
+    row.title = activeStudio?.token ? `Reveal ${f.path} in Finder` : f.path;
+    const name = document.createElement('span');
+    name.className = 'files-menu-name';
+    name.textContent = f.title || basenameOf(f.path);
+    const sz = document.createElement('span');
+    sz.className = 'files-menu-size';
+    const b = formatBytes(f.sizeBytes);
+    sz.textContent = b ? `${b} ↗` : '↗';
+    row.appendChild(name);
+    row.appendChild(sz);
+    row.addEventListener('click', () => {
+      filesMenuOpen = false;
+      renderFilesMenu();
+      if (!activeStudio?.token) return;
+      void callPresentProxyRpc({
+        httpUrl: getHubHttpOrigin(),
+        token: activeStudio.token,
+        kind: 'reveal',
+        payload: { path: f.path },
+        app,
+        canCallServerTools,
+      }).then((r) => {
+        showToast(r.ok ? `Revealed ${basenameOf(f.path)} in Finder` : r.error || 'Reveal failed');
+      });
+    });
+    elStudioFilesMenu.appendChild(row);
+  }
+}
 
 function applyHostContext(hostCtx: McpUiHostContext | undefined): void {
   if (!hostCtx) return;
@@ -121,6 +259,7 @@ function applyHostContext(hostCtx: McpUiHostContext | undefined): void {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'theme', theme: currentTheme }));
       }
+      postBridgeInit(elStudioFrame, currentTheme, activeStudio?.files);
     }
   }
   if (hostCtx.styles?.variables) {
@@ -156,76 +295,147 @@ function renderChrome(): void {
     wins[0];
   const interactive = isInteractive();
 
+  const hasStudio = Boolean(activeStudio);
+  if (!hasStudio && stageMode === 'studio') {
+    stageMode = 'desktop';
+  }
+  const inStudio = hasStudio && stageMode === 'studio';
+
+  elModeSeg.style.display = hasStudio ? 'inline-flex' : 'none';
+  elModeStudio.classList.toggle('active', inStudio);
+  elModeDesktop.classList.toggle('active', !inStudio);
+
   elDot.className = 'dot';
-  if (st === 'HUMAN_TAKEOVER' && currentState.locked) {
-    elDot.classList.add('dot-takeover');
-    elStatusLabel.textContent = 'Takeover';
-  } else if (st === 'AWAITING_HUMAN') {
-    elDot.classList.add('dot-awaiting');
-    elStatusLabel.textContent = 'Awaiting you';
-  } else if (st === 'PAUSED') {
-    elDot.classList.add('dot-paused');
-    elStatusLabel.textContent = 'Paused';
-  } else if (hasFrame || wins.length > 0) {
-    elDot.classList.add('dot-live');
-    elStatusLabel.textContent = activeWin?.title?.trim() || activeWin?.appId || 'Live';
-  } else {
-    elDot.classList.add('dot-offline');
-    elStatusLabel.textContent = currentState.vmRunning ? 'Idle' : 'Hi0 Computer';
-  }
-
-  const sub =
-    st === 'HUMAN_TAKEOVER' && currentState.locked
-      ? activeWin?.title?.trim() || ''
-      : currentState.activePhase?.trim() || '';
-  elSubLabel.textContent = sub;
-  elSubLabel.style.display = sub && sub !== elStatusLabel.textContent ? 'inline' : 'none';
-
-  // Window switcher pills (only when multiple windows are open; click pins/unpins camera)
-  const pillWins = wins.slice(0, 5);
-  elWindows.innerHTML = '';
-  if (pillWins.length > 1) {
-    elWindows.style.display = 'flex';
-    const currentId = activeWindowId ?? activeWin?.id ?? null;
-    const pinnedId = currentState.pinnedWindowId ?? selectedWindowId;
-    for (const w of pillWins) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      const isPinned = pinnedId === w.id;
-      const isActive = w.id === currentId;
-      btn.className = `win-pill${isActive ? ' active' : ''}${isPinned ? ' pinned' : ''}`;
-      const label = (w.title || w.appId || w.id).slice(0, 16);
-      btn.textContent = isPinned ? `• ${label}` : label;
-      btn.title = isPinned ? `${w.title || w.id} (pinned — click to auto-follow)` : `${w.title || w.id} (click to pin)`;
-      btn.addEventListener('click', () => {
-        const nextPin = isPinned ? null : w.id;
-        selectedWindowId = nextPin;
-        void sendPinWindow(nextPin);
-      });
-      elWindows.appendChild(btn);
+  if (inStudio && activeStudio) {
+    if (activeStudio.hasApp && studioOnline) {
+      elDot.classList.add('dot-live');
+    } else {
+      elDot.classList.add('dot-offline');
     }
+    elStatusLabel.textContent = activeStudio.title?.trim() || 'Hi0 Studio';
+    const sub = toastText || activeStudio.subtitle?.trim() || '';
+    elSubLabel.textContent = sub;
+    elSubLabel.style.display = sub && sub !== elStatusLabel.textContent ? 'inline' : 'none';
   } else {
+    if (st === 'HUMAN_TAKEOVER' && currentState.locked) {
+      elDot.classList.add('dot-takeover');
+      elStatusLabel.textContent = 'Takeover';
+    } else if (st === 'AWAITING_HUMAN') {
+      elDot.classList.add('dot-awaiting');
+      elStatusLabel.textContent = 'Awaiting you';
+    } else if (st === 'PAUSED') {
+      elDot.classList.add('dot-paused');
+      elStatusLabel.textContent = 'Paused';
+    } else if (hasFrame || wins.length > 0) {
+      elDot.classList.add('dot-live');
+      elStatusLabel.textContent = activeWin?.title?.trim() || activeWin?.appId || 'Live';
+    } else {
+      elDot.classList.add('dot-offline');
+      elStatusLabel.textContent = currentState.vmRunning ? 'Idle' : 'Hi0 Computer';
+    }
+
+    const sub =
+      toastText ||
+      (st === 'HUMAN_TAKEOVER' && currentState.locked
+        ? activeWin?.title?.trim() || ''
+        : currentState.activePhase?.trim() || '');
+    elSubLabel.textContent = sub;
+    elSubLabel.style.display = sub && sub !== elStatusLabel.textContent ? 'inline' : 'none';
+  }
+
+  // Right toolbar controls switch cleanly between Studio mode and Desktop mode
+  if (inStudio && activeStudio) {
     elWindows.style.display = 'none';
-  }
-
-  // Primary takeover / handback button
-  elBtnTakeover.style.display = hasFrame || interactive || wins.length > 0 ? 'inline-flex' : 'none';
-  if (interactive) {
-    elBtnTakeover.textContent = 'Hand Back';
-    elBtnTakeover.className = st === 'AWAITING_HUMAN' ? 'btn btn-accent' : 'btn btn-primary';
+    elBtnTakeover.style.display = 'none';
+    const filesCount = activeStudio.files?.length ?? 0;
+    elBtnStudioFiles.style.display = filesCount > 0 ? 'inline-flex' : 'none';
+    elBtnStudioFiles.textContent = `Files (${filesCount})`;
+    elBtnStudioReload.style.display = activeStudio.hasApp ? 'inline-flex' : 'none';
+    const openHref = activeStudio.openUrl || currentGrant?.httpUrl;
+    elBtnOpen.style.display = canOpenLinks && openHref ? 'inline-flex' : 'none';
+    renderFilesMenu();
   } else {
-    elBtnTakeover.textContent = 'Take Over';
-    elBtnTakeover.className = 'btn';
+    elBtnStudioFiles.style.display = 'none';
+    elBtnStudioReload.style.display = 'none';
+    filesMenuOpen = false;
+    elStudioFilesMenu.style.display = 'none';
+
+    const pillWins = wins.slice(0, 5);
+    elWindows.innerHTML = '';
+    if (pillWins.length > 1) {
+      elWindows.style.display = 'flex';
+      const currentId = activeWindowId ?? activeWin?.id ?? null;
+      const pinnedId = currentState.pinnedWindowId ?? selectedWindowId;
+      for (const w of pillWins) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isPinned = pinnedId === w.id;
+        const isActive = w.id === currentId;
+        btn.className = `win-pill${isActive ? ' active' : ''}${isPinned ? ' pinned' : ''}`;
+        const label = (w.title || w.appId || w.id).slice(0, 16);
+        btn.textContent = isPinned ? `• ${label}` : label;
+        btn.title = isPinned ? `${w.title || w.id} (pinned — click to auto-follow)` : `${w.title || w.id} (click to pin)`;
+        btn.addEventListener('click', () => {
+          const nextPin = isPinned ? null : w.id;
+          selectedWindowId = nextPin;
+          void sendPinWindow(nextPin);
+        });
+        elWindows.appendChild(btn);
+      }
+    } else {
+      elWindows.style.display = 'none';
+    }
+
+    elBtnTakeover.style.display = hasFrame || interactive || wins.length > 0 ? 'inline-flex' : 'none';
+    if (interactive) {
+      elBtnTakeover.textContent = 'Hand Back';
+      elBtnTakeover.className = st === 'AWAITING_HUMAN' ? 'btn btn-accent' : 'btn btn-primary';
+    } else {
+      elBtnTakeover.textContent = 'Take Over';
+      elBtnTakeover.className = 'btn';
+    }
+
+    elBtnOpen.style.display = canOpenLinks && currentGrant?.httpUrl ? 'inline-flex' : 'none';
   }
 
-  // Open full console link
-  elBtnOpen.style.display = canOpenLinks && currentGrant?.httpUrl ? 'inline-flex' : 'none';
+  // Stage container toggling
+  elStage.style.display = inStudio ? 'none' : 'flex';
+  elStudioStage.style.display = inStudio ? 'flex' : 'none';
 
-  // Stage interactive styling
+  if (inStudio && activeStudio) {
+    const showLiveFrame = Boolean(activeStudio.hasApp && activeStudio.frameUrl && studioOnline);
+    elStudioFrame.style.display = showLiveFrame ? 'block' : 'none';
+    elStudioFallback.style.display = showLiveFrame ? 'none' : 'flex';
+    if (showLiveFrame && activeStudio.frameUrl && studioLoadedUrl !== activeStudio.frameUrl) {
+      studioLoadedUrl = activeStudio.frameUrl;
+      elStudioFrame.src = activeStudio.frameUrl;
+    }
+    if (!showLiveFrame) {
+      renderFallbackSnapshot(elStudioFallback, activeStudio, {
+        offlineReason: activeStudio.hasApp ? studioOfflineReason || 'Studio server offline — showing snapshot' : undefined,
+        onRevealFile: activeStudio.token
+          ? (path) => {
+              void callPresentProxyRpc({
+                httpUrl: getHubHttpOrigin(),
+                token: activeStudio?.token,
+                kind: 'reveal',
+                payload: { path },
+                app,
+                canCallServerTools,
+              }).then((r) => {
+                showToast(r.ok ? `Revealed ${basenameOf(path)} in Finder` : r.error || 'Reveal failed');
+              });
+            }
+          : undefined,
+      });
+    }
+    return;
+  }
+
+  // Desktop stage interactive styling
   elStage.classList.toggle('takeover', interactive);
   elStage.classList.toggle('awaiting', st === 'AWAITING_HUMAN');
 
-  // Floating handoff bar when awaiting human action
   if (st === 'AWAITING_HUMAN') {
     elHandoffBar.style.display = 'flex';
     elHandoffReason.textContent = currentState.takeoverReason?.trim() || 'Human confirmation needed';
@@ -233,7 +443,6 @@ function renderChrome(): void {
     elHandoffBar.style.display = 'none';
   }
 
-  // Empty state when no GUI window is open
   if (hasFrame) {
     elCanvas.style.display = 'block';
     elEmpty.style.display = 'none';
@@ -457,6 +666,7 @@ function connectWebSocket(grant: ViewerGrantMeta): void {
           const msg = JSON.parse(event.data) as {
             type?: string;
             state?: ViewerStateSnapshot;
+            presentation?: ActiveStudioPayload;
             commitSeq?: number;
             offsetX?: number;
             offsetY?: number;
@@ -464,6 +674,8 @@ function connectWebSocket(grant: ViewerGrantMeta): void {
           };
           if (msg.type === 'state' && msg.state) {
             mergeState(msg.state);
+          } else if (msg.type === 'present' && msg.presentation) {
+            adoptPresentation(msg.presentation, true);
           } else if (msg.type === 'frame_meta') {
             if (typeof msg.commitSeq === 'number') lastCommitSeq = msg.commitSeq;
             if (typeof msg.offsetX === 'number') frameOffsetX = msg.offsetX;
@@ -565,9 +777,27 @@ function handleToolResult(result: unknown): void {
   if (viewerMeta) {
     adoptGrant(viewerMeta);
   }
-  const sc = obj.structuredContent as Partial<ViewerStateSnapshot> | undefined;
+  const presentMeta = meta?.['hi0/present'] as PresentAppMeta | undefined;
+  const sc = obj.structuredContent as Record<string, unknown> | undefined;
   if (sc && typeof sc === 'object' && typeof sc.controlState === 'string') {
-    mergeState(sc);
+    mergeState(sc as Partial<ViewerStateSnapshot>);
+  }
+  if (
+    sc &&
+    typeof sc === 'object' &&
+    (sc.kind === 'app' || sc.kind === 'card' || typeof sc.hasApp === 'boolean') &&
+    typeof sc.title === 'string'
+  ) {
+    adoptPresentation(
+      {
+        ...(sc as ActiveStudioPayload),
+        ...(presentMeta?.frameUrl ? { frameUrl: presentMeta.frameUrl } : {}),
+        ...(presentMeta?.token ? { token: presentMeta.token } : {}),
+        ...(presentMeta?.httpUrl ? { httpUrl: presentMeta.httpUrl } : {}),
+        ...(presentMeta?.port ? { port: presentMeta.port } : {}),
+      },
+      true,
+    );
   }
 }
 
@@ -669,10 +899,67 @@ elBtnHandoffDone.addEventListener('click', () => {
   void sendControlAction('handback');
 });
 
-elBtnOpen.addEventListener('click', () => {
-  if (currentGrant?.httpUrl) {
-    void app.openLink({ url: currentGrant.httpUrl });
+elModeStudio.addEventListener('click', () => {
+  if (!activeStudio) return;
+  stageMode = 'studio';
+  renderChrome();
+});
+
+elModeDesktop.addEventListener('click', () => {
+  stageMode = 'desktop';
+  filesMenuOpen = false;
+  renderChrome();
+});
+
+elBtnStudioFiles.addEventListener('click', (e) => {
+  e.stopPropagation();
+  filesMenuOpen = !filesMenuOpen;
+  renderFilesMenu();
+});
+
+document.addEventListener('click', (e) => {
+  if (!filesMenuOpen) return;
+  const target = e.target as Node | null;
+  if (target && !elStudioFilesMenu.contains(target) && target !== elBtnStudioFiles) {
+    filesMenuOpen = false;
+    renderFilesMenu();
   }
+});
+
+elBtnStudioReload.addEventListener('click', () => {
+  if (!activeStudio?.frameUrl) return;
+  studioLoadedUrl = '';
+  if (activeStudio.token) {
+    void probeStudioBackend(activeStudio);
+  } else {
+    elStudioFrame.src = activeStudio.frameUrl;
+  }
+});
+
+elBtnOpen.addEventListener('click', () => {
+  const href =
+    stageMode === 'studio' && activeStudio?.openUrl
+      ? activeStudio.openUrl
+      : currentGrant?.httpUrl;
+  if (href) {
+    void app.openLink({ url: href });
+  }
+});
+
+wireStudioIframeBridge({
+  app,
+  getIframe: () => elStudioFrame,
+  getStudio: () => activeStudio,
+  getTheme: () => currentTheme,
+  canCallServerTools: () => canCallServerTools,
+  canOpenLinks: () => canOpenLinks,
+  canUpdateModelContext: () => canUpdateModelContext,
+  canSendMessage: () => canSendMessage,
+  onSwitchToDesktop: () => {
+    stageMode = 'desktop';
+    renderChrome();
+  },
+  onToast: showToast,
 });
 
 elCanvas.addEventListener('pointerdown', (e) => {
@@ -812,6 +1099,8 @@ async function bootstrap(): Promise<void> {
     const caps = app.getHostCapabilities();
     canCallServerTools = Boolean(caps?.serverTools !== undefined);
     canOpenLinks = Boolean(caps?.openLinks !== undefined);
+    canUpdateModelContext = Boolean(caps?.updateModelContext !== undefined);
+    canSendMessage = Boolean(caps?.message !== undefined);
     renderChrome();
 
     window.setTimeout(async () => {

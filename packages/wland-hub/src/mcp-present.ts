@@ -12,7 +12,8 @@ export const HI0_MCP_PRESENT_RPC_TOOL_NAME = 'hi0_present_rpc';
 const DEFAULT_PRESENT_GRANT_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_PRESENT_GRANTS = 128;
 const MAX_INLINE_IMAGE_BYTES = 480 * 1024; // Keeps CallToolResult safely under Antigravity's 1 MiB cap
-const MAX_INLINE_MODEL_BYTES = 320 * 1024; // Keeps optional offline GLB snapshot safely under 1 MiB cap
+const MAX_PROXY_REQ_BODY_BYTES = 4 * 1024 * 1024;
+const SAFE_APP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -28,20 +29,38 @@ export interface PresentBackendGrant {
   sessionKey: string;
   userId: string;
   targetPort: number;
-  actionPath: string;
+  entryPath: string;
   healthPath: string;
-  modelPath?: string;
   expiresAt: number;
 }
 
-export interface PresentBackendMeta {
+export interface PresentAppMeta {
   httpUrl: string;
+  frameUrl: string;
   token: string;
   expiresAt: number;
   port: number;
-  actionPath: string;
+  entryPath: string;
   healthPath: string;
-  modelPath?: string;
+}
+
+export interface ActivePresentationSnapshot {
+  id: string;
+  createdAt: number;
+  kind: 'app' | 'card';
+  title: string;
+  subtitle?: string;
+  height?: number;
+  frameUrl?: string;
+  token?: string;
+  port?: number;
+  previewDataUrl?: string;
+  previewNote?: string;
+  markdown?: string;
+  metrics?: Array<{ label: string; value: string; delta?: string }>;
+  files?: Array<{ path: string; title?: string; sizeBytes?: number }>;
+  openUrl?: string;
+  hasApp: boolean;
 }
 
 export class McpPresentGrantStore {
@@ -70,9 +89,8 @@ export class McpPresentGrantStore {
     sessionKey: string;
     userId: string;
     targetPort: number;
-    actionPath: string;
+    entryPath: string;
     healthPath: string;
-    modelPath?: string;
   }): PresentBackendGrant {
     const now = Date.now();
     this.pruneExpired(now);
@@ -96,9 +114,8 @@ export class McpPresentGrantStore {
       sessionKey: params.sessionKey,
       userId: params.userId,
       targetPort: params.targetPort,
-      actionPath: params.actionPath,
+      entryPath: params.entryPath,
       healthPath: params.healthPath,
-      ...(params.modelPath ? { modelPath: params.modelPath } : {}),
       expiresAt: now + this.ttlMs,
     };
     this.grantsByToken.set(token, grant);
@@ -135,100 +152,39 @@ export class McpPresentGrantStore {
 
 export const HI0_PRESENT_TOOL_DEFINITION = {
   name: HI0_MCP_PRESENT_TOOL_NAME,
-  title: 'Hi0 Present',
+  title: 'Hi0 Studio',
   description:
-    'Present a finished deliverable preview card or an interactive Hybrid Hi0 App inline inside the chat bubble. Always include snapshot preview/metrics/markdown so the card stays viewable offline in chat history; optionally attach a container HTTP `backend` + declarative `controls` (sliders, selects, toggles, buttons) for live interactive studios (e.g. Blender parameter studio, live chart workbench).',
+    'Present a deliverable or mount ANY custom interactive Deliverable Studio web app authored by the Agent beside the conversation (in the unified Hi0 Computer right side pane on Antigravity, or inline on chat-only hosts). Pass `app: { port, path }` pointing to any local HTTP server inside the Hi0 container (HTML/CSS/JS/WebGL/Canvas/SVG backed by Blender, FFmpeg, GIMP, Inkscape, LibreOffice, Python, etc.) — the page automatically receives the `window.hi0` host bridge (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`). Always include `imagePath` and `files` so history stays viewable offline.',
   inputSchema: {
     type: 'object',
     properties: {
-      title: { type: 'string', description: 'Short card title in the user language.' },
+      title: { type: 'string', description: 'Short studio or deliverable title in the user language.' },
       subtitle: { type: 'string', description: 'Optional concise metadata subtitle.' },
-      kind: { type: 'string', enum: ['preview', 'hybrid_app'] },
-      layout: {
-        type: 'string',
-        enum: ['card', 'studio_3d', 'studio_media', 'studio_data'],
+      app: {
+        type: 'object',
         description:
-          'UI layout: "card" (compact card), "studio_3d" (3D Studio Workbench for Blender/GLB), "studio_media" (Before/After split wipe + live RGB histogram workbench for GIMP/FFmpeg/Pillow), or "studio_data" (KPI strip + interactive multi-series chart + sortable table workbench for Python/LibreOffice Calc).',
+          'Container HTTP server serving your custom Deliverable Studio UI (HTML/CSS/JS + live backend APIs on relative paths like `./api/...`).',
+        properties: {
+          port: { type: 'number', description: 'Container TCP port (1024-65535).' },
+          alias: { type: 'string', description: 'Optional registered DevPortProxy alias.' },
+          path: { type: 'string', description: 'Entry HTML path on that port (default "/").' },
+          healthPath: {
+            type: 'string',
+            description: 'Optional GET liveness path (default "/health", falls back to entry path).',
+          },
+        },
+        additionalProperties: false,
+      },
+      height: {
+        type: 'number',
+        description: 'Optional preferred height in px (360-780) when rendered inline on non-side-pane hosts.',
       },
       imagePath: {
         type: 'string',
         description:
-          'Optional workspace image path (e.g. "/workspace/out/render.png" or "out/graded.jpg") embedded as an offline-safe preview snapshot.',
+          'Optional workspace image path (e.g. "/workspace/out/preview.jpg") embedded as an offline-safe snapshot.',
       },
-      beforeImagePath: {
-        type: 'string',
-        description:
-          'Optional workspace original/before image path for `studio_media` Before/After split-wipe comparison.',
-      },
-      modelPath: {
-        type: 'string',
-        description:
-          'Optional workspace glTF 2.0 binary (.glb) path (<= 320 KB) embedded for interactive host-GPU 3D orbit viewing even offline.',
-      },
-      mediaMeta: {
-        type: 'object',
-        description: 'Optional media metadata for `studio_media` (width, height, format, colorSpace).',
-        properties: {
-          width: { type: 'number' },
-          height: { type: 'number' },
-          format: { type: 'string' },
-          colorSpace: { type: 'string' },
-        },
-        additionalProperties: false,
-      },
-      chart: {
-        type: 'object',
-        description: 'Optional structured multi-series chart snapshot for `studio_data`.',
-        properties: {
-          type: { type: 'string', enum: ['area', 'line', 'bar', 'stacked_bar'] },
-          title: { type: 'string' },
-          xLabels: { type: 'array', items: { type: 'string' } },
-          yPrefix: { type: 'string' },
-          ySuffix: { type: 'string' },
-          series: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                id: { type: 'string' },
-                label: { type: 'string' },
-                color: { type: 'string' },
-                values: { type: 'array', items: { type: 'number' } },
-                dashed: { type: 'boolean' },
-              },
-              required: ['id', 'label', 'values'],
-              additionalProperties: false,
-            },
-          },
-        },
-        required: ['xLabels', 'series'],
-        additionalProperties: false,
-      },
-      table: {
-        type: 'object',
-        description: 'Optional structured sortable data table snapshot for `studio_data`.',
-        properties: {
-          title: { type: 'string' },
-          columns: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                key: { type: 'string' },
-                label: { type: 'string' },
-                align: { type: 'string', enum: ['left', 'right'] },
-                format: { type: 'string', enum: ['text', 'currency', 'percent', 'number'] },
-              },
-              required: ['key', 'label'],
-              additionalProperties: false,
-            },
-          },
-          rows: { type: 'array', items: { type: 'object' } },
-        },
-        required: ['columns', 'rows'],
-        additionalProperties: false,
-      },
-      markdown: { type: 'string', description: 'Optional crisp Markdown summary or key findings.' },
+      markdown: { type: 'string', description: 'Optional crisp Markdown summary for static preview / offline fallback.' },
       metrics: {
         type: 'array',
         items: {
@@ -244,6 +200,7 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
       },
       files: {
         type: 'array',
+        description: 'Deliverable files inside /workspace shown in the Studio header for one-click Finder reveal.',
         items: {
           type: 'object',
           properties: {
@@ -255,75 +212,6 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
           additionalProperties: false,
         },
       },
-      backend: {
-        type: 'object',
-        description: 'Optional container HTTP backend for a live Hybrid Hi0 App.',
-        properties: {
-          port: { type: 'number', description: 'Container TCP port (1024-65535).' },
-          alias: { type: 'string', description: 'Registered DevPortProxy alias.' },
-          actionPath: { type: 'string', description: 'POST path for control events (default "/api/action").' },
-          healthPath: { type: 'string', description: 'GET path for liveness probe (default "/health").' },
-          modelPath: { type: 'string', description: 'Optional GET path returning JSON { modelBase64 } for live 3D GLB viewport loading.' },
-        },
-        additionalProperties: false,
-      },
-      controls: {
-        type: 'array',
-        description:
-          'Interactive studio controls bound to `backend` (sliders, selects, toggles, text, buttons, preset cards, material swatches, segmented pills).',
-        items: {
-          type: 'object',
-          properties: {
-            id: { type: 'string' },
-            label: { type: 'string' },
-            type: {
-              type: 'string',
-              enum: ['slider', 'select', 'toggle', 'button', 'text', 'cards', 'swatches', 'segmented'],
-            },
-            section: {
-              type: 'string',
-              enum: [
-                'design',
-                'material',
-                'light',
-                'render',
-                'looks',
-                'color',
-                'detail',
-                'export',
-                'model',
-                'drivers',
-                'chart',
-              ],
-            },
-            value: {},
-            min: { type: 'number' },
-            max: { type: 'number' },
-            step: { type: 'number' },
-            unit: { type: 'string' },
-            primary: { type: 'boolean' },
-            options: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  label: { type: 'string' },
-                  value: { type: 'string' },
-                  tag: { type: 'string' },
-                  color: { type: 'string' },
-                  accent: { type: 'string' },
-                  metallic: { type: 'boolean' },
-                },
-                required: ['label', 'value'],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ['id', 'label', 'type'],
-          additionalProperties: false,
-        },
-      },
-      state: { type: 'object', description: 'Optional initial control state map.' },
       openUrl: { type: 'string', description: 'Optional http/https URL for the Open button.' },
     },
     required: ['title'],
@@ -338,12 +226,12 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
 export const HI0_PRESENT_RPC_TOOL_DEFINITION = {
   name: HI0_MCP_PRESENT_RPC_TOOL_NAME,
   description:
-    'Internal MCP App bridge: proxy Hybrid Hi0 App health/model/action/reveal requests using scoped presentToken.',
+    'Internal MCP App bridge: proxy Deliverable Studio health checks, host Finder reveal, and desktop app handoff using scoped presentToken.',
   inputSchema: {
     type: 'object',
     properties: {
       presentToken: { type: 'string' },
-      kind: { type: 'string', enum: ['health', 'action', 'model', 'reveal'] },
+      kind: { type: 'string', enum: ['health', 'reveal', 'open_desktop_app'] },
       payload: { type: 'object' },
     },
     required: ['presentToken', 'kind'],
@@ -358,8 +246,8 @@ export function sanitizeBackendPath(raw: unknown, fallback: string): string | nu
   if (raw === undefined || raw === null || raw === '') return fallback;
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  if (!trimmed.startsWith('/') || trimmed.length > 256) return null;
-  if (/[\r\n\0\s]/.test(trimmed) || trimmed.includes('..') || trimmed.startsWith('//')) {
+  if (!trimmed.startsWith('/') || trimmed.length > 512) return null;
+  if (/[\r\n\0]/.test(trimmed) || trimmed.includes('..') || trimmed.startsWith('//')) {
     return null;
   }
   return trimmed;
@@ -429,43 +317,98 @@ function loadPreviewImageSnapshot(
   }
 }
 
-function loadPreviewModelSnapshot(
-  workspaceDir: string | undefined,
-  rawModelPath: string,
-): { modelBase64?: string; modelNote?: string } {
-  const fullPath = resolveConfinedWorkspaceFile(workspaceDir, rawModelPath);
-  if (!fullPath) {
-    return { modelNote: `3D model file not found in workspace: ${rawModelPath}` };
+function buildInjectedBridgeScript(baseHref: string): string {
+  const safeBaseHref = baseHref.replace(/["<>]/g, '');
+  const bridgeJs = `(function(){
+if(window.hi0&&window.hi0.__bridge)return;
+var pending={};var seq=0;var themeListeners=[];
+var hi0={
+  __bridge:true,
+  theme:'dark',
+  files:[],
+  onThemeChange:function(fn){if(typeof fn==='function'){themeListeners.push(fn);fn(hi0.theme);}},
+  _call:function(action,payload){
+    return new Promise(function(resolve){
+      var id='h'+(++seq)+'_'+Date.now();
+      pending[id]=resolve;
+      try{window.parent.postMessage({type:'hi0:bridge:req',id:id,action:action,payload:payload||{}},'*');}
+      catch(e){delete pending[id];resolve({ok:false,error:String(e)});}
+      setTimeout(function(){if(pending[id]){delete pending[id];resolve({ok:false,error:'timeout'});}},15000);
+    });
+  },
+  revealFile:function(path){return hi0._call('reveal',{path:String(path||'')});},
+  askAI:function(text,label){return hi0._call('ask_ai',{text:String(text||''),label:label?String(label):undefined});},
+  sendMessage:function(text){return hi0._call('send_message',{text:String(text||'')});},
+  openDesktopApp:function(app,args){return hi0._call('open_desktop_app',{app:String(app||''),args:Array.isArray(args)?args.map(String):[]});},
+  switchToDesktop:function(){return hi0._call('switch_to_desktop',{});},
+  openLink:function(url){return hi0._call('open_link',{url:String(url||'')});}
+};
+window.addEventListener('message',function(ev){
+  var d=ev.data;if(!d||typeof d!=='object')return;
+  if(d.type==='hi0:bridge:res'&&d.id&&pending[d.id]){var fn=pending[d.id];delete pending[d.id];fn(d.result||{ok:true});}
+  else if(d.type==='hi0:bridge:init'){
+    if(d.theme==='light'||d.theme==='dark'){hi0.theme=d.theme;document.documentElement.dataset.hi0Theme=d.theme;themeListeners.forEach(function(fn){try{fn(d.theme);}catch(_){}});}
+    if(Array.isArray(d.files))hi0.files=d.files;
   }
-  const ext = extname(fullPath).toLowerCase();
-  if (ext !== '.glb') {
-    return { modelNote: `Unsupported 3D model format (expected .glb): ${ext || 'unknown'}` };
+});
+window.hi0=hi0;
+try{window.parent.postMessage({type:'hi0:bridge:ready'},'*');}catch(_){}
+})();`;
+  return `<base href="${safeBaseHref}"><script>${bridgeJs}</script>`;
+}
+
+export function injectHi0BridgeIntoHtml(html: string, baseHref: string): string {
+  const snippet = buildInjectedBridgeScript(baseHref);
+  // Avoid adding duplicate <base> if the page already defines one
+  const hasBase = /<base\b/i.test(html);
+  const toInsert = hasBase ? snippet.replace(/<base[^>]*>/i, '') : snippet;
+  if (/<head\b[^>]*>/i.test(html)) {
+    return html.replace(/<head\b[^>]*>/i, (m) => `${m}\n${toInsert}`);
   }
-  try {
-    const st = statSync(fullPath);
-    if (!st.isFile()) return { modelNote: '3D model target is not a file.' };
-    if (st.size > MAX_INLINE_MODEL_BYTES) {
-      return {
-        modelNote: `3D model (${(st.size / 1024).toFixed(0)} KB) exceeds offline inline cap (${Math.round(MAX_INLINE_MODEL_BYTES / 1024)} KB); serve via backend.modelPath for live streaming.`,
-      };
-    }
-    const bytes = readFileSync(fullPath);
-    return { modelBase64: bytes.toString('base64') };
-  } catch {
-    return { modelNote: 'Failed to read 3D model.' };
+  if (/<html\b[^>]*>/i.test(html)) {
+    return html.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head>${toInsert}</head>`);
   }
+  return `${toInsert}\n${html}`;
+}
+
+function readRawRequestBody(req: IncomingMessage, maxBytes = MAX_PROXY_REQ_BODY_BYTES): Promise<Buffer> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on('data', (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        rejectPromise(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => resolvePromise(Buffer.concat(chunks)));
+    req.on('error', rejectPromise);
+  });
 }
 
 export interface McpPresentControllerDeps {
-  devPortProxy: Pick<DevPortProxyManager, 'resolveGuestBackendPort' | 'requestGuestJson'>;
+  devPortProxy: Pick<
+    DevPortProxyManager,
+    'resolveGuestBackendPort' | 'requestGuestJson' | 'requestGuestHttp'
+  >;
   grantStore: McpPresentGrantStore;
   getWorkspaceDir: () => string | undefined;
   getHttpOrigin: () => string;
   readJsonBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   revealWorkspaceFile?: (absoluteHostPath: string) => Promise<void>;
+  launchDesktopApp?: (app: string, args: string[]) => Promise<{ ok: boolean; error?: string }>;
+  onPresentationUpdated?: (snapshot: ActivePresentationSnapshot) => void;
 }
 
 export function createMcpPresentController(deps: McpPresentControllerDeps) {
+  let latestPresentation: ActivePresentationSnapshot | null = null;
+
+  const getLatestPresentation = (): ActivePresentationSnapshot | null => latestPresentation;
+
   const handlePresentToolCall = async (
     args: Record<string, unknown>,
     ctx: { sessionKey: string; userId: string },
@@ -487,125 +430,29 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
 
     const subtitle = typeof args.subtitle === 'string' ? args.subtitle.trim().slice(0, 200) : undefined;
     const markdown = typeof args.markdown === 'string' ? args.markdown.slice(0, 16_000) : undefined;
+    const height =
+      typeof args.height === 'number' && Number.isFinite(args.height)
+        ? Math.max(360, Math.min(780, Math.round(args.height)))
+        : undefined;
     const workspaceDir = deps.getWorkspaceDir();
 
     const imageSnap =
       typeof args.imagePath === 'string' && args.imagePath.trim()
         ? loadPreviewImageSnapshot(workspaceDir, args.imagePath.trim())
         : {};
-    const beforeImageSnap =
-      typeof args.beforeImagePath === 'string' && args.beforeImagePath.trim()
-        ? loadPreviewImageSnapshot(workspaceDir, args.beforeImagePath.trim())
-        : {};
-    const modelSnap =
-      typeof args.modelPath === 'string' && args.modelPath.trim()
-        ? loadPreviewModelSnapshot(workspaceDir, args.modelPath.trim())
-        : {};
-
-    const mediaMeta =
-      args.mediaMeta && typeof args.mediaMeta === 'object' && !Array.isArray(args.mediaMeta)
-        ? (() => {
-            const mm = args.mediaMeta as Record<string, unknown>;
-            const out: Record<string, unknown> = {};
-            if (typeof mm.width === 'number' && Number.isFinite(mm.width)) out.width = Math.round(mm.width);
-            if (typeof mm.height === 'number' && Number.isFinite(mm.height)) out.height = Math.round(mm.height);
-            if (typeof mm.format === 'string' && mm.format.trim()) out.format = mm.format.trim().slice(0, 24);
-            if (typeof mm.colorSpace === 'string' && mm.colorSpace.trim()) {
-              out.colorSpace = mm.colorSpace.trim().slice(0, 32);
-            }
-            return Object.keys(out).length > 0 ? out : undefined;
-          })()
-        : undefined;
-
-    const chart =
-      args.chart && typeof args.chart === 'object' && !Array.isArray(args.chart)
-        ? (() => {
-            const c = args.chart as Record<string, unknown>;
-            const xLabels = Array.isArray(c.xLabels)
-              ? c.xLabels.slice(0, 64).map((x) => String(x).slice(0, 24))
-              : [];
-            const rawSeries = Array.isArray(c.series) ? c.series : [];
-            const series = rawSeries
-              .filter(
-                (s): s is Record<string, unknown> =>
-                  Boolean(s && typeof s === 'object' && typeof (s as { id?: unknown }).id === 'string' && Array.isArray((s as { values?: unknown }).values)),
-              )
-              .slice(0, 8)
-              .map((s) => ({
-                id: String(s.id).slice(0, 40),
-                label: typeof s.label === 'string' ? s.label.slice(0, 48) : String(s.id).slice(0, 48),
-                ...(typeof s.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(s.color.trim())
-                  ? { color: s.color.trim() }
-                  : {}),
-                values: (s.values as unknown[]).slice(0, 64).map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)),
-                ...(typeof s.dashed === 'boolean' ? { dashed: s.dashed } : {}),
-              }));
-            if (xLabels.length === 0 || series.length === 0) return undefined;
-            const cType =
-              c.type === 'line' || c.type === 'bar' || c.type === 'stacked_bar' || c.type === 'area'
-                ? c.type
-                : 'area';
-            return {
-              type: cType,
-              ...(typeof c.title === 'string' && c.title.trim() ? { title: c.title.trim().slice(0, 80) } : {}),
-              xLabels,
-              ...(typeof c.yPrefix === 'string' ? { yPrefix: c.yPrefix.slice(0, 8) } : {}),
-              ...(typeof c.ySuffix === 'string' ? { ySuffix: c.ySuffix.slice(0, 8) } : {}),
-              series,
-            };
-          })()
-        : undefined;
-
-    const table =
-      args.table && typeof args.table === 'object' && !Array.isArray(args.table)
-        ? (() => {
-            const t = args.table as Record<string, unknown>;
-            const rawCols = Array.isArray(t.columns) ? t.columns : [];
-            const columns = rawCols
-              .filter(
-                (col): col is Record<string, unknown> =>
-                  Boolean(col && typeof col === 'object' && typeof (col as { key?: unknown }).key === 'string'),
-              )
-              .slice(0, 16)
-              .map((col) => ({
-                key: String(col.key).slice(0, 40),
-                label: typeof col.label === 'string' ? col.label.slice(0, 40) : String(col.key).slice(0, 40),
-                ...(col.align === 'left' || col.align === 'right' ? { align: col.align } : {}),
-                ...(col.format === 'text' || col.format === 'currency' || col.format === 'percent' || col.format === 'number'
-                  ? { format: col.format }
-                  : {}),
-              }));
-            const rawRows = Array.isArray(t.rows) ? t.rows : [];
-            const rows = rawRows
-              .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object' && !Array.isArray(r)))
-              .slice(0, 60)
-              .map((r) => {
-                const row: Record<string, string | number | boolean | null> = {};
-                for (const col of columns) {
-                  const v = r[col.key];
-                  if (v === null || v === undefined) row[col.key] = null;
-                  else if (typeof v === 'number' && Number.isFinite(v)) row[col.key] = v;
-                  else if (typeof v === 'boolean') row[col.key] = v;
-                  else row[col.key] = String(v).slice(0, 80);
-                }
-                return row;
-              });
-            if (columns.length === 0) return undefined;
-            return {
-              ...(typeof t.title === 'string' && t.title.trim() ? { title: t.title.trim().slice(0, 80) } : {}),
-              columns,
-              rows,
-            };
-          })()
-        : undefined;
 
     const metrics = Array.isArray(args.metrics)
       ? args.metrics
           .filter(
             (m): m is { label: string; value: string; delta?: string } =>
-              Boolean(m && typeof m === 'object' && typeof (m as { label?: unknown }).label === 'string' && typeof (m as { value?: unknown }).value === 'string'),
+              Boolean(
+                m &&
+                  typeof m === 'object' &&
+                  typeof (m as { label?: unknown }).label === 'string' &&
+                  typeof (m as { value?: unknown }).value === 'string',
+              ),
           )
-          .slice(0, 8)
+          .slice(0, 6)
           .map((m) => ({
             label: m.label.slice(0, 64),
             value: m.value.slice(0, 64),
@@ -639,42 +486,31 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
           })
       : undefined;
 
-    const controls = Array.isArray(args.controls) ? args.controls.slice(0, 24) : undefined;
-    const initialState =
-      args.state && typeof args.state === 'object' && !Array.isArray(args.state)
-        ? (args.state as Record<string, unknown>)
-        : undefined;
-
-    let presentMeta: PresentBackendMeta | undefined;
-    let hasBackend = false;
+    let presentMeta: PresentAppMeta | undefined;
+    let hasApp = false;
     let openUrl = sanitizeOpenUrl(args.openUrl);
 
-    if (args.backend && typeof args.backend === 'object' && !Array.isArray(args.backend)) {
-      const b = args.backend as {
+    if (args.app && typeof args.app === 'object' && !Array.isArray(args.app)) {
+      const a = args.app as {
         port?: unknown;
         alias?: unknown;
-        actionPath?: unknown;
+        path?: unknown;
         healthPath?: unknown;
-        modelPath?: unknown;
       };
-      const actionPath = sanitizeBackendPath(b.actionPath, '/api/action');
-      const healthPath = sanitizeBackendPath(b.healthPath, '/health');
-      const modelPath =
-        b.modelPath !== undefined && b.modelPath !== null && b.modelPath !== ''
-          ? sanitizeBackendPath(b.modelPath, '')
-          : undefined;
-      if (!actionPath || !healthPath || modelPath === null) {
-        const err = { ok: false, error: 'Invalid backend actionPath, healthPath, or modelPath.' };
+      const entryPath = sanitizeBackendPath(a.path, '/');
+      const healthPath = sanitizeBackendPath(a.healthPath, '/health');
+      if (!entryPath || !healthPath) {
+        const err = { ok: false, error: 'Invalid app.path or app.healthPath.' };
         return {
           isError: true,
           content: [{ type: 'text', text: JSON.stringify(err) }],
           structuredContent: err,
         };
       }
-      const rawPort = typeof b.port === 'number' && Number.isInteger(b.port) ? b.port : undefined;
-      const rawAlias = typeof b.alias === 'string' ? b.alias.trim() : undefined;
+      const rawPort = typeof a.port === 'number' && Number.isInteger(a.port) ? a.port : undefined;
+      const rawAlias = typeof a.alias === 'string' ? a.alias.trim() : undefined;
       if (rawPort !== undefined && !isValidDevPort(rawPort)) {
-        const err = { ok: false, error: `Invalid or reserved backend port: ${rawPort}` };
+        const err = { ok: false, error: `Invalid or reserved app port: ${rawPort}` };
         return {
           isError: true,
           content: [{ type: 'text', text: JSON.stringify(err) }],
@@ -686,7 +522,7 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         alias: rawAlias,
       });
       if (!resolvedPort) {
-        const err = { ok: false, error: 'Unable to resolve container backend port or alias.' };
+        const err = { ok: false, error: 'Unable to resolve container app port or alias.' };
         return {
           isError: true,
           content: [{ type: 'text', text: JSON.stringify(err) }],
@@ -698,27 +534,28 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         sessionKey: ctx.sessionKey,
         userId: ctx.userId,
         targetPort: resolvedPort,
-        actionPath,
+        entryPath,
         healthPath,
-        ...(modelPath ? { modelPath } : {}),
       });
       const httpUrl = deps.getHttpOrigin().replace(/\/+$/, '');
+      const normalizedEntry = entryPath.startsWith('/') ? entryPath : `/${entryPath}`;
+      const frameUrl = `${httpUrl}/api/mcp-app-proxy/frame/${grant.token}${normalizedEntry}`;
       presentMeta = {
         httpUrl,
+        frameUrl,
         token: grant.token,
         expiresAt: grant.expiresAt,
         port: resolvedPort,
-        actionPath,
+        entryPath: normalizedEntry,
         healthPath,
-        ...(modelPath ? { modelPath } : {}),
       };
-      hasBackend = true;
+      hasApp = true;
       if (!openUrl) {
         try {
           const parsedHub = new URL(httpUrl);
           if (parsedHub.hostname === '127.0.0.1' || parsedHub.hostname === 'localhost') {
             const label = rawAlias || String(resolvedPort);
-            openUrl = `http://${label}.hi0.localhost${parsedHub.port ? `:${parsedHub.port}` : ''}`;
+            openUrl = `http://${label}.hi0.localhost${parsedHub.port ? `:${parsedHub.port}` : ''}${normalizedEntry}`;
           }
         } catch {
           // Leave openUrl unset
@@ -726,56 +563,56 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       }
     }
 
-    const kind: 'preview' | 'hybrid_app' =
-      args.kind === 'hybrid_app' || hasBackend || (controls && controls.length > 0)
-        ? 'hybrid_app'
-        : 'preview';
-    const layout: 'card' | 'studio_3d' | 'studio_media' | 'studio_data' =
-      args.layout === 'studio_3d' || args.layout === 'studio_media' || args.layout === 'studio_data'
-        ? args.layout
-        : 'card';
+    const kind: 'app' | 'card' = hasApp ? 'app' : 'card';
+    const presentationId = `pres_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
 
-    const previewNote =
-      [imageSnap.previewNote, beforeImageSnap.previewNote, modelSnap.modelNote].filter(Boolean).join(' · ') ||
-      undefined;
-
-    const structuredContent: Record<string, unknown> = {
-      ok: true,
+    const snapshot: ActivePresentationSnapshot = {
+      id: presentationId,
+      createdAt: Date.now(),
       kind,
-      layout,
       title,
       ...(subtitle ? { subtitle } : {}),
+      ...(height ? { height } : {}),
+      ...(presentMeta ? { frameUrl: presentMeta.frameUrl, token: presentMeta.token, port: presentMeta.port } : {}),
       ...(imageSnap.previewDataUrl ? { previewDataUrl: imageSnap.previewDataUrl } : {}),
-      ...(beforeImageSnap.previewDataUrl ? { beforePreviewDataUrl: beforeImageSnap.previewDataUrl } : {}),
-      ...(modelSnap.modelBase64 ? { modelBase64: modelSnap.modelBase64 } : {}),
-      ...(mediaMeta ? { mediaMeta } : {}),
-      ...(chart ? { chart } : {}),
-      ...(table ? { table } : {}),
-      ...(previewNote ? { previewNote } : {}),
+      ...(imageSnap.previewNote ? { previewNote: imageSnap.previewNote } : {}),
       ...(markdown ? { markdown } : {}),
       ...(metrics && metrics.length > 0 ? { metrics } : {}),
       ...(files && files.length > 0 ? { files } : {}),
-      ...(controls && controls.length > 0 ? { controls } : {}),
-      ...(initialState ? { state: initialState } : {}),
       ...(openUrl ? { openUrl } : {}),
-      hasBackend,
+      hasApp,
     };
 
-    // Model-visible summary MUST NEVER contain previewDataUrl/modelBase64 bloat or scoped presentToken
+    latestPresentation = snapshot;
+    deps.onPresentationUpdated?.(snapshot);
+
+    const structuredContent: Record<string, unknown> = {
+      ok: true,
+      id: presentationId,
+      kind,
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      ...(height ? { height } : {}),
+      ...(imageSnap.previewDataUrl ? { previewDataUrl: imageSnap.previewDataUrl } : {}),
+      ...(imageSnap.previewNote ? { previewNote: imageSnap.previewNote } : {}),
+      ...(markdown ? { markdown } : {}),
+      ...(metrics && metrics.length > 0 ? { metrics } : {}),
+      ...(files && files.length > 0 ? { files } : {}),
+      ...(openUrl ? { openUrl } : {}),
+      hasApp,
+    };
+
+    // Model-visible summary MUST NEVER contain previewDataUrl bloat or scoped presentToken
     const modelSummary = {
       ok: true,
       presented: true,
       kind,
-      layout,
       title,
       ...(subtitle ? { subtitle } : {}),
+      hasApp,
+      ...(presentMeta ? { port: presentMeta.port, entryPath: presentMeta.entryPath } : {}),
       hasPreviewImage: Boolean(imageSnap.previewDataUrl),
-      hasBeforeImage: Boolean(beforeImageSnap.previewDataUrl),
-      has3dModel: Boolean(modelSnap.modelBase64 || presentMeta?.modelPath),
-      hasChart: Boolean(chart),
-      hasTable: Boolean(table),
-      ...(previewNote ? { previewNote } : {}),
-      hasBackend,
+      ...(imageSnap.previewNote ? { previewNote: imageSnap.previewNote } : {}),
       ...(files && files.length > 0 ? { files: files.map((f) => f.path) } : {}),
     };
 
@@ -789,13 +626,14 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
 
   const executeRpcForGrant = async (
     token: string | null | undefined,
-    kind: 'health' | 'action' | 'model' | 'reveal',
+    kind: 'health' | 'reveal' | 'open_desktop_app',
     payload?: Record<string, unknown>,
   ): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> => {
     const grant = deps.grantStore.validate(token);
     if (!grant) {
       return { ok: false, status: 403, error: 'INVALID_PRESENT_TOKEN: Scoped present token required.' };
     }
+
     if (kind === 'reveal') {
       if (!deps.revealWorkspaceFile) {
         return { ok: false, status: 501, error: 'Host file reveal is unavailable in this environment.' };
@@ -812,27 +650,54 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         return { ok: false, status: 500, error: (err as Error).message };
       }
     }
-    if (kind === 'model' && !grant.modelPath) {
-      return { ok: false, status: 404, error: 'No live 3D modelPath configured for this presentation.' };
+
+    if (kind === 'open_desktop_app') {
+      if (!deps.launchDesktopApp) {
+        return { ok: false, status: 501, error: 'Desktop app launch is unavailable in this environment.' };
+      }
+      const appId = typeof payload?.app === 'string' ? payload.app.trim() : '';
+      if (!appId || !SAFE_APP_ID_RE.test(appId)) {
+        return { ok: false, status: 400, error: 'Invalid desktop app identifier.' };
+      }
+      const rawArgs = Array.isArray(payload?.args) ? payload.args.slice(0, 8) : [];
+      const safeArgs: string[] = [];
+      for (const item of rawArgs) {
+        if (typeof item !== 'string') continue;
+        const s = item.trim();
+        if (!s || s.length > 512 || /[\r\n\0]/.test(s)) continue;
+        safeArgs.push(s);
+      }
+      const res = await deps.launchDesktopApp(appId, safeArgs);
+      return res.ok
+        ? { ok: true, status: 200, data: { ok: true, app: appId } }
+        : { ok: false, status: 502, error: res.error || `Failed to launch ${appId}` };
     }
-    const targetPath =
-      kind === 'health'
-        ? grant.healthPath
-        : kind === 'model'
-          ? grant.modelPath!
-          : grant.actionPath;
-    const res = await deps.devPortProxy.requestGuestJson(grant.targetPort, {
-      method: kind === 'action' ? 'POST' : 'GET',
-      path: targetPath,
-      ...(kind === 'action' ? { body: payload ?? {} } : {}),
-      timeoutMs: kind === 'action' ? 25_000 : 12_000,
-      maxResponseBytes: 4 * 1024 * 1024,
+
+    // Health check: try configured healthPath first; if 404 (e.g. plain static HTTP server), fall back to entryPath
+    const healthRes = await deps.devPortProxy.requestGuestHttp(grant.targetPort, {
+      method: 'GET',
+      path: grant.healthPath,
+      timeoutMs: 3_500,
+      maxResponseBytes: 512 * 1024,
     });
+    if (healthRes.ok) {
+      return { ok: true, status: 200, data: { ok: true, port: grant.targetPort } };
+    }
+    if (healthRes.status === 404 && grant.entryPath !== grant.healthPath) {
+      const entryRes = await deps.devPortProxy.requestGuestHttp(grant.targetPort, {
+        method: 'GET',
+        path: grant.entryPath,
+        timeoutMs: 3_500,
+        maxResponseBytes: 512 * 1024,
+      });
+      if (entryRes.ok) {
+        return { ok: true, status: 200, data: { ok: true, port: grant.targetPort } };
+      }
+    }
     return {
-      ok: res.ok,
-      status: res.status,
-      ...(res.data !== undefined ? { data: res.data } : {}),
-      ...(res.error ? { error: res.error } : {}),
+      ok: false,
+      status: healthRes.status || 502,
+      error: healthRes.error || `App backend unavailable (HTTP ${healthRes.status})`,
     };
   };
 
@@ -840,127 +705,224 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     isError: boolean;
     content: Array<Record<string, unknown>>;
     structuredContent: Record<string, unknown>;
-    _meta: Record<string, unknown>;
   }> => {
-    const token = typeof args.presentToken === 'string' ? args.presentToken : undefined;
-    const kind =
-      args.kind === 'health'
-        ? 'health'
-        : args.kind === 'action'
-          ? 'action'
-          : args.kind === 'model'
-            ? 'model'
-            : args.kind === 'reveal'
-              ? 'reveal'
-              : null;
-    if (!kind) {
+    const token = typeof args.presentToken === 'string' ? args.presentToken.trim() : '';
+    const kind = args.kind;
+    if (kind !== 'health' && kind !== 'reveal' && kind !== 'open_desktop_app') {
       const err = {
         ok: false,
-        error: 'Invalid hi0_present_rpc kind (expected "health", "action", "model", or "reveal").',
+        error: 'Invalid hi0_present_rpc kind (expected "health", "reveal", or "open_desktop_app").',
       };
       return {
         isError: true,
         content: [{ type: 'text', text: JSON.stringify(err) }],
         structuredContent: err,
-        _meta: {},
       };
     }
     const payload =
       args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload)
         ? (args.payload as Record<string, unknown>)
         : undefined;
-    const result = await executeRpcForGrant(token, kind, payload);
+    const res = await executeRpcForGrant(token, kind, payload);
+    const out = res.ok
+      ? { ok: true, status: res.status, data: res.data }
+      : { ok: false, status: res.status, error: res.error ?? 'Proxy request failed' };
     return {
-      isError: !result.ok,
-      content: [{ type: 'text', text: JSON.stringify(result) }],
-      structuredContent: result,
-      _meta: {},
+      isError: !res.ok,
+      content: [{ type: 'text', text: JSON.stringify(out) }],
+      structuredContent: out,
     };
+  };
+
+  const writeCorsJson = (
+    req: IncomingMessage,
+    res: ServerResponse,
+    status: number,
+    payload: unknown,
+  ): void => {
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    } else {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Hi0-Present-Token');
+    res.setHeader('Cache-Control', 'no-store');
+    res.statusCode = status;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify(payload));
   };
 
   const handleHttpProxyRequest = async (
     req: IncomingMessage,
     res: ServerResponse,
-    pathname: string,
+    url: URL,
   ): Promise<boolean> => {
+    // 1. Token-scoped Open Hybrid App reverse proxy: /api/mcp-app-proxy/frame/<token>[/<subpath>]
+    const framePrefix = '/api/mcp-app-proxy/frame/';
+    if (url.pathname.startsWith(framePrefix)) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, X-Requested-With');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      if (req.method === 'OPTIONS') {
+        res.statusCode = 204;
+        res.end();
+        return true;
+      }
+
+      const rest = url.pathname.slice(framePrefix.length);
+      const slashIdx = rest.indexOf('/');
+      const token = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+      const subPathRaw = slashIdx === -1 ? '/' : rest.slice(slashIdx);
+      const grant = deps.grantStore.validate(token);
+      if (!grant) {
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end('Invalid or expired Hi0 Studio session token.');
+        return true;
+      }
+
+      const subPath = sanitizeBackendPath(subPathRaw, '/');
+      if (!subPath) {
+        res.statusCode = 400;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end('Invalid studio asset path.');
+        return true;
+      }
+
+      const methodRaw = (req.method ?? 'GET').toUpperCase();
+      if (
+        methodRaw !== 'GET' &&
+        methodRaw !== 'POST' &&
+        methodRaw !== 'PUT' &&
+        methodRaw !== 'PATCH' &&
+        methodRaw !== 'DELETE' &&
+        methodRaw !== 'HEAD'
+      ) {
+        res.statusCode = 405;
+        res.end('Method not allowed');
+        return true;
+      }
+
+      let reqBody: Buffer | undefined;
+      if (methodRaw !== 'GET' && methodRaw !== 'HEAD') {
+        try {
+          reqBody = await readRawRequestBody(req);
+        } catch (err) {
+          res.statusCode = 413;
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.end((err as Error).message);
+          return true;
+        }
+      }
+
+      const fwdHeaders: Record<string, string> = {};
+      if (typeof req.headers['content-type'] === 'string') {
+        fwdHeaders['Content-Type'] = req.headers['content-type'];
+      }
+      if (typeof req.headers.accept === 'string') {
+        fwdHeaders['Accept'] = req.headers.accept;
+      }
+
+      const targetPath = `${subPath}${url.search || ''}`;
+      const upstream = await deps.devPortProxy.requestGuestHttp(grant.targetPort, {
+        method: methodRaw,
+        path: targetPath,
+        headers: fwdHeaders,
+        body: reqBody,
+        timeoutMs: 25_000,
+        maxResponseBytes: 8 * 1024 * 1024,
+      });
+
+      res.statusCode = upstream.status || 502;
+      const contentType = upstream.contentType || 'application/octet-stream';
+      res.setHeader('Content-Type', contentType);
+
+      if (methodRaw === 'HEAD') {
+        res.end();
+        return true;
+      }
+
+      if (upstream.ok && /^text\/html\b/i.test(contentType)) {
+        // Compute base href directory inside /api/mcp-app-proxy/frame/<token>/...
+        const dirPath = subPath.endsWith('/') ? subPath : subPath.slice(0, subPath.lastIndexOf('/') + 1) || '/';
+        const baseHref = `${framePrefix}${token}${dirPath}`;
+        const htmlText = upstream.body.toString('utf8');
+        const injected = injectHi0BridgeIntoHtml(htmlText, baseHref);
+        res.end(injected, 'utf8');
+        return true;
+      }
+
+      res.end(upstream.body);
+      return true;
+    }
+
+    // 2. Scoped JSON RPC helper endpoints: health / reveal / open-desktop
     if (
-      pathname !== '/api/mcp-app-proxy/health' &&
-      pathname !== '/api/mcp-app-proxy/action' &&
-      pathname !== '/api/mcp-app-proxy/model' &&
-      pathname !== '/api/mcp-app-proxy/reveal'
+      url.pathname !== '/api/mcp-app-proxy/health' &&
+      url.pathname !== '/api/mcp-app-proxy/reveal' &&
+      url.pathname !== '/api/mcp-app-proxy/open-desktop'
     ) {
       return false;
     }
 
-    const corsHeaders: Record<string, string> = {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Hi0-Present-Token',
-      Vary: 'Origin',
-    };
-
     if (req.method === 'OPTIONS') {
-      res.writeHead(204, corsHeaders);
+      const origin = req.headers.origin;
+      if (origin) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+      } else {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+      }
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Hi0-Present-Token');
+      res.statusCode = 204;
       res.end();
       return true;
     }
 
-    const tokenHeader = req.headers['x-hi0-present-token'];
-    const token = typeof tokenHeader === 'string' ? tokenHeader.trim() : '';
+    const headerToken = req.headers['x-hi0-present-token'];
+    const token =
+      (Array.isArray(headerToken) ? headerToken[0] : headerToken)?.trim() ||
+      url.searchParams.get('token')?.trim() ||
+      '';
 
-    const writeCorsJson = (status: number, body: unknown) => {
-      const raw = JSON.stringify(body);
-      res.writeHead(status, {
-        ...corsHeaders,
-        'Content-Type': 'application/json; charset=utf-8',
-        'Content-Length': Buffer.byteLength(raw),
-      });
-      res.end(raw);
-    };
-
-    if (pathname === '/api/mcp-app-proxy/health' && req.method === 'GET') {
-      const r = await executeRpcForGrant(token, 'health');
-      writeCorsJson(r.status === 403 ? 403 : r.ok ? 200 : r.status, r);
-      return true;
-    }
-
-    if (pathname === '/api/mcp-app-proxy/model' && req.method === 'GET') {
-      const r = await executeRpcForGrant(token, 'model');
-      writeCorsJson(r.status === 403 ? 403 : r.ok ? 200 : r.status, r);
-      return true;
-    }
-
-    if (pathname === '/api/mcp-app-proxy/reveal' && req.method === 'POST') {
-      let body: Record<string, unknown>;
-      try {
-        body = await deps.readJsonBody(req);
-      } catch {
-        writeCorsJson(400, { ok: false, error: 'Invalid JSON request body' });
+    if (url.pathname === '/api/mcp-app-proxy/health') {
+      if (req.method !== 'GET') {
+        writeCorsJson(req, res, 405, { ok: false, error: 'Method not allowed' });
         return true;
       }
-      const r = await executeRpcForGrant(token, 'reveal', body);
-      writeCorsJson(r.status === 403 ? 403 : r.ok ? 200 : r.status, r);
+      const result = await executeRpcForGrant(token, 'health');
+      writeCorsJson(req, res, result.ok ? 200 : result.status, result);
       return true;
     }
 
-    if (pathname === '/api/mcp-app-proxy/action' && req.method === 'POST') {
-      let body: Record<string, unknown>;
-      try {
-        body = await deps.readJsonBody(req);
-      } catch {
-        writeCorsJson(400, { ok: false, error: 'Invalid JSON request body' });
-        return true;
-      }
-      const r = await executeRpcForGrant(token, 'action', body);
-      writeCorsJson(r.status === 403 ? 403 : r.ok ? 200 : r.status, r);
+    if (req.method !== 'POST') {
+      writeCorsJson(req, res, 405, { ok: false, error: 'Method not allowed' });
       return true;
     }
 
-    writeCorsJson(405, { ok: false, error: 'Method not allowed' });
+    let body: Record<string, unknown>;
+    try {
+      body = await deps.readJsonBody(req);
+    } catch (err) {
+      writeCorsJson(req, res, 400, { ok: false, error: (err as Error).message });
+      return true;
+    }
+
+    const kind = url.pathname === '/api/mcp-app-proxy/reveal' ? 'reveal' : 'open_desktop_app';
+    const result = await executeRpcForGrant(token, kind, body);
+    writeCorsJson(req, res, result.ok ? 200 : result.status, result);
     return true;
   };
 
   return {
+    getLatestPresentation,
     handlePresentToolCall,
     handlePresentRpcToolCall,
     handleHttpProxyRequest,

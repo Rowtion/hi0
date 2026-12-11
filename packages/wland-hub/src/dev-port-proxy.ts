@@ -188,6 +188,24 @@ function buildForwardedRawHeaders(
   return `${lines.join('\r\n')}\r\n\r\n`;
 }
 
+export interface GuestHttpRequestOptions {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD';
+  path: string;
+  headers?: Record<string, string>;
+  body?: Buffer;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+}
+
+export interface GuestHttpResponse {
+  ok: boolean;
+  status: number;
+  contentType: string;
+  body: Buffer;
+  headers?: Record<string, string>;
+  error?: string;
+}
+
 export interface GuestJsonRequestOptions {
   method: 'GET' | 'POST';
   path: string;
@@ -228,6 +246,18 @@ export interface DevPortProxyManagerOptions {
       maxResponseBytes: number;
     },
   ) => Promise<GuestJsonResponse>;
+  /** Optional fallback raw HTTP request path when a legacy container image lacks `CONNECT /dev/tunnel`. */
+  requestGuestHttpFallback?: (
+    guestPort: number,
+    options: {
+      method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD';
+      path: string;
+      headers?: Record<string, string>;
+      body?: Buffer;
+      timeoutMs: number;
+      maxResponseBytes: number;
+    },
+  ) => Promise<GuestHttpResponse>;
 }
 
 interface ActiveHostForward {
@@ -246,6 +276,7 @@ export class DevPortProxyManager {
     guestPort: number,
   ) => Promise<{ socket: net.Socket; initialData: Buffer }>;
   private readonly requestGuestJsonFallback?: DevPortProxyManagerOptions['requestGuestJsonFallback'];
+  private readonly requestGuestHttpFallback?: DevPortProxyManagerOptions['requestGuestHttpFallback'];
 
   private readonly aliases = new Map<string, number>();
   private readonly forwards = new Map<number, ActiveHostForward>();
@@ -259,6 +290,7 @@ export class DevPortProxyManager {
     this.fetchGuestPortsOverride = options.fetchGuestPorts;
     this.openTunnelOverride = options.openTunnel;
     this.requestGuestJsonFallback = options.requestGuestJsonFallback;
+    this.requestGuestHttpFallback = options.requestGuestHttpFallback;
     this.loadPersistedAliases();
   }
 
@@ -883,6 +915,182 @@ export class DevPortProxyManager {
       });
       if (payload) {
         req.write(payload);
+      }
+      req.end();
+    });
+  }
+
+  /**
+   * Issue a single bounded raw HTTP request (HTML/CSS/JS/binary/JSON) to a guest container port.
+   * Powers the open Hybrid App iframe reverse proxy (`/api/mcp-app-proxy/frame/<token>/*`)
+   * with automatic legacy container fallback when `CONNECT /dev/tunnel` is unavailable.
+   */
+  async requestGuestHttp(
+    guestPort: number,
+    options: GuestHttpRequestOptions,
+  ): Promise<GuestHttpResponse> {
+    if (!isValidDevPort(guestPort)) {
+      return {
+        ok: false,
+        status: 400,
+        contentType: 'text/plain; charset=utf-8',
+        body: Buffer.from(`Invalid or reserved guest port: ${guestPort}`),
+        error: `Invalid or reserved guest port: ${guestPort}`,
+      };
+    }
+    const timeoutMs = Math.max(500, Math.min(30_000, options.timeoutMs ?? 15_000));
+    const maxBytes = Math.max(1024, Math.min(8 * 1024 * 1024, options.maxResponseBytes ?? 6 * 1024 * 1024));
+
+    if (this.requestGuestHttpFallback && Date.now() < this.legacyTunnelFallbackUntil) {
+      return await this.requestGuestHttpFallback(guestPort, {
+        method: options.method,
+        path: options.path,
+        headers: options.headers,
+        body: options.body,
+        timeoutMs,
+        maxResponseBytes: maxBytes,
+      });
+    }
+
+    let tunnel: { socket: net.Socket; initialData: Buffer };
+    try {
+      tunnel = await this.openTunnel(guestPort);
+    } catch (err) {
+      if (this.requestGuestHttpFallback && isLegacyTunnelUnsupportedError(err)) {
+        this.legacyTunnelFallbackUntil = Date.now() + 30_000;
+        return await this.requestGuestHttpFallback(guestPort, {
+          method: options.method,
+          path: options.path,
+          headers: options.headers,
+          body: options.body,
+          timeoutMs,
+          maxResponseBytes: maxBytes,
+        });
+      }
+      const msg = (err as Error).message;
+      return {
+        ok: false,
+        status: 502,
+        contentType: 'text/plain; charset=utf-8',
+        body: Buffer.from(msg),
+        error: msg,
+      };
+    }
+
+    return await new Promise((resolvePromise) => {
+      let settled = false;
+      const done = (result: GuestHttpResponse) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          tunnel.socket.destroy();
+        } catch {
+          // Ignore destroy error
+        }
+        resolvePromise(result);
+      };
+
+      const timer = setTimeout(() => {
+        done({
+          ok: false,
+          status: 504,
+          contentType: 'text/plain; charset=utf-8',
+          body: Buffer.from(`Guest backend timed out after ${timeoutMs}ms`),
+          error: `Guest backend timed out after ${timeoutMs}ms`,
+        });
+      }, timeoutMs);
+      timer.unref?.();
+
+      const headers: Record<string, string | number> = {
+        Host: `127.0.0.1:${guestPort}`,
+        Connection: 'close',
+      };
+      if (options.headers) {
+        for (const [k, v] of Object.entries(options.headers)) {
+          const low = k.toLowerCase();
+          if (low === 'host' || low === 'connection' || low === 'content-length' || low === 'accept-encoding') {
+            continue;
+          }
+          headers[k] = v;
+        }
+      }
+      if (options.body && options.body.length > 0 && options.method !== 'GET' && options.method !== 'HEAD') {
+        headers['Content-Length'] = options.body.length;
+      }
+
+      const req = http.request(
+        {
+          method: options.method,
+          path: options.path,
+          headers,
+          createConnection: () => {
+            if (tunnel.initialData.length > 0) {
+              tunnel.socket.unshift(tunnel.initialData);
+            }
+            return tunnel.socket;
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          let total = 0;
+          res.on('data', (chunk: Buffer | string) => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            total += buf.length;
+            if (total > maxBytes) {
+              res.destroy();
+              done({
+                ok: false,
+                status: 502,
+                contentType: 'text/plain; charset=utf-8',
+                body: Buffer.from('Guest backend response exceeded size limit'),
+                error: 'Guest backend response exceeded size limit',
+              });
+              return;
+            }
+            chunks.push(buf);
+          });
+          res.on('end', () => {
+            const status = res.statusCode ?? 502;
+            const ct =
+              typeof res.headers['content-type'] === 'string' && res.headers['content-type'].trim()
+                ? res.headers['content-type']
+                : 'application/octet-stream';
+            const outHeaders: Record<string, string> = {};
+            for (const [hk, hv] of Object.entries(res.headers)) {
+              if (typeof hv === 'string') outHeaders[hk.toLowerCase()] = hv;
+            }
+            done({
+              ok: status >= 200 && status < 400,
+              status,
+              contentType: ct,
+              body: Buffer.concat(chunks),
+              headers: outHeaders,
+            });
+          });
+          res.on('error', (err) => {
+            done({
+              ok: false,
+              status: 502,
+              contentType: 'text/plain; charset=utf-8',
+              body: Buffer.from(err.message),
+              error: err.message,
+            });
+          });
+        },
+      );
+
+      req.on('error', (err) => {
+        done({
+          ok: false,
+          status: 502,
+          contentType: 'text/plain; charset=utf-8',
+          body: Buffer.from(err.message),
+          error: err.message,
+        });
+      });
+      if (options.body && options.body.length > 0 && options.method !== 'GET' && options.method !== 'HEAD') {
+        req.write(options.body);
       }
       req.end();
     });

@@ -9,6 +9,7 @@ import {
   HI0_MCP_PRESENT_RESOURCE_URI,
   HI0_PRESENT_RPC_TOOL_DEFINITION,
   HI0_PRESENT_TOOL_DEFINITION,
+  type ActivePresentationSnapshot,
 } from './mcp-present.js';
 import type { McpToolSchemaDescriptor } from './mcp-runtime.js';
 import type { ShadowCompositor } from './shadow-compositor.js';
@@ -238,8 +239,21 @@ export function buildToolListForClient(
   });
 
   if (profile !== 'none') {
+    const presentTool: McpAppToolListItem =
+      profile === 'antigravity'
+        ? {
+            ...(HI0_PRESENT_TOOL_DEFINITION as unknown as McpAppToolListItem),
+            _meta: {
+              ui: { resourceUri: HI0_MCP_APP_RESOURCE_URI },
+              'ui/resourceUri': HI0_MCP_APP_RESOURCE_URI,
+              'com.google.antigravity/ui': {
+                entrypoints: [{ type: 'aux_pane', title: 'Hi0 Computer' }],
+              },
+            },
+          }
+        : (HI0_PRESENT_TOOL_DEFINITION as unknown as McpAppToolListItem);
     mapped.push(
-      HI0_PRESENT_TOOL_DEFINITION as unknown as McpAppToolListItem,
+      presentTool,
       ...APP_ONLY_TOOL_DEFINITIONS,
       HI0_PRESENT_RPC_TOOL_DEFINITION as unknown as McpAppToolListItem,
     );
@@ -414,30 +428,31 @@ export function buildMcpAppResourceDescriptors(httpOrigin: string): Array<{
   mimeType: string;
   _meta: Record<string, unknown>;
 }> {
-  const { connectDomains } = resolveMcpAppCspDomains(httpOrigin);
+  const { httpOrigin: cspHttpOrigin, connectDomains } = resolveMcpAppCspDomains(httpOrigin);
+  const frameDomains = [cspHttpOrigin];
   return [
     {
       uri: HI0_MCP_APP_RESOURCE_URI,
-      name: 'Hi0 Computer Live Window',
+      name: 'Hi0 Computer Live Stage',
       description:
-        'Interactive live active-window viewer for Hi0 Computer with one-click Human Takeover and Hand Back.',
+        'Unified right-pane stage for Hi0 Computer: seamlessly switches between custom Deliverable Studios and the live Linux Desktop with Human Takeover.',
       mimeType: MCP_APP_MIME_TYPE,
       _meta: {
         ui: {
-          csp: { connectDomains },
+          csp: { connectDomains, frameDomains },
           prefersBorder: false,
         },
       },
     },
     {
       uri: HI0_MCP_PRESENT_RESOURCE_URI,
-      name: 'Hi0 Deliverable & Hybrid App Card',
+      name: 'Hi0 Deliverable Studio',
       description:
-        'Inline deliverable preview and interactive Hybrid Hi0 App studio card with offline snapshot fallback.',
+        'Inline Deliverable Studio container for chat-only hosts with offline snapshot fallback.',
       mimeType: MCP_APP_MIME_TYPE,
       _meta: {
         ui: {
-          csp: { connectDomains },
+          csp: { connectDomains, frameDomains },
           prefersBorder: true,
         },
       },
@@ -474,7 +489,8 @@ export function readHi0McpAppResourceByUri(
   } catch {
     return null;
   }
-  const { connectDomains } = resolveMcpAppCspDomains(httpOrigin);
+  const { httpOrigin: cspHttpOrigin, connectDomains } = resolveMcpAppCspDomains(httpOrigin);
+  const frameDomains = [cspHttpOrigin];
   return {
     contents: [
       {
@@ -483,7 +499,7 @@ export function readHi0McpAppResourceByUri(
         text: html,
         _meta: {
           ui: {
-            csp: { connectDomains },
+            csp: { connectDomains, frameDomains },
             prefersBorder,
           },
         },
@@ -502,6 +518,7 @@ export interface McpAppLiveControllerDeps {
   grantStore: McpViewerGrantStore;
   getHttpOrigin: () => string;
   getActivePhase: () => string | null;
+  getActivePresentation?: () => ActivePresentationSnapshot | null;
   performHumanTakeover: (clientId: string, locked?: boolean) => void;
   performHumanHandback: (clientId: string, clearClipboard?: boolean) => Promise<{ clipboardCleared: boolean }>;
 }
@@ -918,6 +935,10 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
         await deps.shadow.ensureConnected(2500).catch(() => null);
       }
       await pushStateIfChanged(true);
+      const activePres = deps.getActivePresentation?.();
+      if (activePres) {
+        sendJsonMsg({ type: 'present', presentation: activePres });
+      }
       await pumpTick(true);
     })();
 
@@ -1003,12 +1024,26 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     };
   };
 
+  const broadcastPresentation = (presentation: ActivePresentationSnapshot): void => {
+    const raw = JSON.stringify({ type: 'present', presentation });
+    for (const ws of activeSockets) {
+      if (ws.readyState === ws.OPEN) {
+        try {
+          ws.send(raw);
+        } catch {
+          // Ignore send failure
+        }
+      }
+    }
+  };
+
   return {
     buildViewerMeta,
     buildStateSnapshot,
     handleEntrypointLaunch,
     handleHiddenToolCall,
     attachWebSocket,
+    broadcastPresentation,
     activeViewerCount: () => activeSockets.size,
     closeAll: () => {
       for (const ws of [...activeSockets]) {
