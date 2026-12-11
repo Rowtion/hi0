@@ -2327,6 +2327,16 @@ export function WlandStage({
         }
         onWlandReadyRef.current?.(wl);
         publish(wl);
+        // Auto-sync non-US browser keyboard layout via wland/keymaps (lazy chunk, zero impact on US/Safari)
+        void import('wland/keymaps')
+          .then(async ({ detectLayout, layoutKeymap }) => {
+            if (cancelled) return;
+            const detected = await detectLayout();
+            if (!cancelled && detected && detected !== 'us' && typeof wl.engine.setKeymap === 'function') {
+              wl.engine.setKeymap(layoutKeymap(detected));
+            }
+          })
+          .catch(() => {});
       })
       .catch(() => {
         scheduleReconnect();

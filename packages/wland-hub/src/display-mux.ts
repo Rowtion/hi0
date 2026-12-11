@@ -23,12 +23,13 @@ const PERSISTENT_SURFACE_EVENT_OPS = new Set([2, 3, 8, 14, 15, 16, 17]);
 const REPLAY_EVENT_OP_ORDER = [14, 2, 16, 15, 8, 17, 3];
 const EVENT_OP_SYNCED = 13;
 
-// CALL opcodes allowed even in read-only mode
-const SETUP_CALL_OPS = new Set([1, 2, 3, 4, 5, 16, 30, 33]);
+// CALL opcodes allowed even in read-only mode (includes CALL 41 set_keymap from wland v0.1.0-261208)
+const SETUP_CALL_OPS = new Set([1, 2, 3, 4, 5, 16, 30, 33, 41]);
 // Per-viewer viewport geometry CALL opcodes (cached per viewer to prevent secondary tabs clobbering active bounds)
 const VIEWPORT_CALL_OPS = new Set([3, 4, 30]);
 // Active user interaction CALL opcodes that promote a viewer to own the shared upstream viewport/bounds
-const ACTIVE_VIEWER_OPS = new Set([6, 8, 11, 12, 13, 15, 19, 20, 21, 23, 29, 32, 34]);
+// (includes wl_touch CALL 35-38 and browser-to-Wayland HTML DnD CALL 39-40)
+const ACTIVE_VIEWER_OPS = new Set([6, 8, 11, 12, 13, 15, 19, 20, 21, 23, 29, 32, 34, 35, 36, 37, 38, 39, 40]);
 
 export function streamV2FrameLen(buf: Buffer, off: number, total = buf.length): number {
   const room = total - off;

@@ -542,3 +542,21 @@ test('DisplayMux paces FRAME_ACK off real UI viewers so shadow viewer cannot flo
   await new Promise<void>((r) => frontWss.close(() => r()));
   await new Promise<void>((r) => mockUpstream.close(() => r()));
 });
+
+test('filterViewerStreamMessage allows wland v0.1.0-261208 CALL 41 (set_keymap) in read-only mode while blocking touch/DnD', async () => {
+  const { filterViewerStreamMessage } = await import('../src/server.js');
+  const setKeymap = encodeCall(41, Buffer.from([0, 0, 0, 0, 0, 0, 0, 0]));
+  const dragBegin = encodeCall(39, Buffer.from([0, 0, 0, 0]));
+  const touchDown = encodeCall(35, Buffer.from([0, 0, 0, 0]));
+  const combined = Buffer.concat([setKeymap, dragBegin, touchDown]);
+
+  const filtered = filterViewerStreamMessage(combined, false);
+  assert.ok(filtered, 'CALL 41 set_keymap must be preserved in read-only mode');
+  const kept = splitStreamV2Frames(filtered);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0]?.readUInt16LE(1), 41);
+
+  const interactive = filterViewerStreamMessage(combined, true);
+  assert.ok(interactive);
+  assert.equal(splitStreamV2Frames(interactive).length, 3);
+});

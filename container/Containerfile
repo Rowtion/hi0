@@ -64,7 +64,7 @@ RUN set -eu; \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 
-# Pinned wlandr multi-arch relay binary (from pithings/wland v0.1.0-261125-0023837)
+# Pinned wlandr multi-arch relay binary (from pithings/wland v0.1.0-261208-e72f4c9)
 RUN set -eu; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "$arch" in \
@@ -73,7 +73,7 @@ RUN set -eu; \
       *) echo "Unsupported architecture for wlandr: $arch" >&2; exit 1 ;; \
     esac; \
     mkdir -p /tmp/wlandr-dl; \
-    curl -fsSL "https://github.com/pithings/wland/releases/download/v0.1.0-261125-0023837/wlandr-linux-${wlandr_arch}.tar.gz" -o /tmp/wlandr-dl/wlandr.tar.gz; \
+    curl -fsSL "https://github.com/pithings/wland/releases/download/v0.1.0-261208-e72f4c9/wlandr-linux-${wlandr_arch}.tar.gz" -o /tmp/wlandr-dl/wlandr.tar.gz; \
     tar -xzf /tmp/wlandr-dl/wlandr.tar.gz -C /tmp/wlandr-dl; \
     bin="$(find /tmp/wlandr-dl -name wlandr -type f | head -n 1)"; \
     test -n "$bin"; \

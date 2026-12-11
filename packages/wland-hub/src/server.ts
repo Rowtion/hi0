@@ -474,8 +474,8 @@ const MIME_TYPES: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
-// STREAM v2 CALL ops allowed even while read-only (session setup / viewport sizing / window coords)
-const SETUP_CALL_OPS = new Set([1, 2, 3, 4, 5, 16, 30, 33]);
+// STREAM v2 CALL ops allowed even while read-only (session setup / viewport sizing / window coords / keymap)
+const SETUP_CALL_OPS = new Set([1, 2, 3, 4, 5, 16, 30, 33, 41]);
 
 /**
  * Filter upstream viewer->wlandr STREAM v2 frames.

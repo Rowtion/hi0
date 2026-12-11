@@ -25,7 +25,7 @@
   },
   "dependencies": {
     "@hi0/protocol": "workspace:*",
-    "wland": "0.1.0-261125-0023837",
+    "wland": "0.1.0-261208-e72f4c9",
     "ws": "^8.18.3"
   },
   "devDependencies": {
