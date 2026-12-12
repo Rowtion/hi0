@@ -19,7 +19,6 @@
   <a href="https://demo.hi0.app">在线 Demo</a> ·
   <a href="https://hi0.app">官网</a> ·
   <a href="https://github.com/Rowtion/hi0-computer/releases/latest">版本下载</a> ·
-  <a href="skills/hi0-computer/SKILL.md">Agent Skill</a> ·
   <a href="LICENSE">Apache-2.0</a>
 </p>
 
