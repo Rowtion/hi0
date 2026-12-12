@@ -113,11 +113,26 @@ export interface OutputOwnerInfo {
   color: string;
 }
 
+export interface StudioOutputAppSpec {
+  studioId: string;
+  port: number;
+  entryPath: string;
+  healthPath: string;
+  scriptPath?: string;
+}
+
 export interface WorkspaceOutputItem {
   path: string;
   name: string;
   /** Human-readable deliverable title declared by the Agent (e.g. "太阳系交互网页") */
   title?: string;
+  subtitle?: string;
+  kind?: 'file' | 'studio';
+  studio?: StudioOutputAppSpec;
+  /** Optional workspace-relative preview cover image path for Studio thumbnails */
+  previewPath?: string;
+  /** Optional workspace-relative primary file or script path for host Finder reveal */
+  revealPath?: string;
   area: 'out' | 'downloads' | 'user';
   size: number;
   /** First time this deliverable was declared (ms epoch) */

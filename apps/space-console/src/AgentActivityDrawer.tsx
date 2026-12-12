@@ -29,6 +29,7 @@ import {
   Maximize2,
   ScrollText,
   ShieldAlert,
+  SlidersHorizontal,
   Square,
   X,
 } from 'lucide-react';
@@ -194,6 +195,17 @@ export interface LiveWorkspaceOutput {
   name: string;
   /** Human-readable deliverable title declared by the Agent */
   title?: string;
+  subtitle?: string;
+  kind?: 'file' | 'studio';
+  studio?: {
+    studioId: string;
+    port: number;
+    entryPath: string;
+    healthPath: string;
+    scriptPath?: string;
+  };
+  previewPath?: string;
+  revealPath?: string;
   area: 'out' | 'downloads' | 'user';
   size: number;
   /** First time this deliverable was declared (ms epoch) */
@@ -313,7 +325,10 @@ function classifyArtifact(name: string): Exclude<ArtifactCategory, 'all'> {
   return 'other';
 }
 
-function outputIcon(name: string) {
+function outputIcon(name: string, kind?: 'file' | 'studio') {
+  if (kind === 'studio' || name.endsWith('.studio')) {
+    return <SlidersHorizontal size={13} aria-hidden="true" />;
+  }
   const cat = classifyArtifact(name);
   if (cat === 'images') return <FileImage size={13} aria-hidden="true" />;
   if (cat === 'code') return <FileCode2 size={13} aria-hidden="true" />;
@@ -1278,20 +1293,25 @@ export function AgentActivityDrawer({
                     <ul className="hi0-activity-outputs hi0-island__outputs-list">
                       {userScopedOutputs.slice(0, DRAWER_FILE_PREVIEW_LIMIT).map((file) => {
                         const isFresh = latestChangedPaths.includes(file.path);
-                        const relForFinder = file.path.replace(/^\/workspace\/?/, '');
+                        const isStudio = file.kind === 'studio' || file.path.includes('__studio__/');
+                        const relForFinder = isStudio
+                          ? file.revealPath || ''
+                          : file.path.replace(/^\/workspace\/?/, '');
                         return (
                           <li key={file.path} className="hi0-activity-output" data-fresh={isFresh}>
                             <button
                               type="button"
                               className="hi0-activity-output__open"
-                              title={t('drawer.openInHi0Title', { path: file.path })}
+                              title={t('drawer.openInHi0Title', {
+                                path: isStudio ? file.title || file.name : file.path,
+                              })}
                               onClick={() => {
                                 onOpenChange(false);
                                 onOpenOutput(file.path);
                               }}
                             >
-                              {outputIcon(file.name)}
-                              <span className="hi0-activity-output__name" title={file.name}>
+                              {outputIcon(file.name, file.kind)}
+                              <span className="hi0-activity-output__name" title={file.title || file.name}>
                                 {file.title || file.name}
                               </span>
                               {file.ownerDisplayName ? (
@@ -1304,15 +1324,17 @@ export function AgentActivityDrawer({
                                   <span>{file.ownerDisplayName}</span>
                                 </span>
                               ) : null}
-                              <span className="hi0-activity-output__size">{formatBytes(file.size)}</span>
+                              <span className="hi0-activity-output__size">
+                                {isStudio ? t('outputs.kind.studioShort') : formatBytes(file.size)}
+                              </span>
                               <ExternalLink size={12} className="hi0-activity-output__ext" aria-hidden="true" />
                             </button>
-                            {!demoMode ? (
+                            {!demoMode && relForFinder ? (
                               <button
                                 type="button"
                                 className="hi0-activity-output__finder"
                                 title={t('drawer.revealInFinder')}
-                                aria-label={t('drawer.revealInFinderAria', { name: file.name })}
+                                aria-label={t('drawer.revealInFinderAria', { name: file.title || file.name })}
                                 onClick={() => void openInFinder(relForFinder)}
                               >
                                 <FolderOpen size={13} aria-hidden="true" />

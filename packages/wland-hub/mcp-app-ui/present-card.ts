@@ -121,6 +121,18 @@ function revealDeliverableInFinder(explicitPath?: string): void {
   });
 }
 
+function isStaleTokenFailure(res: { ok: boolean; status?: number; error?: string }): boolean {
+  if (res.ok) return false;
+  return res.status === 403 || /INVALID_PRESENT_TOKEN|expired|revoked/i.test(res.error ?? '');
+}
+
+function formatUserFacingOfflineReason(raw: string | undefined, fallback: string): string {
+  if (!raw || /INVALID_PRESENT_TOKEN|Scoped present token/i.test(raw)) {
+    return fallback;
+  }
+  return raw;
+}
+
 async function probeStudio(studio: ActiveStudioPayload): Promise<void> {
   if (!studio.hasApp || !studio.frameUrl || !studio.token) {
     studioOnline = false;
@@ -129,7 +141,7 @@ async function probeStudio(studio: ActiveStudioPayload): Promise<void> {
     return;
   }
   const id = studio.id;
-  const res = await callPresentProxyRpc({
+  let res = await callPresentProxyRpc({
     httpUrl: studio.httpUrl,
     token: studio.token,
     kind: 'health',
@@ -137,8 +149,24 @@ async function probeStudio(studio: ActiveStudioPayload): Promise<void> {
     canCallServerTools,
   });
   if (currentStudio?.id !== id) return;
+  if (!res.ok && isStaleTokenFailure(res) && id && appConnected && canCallServerTools) {
+    const rehydrated = await hydrateStudio(id, { skipProbe: true });
+    if (currentStudio?.id !== id) return;
+    if (rehydrated && currentStudio?.token) {
+      res = await callPresentProxyRpc({
+        httpUrl: currentStudio.httpUrl,
+        token: currentStudio.token,
+        kind: 'health',
+        app,
+        canCallServerTools,
+      });
+      if (currentStudio?.id !== id) return;
+    }
+  }
   studioOnline = res.ok;
-  offlineReason = res.ok ? '' : res.error || st('backendOfflineSnapshot');
+  offlineReason = res.ok
+    ? ''
+    : formatUserFacingOfflineReason(res.error, st('pausedClickReopen'));
   render();
 }
 
@@ -174,19 +202,37 @@ async function wakeOrResumeStudio(): Promise<void> {
     render();
     return;
   }
-  if (!s.token) return;
+  if (!s.token && s.id && appConnected && canCallServerTools) {
+    await hydrateStudio(s.id, { skipProbe: true });
+  }
+  if (!currentStudio?.token) return;
+  const targetId = currentStudio.id;
   wakingStudio = true;
   offlineReason = st('startingStudio');
   render();
   try {
-    const res = await callPresentProxyRpc({
-      httpUrl: s.httpUrl,
-      token: s.token,
+    let res = await callPresentProxyRpc({
+      httpUrl: currentStudio.httpUrl,
+      token: currentStudio.token,
       kind: 'wake',
       app,
       canCallServerTools,
     });
-    if (currentStudio?.id !== s.id) return;
+    if (currentStudio?.id !== targetId) return;
+    if (!res.ok && isStaleTokenFailure(res) && targetId && appConnected && canCallServerTools) {
+      const rehydrated = await hydrateStudio(targetId, { skipProbe: true });
+      if (currentStudio?.id !== targetId) return;
+      if (rehydrated && currentStudio?.token) {
+        res = await callPresentProxyRpc({
+          httpUrl: currentStudio.httpUrl,
+          token: currentStudio.token,
+          kind: 'wake',
+          app,
+          canCallServerTools,
+        });
+        if (currentStudio?.id !== targetId) return;
+      }
+    }
     if (res.ok) {
       userClosed = false;
       viewportAsleep = false;
@@ -195,7 +241,7 @@ async function wakeOrResumeStudio(): Promise<void> {
       loadedUrl = '';
     } else {
       studioOnline = false;
-      offlineReason = res.error || st('offlineSnapshot');
+      offlineReason = formatUserFacingOfflineReason(res.error, st('offlineSnapshot'));
     }
   } finally {
     wakingStudio = false;
@@ -311,7 +357,9 @@ function render(): void {
 
   if (!showLive && s) {
     const canWakeOrResume = Boolean(
-      s.hasApp && s.token && (viewportAsleep || s.canWake || !studioOnline),
+      s.hasApp &&
+        (s.token || (s.id && canCallServerTools)) &&
+        (viewportAsleep || s.canWake || !studioOnline),
     );
     renderFallbackSnapshot(elFallback, s, {
       offlineReason: s.hasApp
@@ -340,8 +388,13 @@ function render(): void {
   }
 }
 
-async function hydrateStudio(presentationId: string): Promise<void> {
-  if (!presentationId || !appConnected || !canCallServerTools || hydratingId === presentationId) return;
+async function hydrateStudio(
+  presentationId: string,
+  opts?: { skipProbe?: boolean },
+): Promise<boolean> {
+  if (!presentationId || !appConnected || !canCallServerTools || hydratingId === presentationId) {
+    return false;
+  }
   hydratingId = presentationId;
   try {
     const res = await app.callServerTool({
@@ -353,7 +406,7 @@ async function hydrateStudio(presentationId: string): Promise<void> {
     });
     const sc = (res as { structuredContent?: { ok?: boolean; data?: PresentAppMeta } })?.structuredContent;
     const meta = sc?.ok && sc.data && typeof sc.data === 'object' ? sc.data : null;
-    if (!meta || currentStudio?.id !== presentationId) return;
+    if (!meta || currentStudio?.id !== presentationId) return false;
     currentStudio = {
       ...currentStudio,
       ...(meta.frameUrl ? { frameUrl: meta.frameUrl } : {}),
@@ -362,17 +415,21 @@ async function hydrateStudio(presentationId: string): Promise<void> {
       ...(meta.port ? { port: meta.port } : {}),
       ...(meta.canWake ? { canWake: true } : {}),
     };
-    viewportAsleep = false;
-    userClosed = false;
-    loadedUrl = '';
-    studioOnline = Boolean(currentStudio.hasApp && currentStudio.frameUrl);
-    offlineReason = '';
-    render();
-    if (currentStudio.hasApp && currentStudio.token) {
-      void probeStudio(currentStudio);
+    if (!opts?.skipProbe) {
+      viewportAsleep = false;
+      userClosed = false;
+      loadedUrl = '';
+      studioOnline = Boolean(currentStudio.hasApp && currentStudio.frameUrl);
+      offlineReason = '';
+      render();
+      if (currentStudio.hasApp && currentStudio.token) {
+        void probeStudio(currentStudio);
+      }
     }
+    return Boolean(currentStudio.token && currentStudio.frameUrl);
   } catch {
     // Keep offline snapshot fallback when host blocks server tool calls
+    return false;
   } finally {
     if (hydratingId === presentationId) hydratingId = '';
   }

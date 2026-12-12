@@ -1701,9 +1701,11 @@ export function createMcpActionRunner(deps: {
       if (recordedMeta.phaseKind) entry.phaseKind = recordedMeta.phaseKind;
       if (recordedMeta.phaseTitle) entry.phaseTitle = recordedMeta.phaseTitle;
     }
+    const wsRoot = currentSpaceState.spaceDir || deps.workspaceDir;
     deps.broadcastActivityEvent({
       type: 'activity.done',
       entry: { ...entry },
+      recentOutputs: deps.listOutputsWithOwners(wsRoot),
       ...(recordedMeta?.liveHierarchy ? { liveHierarchy: recordedMeta.liveHierarchy } : {}),
     });
   }

@@ -193,9 +193,9 @@ export async function callPresentProxyRpc(params: {
   payload?: Record<string, unknown>;
   app: App;
   canCallServerTools: boolean;
-}): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+}): Promise<{ ok: boolean; status?: number; data?: unknown; error?: string }> {
   const { httpUrl, token, kind, payload, app, canCallServerTools } = params;
-  if (!token) return { ok: false, error: 'Missing studio session token' };
+  if (!token) return { ok: false, status: 403, error: 'Missing studio session token' };
 
   if (httpUrl) {
     try {
@@ -220,16 +220,17 @@ export async function callPresentProxyRpc(params: {
             };
       const res = await fetch(`${origin}${pathMap[kind]}`, init);
       const body = (await res.json().catch(() => null)) as
-        | { ok?: boolean; data?: unknown; error?: string }
+        | { ok?: boolean; status?: number; data?: unknown; error?: string }
         | null;
       if (body && typeof body === 'object') {
         return {
           ok: Boolean(body.ok ?? res.ok),
+          status: typeof body.status === 'number' ? body.status : res.status,
           data: body.data,
           error: body.error,
         };
       }
-      return { ok: res.ok, error: res.ok ? undefined : `HTTP ${res.status}` };
+      return { ok: res.ok, status: res.status, error: res.ok ? undefined : `HTTP ${res.status}` };
     } catch {
       // Fall through to MCP app-only tool fallback
     }
@@ -245,10 +246,11 @@ export async function callPresentProxyRpc(params: {
         ...(payload ? { payload } : {}),
       },
     });
-    const sc = (res as { structuredContent?: { ok?: boolean; data?: unknown; error?: string } })
-      ?.structuredContent;
+    const sc = (
+      res as { structuredContent?: { ok?: boolean; status?: number; data?: unknown; error?: string } }
+    )?.structuredContent;
     if (sc && typeof sc === 'object') {
-      return { ok: Boolean(sc.ok), data: sc.data, error: sc.error };
+      return { ok: Boolean(sc.ok), status: sc.status, data: sc.data, error: sc.error };
     }
     return { ok: false, error: 'Empty studio proxy response' };
   } catch (err) {

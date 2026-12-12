@@ -14,10 +14,11 @@ export const HI0_MCP_PRESENT_RESOURCE_URI = 'ui://hi0/present-card.html';
 export const HI0_MCP_PRESENT_TOOL_NAME = 'hi0_present';
 export const HI0_MCP_PRESENT_RPC_TOOL_NAME = 'hi0_present_rpc';
 
-const DEFAULT_PRESENT_GRANT_TTL_MS = 2 * 60 * 60 * 1000;
+const DEFAULT_PRESENT_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_STUDIO_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_MAX_ACTIVE_STUDIOS = 3;
-const MAX_PRESENT_GRANTS = 128;
+const MAX_PRESENT_GRANTS = 256;
+const MAX_LEGACY_PROXY_RES_BYTES = 64 * 1024 * 1024;
 const MAX_INLINE_IMAGE_BYTES = 480 * 1024; // Keeps CallToolResult safely under Antigravity's 1 MiB cap
 const MAX_PROXY_REQ_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_HTML_INJECT_BYTES = 2 * 1024 * 1024;
@@ -26,6 +27,56 @@ const MAX_STORED_KIT_STATES = 64;
 const FRAME_CSP_HEADER = 'sandbox allow-scripts allow-forms allow-downloads';
 const SAFE_APP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const SAFE_STUDIO_SCRIPT_RE = /^\/workspace\/[a-zA-Z0-9._/-]+\.(?:py|mjs|js)$/;
+
+const CONTAINER_STUDIO_SITECUSTOMIZE_PY = [
+  'import os',
+  'try:',
+  '    import http.server as _hs',
+  '    _KIT_DIR = os.path.dirname(os.path.abspath(__file__))',
+  '    _ORIG_PARSE = _hs.BaseHTTPRequestHandler.parse_request',
+  '    def _hi0_parse_request(self):',
+  '        ok = _ORIG_PARSE(self)',
+  '        if not ok:',
+  '            return False',
+  '        raw_p = (getattr(self, "path", "") or "").split("?", 1)[0]',
+  '        if self.command in ("GET", "HEAD") and (raw_p.endswith("/__hi0/studio.css") or raw_p.endswith("/__hi0/studio.js")):',
+  '            is_css = raw_p.endswith(".css")',
+  '            fp = os.path.join(_KIT_DIR, "studio.css" if is_css else "studio.js")',
+  '            if os.path.isfile(fp):',
+  '                with open(fp, "rb") as f:',
+  '                    data = f.read()',
+  '                self.send_response(200)',
+  '                self.send_header("Content-Type", "text/css; charset=utf-8" if is_css else "text/javascript; charset=utf-8")',
+  '                self.send_header("Content-Length", str(len(data)))',
+  '                self.send_header("Cache-Control", "no-store")',
+  '                self.end_headers()',
+  '                if self.command == "GET":',
+  '                    self.wfile.write(data)',
+  '                self.close_connection = True',
+  '                return False',
+  '        if raw_p.endswith("/__hi0/state") and self.command in ("GET", "POST"):',
+  '            body = b\'{"ok":true,"data":null}\'',
+  '            if self.command == "POST":',
+  '                try:',
+  '                    ln = int(self.headers.get("Content-Length") or "0")',
+  '                    if ln > 0:',
+  '                        self.rfile.read(min(ln, 65536))',
+  '                except Exception:',
+  '                    pass',
+  '                body = b\'{"ok":true}\'',
+  '            self.send_response(200)',
+  '            self.send_header("Content-Type", "application/json; charset=utf-8")',
+  '            self.send_header("Content-Length", str(len(body)))',
+  '            self.end_headers()',
+  '            self.wfile.write(body)',
+  '            self.close_connection = True',
+  '            return False',
+  '        return True',
+  '    _hs.BaseHTTPRequestHandler.parse_request = _hi0_parse_request',
+  'except Exception:',
+  '    pass',
+  '',
+].join('\n');
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -533,6 +584,27 @@ export interface McpPresentControllerDeps {
     healthPath: string;
     entryPath: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onPresentDelivered?: (record: {
+    presentationId: string;
+    kind: 'app' | 'card';
+    title: string;
+    subtitle?: string;
+    port?: number;
+    entryPath?: string;
+    healthPath?: string;
+    scriptPath?: string;
+    imagePath?: string;
+    files?: Array<{ path: string; title?: string }>;
+    sessionKey: string;
+    userId: string;
+  }) => void;
+  resolvePersistedPresentation?: (presentationId: string) => {
+    port: number;
+    entryPath: string;
+    healthPath: string;
+    scriptPath?: string;
+    userId?: string;
+  } | null;
   idleTimeoutMs?: number;
   maxActiveStudios?: number;
 }
@@ -615,8 +687,32 @@ function buildStudioUpgradeRawHeaders(
 
 export function createMcpPresentController(deps: McpPresentControllerDeps) {
   const presentationsById = new Map<string, PresentAppMeta>();
+  const presentationIdsBySession = new Map<string, Set<string>>();
+  const revokedPresentationIds = new Set<string>();
   const kitStateByKey = new Map<string, PersistedStudioKitState>();
   const activeStudios = new Map<number, { port: number; scriptPath?: string; lastActivityAt: number }>();
+  let syncedStudioKitWorkspace = '';
+
+  const ensureWorkspaceStudioKitSynced = (wsDir: string | undefined): void => {
+    if (!wsDir || !wsDir.trim() || syncedStudioKitWorkspace === wsDir || !existsSync(wsDir)) return;
+    try {
+      safeWriteSharedFile(wsDir, '.hi0/studio-kit/studio.css', HI0_STUDIO_KIT_CSS, {
+        createParents: true,
+      });
+      safeWriteSharedFile(wsDir, '.hi0/studio-kit/studio.js', HI0_STUDIO_KIT_JS, {
+        createParents: true,
+      });
+      safeWriteSharedFile(
+        wsDir,
+        '.hi0/studio-kit/sitecustomize.py',
+        CONTAINER_STUDIO_SITECUSTOMIZE_PY,
+        { createParents: true },
+      );
+      syncedStudioKitWorkspace = wsDir;
+    } catch {
+      // Non-fatal in read-only or ephemeral test workspaces
+    }
+  };
   const idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_STUDIO_IDLE_TIMEOUT_MS;
   const maxActiveStudios = Math.max(1, deps.maxActiveStudios ?? DEFAULT_MAX_ACTIVE_STUDIOS);
 
@@ -748,12 +844,32 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
 
   const listActiveStudios = () => [...activeStudios.values()];
 
-  const rememberPresentationMeta = (id: string, meta: PresentAppMeta): void => {
+  const rememberPresentationMeta = (id: string, meta: PresentAppMeta, sessionKey?: string): void => {
     if (presentationsById.size >= MAX_STORED_PRESENTATIONS) {
       const oldest = presentationsById.keys().next().value;
       if (oldest !== undefined) presentationsById.delete(oldest);
     }
     presentationsById.set(id, meta);
+    if (sessionKey) {
+      let set = presentationIdsBySession.get(sessionKey);
+      if (!set) {
+        set = new Set<string>();
+        presentationIdsBySession.set(sessionKey, set);
+      }
+      set.add(id);
+    }
+  };
+
+  const revokeSession = (sessionKey: string): void => {
+    deps.grantStore.revokeSession(sessionKey);
+    const ids = presentationIdsBySession.get(sessionKey);
+    if (ids) {
+      for (const id of ids) {
+        revokedPresentationIds.add(id);
+        presentationsById.delete(id);
+      }
+      presentationIdsBySession.delete(sessionKey);
+    }
   };
 
   const handlePresentToolCall = async (
@@ -782,6 +898,9 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         ? Math.max(360, Math.min(780, Math.round(args.height)))
         : undefined;
     const workspaceDir = deps.getWorkspaceDir();
+    if (args.app) {
+      ensureWorkspaceStudioKitSynced(workspaceDir);
+    }
 
     const imageSnap =
       typeof args.imagePath === 'string' && args.imagePath.trim()
@@ -834,6 +953,7 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       : undefined;
 
     let presentMeta: PresentAppMeta | undefined;
+    let resolvedScriptPath: string | undefined;
     let hasApp = false;
     let openUrl = sanitizeOpenUrl(args.openUrl);
 
@@ -879,6 +999,7 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       }
 
       const scriptPath = sanitizeStudioScriptPath(workspaceDir, a.scriptPath);
+      resolvedScriptPath = scriptPath;
       const canWake = Boolean(scriptPath && deps.wakeStudioBackend);
 
       const grant = deps.grantStore.issue({
@@ -911,8 +1032,31 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     const presentationId = `pres_${Date.now().toString(36)}_${randomBytes(16).toString('hex')}`;
 
     if (presentMeta) {
-      rememberPresentationMeta(presentationId, presentMeta);
+      rememberPresentationMeta(presentationId, presentMeta, ctx.sessionKey);
     }
+
+    const rawImagePath =
+      typeof args.imagePath === 'string' && args.imagePath.trim() ? args.imagePath.trim() : undefined;
+    deps.onPresentDelivered?.({
+      presentationId,
+      kind,
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      ...(presentMeta
+        ? {
+            port: presentMeta.port,
+            entryPath: presentMeta.entryPath,
+            healthPath: presentMeta.healthPath,
+          }
+        : {}),
+      ...(resolvedScriptPath ? { scriptPath: resolvedScriptPath } : {}),
+      ...(rawImagePath ? { imagePath: rawImagePath } : {}),
+      ...(files && files.length > 0
+        ? { files: files.map((f) => ({ path: f.path, ...(f.title ? { title: f.title } : {}) })) }
+        : {}),
+      sessionKey: ctx.sessionKey,
+      userId: ctx.userId,
+    });
 
     const structuredContent: Record<string, unknown> = {
       ok: true,
@@ -1157,26 +1301,7 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         }
       }
       const presId = typeof payload?.presentationId === 'string' ? payload.presentationId.trim() : '';
-      let stored = presId ? presentationsById.get(presId) : undefined;
-      if (!stored && token) {
-        for (const candidateMeta of presentationsById.values()) {
-          if (candidateMeta.token === token) {
-            stored = candidateMeta;
-            break;
-          }
-        }
-      }
-      if (!stored) {
-        const err = { ok: false, status: 404, error: 'Presentation session not found or expired.' };
-        return {
-          isError: true,
-          content: [{ type: 'text', text: JSON.stringify(err) }],
-          structuredContent: err,
-        };
-      }
-      const grant = deps.grantStore.validate(stored.token);
-      if (!grant || (hasExplicitTokenArg && token !== grant.token)) {
-        if (!grant && presId) presentationsById.delete(presId);
+      if (presId && revokedPresentationIds.has(presId)) {
         const err = {
           ok: false,
           status: 403,
@@ -1188,11 +1313,92 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
           structuredContent: err,
         };
       }
-      const out = { ok: true, status: 200, data: stored };
+      let stored = presId ? presentationsById.get(presId) : undefined;
+      if (!stored && token) {
+        for (const candidateMeta of presentationsById.values()) {
+          if (candidateMeta.token === token) {
+            stored = candidateMeta;
+            break;
+          }
+        }
+      }
+      const existingGrant = stored ? deps.grantStore.validate(stored.token) : null;
+      if (stored && existingGrant && (!hasExplicitTokenArg || token === existingGrant.token)) {
+        const httpUrl = deps.getHttpOrigin().replace(/\/+$/, '');
+        const refreshed: PresentAppMeta =
+          stored.httpUrl === httpUrl
+            ? stored
+            : {
+                ...stored,
+                httpUrl,
+                frameUrl: `${httpUrl}/api/mcp-app-proxy/frame/${existingGrant.token}${stored.entryPath}`,
+              };
+        if (presId && refreshed !== stored) {
+          presentationsById.set(presId, refreshed);
+        }
+        const out = { ok: true, status: 200, data: refreshed };
+        return {
+          isError: false,
+          content: [{ type: 'text', text: JSON.stringify(out) }],
+          structuredContent: out,
+        };
+      }
+      if (!hasExplicitTokenArg && presId) {
+        const persisted = deps.resolvePersistedPresentation?.(presId);
+        if (persisted && isValidDevPort(persisted.port)) {
+          const normalizedEntry = persisted.entryPath.startsWith('/')
+            ? persisted.entryPath
+            : `/${persisted.entryPath}`;
+          const normalizedHealth = persisted.healthPath.startsWith('/')
+            ? persisted.healthPath
+            : `/${persisted.healthPath}`;
+          const validScript = sanitizeStudioScriptPath(deps.getWorkspaceDir(), persisted.scriptPath);
+          const reissued = deps.grantStore.issue({
+            sessionKey: `rehydrated:${presId}`,
+            userId: persisted.userId || 'local-space',
+            targetPort: persisted.port,
+            entryPath: normalizedEntry,
+            healthPath: normalizedHealth,
+            ...(validScript ? { scriptPath: validScript } : {}),
+          });
+          const httpUrl = deps.getHttpOrigin().replace(/\/+$/, '');
+          const freshMeta: PresentAppMeta = {
+            httpUrl,
+            frameUrl: `${httpUrl}/api/mcp-app-proxy/frame/${reissued.token}${normalizedEntry}`,
+            token: reissued.token,
+            expiresAt: reissued.expiresAt,
+            port: persisted.port,
+            entryPath: normalizedEntry,
+            healthPath: normalizedHealth,
+            ...(validScript && deps.wakeStudioBackend ? { canWake: true } : {}),
+          };
+          rememberPresentationMeta(presId, freshMeta);
+          const out = { ok: true, status: 200, data: freshMeta };
+          return {
+            isError: false,
+            content: [{ type: 'text', text: JSON.stringify(out) }],
+            structuredContent: out,
+          };
+        }
+      }
+      if (!stored) {
+        const err = { ok: false, status: 404, error: 'Presentation session not found or expired.' };
+        return {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify(err) }],
+          structuredContent: err,
+        };
+      }
+      if (!existingGrant && presId) presentationsById.delete(presId);
+      const err = {
+        ok: false,
+        status: 403,
+        error: 'Presentation session token has expired, been revoked, or does not match.',
+      };
       return {
-        isError: false,
-        content: [{ type: 'text', text: JSON.stringify(out) }],
-        structuredContent: out,
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify(err) }],
+        structuredContent: err,
       };
     }
 
@@ -1707,7 +1913,7 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         headers: fwdHeaders,
         body: reqBody,
         timeoutMs: 25_000,
-        maxResponseBytes: 8 * 1024 * 1024,
+        maxResponseBytes: MAX_LEGACY_PROXY_RES_BYTES,
       });
 
       res.statusCode = upstream.status || 502;
@@ -1925,9 +2131,55 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     return true;
   };
 
+  const openStudioForConsole = async (spec: {
+    port: number;
+    entryPath: string;
+    healthPath: string;
+    scriptPath?: string;
+    userId: string;
+  }): Promise<{
+    ok: boolean;
+    status: number;
+    frameUrl: string;
+    token: string;
+    port: number;
+    canWake: boolean;
+    woke: boolean;
+    error?: string;
+  }> => {
+    const normalizedEntry = spec.entryPath.startsWith('/') ? spec.entryPath : `/${spec.entryPath}`;
+    const normalizedHealth = spec.healthPath.startsWith('/') ? spec.healthPath : `/${spec.healthPath}`;
+    const validScript = sanitizeStudioScriptPath(deps.getWorkspaceDir(), spec.scriptPath);
+    const canWake = Boolean(validScript && deps.wakeStudioBackend);
+    const grant = deps.grantStore.issue({
+      sessionKey: `space-console:${spec.userId}:${spec.port}:${normalizedEntry}`,
+      userId: spec.userId,
+      targetPort: spec.port,
+      entryPath: normalizedEntry,
+      healthPath: normalizedHealth,
+      ...(validScript ? { scriptPath: validScript } : {}),
+    });
+    const httpUrl = deps.getHttpOrigin().replace(/\/+$/, '');
+    const frameUrl = `${httpUrl}/api/mcp-app-proxy/frame/${grant.token}${normalizedEntry}`;
+    const check = await executeRpcForGrant(grant.token, canWake ? 'wake' : 'health');
+    const woke = Boolean((check.data as { woke?: boolean } | undefined)?.woke);
+    return {
+      ok: check.ok,
+      status: check.status,
+      frameUrl,
+      token: grant.token,
+      port: spec.port,
+      canWake,
+      woke,
+      ...(check.error ? { error: check.error } : {}),
+    };
+  };
+
   return {
     listActiveStudios,
     sweepIdleStudios,
+    revokeSession,
+    openStudioForConsole,
     dispose,
     handlePresentToolCall,
     handlePresentRpcToolCall,

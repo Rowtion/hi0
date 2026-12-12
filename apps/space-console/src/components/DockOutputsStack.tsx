@@ -8,6 +8,7 @@ import {
   FileText,
   FolderOpen,
   Layers,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import { useI18n } from '../i18n';
@@ -30,17 +31,28 @@ const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|svg|avif|bmp)$/i;
 const CODE_EXT_RE = /\.(ts|tsx|js|jsx|py|rs|go|sh|json|yaml|yml|css|html|sql)$/i;
 const DATA_EXT_RE = /\.(csv|tsv|xlsx|parquet|jsonl)$/i;
 
+function resolveThumbTargetPath(item: LiveWorkspaceOutput): string | null {
+  if (item.kind === 'studio' || item.path.includes('__studio__/')) {
+    return item.previewPath && IMAGE_EXT_RE.test(item.previewPath) ? item.previewPath : null;
+  }
+  return !item.isDirectory && IMAGE_EXT_RE.test(item.name) ? item.path : null;
+}
+
 function isImageOutput(item: LiveWorkspaceOutput): boolean {
-  return !item.isDirectory && IMAGE_EXT_RE.test(item.name);
+  return resolveThumbTargetPath(item) !== null;
 }
 
 function buildThumbUrl(item: LiveWorkspaceOutput): string {
-  const isSvg = /\.svg$/i.test(item.name);
+  const target = resolveThumbTargetPath(item) ?? item.path;
+  const isSvg = /\.svg$/i.test(target);
   const endpoint = isSvg ? '/api/space/file' : '/api/space/thumb';
-  return `${endpoint}?path=${encodeURIComponent(item.path)}&t=${Math.round(item.mtimeMs)}`;
+  return `${endpoint}?path=${encodeURIComponent(target)}&t=${Math.round(item.mtimeMs)}`;
 }
 
 function OutputTypeIcon({ item }: { item: LiveWorkspaceOutput }) {
+  if (item.kind === 'studio' || item.path.includes('__studio__/')) {
+    return <SlidersHorizontal size={18} aria-hidden="true" />;
+  }
   if (item.isDirectory) return <FolderOpen size={18} aria-hidden="true" />;
   if (IMAGE_EXT_RE.test(item.name)) return <FileImage size={18} aria-hidden="true" />;
   if (DATA_EXT_RE.test(item.name)) return <FileSpreadsheet size={18} aria-hidden="true" />;
@@ -253,7 +265,11 @@ export function DockOutputsStack({
                         key={item.path}
                         type="button"
                         className="hi0-dock-stack-card"
-                        title={item.path}
+                        title={
+                          item.kind === 'studio' || item.path.includes('__studio__/')
+                            ? item.title || item.name
+                            : item.path
+                        }
                         initial={
                           reducedMotion
                             ? false

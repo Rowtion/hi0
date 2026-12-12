@@ -14,6 +14,11 @@ export {
   normalizeDeclaredOutputPath,
 } from './declared-outputs.js';
 export {
+  computeStudioId,
+  DeclaredStudiosStore,
+  extractStudioIdFromPath,
+} from './declared-studios.js';
+export {
   buildMcpAppResourceDescriptors,
   buildToolListForClient,
   clientSupportsMcpApps,

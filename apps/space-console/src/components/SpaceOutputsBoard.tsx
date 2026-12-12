@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Globe,
   Layers,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import type { LiveWorkspaceOutput } from '../AgentActivityDrawer';
@@ -34,7 +35,7 @@ export interface SpaceOutputsBoardProps {
   onOpenHostFileManager?: () => void;
 }
 
-type DeliverableKind = 'web' | 'image' | 'doc' | 'data' | 'other';
+type DeliverableKind = 'studio' | 'web' | 'image' | 'doc' | 'data' | 'other';
 
 interface BoardGroup {
   id: string;
@@ -44,6 +45,19 @@ interface BoardGroup {
 }
 
 const SNIPPET_CACHE = new Map<string, string>();
+
+function isStudioDeliverable(item: Pick<LiveWorkspaceOutput, 'kind' | 'path' | 'name'>): boolean {
+  return (
+    item.kind === 'studio' ||
+    item.path.includes('__studio__/') ||
+    item.name.endsWith('.studio')
+  );
+}
+
+function classifyDeliverableItem(item: LiveWorkspaceOutput): DeliverableKind {
+  if (isStudioDeliverable(item)) return 'studio';
+  return classifyDeliverableKind(item.name);
+}
 
 function classifyDeliverableKind(name: string): DeliverableKind {
   const ext = extOfName(name);
@@ -68,6 +82,8 @@ function deliverableKindMeta(
   t: (key: MessageKey) => string,
 ): { label: string; color: string; order: number } {
   switch (kind) {
+    case 'studio':
+      return { label: t('outputs.kind.studio'), color: '#1868c4', order: -1 };
     case 'web':
       return { label: t('outputs.kind.web'), color: '#1868c4', order: 0 };
     case 'image':
@@ -81,14 +97,18 @@ function deliverableKindMeta(
   }
 }
 
-function buildThumbUrl(item: LiveWorkspaceOutput): string {
-  const rel = normalizeWorkspaceRel(item.path);
-  const ext = extOfName(item.name);
-  const qs = item.mtimeMs ? `&t=${Math.round(item.mtimeMs)}` : '';
+function buildThumbUrlForRel(rawPath: string, mtimeMs?: number): string {
+  const rel = normalizeWorkspaceRel(rawPath);
+  const ext = extOfName(rel);
+  const qs = mtimeMs ? `&t=${Math.round(mtimeMs)}` : '';
   if (ext === '.svg') {
     return `/api/space/file?path=${encodeURIComponent(rel)}${qs}`;
   }
   return `/api/space/thumb?path=${encodeURIComponent(rel)}&w=520${qs}`;
+}
+
+function buildThumbUrl(item: LiveWorkspaceOutput): string {
+  return buildThumbUrlForRel(item.previewPath || item.path, item.mtimeMs);
 }
 
 function toDisplayPath(rawPath: string): string {
@@ -216,7 +236,7 @@ export function SpaceOutputsBoard({
       .sort((a, b) => (b.createdAtMs || b.mtimeMs || 0) - (a.createdAtMs || a.mtimeMs || 0));
     const map = new Map<DeliverableKind, { order: number; group: BoardGroup }>();
     for (const item of sorted) {
-      const kind = classifyDeliverableKind(item.name);
+      const kind = classifyDeliverableItem(item);
       const meta = deliverableKindMeta(kind, t);
       let entry = map.get(kind);
       if (!entry) {
@@ -239,7 +259,8 @@ export function SpaceOutputsBoard({
     let cancelled = false;
     const targets = orderedFlat
       .filter((item) => {
-        const kind = classifyDeliverableKind(item.name);
+        const kind = classifyDeliverableItem(item);
+        if (kind === 'studio') return false;
         const ext = extOfName(item.name);
         const isBinaryOffice =
           ext === '.pdf' ||
@@ -343,17 +364,23 @@ export function SpaceOutputsBoard({
             <div className="hi0-outboard-grid">
               {group.items.map((item) => {
                 const rel = normalizeWorkspaceRel(item.path);
-                const kind = classifyDeliverableKind(item.name);
-                const ext = extOfName(item.name).replace(/^\./, '').toUpperCase();
+                const kind = classifyDeliverableItem(item);
+                const isStudio = kind === 'studio';
+                const actionableRel = isStudio
+                  ? item.revealPath
+                    ? normalizeWorkspaceRel(item.revealPath)
+                    : ''
+                  : rel;
+                const ext = isStudio ? '' : extOfName(item.name).replace(/^\./, '').toUpperCase();
                 const displayTitle = item.title?.trim() || item.name;
                 const ts =
                   sortMode === 'created'
                     ? item.createdAtMs || item.mtimeMs
                     : item.mtimeMs || item.createdAtMs || 0;
                 const snippet = snippets[rel];
-                const isCopied = copiedRel === rel;
+                const isCopied = Boolean(actionableRel && copiedRel === actionableRel);
                 const badgeTone: 'info' | 'danger' | 'success' | 'neutral' =
-                  kind === 'web'
+                  kind === 'studio' || kind === 'web'
                     ? 'info'
                     : ext === 'PDF'
                       ? 'danger'
@@ -361,11 +388,13 @@ export function SpaceOutputsBoard({
                         ? 'success'
                         : 'neutral';
                 const pillText =
-                  kind === 'web'
-                    ? t('outputs.kind.webShort')
-                    : kind === 'image'
-                      ? ext || t('outputs.kind.imageShort')
-                      : ext || t('outputs.kind.docShort');
+                  kind === 'studio'
+                    ? t('outputs.kind.studioShort')
+                    : kind === 'web'
+                      ? t('outputs.kind.webShort')
+                      : kind === 'image'
+                        ? ext || t('outputs.kind.imageShort')
+                        : ext || t('outputs.kind.docShort');
 
                 return (
                   <div
@@ -373,7 +402,7 @@ export function SpaceOutputsBoard({
                     role="button"
                     tabIndex={0}
                     className="hi0-outboard-card"
-                    title={`${displayTitle} (${item.name})`}
+                    title={isStudio ? displayTitle : `${displayTitle} (${item.name})`}
                     onClick={() => onOpenOutput(item, orderedFlat)}
                     onKeyDown={(ev) => {
                       if (ev.target !== ev.currentTarget) return;
@@ -389,28 +418,30 @@ export function SpaceOutputsBoard({
                       data-copied={isCopied}
                       onClick={(ev) => ev.stopPropagation()}
                     >
-                      <Tooltip content={isCopied ? t('outputs.copiedPath') : t('outputs.copyPath')}>
-                        <button
-                          type="button"
-                          className="hi0-outboard-act-btn"
-                          data-copied={isCopied}
-                          aria-label={t('outputs.copyPath')}
-                          onClick={() => handleCopyPath(rel)}
-                        >
-                          {isCopied ? (
-                            <Check size={12.5} aria-hidden="true" />
-                          ) : (
-                            <Copy size={12.5} aria-hidden="true" />
-                          )}
-                        </button>
-                      </Tooltip>
-                      {onOpenHostFileManager ? (
+                      {actionableRel ? (
+                        <Tooltip content={isCopied ? t('outputs.copiedPath') : t('outputs.copyPath')}>
+                          <button
+                            type="button"
+                            className="hi0-outboard-act-btn"
+                            data-copied={isCopied}
+                            aria-label={t('outputs.copyPath')}
+                            onClick={() => handleCopyPath(actionableRel)}
+                          >
+                            {isCopied ? (
+                              <Check size={12.5} aria-hidden="true" />
+                            ) : (
+                              <Copy size={12.5} aria-hidden="true" />
+                            )}
+                          </button>
+                        </Tooltip>
+                      ) : null}
+                      {onOpenHostFileManager && actionableRel ? (
                         <Tooltip content={hostOsLabels.reveal}>
                           <button
                             type="button"
                             className="hi0-outboard-act-btn"
                             aria-label={hostOsLabels.reveal}
-                            onClick={() => void openInFinder(rel)}
+                            onClick={() => void openInFinder(actionableRel)}
                           >
                             <FolderOpen size={12.5} aria-hidden="true" />
                           </button>
@@ -431,7 +462,45 @@ export function SpaceOutputsBoard({
                     </div>
 
                     {/* Visual Stage */}
-                    {kind === 'image' ? (
+                    {kind === 'studio' ? (
+                      item.previewPath ? (
+                        <div className="hi0-outboard-stage hi0-outboard-stage--image">
+                          <img
+                            src={buildThumbUrl(item)}
+                            alt={displayTitle}
+                            className="hi0-outboard-img"
+                            loading="lazy"
+                            decoding="async"
+                            draggable={false}
+                          />
+                          <Badge size="sm" tone={badgeTone} className="hi0-outboard-type-pill">
+                            {pillText}
+                          </Badge>
+                        </div>
+                      ) : (
+                        <div className="hi0-outboard-stage">
+                          <div className="hi0-outboard-web">
+                            <div className="hi0-outboard-web__bar" aria-hidden="true">
+                              <span className="hi0-outboard-web__dot" />
+                              <span className="hi0-outboard-web__dot" />
+                              <span className="hi0-outboard-web__dot" />
+                            </div>
+                            <div className="hi0-outboard-web__body">
+                              <SlidersHorizontal size={22} strokeWidth={1.6} aria-hidden="true" />
+                              <span className="hi0-outboard-web__hint">
+                                {item.subtitle ||
+                                  (item.studio?.port
+                                    ? `:${item.studio.port}`
+                                    : t('outputs.kind.studioShort'))}
+                              </span>
+                            </div>
+                          </div>
+                          <Badge size="sm" tone={badgeTone} className="hi0-outboard-type-pill">
+                            {pillText}
+                          </Badge>
+                        </div>
+                      )
+                    ) : kind === 'image' ? (
                       <div className="hi0-outboard-stage hi0-outboard-stage--image">
                         <img
                           src={buildThumbUrl(item)}
@@ -508,7 +577,10 @@ export function SpaceOutputsBoard({
                               aria-hidden="true"
                             />
                           ) : null}
-                          <span>{item.ownerDisplayName || item.name}</span>
+                          <span>
+                            {item.ownerDisplayName ||
+                              (isStudio ? t('outputs.kind.studioShort') : item.name)}
+                          </span>
                         </span>
                         <span className="hi0-outboard-time">
                           {formatCompactTime(ts, locale)}

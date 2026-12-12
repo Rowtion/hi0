@@ -59,6 +59,10 @@ class _StudioNamespace:
 
         cmd = [executable or "python3"] + list(args or []) + [script_path]
         run_env = os.environ.copy()
+        kit_dir = "/workspace/.hi0/studio-kit"
+        if os.path.isdir(kit_dir):
+            prev_pp = run_env.get("PYTHONPATH", "")
+            run_env["PYTHONPATH"] = f"{kit_dir}:{prev_pp}" if prev_pp else kit_dir
         if env:
             run_env.update({str(k): str(v) for k, v in env.items()})
         with open(log_path, "wb") as logf:

@@ -1208,7 +1208,7 @@ export abstract class BaseHttpGuestVmDriver {
     const timeoutMs = Math.max(500, Math.min(options.timeoutMs ?? 60_000, 3_600_000));
     const maxBytes =
       typeof options.maxBytes === 'number' && Number.isFinite(options.maxBytes) && options.maxBytes > 0
-        ? Math.min(32 * 1024 * 1024, Math.floor(options.maxBytes))
+        ? Math.min(64 * 1024 * 1024, Math.floor(options.maxBytes))
         : 4 * 1024 * 1024;
     const hasStdin = options.stdin !== undefined;
     const stdioMode: ['pipe' | 'ignore', 'pipe', 'pipe'] = [

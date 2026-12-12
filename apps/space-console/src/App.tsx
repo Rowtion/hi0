@@ -1329,14 +1329,15 @@ export function App() {
     const prev = prevControlStateForPreviewRef.current;
     prevControlStateForPreviewRef.current = controlState;
 
-    const rankPreviewable = (name: string): number => {
-      const ext = extOfName(name);
-      if (ext === '.html' || ext === '.htm') return 0;
-      if (ACTIVITY_IMAGE_EXTS.has(ext)) return 1;
-      if (ext === '.pdf') return 2;
-      if (ext === '.md' || ext === '.markdown' || ext === '.txt') return 3;
-      if (ext === '.csv' || ext === '.tsv') return 4;
-      if (classifyWorkspaceFile(name).isCode) return 5;
+    const rankPreviewable = (item: Pick<LiveWorkspaceOutput, 'name' | 'kind' | 'path'>): number => {
+      if (item.kind === 'studio' || item.path.includes('__studio__/')) return 0;
+      const ext = extOfName(item.name);
+      if (ext === '.html' || ext === '.htm') return 1;
+      if (ACTIVITY_IMAGE_EXTS.has(ext)) return 2;
+      if (ext === '.pdf') return 3;
+      if (ext === '.md' || ext === '.markdown' || ext === '.txt') return 4;
+      if (ext === '.csv' || ext === '.tsv') return 5;
+      if (classifyWorkspaceFile(item.name).isCode) return 6;
       return -1;
     };
 
@@ -1383,13 +1384,13 @@ export function App() {
           const rel = normalizeWorkspaceRel(o.path);
           const prevMtime = baseline.get(rel);
           if (prevMtime !== undefined && o.mtimeMs <= prevMtime) return false;
-          return rankPreviewable(o.name) >= 0;
+          return rankPreviewable(o) >= 0;
         })
         .sort((a, b) => {
           const aDeclared = a.title ? 0 : 1;
           const bDeclared = b.title ? 0 : 1;
           if (aDeclared !== bDeclared) return aDeclared - bDeclared;
-          const rankDiff = rankPreviewable(a.name) - rankPreviewable(b.name);
+          const rankDiff = rankPreviewable(a) - rankPreviewable(b);
           if (rankDiff !== 0) return rankDiff;
           return b.mtimeMs - a.mtimeMs;
         });

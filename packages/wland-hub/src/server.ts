@@ -37,6 +37,7 @@ import {
 } from './control-coordinator.js';
 import { CredentialSubstitutionProxy } from './credential-proxy.js';
 import { DeclaredOutputsStore } from './declared-outputs.js';
+import { DeclaredStudiosStore } from './declared-studios.js';
 import { DemoDirector, isDemoScenarioId } from './demo-director.js';
 import {
   DevPortProxyManager,
@@ -697,17 +698,23 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const declaredOutputs = new DeclaredOutputsStore({
     getSpaceDir: () => currentSpaceState.spaceDir || options.workspaceDir,
   });
+  const declaredStudios = new DeclaredStudiosStore({
+    getSpaceDir: () => currentSpaceState.spaceDir || options.workspaceDir,
+  });
 
   function listOutputsWithOwners(wsRoot: string | undefined) {
-    return declaredOutputs.list(
-      wsRoot,
-      getEffectiveSpaceRoots(),
-      (uid) => {
-        const u = osUsers.get(uid);
-        return u ? { userId: u.id, displayName: u.displayName, color: u.color } : null;
-      },
-      120,
-    );
+    const extraRoots = getEffectiveSpaceRoots();
+    const resolveOwner = (uid: string) => {
+      const u = osUsers.get(uid);
+      return u ? { userId: u.id, displayName: u.displayName, color: u.color } : null;
+    };
+    const studios = declaredStudios.list(wsRoot, extraRoots, resolveOwner, 60);
+    const files = declaredOutputs.list(wsRoot, extraRoots, resolveOwner, 120);
+    if (studios.length === 0) return files;
+    if (files.length === 0) return studios;
+    return [...studios, ...files]
+      .sort((a, b) => (b.createdAtMs ?? b.mtimeMs) - (a.createdAtMs ?? a.mtimeMs))
+      .slice(0, 140);
   }
 
   function extractBearerToken(req: IncomingMessage, _url: URL): string | undefined {
@@ -2034,6 +2041,72 @@ export async function createHubServer(options: HubServerOptions = {}) {
           return await launchGuestApp(appId, launchArgs.length > 0 ? launchArgs : undefined);
         }
       : undefined,
+    onPresentDelivered: (delivered) => {
+      const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
+      const extraRoots = getEffectiveSpaceRoots();
+      const u = osUsers.get(delivered.userId);
+      const owner: OutputOwnerInfo | undefined = u
+        ? { userId: u.id, displayName: u.displayName, color: u.color }
+        : undefined;
+      if (
+        delivered.kind === 'app' &&
+        typeof delivered.port === 'number' &&
+        delivered.entryPath &&
+        delivered.healthPath
+      ) {
+        declaredStudios.upsertStudio(
+          {
+            presentationId: delivered.presentationId,
+            title: delivered.title,
+            ...(delivered.subtitle ? { subtitle: delivered.subtitle } : {}),
+            port: delivered.port,
+            entryPath: delivered.entryPath,
+            healthPath: delivered.healthPath,
+            ...(delivered.scriptPath ? { scriptPath: delivered.scriptPath } : {}),
+            ...(delivered.imagePath ? { imagePath: delivered.imagePath } : {}),
+            ...(delivered.files ? { files: delivered.files } : {}),
+          },
+          {
+            owner,
+            sessionId: delivered.sessionKey,
+            wsRoot,
+            extraRoots,
+          },
+        );
+      }
+      if (delivered.files && delivered.files.length > 0) {
+        const deliverableFiles = delivered.files
+          .filter(
+            (f) =>
+              !f.path.includes('.hi0-studios/') &&
+              !f.path.includes('/.hi0/') &&
+              !f.path.startsWith('.hi0/'),
+          )
+          .map((f) => ({
+            path: f.path,
+            title: f.title?.trim() || '',
+          }));
+        if (deliverableFiles.length > 0) {
+          declaredOutputs.declareOutputs(deliverableFiles, {
+            owner,
+            sessionId: delivered.sessionKey,
+            wsRoot,
+            extraRoots,
+          });
+        }
+      }
+    },
+    resolvePersistedPresentation: (presentationId) => {
+      const rec = declaredStudios.findByPresentationId(presentationId);
+      if (!rec) return null;
+      return {
+        port: rec.port,
+        entryPath: rec.entryPath,
+        healthPath: rec.healthPath,
+        ...(rec.scriptPath ? { scriptPath: rec.scriptPath } : {}),
+        ...(rec.ownerUserId ? { userId: rec.ownerUserId } : {}),
+      };
+    },
     stopStudioBackend: execStudioShell
       ? async ({ port: targetPort, scriptPath }) => {
           const payloadB64 = Buffer.from(
@@ -2074,9 +2147,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
             'if not os.path.isfile(sp):',
             '  print(json.dumps({"ok":False,"error":"Studio script missing"})); raise SystemExit(0)',
             'interp="node" if sp.endswith((".js",".mjs")) else "python3"',
+            'renv=os.environ.copy()',
+            'kdir="/workspace/.hi0/studio-kit"',
+            'if os.path.isdir(kdir):',
+            '  pp=renv.get("PYTHONPATH","")',
+            '  renv["PYTHONPATH"]=f"{kdir}:{pp}" if pp else kdir',
             'logp=f"/tmp/hi0-studio-wake-{pt}.log"',
             'with open(logp,"wb") as lf:',
-            '  proc=subprocess.Popen([interp,sp],cwd=os.path.dirname(sp),stdin=subprocess.DEVNULL,stdout=lf,stderr=lf,start_new_session=True)',
+            '  proc=subprocess.Popen([interp,sp],cwd=os.path.dirname(sp),env=renv,stdin=subprocess.DEVNULL,stdout=lf,stderr=lf,start_new_session=True)',
             'paths=[cfg.get("healthPath") or "/health"]',
             'ep=cfg.get("entryPath") or "/"',
             'if ep not in paths: paths.append(ep)',
@@ -2139,7 +2217,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       handlePresentRpcToolCall: mcpPresent.handlePresentRpcToolCall,
       revokeSession: (sid) => {
         mcpViewerGrants.revokeSession(sid);
-        mcpPresentGrants.revokeSession(sid);
+        mcpPresent.revokeSession(sid);
       },
     },
     osUsers,
@@ -3068,7 +3146,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
         mcpSessionUserIds.delete(sessionId);
         traceRecorder.endSessionBucket(sessionId);
         mcpViewerGrants.revokeSession(sessionId);
-        mcpPresentGrants.revokeSession(sessionId);
       }
       sendJson(res, 200, { ok: true, cleared });
       return;
@@ -3646,7 +3723,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         sendJson(res, 400, { ok: false, error: 'Missing path parameter' });
         return;
       }
-      const removed = declaredOutputs.remove(targetPath);
+      const removed = declaredStudios.remove(targetPath) || declaredOutputs.remove(targetPath);
       const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
       const updatedOutputs = listOutputsWithOwners(wsRoot);
       if (removed) {
@@ -3660,6 +3737,52 @@ export async function createHubServer(options: HubServerOptions = {}) {
         });
       }
       sendJson(res, 200, { ok: true, removed, recentOutputs: updatedOutputs });
+      return;
+    }
+
+    // Issue a scoped Quick Look frame URL for a persisted Studio App (waking sleeping backends automatically)
+    if (req.method === 'POST' && url.pathname === '/api/space/studios/open') {
+      let body: Record<string, unknown>;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: (err as Error).message });
+        return;
+      }
+      const lookup =
+        (typeof body.studioId === 'string' && body.studioId.trim()) ||
+        (typeof body.path === 'string' && body.path.trim()) ||
+        '';
+      if (!lookup) {
+        sendJson(res, 400, { ok: false, error: 'Missing studioId or path' });
+        return;
+      }
+      const rec = declaredStudios.findByPathOrId(lookup);
+      if (!rec) {
+        sendJson(res, 404, { ok: false, error: 'Studio deliverable not found in space' });
+        return;
+      }
+      const opened = await mcpPresent.openStudioForConsole({
+        port: rec.port,
+        entryPath: rec.entryPath,
+        healthPath: rec.healthPath,
+        ...(rec.scriptPath ? { scriptPath: rec.scriptPath } : {}),
+        userId: rec.ownerUserId || 'space-console',
+      });
+      sendJson(res, opened.ok ? 200 : opened.status || 502, {
+        ok: opened.ok,
+        studioId: rec.studioId,
+        title: rec.title,
+        ...(rec.subtitle ? { subtitle: rec.subtitle } : {}),
+        frameUrl: opened.frameUrl,
+        token: opened.token,
+        port: opened.port,
+        canWake: opened.canWake,
+        woke: opened.woke,
+        ...(rec.revealRelPath ? { revealPath: rec.revealRelPath } : {}),
+        ...(rec.previewRelPath ? { previewPath: rec.previewRelPath } : {}),
+        ...(opened.error ? { error: opened.error } : {}),
+      });
       return;
     }
 
