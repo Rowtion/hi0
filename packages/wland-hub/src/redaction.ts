@@ -81,56 +81,94 @@ export function isSensitiveFieldMeta(meta: SensitiveFieldMeta): boolean {
   return labels.some((label) => SENSITIVE_FIELD_RE.test(label));
 }
 
+export interface RedactSecretTextOptions {
+  placeholder?: string;
+  privateKeyPlaceholder?: string;
+}
+
 const PRIVATE_KEY_BLOCK_RE =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
 
-const HIGH_CONFIDENCE_SECRET_PATTERNS: ReadonlyArray<{
+function buildSecretPatterns(
+  placeholder: string,
+  privateKeyPlaceholder: string,
+): ReadonlyArray<{
   pattern: RegExp;
   replace: string;
-}> = [
-  { pattern: PRIVATE_KEY_BLOCK_RE, replace: '[redacted-private-key]' },
-  // OpenAI / Anthropic / Stripe secret keys
-  {
-    pattern: /\bsk-(?:proj-|ant-api\d+-|svcacct-|live-|test-)?[A-Za-z0-9_-]{20,}\b/g,
-    replace: REDACTED_VALUE,
-  },
-  // GitHub classic & fine-grained personal access tokens
-  {
-    pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})\b/g,
-    replace: REDACTED_VALUE,
-  },
-  // Google API keys
-  {
-    pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g,
-    replace: REDACTED_VALUE,
-  },
-  // Slack tokens
-  {
-    pattern: /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g,
-    replace: REDACTED_VALUE,
-  },
-  // AWS access key IDs
-  {
-    pattern: /\bAKIA[0-9A-Z]{16}\b/g,
-    replace: REDACTED_VALUE,
-  },
-  // HTTP Authorization headers
-  {
-    pattern: /(\bAuthorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s'"`]+)/gi,
-    replace: `$1${REDACTED_VALUE}`,
-  },
-  // High-confidence secret env assignments
-  {
-    pattern:
-      /(\b(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET_KEY|PGPASSWORD|MYSQL_PWD|REDIS_PASSWORD|SECRET_KEY|API_SECRET|ACCESS_TOKEN|PRIVATE_KEY|DB_PASSWORD)\s*=\s*['"]?)([^\s'"`\r\n]{6,})/g,
-    replace: `$1${REDACTED_VALUE}`,
-  },
-];
+}> {
+  return [
+    // 1. PEM private key blocks
+    { pattern: PRIVATE_KEY_BLOCK_RE, replace: privateKeyPlaceholder },
+    // 2. HTTP Authorization headers (Bearer, Basic, Token) & standalone Bearer tokens
+    {
+      pattern: /(\bAuthorization\s*:\s*(?:Bearer|Basic|Token)\s+)(?!\[redacted\]|\[REDACTED\])([^\s'"`]+)/gi,
+      replace: `$1${placeholder}`,
+    },
+    {
+      pattern: /(\bBearer\s+)(?!\[redacted\]|\[REDACTED\])([A-Za-z0-9._~+/=-]{12,})/gi,
+      replace: `$1${placeholder}`,
+    },
+    // 3. Raw 3-part JWT tokens (even without Authorization/Bearer prefix)
+    {
+      pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+      replace: placeholder,
+    },
+    // 4. OpenAI / Anthropic / Stripe / service-account secret keys
+    {
+      pattern: /\bsk-(?:proj-|ant-api\d+-|ant-|svcacct-|live-|test-)?[A-Za-z0-9_-]{16,}\b/g,
+      replace: placeholder,
+    },
+    // 5. GitHub classic, OAuth, & fine-grained personal access tokens
+    {
+      pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+      replace: placeholder,
+    },
+    // 6. Google API keys
+    {
+      pattern: /\bAIza[0-9A-Za-z_-]{20,}\b/g,
+      replace: placeholder,
+    },
+    // 7. Slack tokens
+    {
+      pattern: /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g,
+      replace: placeholder,
+    },
+    // 8. AWS permanent (AKIA) & temporary STS (ASIA) access key IDs
+    {
+      pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+      replace: placeholder,
+    },
+    // 9. Basic auth credentials embedded in URLs (https://user:pass@host)
+    {
+      pattern: /(https?:\/\/[^:\s/@]+:)(?!\[redacted\]|\[REDACTED\])([^@\s/]{4,})(@)/gi,
+      replace: `$1${placeholder}$3`,
+    },
+    // 10. High-confidence env & generic CLI/config secret assignments
+    {
+      pattern:
+        /(\b(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET_KEY|PGPASSWORD|MYSQL_PWD|REDIS_PASSWORD|SECRET_KEY|API_SECRET|ACCESS_TOKEN|PRIVATE_KEY|DB_PASSWORD)\s*=\s*['"]?)(?!\[redacted|\[REDACTED)([^\s'"`\r\n]{6,})/g,
+      replace: `$1${placeholder}`,
+    },
+    {
+      pattern:
+        /(\b(?:api[_-]?key|secret|password|passwd|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret)\s*[=:]\s*['"]?)(?!\[redacted|\[REDACTED)([^\s'"`&;\r\n]{6,})/gi,
+      replace: `$1${placeholder}`,
+    },
+  ];
+}
 
-export function redactSecretText(text: string): string {
+const DEFAULT_SECRET_PATTERNS = buildSecretPatterns(REDACTED_VALUE, '[redacted-private-key]');
+
+export function redactSecretText(text: string, options?: RedactSecretTextOptions): string {
   if (!text) return text;
+  const placeholder = options?.placeholder ?? REDACTED_VALUE;
+  const privateKeyPlaceholder = options?.privateKeyPlaceholder ?? '[redacted-private-key]';
+  const patterns =
+    placeholder === REDACTED_VALUE && privateKeyPlaceholder === '[redacted-private-key]'
+      ? DEFAULT_SECRET_PATTERNS
+      : buildSecretPatterns(placeholder, privateKeyPlaceholder);
   let out = text;
-  for (const { pattern, replace } of HIGH_CONFIDENCE_SECRET_PATTERNS) {
+  for (const { pattern, replace } of patterns) {
     out = out.replace(pattern, replace);
   }
   return out;

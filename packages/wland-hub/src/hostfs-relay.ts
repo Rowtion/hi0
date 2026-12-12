@@ -53,6 +53,174 @@ function nearestExistingRealpath(candidate: string): string | null {
 }
 
 /**
+ * Kernel-accurate component-by-component symlink target confinement verifier.
+ * Follows every existing intermediate symlink (up to 32 hops) BEFORE applying `..` segments,
+ * blocking multi-hop lexical-cancellation jailbreaks (e.g. `a/b/up -> ../..` + `a/b/esc -> up/../outside`)
+ * as well as post-rename depth shifts (`movedTree`).
+ */
+function verifySymlinkTargetConfinement(
+  linkDirHostPath: string,
+  rawTarget: string,
+  realRoot: string,
+  options?: {
+    movedTree?: { srcRoot: string; dstRoot: string };
+    virtualMountPrefix?: string;
+  },
+): boolean {
+  if (!rawTarget || rawTarget.includes('\0') || /^[a-zA-Z]:/.test(rawTarget)) {
+    return false;
+  }
+
+  const mapToDiskPath = (virtualPath: string): string | null => {
+    const mt = options?.movedTree;
+    if (!mt) return virtualPath;
+    if (isPathEqualOrInside(virtualPath, mt.dstRoot)) {
+      const rel = relative(mt.dstRoot, virtualPath);
+      return rel ? resolve(mt.srcRoot, rel) : mt.srcRoot;
+    }
+    if (isPathEqualOrInside(virtualPath, mt.srcRoot)) {
+      return null;
+    }
+    return virtualPath;
+  };
+
+  // Resolve linkDirHostPath into canonical segments inside realRoot
+  if (!isPathEqualOrInside(linkDirHostPath, realRoot)) {
+    return false;
+  }
+  const startRel = relative(realRoot, resolve(linkDirHostPath));
+  const initParts = startRel && startRel !== '.' ? startRel.split(sep).filter(Boolean) : [];
+  let relSegs: string[] = [];
+  for (const part of initParts) {
+    if (part === '.') continue;
+    if (part === '..') {
+      if (relSegs.length === 0) return false;
+      relSegs.pop();
+      continue;
+    }
+    const cand = join(realRoot, ...relSegs, part);
+    const diskCand = mapToDiskPath(cand);
+    if (diskCand && existsSync(diskCand)) {
+      try {
+        const lst = lstatSync(diskCand);
+        if (lst.isSymbolicLink()) {
+          const realCand = realpathCanonical(diskCand);
+          if (!isPathEqualOrInside(realCand, realRoot)) return false;
+          const r = relative(realRoot, realCand);
+          relSegs = r && r !== '.' ? r.split(sep).filter(Boolean) : [];
+          continue;
+        }
+        const realCand = realpathCanonical(diskCand);
+        if (!isPathEqualOrInside(realCand, realRoot)) return false;
+      } catch {
+        return false;
+      }
+    }
+    relSegs.push(part);
+  }
+
+  let normalizedTarget = rawTarget.replace(/\\/g, '/');
+  if (normalizedTarget.startsWith('/')) {
+    const vPrefix = options?.virtualMountPrefix;
+    if (!vPrefix || !normalizedTarget.startsWith(vPrefix)) {
+      return false;
+    }
+    relSegs = [];
+    normalizedTarget = normalizedTarget.slice(vPrefix.length);
+  }
+
+  const queue = normalizedTarget.split('/');
+  let hopsRemaining = 32;
+  let stepsRemaining = 512;
+
+  while (queue.length > 0) {
+    stepsRemaining -= 1;
+    if (stepsRemaining < 0) return false;
+    const tok = queue.shift()!;
+    if (!tok || tok === '.') continue;
+    if (tok === '..') {
+      if (relSegs.length === 0) {
+        return false;
+      }
+      relSegs.pop();
+      continue;
+    }
+
+    const candVirtual = join(realRoot, ...relSegs, tok);
+    if (!isPathEqualOrInside(candVirtual, realRoot)) {
+      return false;
+    }
+    const diskPath = mapToDiskPath(candVirtual);
+    if (diskPath === null) {
+      relSegs.push(tok);
+      continue;
+    }
+
+    let lst: Stats | null = null;
+    try {
+      lst = lstatSync(diskPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        const ancestorReal = nearestExistingRealpath(dirname(diskPath));
+        if (ancestorReal && !isPathEqualOrInside(ancestorReal, realRoot)) {
+          return false;
+        }
+        relSegs.push(tok);
+        continue;
+      }
+      return false;
+    }
+
+    if (lst.isSymbolicLink()) {
+      hopsRemaining -= 1;
+      if (hopsRemaining < 0) return false;
+      let nestedRaw: string;
+      try {
+        nestedRaw = readlinkSync(diskPath);
+      } catch {
+        return false;
+      }
+      if (!nestedRaw || nestedRaw.includes('\0')) return false;
+      const nestedClean = nestedRaw.replace(/\\/g, '/');
+      if (nestedClean.startsWith('/')) {
+        const vPrefix = options?.virtualMountPrefix;
+        if (!vPrefix || !nestedClean.startsWith(vPrefix)) {
+          return false;
+        }
+        relSegs = [];
+        queue.unshift(...nestedClean.slice(vPrefix.length).split('/'));
+      } else {
+        queue.unshift(...nestedClean.split('/'));
+      }
+      continue;
+    }
+
+    try {
+      const realCand = realpathCanonical(diskPath);
+      if (!isPathEqualOrInside(realCand, realRoot)) {
+        return false;
+      }
+      if (!options?.movedTree) {
+        const r = relative(realRoot, realCand);
+        relSegs = r && r !== '.' ? r.split(sep).filter(Boolean) : [];
+      } else {
+        relSegs.push(tok);
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  const finalPath = resolve(realRoot, ...relSegs);
+  if (!isPathEqualOrInside(finalPath, realRoot)) return false;
+  if (!options?.movedTree) {
+    const ancestor = nearestExistingRealpath(finalPath);
+    if (ancestor && !isPathEqualOrInside(ancestor, realRoot)) return false;
+  }
+  return true;
+}
+
+/**
  * Prevent symlink + rename depth-shift jailbreak: verify that moving `srcHostPath`
  * to `dstHostPath` does not cause any symlink (either `srcHostPath` itself or any
  * symlink nested inside a moved directory) to resolve outside `rootHostPath`.
@@ -63,14 +231,11 @@ function verifyRenameSymlinkSafety(
   rootHostPath: string,
 ): boolean {
   const realRoot = existsSync(rootHostPath) ? realpathCanonical(rootHostPath) : resolve(rootHostPath);
+  const movedTree = { srcRoot: resolve(srcHostPath), dstRoot: resolve(dstHostPath) };
   const checkOneSymlink = (currentPath: string, futurePath: string): boolean => {
     try {
       const rawTarget = readlinkSync(currentPath);
-      const futureTarget = resolve(dirname(futurePath), rawTarget);
-      if (!isPathEqualOrInside(futureTarget, realRoot)) return false;
-      const ancestor = nearestExistingRealpath(futureTarget);
-      if (ancestor && !isPathEqualOrInside(ancestor, realRoot)) return false;
-      return true;
+      return verifySymlinkTargetConfinement(dirname(futurePath), rawTarget, realRoot, { movedTree });
     } catch {
       return false;
     }
@@ -270,6 +435,7 @@ interface OpenFileHandle {
 
 export interface HostFsRelayManagerOptions {
   mountpoint?: string;
+  platform?: NodeJS.Platform;
   buildRelaySpawnSpec?: () => GuestExecSpec | null;
   log?: (msg: string) => void;
   maxSessions?: number;
@@ -292,6 +458,7 @@ export interface HostFsRelayManagerOptions {
  */
 export class HostFsRelayManager {
   readonly mountpoint: string;
+  private readonly hostPlatform: NodeJS.Platform;
   private readonly buildRelaySpawnSpec?: () => GuestExecSpec | null;
   private readonly log: (msg: string) => void;
   private readonly maxSessions: number;
@@ -319,6 +486,7 @@ export class HostFsRelayManager {
 
   constructor(options: HostFsRelayManagerOptions = {}) {
     this.mountpoint = options.mountpoint?.trim() || '/host';
+    this.hostPlatform = options.platform ?? process.platform;
     this.buildRelaySpawnSpec = options.buildRelaySpawnSpec;
     this.log = options.log ?? (() => {});
     this.maxSessions = Math.max(1, options.maxSessions ?? 64);
@@ -544,8 +712,17 @@ export class HostFsRelayManager {
     this.generation += 1;
   }
 
+  private isCaseInsensitiveHost(): boolean {
+    return this.hostPlatform === 'darwin' || this.hostPlatform === 'win32';
+  }
+
+  private foldRelForKey(value: string): string {
+    const nfc = value.normalize('NFC');
+    return this.isCaseInsensitiveHost() ? nfc.toLowerCase() : nfc;
+  }
+
   private inodeKey(rootMountName: string, relPath: string): string {
-    return `${rootMountName}\0${relPath}`;
+    return `${this.foldRelForKey(rootMountName)}\0${this.foldRelForKey(relPath)}`;
   }
 
   private getOrCreateInode(root: HarnessRootEntry, relPath: string): number {
@@ -598,20 +775,48 @@ export class HostFsRelayManager {
     if (!isPathEqualOrInside(candidate, root.hostPath)) {
       return null;
     }
-    try {
-      if (options.followFinalSymlink) {
+    if (node.relPath) {
+      const ancestor = nearestExistingRealpath(dirname(candidate));
+      if (!ancestor || !isPathEqualOrInside(ancestor, root.hostPath)) {
+        return null;
+      }
+    }
+    if (options.followFinalSymlink) {
+      let lst: Stats;
+      try {
+        lst = lstatSync(candidate);
+      } catch {
+        return null;
+      }
+      if (lst.isSymbolicLink()) {
+        try {
+          const rawLink = readlinkSync(candidate);
+          const vPrefix = `${this.mountpoint}/${root.mountName}/`;
+          if (
+            !verifySymlinkTargetConfinement(dirname(candidate), rawLink, root.hostPath, {
+              virtualMountPrefix: vPrefix,
+            })
+          ) {
+            return null;
+          }
+          const realTarget = realpathCanonical(candidate);
+          if (!isPathEqualOrInside(realTarget, root.hostPath)) {
+            return null;
+          }
+          return { root, node, hostPath: realTarget };
+        } catch {
+          // Dangling or unreadable symlink MUST fail closed instead of falling through
+          return null;
+        }
+      }
+      try {
         const realTarget = realpathCanonical(candidate);
         if (!isPathEqualOrInside(realTarget, root.hostPath)) {
           return null;
         }
-      } else if (node.relPath) {
-        const ancestor = nearestExistingRealpath(dirname(candidate));
-        if (!ancestor || !isPathEqualOrInside(ancestor, root.hostPath)) {
-          return null;
-        }
+      } catch {
+        return null;
       }
-    } catch {
-      // Missing target will surface as ENOENT in the caller
     }
     return { root, node, hostPath: candidate };
   }
@@ -871,19 +1076,32 @@ export class HostFsRelayManager {
       if (op === 'setattr') {
         const ino = Number(params.ino);
         if (ino === ROOT_INO) return { ok: false, errno: 'EROFS' };
-        const resolved = this.resolveActiveNode(ino, { followFinalSymlink: true });
-        if (!resolved) return { ok: false, errno: 'EACCES' };
-        if (resolved.root.readOnly) return { ok: false, errno: 'EROFS' };
+        const baseNode = this.resolveActiveNode(ino, { followFinalSymlink: false });
+        if (!baseNode) return { ok: false, errno: 'EACCES' };
+        if (baseNode.root.readOnly) return { ok: false, errno: 'EROFS' };
+        let targetHostPath = baseNode.hostPath;
+        try {
+          const lst = lstatSync(baseNode.hostPath);
+          if (lst.isSymbolicLink()) {
+            const resolved = this.resolveActiveNode(ino, { followFinalSymlink: true });
+            if (!resolved || lstatSync(resolved.hostPath).isSymbolicLink()) {
+              return { ok: false, errno: 'EACCES' };
+            }
+            targetHostPath = resolved.hostPath;
+          }
+        } catch {
+          return { ok: false, errno: 'ENOENT' };
+        }
         if (typeof params.size === 'number') {
           const fh = typeof params.fh === 'number' ? this.openHandles.get(params.fh) : undefined;
           if (fh) {
             ftruncateSync(fh.fd, Math.max(0, params.size));
           } else {
-            truncateSync(resolved.hostPath, Math.max(0, params.size));
+            truncateSync(targetHostPath, Math.max(0, params.size));
           }
         }
         if (typeof params.mode === 'number') {
-          chmodSync(resolved.hostPath, params.mode & 0o777);
+          chmodSync(targetHostPath, params.mode & 0o777);
         }
         if (
           typeof params.atimeMs === 'number' ||
@@ -891,7 +1109,7 @@ export class HostFsRelayManager {
           params.atimeNow === true ||
           params.mtimeNow === true
         ) {
-          const cur = statSync(resolved.hostPath);
+          const cur = statSync(targetHostPath);
           const nowSec = Date.now() / 1000;
           const atime = params.atimeNow === true
             ? nowSec
@@ -903,10 +1121,10 @@ export class HostFsRelayManager {
             : typeof params.mtimeMs === 'number'
               ? params.mtimeMs / 1000
               : cur.mtimeMs / 1000;
-          utimesSync(resolved.hostPath, atime, mtime);
+          utimesSync(targetHostPath, atime, mtime);
         }
-        const st = lstatSync(resolved.hostPath);
-        return { ok: true, attr: statsToFuseAttr(ino, st, resolved.root.readOnly) };
+        const st = lstatSync(targetHostPath);
+        return { ok: true, attr: statsToFuseAttr(ino, st, baseNode.root.readOnly) };
       }
 
       if (op === 'mkdir') {
@@ -972,21 +1190,26 @@ export class HostFsRelayManager {
           this.pathToIno.delete(dstKey);
           this.inodes.delete(overwrittenIno);
         }
-        const srcPrefix = `${src.relPath}/`;
+        const srcFolded = this.foldRelForKey(src.relPath);
+        const srcPrefixFolded = `${srcFolded}/`;
+        const mountFolded = this.foldRelForKey(src.root.mountName);
         const updates: Array<{ ino: number; oldKey: string; newRel: string }> = [];
         for (const [ino, node] of this.inodes.entries()) {
-          if (node.rootMountName !== src.root.mountName) continue;
-          if (node.relPath === src.relPath) {
+          if (this.foldRelForKey(node.rootMountName) !== mountFolded) continue;
+          const nodeFolded = this.foldRelForKey(node.relPath);
+          if (nodeFolded === srcFolded) {
             updates.push({
               ino,
               oldKey: this.inodeKey(node.rootMountName, node.relPath),
               newRel: dst.relPath,
             });
-          } else if (node.relPath.startsWith(srcPrefix)) {
+          } else if (nodeFolded.startsWith(srcPrefixFolded)) {
+            const slashIdx = node.relPath.indexOf('/', Math.max(0, src.relPath.length - 1));
+            const tail = slashIdx !== -1 ? node.relPath.slice(slashIdx + 1) : node.relPath.slice(src.relPath.length + 1);
             updates.push({
               ino,
               oldKey: this.inodeKey(node.rootMountName, node.relPath),
-              newRel: `${dst.relPath}/${node.relPath.slice(srcPrefix.length)}`,
+              newRel: `${dst.relPath}/${tail}`,
             });
           }
         }
@@ -1008,6 +1231,14 @@ export class HostFsRelayManager {
         const resolved = this.resolveActiveNode(ino);
         if (!resolved) return { ok: false, errno: 'ENOENT' };
         const rawTarget = readlinkSync(resolved.hostPath);
+        const vPrefix = `${this.mountpoint}/${resolved.root.mountName}/`;
+        if (
+          !verifySymlinkTargetConfinement(dirname(resolved.hostPath), rawTarget, resolved.root.hostPath, {
+            virtualMountPrefix: vPrefix,
+          })
+        ) {
+          return { ok: false, errno: 'EACCES' };
+        }
         // Never leak absolute host paths outside the root
         const resolvedTarget = resolve(dirname(resolved.hostPath), rawTarget);
         if (!isPathEqualOrInside(resolvedTarget, resolved.root.hostPath)) {
@@ -1025,13 +1256,20 @@ export class HostFsRelayManager {
         const child = this.resolveChildPath(parent, name);
         if ('errno' in child) return { ok: false, errno: child.errno };
         if (child.root.readOnly) return { ok: false, errno: 'EROFS' };
-        // Strictly block symlinks that point outside the root boundary
+        const vPrefix = `${this.mountpoint}/${child.root.mountName}/`;
+        // Strictly block symlinks (including multi-hop lexical-cancellation symlinks) that point outside the root boundary
+        if (
+          !verifySymlinkTargetConfinement(dirname(child.hostPath), target, child.root.hostPath, {
+            virtualMountPrefix: vPrefix,
+          })
+        ) {
+          return { ok: false, errno: 'EACCES' };
+        }
         if (target.startsWith('/')) {
-          const prefix = `${this.mountpoint}/${child.root.mountName}/`;
-          if (!target.startsWith(prefix)) {
+          if (!target.startsWith(vPrefix)) {
             return { ok: false, errno: 'EACCES' };
           }
-          const targetHost = resolve(child.root.hostPath, target.slice(prefix.length));
+          const targetHost = resolve(child.root.hostPath, target.slice(vPrefix.length));
           if (!isPathEqualOrInside(targetHost, child.root.hostPath)) {
             return { ok: false, errno: 'EACCES' };
           }

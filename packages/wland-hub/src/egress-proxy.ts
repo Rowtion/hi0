@@ -527,6 +527,7 @@ export class HostEgressProxy {
     }
 
     const decision = await this.evaluateDestination('CONNECT', parsed.host, parsed.port);
+    if (clientSocket.destroyed) return;
     if (!decision.ok) {
       const phrase = decision.status === 502 ? 'Bad Gateway' : decision.status === 400 ? 'Bad Request' : 'Forbidden';
       clientSocket.write(
@@ -590,6 +591,7 @@ export class HostEgressProxy {
 
     const port = targetUrl.port ? Number.parseInt(targetUrl.port, 10) : 80;
     const decision = await this.evaluateDestination('HTTP', targetUrl.hostname, port);
+    if (req.destroyed || res.destroyed) return;
     if (!decision.ok) {
       res.writeHead(decision.status, {
         'Content-Type': 'text/plain; charset=utf-8',
@@ -607,6 +609,7 @@ export class HostEgressProxy {
     }
     outHeaders.host = targetUrl.host;
 
+    let activeUpRes: IncomingMessage | null = null;
     const upReq = httpRequest(
       {
         host: decision.resolvedIp,
@@ -618,16 +621,26 @@ export class HostEgressProxy {
         timeout: 20_000,
       },
       (upRes) => {
+        activeUpRes = upRes;
         res.writeHead(upRes.statusCode ?? 502, upRes.headers);
         upRes.pipe(res);
       },
     );
 
+    res.once('close', () => {
+      if (!res.writableEnded) {
+        upReq.destroy();
+        activeUpRes?.destroy();
+      }
+    });
+
     upReq.once('error', () => {
       if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Upstream connection failed');
+      } else if (!res.writableEnded) {
+        res.end();
       }
-      res.end('Upstream connection failed');
     });
     upReq.once('timeout', () => {
       upReq.destroy(new Error('Upstream timeout'));

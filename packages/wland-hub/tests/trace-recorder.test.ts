@@ -29,24 +29,37 @@ function makeEntry(overrides: Partial<ActivityEntry> = {}): ActivityEntry {
   };
 }
 
-test('redactTraceText scrubs API keys, GitHub tokens, Bearer headers, passwords, and PEM keys', () => {
+test('redactTraceText scrubs API keys, GitHub tokens, Bearer/Basic/Token headers, AWS ASIA, passwords, and PEM keys', () => {
   const dirty = [
     'curl -H "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.supersecretpayload" https://api.example.com',
+    'Authorization: Basic dXNlcjpzZWNyZXRwYXNz',
+    'Authorization: Token tok_abcdef1234567890abcdef',
     'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEyMyJ9.deadbeefsignature1234',
     'OPENAI_API_KEY=sk-proj-1234567890abcdef1234567890',
+    'SVC=sk-svcacct-1234567890abcdef1234567890',
+    'ANT=sk-ant-api03-1234567890abcdef1234567890',
     'GH_TOKEN=ghp_1234567890abcdef1234567890abcdef',
+    'AWS_TEMP=ASIA1234567890ABCDEF',
     'https://alice:hunter2pass@git.example.com/repo.git',
     'password=MySecretPassword99',
+    '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----',
   ].join('\n');
 
   const clean = redactTraceText(dirty);
   assert.equal(clean.includes('supersecretpayload'), false);
+  assert.equal(clean.includes('dXNlcjpzZWNyZXRwYXNz'), false);
+  assert.equal(clean.includes('tok_abcdef1234567890abcdef'), false);
   assert.equal(clean.includes('deadbeefsignature1234'), false);
   assert.equal(clean.includes('sk-proj-1234567890'), false);
+  assert.equal(clean.includes('sk-svcacct-1234567890'), false);
+  assert.equal(clean.includes('sk-ant-api03-1234567890'), false);
   assert.equal(clean.includes('ghp_1234567890'), false);
+  assert.equal(clean.includes('ASIA1234567890ABCDEF'), false);
   assert.equal(clean.includes('hunter2pass'), false);
   assert.equal(clean.includes('MySecretPassword99'), false);
+  assert.equal(clean.includes('MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw'), false);
   assert.match(clean, /\[REDACTED/);
+  assert.equal(redactTraceText(clean), clean);
 
   assert.equal(isPrivacySensitiveStep('ui_act', { action: 'fill_credential' }), true);
   assert.equal(isPrivacySensitiveStep('human_takeover', { kind: 'login' }), true);
@@ -123,12 +136,15 @@ test('VisualTraceRecorder skips idle/privacy frames, throttles keyframes, enforc
     assert.ok(rec.steps[2].frameFile);
     assert.equal(rec.steps[3].frameFile, undefined);
 
-    // 5. Curate excludes sensitive step cleanly
+    // 5. Curate excludes sensitive step cleanly, embeds kept frame, and dead methods are pruned
+    assert.equal('clearAllTraces' in recorder, false);
+    assert.equal('readTraceFrame' in recorder, false);
     const curated = recorder.buildCuratedTrace(traceId, {
       title: 'Clean Demo',
       excludeSeqs: [2],
     })!;
     assert.equal(curated.trace.stepCount, 3);
+    assert.equal(Object.keys(curated.framesBase64).length, 1);
     assert.equal(curated.trace.steps.some((s) => s.summary.includes('Fill saved login')), false);
 
     // 6. Quota retention: maxTraces=2 evicts oldest when 3rd trace starts
@@ -144,6 +160,7 @@ test('VisualTraceRecorder skips idle/privacy frames, throttles keyframes, enforc
     assert.equal(listed.length, 2);
     assert.equal(listed.some((t) => t.id === traceId), false);
   } finally {
+    await recorder.flush();
     rmSync(tmp, { recursive: true, force: true });
   }
 });
@@ -414,6 +431,7 @@ test('3-tier Session -> Turn -> Step hierarchy promotes auto-titles past probes,
     assert.equal(singleTurn.trace.stepCount, 1);
     assert.equal(singleTurn.trace.steps[0].summary, '运行单元测试并生成报告');
   } finally {
+    await recorder.flush();
     rmSync(tmp, { recursive: true, force: true });
   }
 });
@@ -863,16 +881,17 @@ test('4-tier L1-L4 hierarchy coalesces reads/edits/searches/tests/GUI probes int
     assert.equal(curatedT1.trace.turns[0].phases.length, 5);
     assert.equal(curatedT1.trace.turns[0].phases[0].title, 'Read 4 files');
   } finally {
+    await rec.flush();
     rmSync(tmp, { recursive: true, force: true });
   }
 });
 
 test('Phase 1 fixes: absorbs lone initial app_list, ignores screenshot/lock outputs, caps long GUI runs, and supports live Code Mode phases', async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'hi0-trace-phase1-'));
+  const rec = new VisualTraceRecorder({
+    getTracesDir: () => tmp,
+  });
   try {
-    const rec = new VisualTraceRecorder({
-      getTracesDir: () => tmp,
-    });
     const t0 = 1_710_000_000_000;
 
     // 1. Initial lone app_list probe followed by LibreOffice GUI marathon (15 actions + debug screenshots + lockfile)
@@ -992,6 +1011,9 @@ test('Phase 1 fixes: absorbs lone initial app_list, ignores screenshot/lock outp
     assert.equal(h2.phases[1].title, longEnglishPhase);
     assert.equal(h2.phases[1].status, 'running');
   } finally {
+    await rec.flush();
     rmSync(tmp, { recursive: true, force: true });
   }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(existsSync(tmp), false, 'flush() must drain persistQueue before tmp cleanup');
 });

@@ -1,18 +1,26 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
+  closeSync,
+  constants as fsConstants,
   cpSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, posix, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { isPathEqualOrInside, normalizeComparablePath } from './platform.js';
@@ -97,10 +105,11 @@ export function normalizeSpaceRelPath(raw: string): string {
 export function isProtectedSpacePath(relPath: string): boolean {
   const clean = normalizeSpaceRelPath(relPath);
   if (!clean) return true;
-  if (clean === '.hi0' || clean.startsWith('.hi0/')) return true;
-  if (clean === 'projects' || /^projects\/[^/]+$/.test(clean)) return true;
-  if (clean === 'host' || /^host\/[^/]+$/.test(clean)) return true;
-  if (!clean.includes('/') && PROTECTED_SPACE_ROOTS.has(clean)) return true;
+  const lower = clean.normalize('NFC').toLowerCase();
+  if (lower === '.hi0' || lower.startsWith('.hi0/')) return true;
+  if (lower === 'projects' || /^projects\/[^/]+$/.test(lower)) return true;
+  if (lower === 'host' || /^host\/[^/]+$/.test(lower)) return true;
+  if (!lower.includes('/') && PROTECTED_SPACE_ROOTS.has(lower)) return true;
   return false;
 }
 
@@ -560,150 +569,200 @@ export async function extractSpaceArchive(
   }
 
   const archiveAbs = resolveSafeSpacePath(spaceRoot, clean);
-  if (!existsSync(archiveAbs) || !statSync(archiveAbs).isFile()) {
+  let archiveLst;
+  try {
+    archiveLst = lstatSync(archiveAbs);
+  } catch {
+    throw Object.assign(new Error('归档文件不存在'), { status: 404 });
+  }
+  if (archiveLst.isSymbolicLink()) {
+    throw Object.assign(new Error('拒绝解压符号链接归档文件'), { status: 403 });
+  }
+  if (!archiveLst.isFile()) {
     throw Object.assign(new Error('归档文件不存在'), { status: 404 });
   }
 
-  // Inspect entries AND metadata BEFORE extraction to prevent zip-slip, symlink-then-write,
-  // hardlink escape, device nodes, and zip-bomb decompression DoS.
-  let entryCount = 0;
-  let totalUncompressedBytes = 0;
-  const useBsdtarForZip = process.platform === 'win32';
-  const tarCmd = process.platform === 'win32' ? 'tar.exe' : 'tar';
+  // Copy archive via O_NOFOLLOW into an isolated host temp directory BEFORE inspection and extraction
+  // so guest processes cannot swap the archive file between metadata check and unpack (TOCTOU guard).
+  const stageTmpDir = mkdtempSync(join(tmpdir(), 'hi0-extract-stage-'));
+  const stagedArchive = join(stageTmpDir, basename(archiveAbs));
   try {
-    if (isZip && !useBsdtarForZip) {
-      const [namesRes, detailRes] = await Promise.all([
-        execFileAsync('unzip', ['-Z1', archiveAbs], {
-          maxBuffer: 16 * 1024 * 1024,
-          timeout: 30_000,
-        }),
-        execFileAsync('unzip', ['-Zl', archiveAbs], {
-          maxBuffer: 16 * 1024 * 1024,
-          timeout: 30_000,
-        }),
-      ]);
-      const members = namesRes.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
-      entryCount = members.length;
-      if (entryCount > MAX_ARCHIVE_ENTRIES) {
-        throw Object.assign(new Error(`归档内文件数量过多（超过 ${MAX_ARCHIVE_ENTRIES} 项）`), {
-          status: 400,
-        });
+    const srcFd = openSync(archiveAbs, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    try {
+      const fst = fstatSync(srcFd);
+      if (!fst.isFile() || fst.ino !== archiveLst.ino || fst.dev !== archiveLst.dev) {
+        throw Object.assign(new Error('归档文件校验失败'), { status: 403 });
       }
-      for (const member of members) {
-        if (!isSafeArchiveMemberPath(member)) {
-          throw Object.assign(new Error(`归档包含非法路径：${member}`), { status: 400 });
+      if (fst.size > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+        throw Object.assign(new Error('归档文件体积超过安全上限（512 MB）'), { status: 400 });
+      }
+      const dstFd = openSync(
+        stagedArchive,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+        0o600,
+      );
+      try {
+        const chunkBuf = Buffer.allocUnsafe(64 * 1024);
+        let pos = 0;
+        while (pos < fst.size) {
+          const n = readSync(srcFd, chunkBuf, 0, chunkBuf.length, pos);
+          if (n <= 0) break;
+          writeSync(dstFd, chunkBuf, 0, n);
+          pos += n;
         }
+      } finally {
+        closeSync(dstFd);
       }
-      for (const line of detailRes.stdout.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        const m = /^([ldrwxstbcph?-]{10})\s+\S+\s+\S+\s+(\d+)\s+/i.exec(trimmed);
-        if (!m) continue;
-        const modeChar = m[1][0].toLowerCase();
-        if (modeChar === 'l' || modeChar === 'b' || modeChar === 'c' || modeChar === 'p') {
-          throw Object.assign(new Error('归档包含不允许的符号链接或特殊设备条目'), { status: 400 });
-        }
-        const sz = Number(m[2]);
-        if (Number.isFinite(sz) && sz > 0) {
-          totalUncompressedBytes += sz;
-          if (totalUncompressedBytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
-            throw Object.assign(new Error('归档解压后体积超过安全上限（512 MB）'), { status: 400 });
-          }
-        }
-      }
-    } else {
-      const [namesRes, detailRes] = await Promise.all([
-        execFileAsync(tarCmd, ['-tf', archiveAbs], {
-          maxBuffer: 16 * 1024 * 1024,
-          timeout: 30_000,
-          windowsHide: true,
-        }),
-        execFileAsync(tarCmd, ['-tvf', archiveAbs], {
-          maxBuffer: 16 * 1024 * 1024,
-          timeout: 30_000,
-          windowsHide: true,
-        }),
-      ]);
-      const members = namesRes.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
-      entryCount = members.length;
-      if (entryCount > MAX_ARCHIVE_ENTRIES) {
-        throw Object.assign(new Error(`归档内文件数量过多（超过 ${MAX_ARCHIVE_ENTRIES} 项）`), {
-          status: 400,
-        });
-      }
-      for (const member of members) {
-        if (!isSafeArchiveMemberPath(member)) {
-          throw Object.assign(new Error(`归档包含非法路径：${member}`), { status: 400 });
-        }
-      }
-      for (const line of detailRes.stdout.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const modeChar = trimmed[0].toLowerCase();
-        if (
-          modeChar === 'l' ||
-          modeChar === 'h' ||
-          modeChar === 'b' ||
-          modeChar === 'c' ||
-          modeChar === 'p' ||
-          modeChar === 's'
-        ) {
-          throw Object.assign(new Error('归档包含不允许的符号链接、硬链接或特殊设备条目'), {
+    } finally {
+      closeSync(srcFd);
+    }
+
+    // Inspect entries AND metadata BEFORE extraction to prevent zip-slip, symlink-then-write,
+    // hardlink escape, device nodes, and zip-bomb decompression DoS.
+    let entryCount = 0;
+    let totalUncompressedBytes = 0;
+    const useBsdtarForZip = process.platform === 'win32';
+    const tarCmd = process.platform === 'win32' ? 'tar.exe' : 'tar';
+    try {
+      if (isZip && !useBsdtarForZip) {
+        const [namesRes, detailRes] = await Promise.all([
+          execFileAsync('unzip', ['-Z1', stagedArchive], {
+            maxBuffer: 16 * 1024 * 1024,
+            timeout: 30_000,
+          }),
+          execFileAsync('unzip', ['-Zl', stagedArchive], {
+            maxBuffer: 16 * 1024 * 1024,
+            timeout: 30_000,
+          }),
+        ]);
+        const members = namesRes.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+        entryCount = members.length;
+        if (entryCount > MAX_ARCHIVE_ENTRIES) {
+          throw Object.assign(new Error(`归档内文件数量过多（超过 ${MAX_ARCHIVE_ENTRIES} 项）`), {
             status: 400,
           });
         }
-        const cols = trimmed.split(/\s+/);
-        const sizeCandidate = cols.find((c, idx) => idx >= 2 && idx <= 5 && /^\d+$/.test(c));
-        const sz = sizeCandidate ? Number(sizeCandidate) : 0;
-        if (Number.isFinite(sz) && sz > 0) {
-          totalUncompressedBytes += sz;
-          if (totalUncompressedBytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
-            throw Object.assign(new Error('归档解压后体积超过安全上限（512 MB）'), { status: 400 });
+        for (const member of members) {
+          if (!isSafeArchiveMemberPath(member)) {
+            throw Object.assign(new Error(`归档包含非法路径：${member}`), { status: 400 });
+          }
+        }
+        for (const line of detailRes.stdout.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          // Match both 7-char MS-DOS/FAT modes (`-rw-a--`, `drw-a--`) and 10-char Unix modes (`-rw-r--r--`)
+          const m = /^([ldrwxstbcphav?-]{7,10})\s+\S+\s+\S+\s+(\d+)\s+/i.exec(trimmed);
+          if (!m) continue;
+          const modeChar = m[1]![0]!.toLowerCase();
+          if (modeChar === 'l' || modeChar === 'b' || modeChar === 'c' || modeChar === 'p') {
+            throw Object.assign(new Error('归档包含不允许的符号链接或特殊设备条目'), { status: 400 });
+          }
+          const sz = Number(m[2]);
+          if (Number.isFinite(sz) && sz > 0) {
+            totalUncompressedBytes += sz;
+            if (totalUncompressedBytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+              throw Object.assign(new Error('归档解压后体积超过安全上限（512 MB）'), { status: 400 });
+            }
+          }
+        }
+      } else {
+        const [namesRes, detailRes] = await Promise.all([
+          execFileAsync(tarCmd, ['-tf', stagedArchive], {
+            maxBuffer: 16 * 1024 * 1024,
+            timeout: 30_000,
+            windowsHide: true,
+          }),
+          execFileAsync(tarCmd, ['-tvf', stagedArchive], {
+            maxBuffer: 16 * 1024 * 1024,
+            timeout: 30_000,
+            windowsHide: true,
+          }),
+        ]);
+        const members = namesRes.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+        entryCount = members.length;
+        if (entryCount > MAX_ARCHIVE_ENTRIES) {
+          throw Object.assign(new Error(`归档内文件数量过多（超过 ${MAX_ARCHIVE_ENTRIES} 项）`), {
+            status: 400,
+          });
+        }
+        for (const member of members) {
+          if (!isSafeArchiveMemberPath(member)) {
+            throw Object.assign(new Error(`归档包含非法路径：${member}`), { status: 400 });
+          }
+        }
+        for (const line of detailRes.stdout.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          const modeChar = trimmed[0]!.toLowerCase();
+          if (
+            modeChar === 'l' ||
+            modeChar === 'h' ||
+            modeChar === 'b' ||
+            modeChar === 'c' ||
+            modeChar === 'p' ||
+            modeChar === 's'
+          ) {
+            throw Object.assign(new Error('归档包含不允许的符号链接、硬链接或特殊设备条目'), {
+              status: 400,
+            });
+          }
+          const cols = trimmed.split(/\s+/);
+          const sizeCandidate = cols.find((c, idx) => idx >= 2 && idx <= 5 && /^\d+$/.test(c));
+          const sz = sizeCandidate ? Number(sizeCandidate) : 0;
+          if (Number.isFinite(sz) && sz > 0) {
+            totalUncompressedBytes += sz;
+            if (totalUncompressedBytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+              throw Object.assign(new Error('归档解压后体积超过安全上限（512 MB）'), { status: 400 });
+            }
           }
         }
       }
+    } catch (err) {
+      if ((err as { status?: number })?.status) throw err;
+      throw Object.assign(
+        new Error(`无法读取归档内容：${(err as Error).message}`),
+        { status: 400 },
+      );
     }
-  } catch (err) {
-    if ((err as { status?: number })?.status) throw err;
-    throw Object.assign(
-      new Error(`无法读取归档内容：${(err as Error).message}`),
-      { status: 400 },
-    );
-  }
 
-  const dest = findUniqueExtractDir(spaceRoot, clean);
-  mkdirSync(dest.abs, { recursive: true });
-  try {
-    if (isZip && !useBsdtarForZip) {
-      await execFileAsync('unzip', ['-q', archiveAbs, '-d', dest.abs], {
-        maxBuffer: 8 * 1024 * 1024,
-        timeout: 120_000,
-      });
-    } else {
-      await execFileAsync(tarCmd, ['-xf', archiveAbs, '-C', dest.abs], {
-        maxBuffer: 8 * 1024 * 1024,
-        timeout: 120_000,
-        windowsHide: true,
-      });
+    const dest = findUniqueExtractDir(spaceRoot, clean);
+    assertNotSymlinkIfExists(dirname(dest.abs));
+    assertNotSymlinkIfExists(dest.abs);
+    mkdirSync(dest.abs, { recursive: true });
+    try {
+      if (isZip && !useBsdtarForZip) {
+        await execFileAsync('unzip', ['-q', stagedArchive, '-d', dest.abs], {
+          maxBuffer: 8 * 1024 * 1024,
+          timeout: 120_000,
+        });
+      } else {
+        await execFileAsync(tarCmd, ['-xf', stagedArchive, '-C', dest.abs], {
+          maxBuffer: 8 * 1024 * 1024,
+          timeout: 120_000,
+          windowsHide: true,
+        });
+      }
+      stripEscapingSymlinks(dest.abs);
+    } catch (err) {
+      rmSync(dest.abs, { recursive: true, force: true });
+      throw Object.assign(
+        new Error(`解压失败：${(err as Error).message}`),
+        { status: 500 },
+      );
     }
-    stripEscapingSymlinks(dest.abs);
-  } catch (err) {
-    rmSync(dest.abs, { recursive: true, force: true });
-    throw Object.assign(
-      new Error(`解压失败：${(err as Error).message}`),
-      { status: 500 },
-    );
-  }
 
-  return {
-    extractedPath: dest.rel.split(sep).join('/'),
-    entryCount,
-  };
+    return {
+      extractedPath: dest.rel.split(sep).join('/'),
+      entryCount,
+    };
+  } finally {
+    rmSync(stageTmpDir, { recursive: true, force: true });
+  }
 }
 
 export function isInstallableLinuxPackage(relPath: string): boolean {

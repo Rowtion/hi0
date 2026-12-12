@@ -1,9 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { homedir } from 'node:os';
-import { dirname, join, posix, win32 } from 'node:path';
+import { dirname, join, posix, resolve, win32 } from 'node:path';
 import type { HarnessRootEntry } from './hostfs-relay.js';
+import { isPathEqualOrInside } from './platform.js';
 import type { LinkedHostFolder } from './space-config.js';
 import type { GuestExecSpec } from './vm-driver.js';
 
@@ -97,17 +98,94 @@ function joinHostSubpath(base: string, rel: string): string {
   return isWin ? win32.join(base, ...rel.split('/')) : posix.join(base, ...rel.split('/'));
 }
 
-export function translateContainerPathToHost(
+function realpathCanonical(p: string): string {
+  return typeof realpathSync.native === 'function' ? realpathSync.native(p) : realpathSync(p);
+}
+
+/**
+ * Resolve and confine a container relative path inside `baseRoot`.
+ * - Rejects any lexical traversal outside `baseRoot`.
+ * - When `baseRoot` exists on disk, walks every existing component with `lstatSync` + `realpathSync`,
+ *   rejecting any symlink that is dangling or resolves outside `realpathSync(baseRoot)`.
+ */
+function resolveConfinedHostMountTarget(baseRoot: string, rel: string): string | null {
+  const isWinBase = /^[a-zA-Z]:[\\/]/.test(baseRoot) || baseRoot.startsWith('\\\\') || baseRoot.includes('\\');
+  const joined = joinHostSubpath(baseRoot, rel);
+  if (!isPathEqualOrInside(joined, baseRoot, isWinBase ? 'win32' : process.platform)) {
+    return null;
+  }
+  if (!isWinBase && existsSync(baseRoot)) {
+    let realRoot: string;
+    try {
+      realRoot = realpathCanonical(baseRoot);
+    } catch {
+      return null;
+    }
+    const parts = rel.split('/').filter(Boolean);
+    let cur = realRoot;
+    let traversedSymlink = false;
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i]!;
+      if (part === '.' || part === '..') return null;
+      const nextCandidate = join(cur, part);
+      let lst;
+      try {
+        lst = lstatSync(nextCandidate);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          // Remaining tail does not exist yet (Docker will mkdir on bind); verify cur is confined inside realRoot
+          if (!isPathEqualOrInside(cur, realRoot)) return null;
+          const tail = parts.slice(i).join('/');
+          return traversedSymlink ? joinHostSubpath(cur, tail) : joined;
+        }
+        return null;
+      }
+      if (lst.isSymbolicLink()) {
+        traversedSymlink = true;
+        // Reject dangling symlinks (Docker daemon would follow/create as host root) and escaping symlinks
+        try {
+          const rawLink = readlinkSync(nextCandidate);
+          const lexicalLink = resolve(dirname(nextCandidate), rawLink);
+          if (!isPathEqualOrInside(lexicalLink, realRoot)) return null;
+          const realTarget = realpathCanonical(nextCandidate);
+          if (!isPathEqualOrInside(realTarget, realRoot)) return null;
+          cur = realTarget;
+        } catch {
+          return null;
+        }
+      } else {
+        try {
+          const realNext = realpathCanonical(nextCandidate);
+          if (!isPathEqualOrInside(realNext, realRoot)) return null;
+          cur = realNext;
+        } catch {
+          return null;
+        }
+      }
+    }
+    if (!isPathEqualOrInside(cur, realRoot)) return null;
+    return traversedSymlink ? cur : joined;
+  }
+  return joined;
+}
+
+interface TranslatedDockerMount {
+  hostPath: string;
+  readOnly: boolean;
+}
+
+function translateContainerBindTarget(
   containerPath: string,
   ctx: DockerPathMappingContext,
-): string | null {
+): TranslatedDockerMount | null {
   const raw = containerPath.trim();
   if (!raw.startsWith('/')) return null;
   const normalized = posix.normalize(raw);
 
   if (normalized === '/workspace' || normalized.startsWith('/workspace/')) {
     const rel = normalized === '/workspace' ? '' : normalized.slice('/workspace/'.length);
-    return joinHostSubpath(ctx.workspaceDir, rel);
+    const hostPath = resolveConfinedHostMountTarget(ctx.workspaceDir, rel);
+    return hostPath ? { hostPath, readOnly: false } : null;
   }
 
   if (normalized.startsWith('/projects/')) {
@@ -117,7 +195,8 @@ export function translateContainerPathToHost(
     const subRel = slashIdx === -1 ? '' : rest.slice(slashIdx + 1);
     const folder = ctx.linkedFolders.find((f) => f.mountName === mountName);
     if (folder?.hostPath) {
-      return joinHostSubpath(folder.hostPath, subRel);
+      const hostPath = resolveConfinedHostMountTarget(folder.hostPath, subRel);
+      return hostPath ? { hostPath, readOnly: Boolean(folder.readOnly) } : null;
     }
   }
 
@@ -128,11 +207,19 @@ export function translateContainerPathToHost(
     const subRel = slashIdx === -1 ? '' : rest.slice(slashIdx + 1);
     const root = ctx.harnessRoots.find((r) => r.mountName === mountName);
     if (root?.hostPath) {
-      return joinHostSubpath(root.hostPath, subRel);
+      const hostPath = resolveConfinedHostMountTarget(root.hostPath, subRel);
+      return hostPath ? { hostPath, readOnly: Boolean(root.readOnly) } : null;
     }
   }
 
   return null;
+}
+
+export function translateContainerPathToHost(
+  containerPath: string,
+  ctx: DockerPathMappingContext,
+): string | null {
+  return translateContainerBindTarget(containerPath, ctx)?.hostPath ?? null;
 }
 
 function getCaseInsensitiveProp(
@@ -152,20 +239,61 @@ function isRawHostPathSource(src: string): boolean {
 
 const DISALLOWED_DOCKER_CAPS = new Set([
   'ALL',
-  'CAP_ALL',
   'SYS_ADMIN',
-  'CAP_SYS_ADMIN',
+  'NET_ADMIN',
+  'BPF',
+  'PERFMON',
   'SYS_PTRACE',
-  'CAP_SYS_PTRACE',
   'SYS_MODULE',
-  'CAP_SYS_MODULE',
   'SYS_RAWIO',
-  'CAP_SYS_RAWIO',
+  'SYS_BOOT',
+  'SYS_TIME',
+  'SYS_CHROOT',
+  'SYS_RESOURCE',
+  'SYS_NICE',
+  'SYS_PACCT',
+  'SYS_TTY_CONFIG',
   'DAC_READ_SEARCH',
-  'CAP_DAC_READ_SEARCH',
   'DAC_OVERRIDE',
-  'CAP_DAC_OVERRIDE',
+  'FOWNER',
+  'LINUX_IMMUTABLE',
+  'MAC_ADMIN',
+  'MAC_OVERRIDE',
+  'MKNOD',
+  'SYSLOG',
+  'WAKE_ALARM',
+  'AUDIT_CONTROL',
+  'AUDIT_READ',
+  'AUDIT_WRITE',
+  'BLOCK_SUSPEND',
+  'IPC_LOCK',
+  'IPC_OWNER',
+  'LEASE',
+  'SETFCAP',
 ]);
+
+function isDangerousDockerCap(rawCap: string): boolean {
+  const normalized = rawCap.trim().toUpperCase().replace(/^CAP_/, '');
+  return !normalized || DISALLOWED_DOCKER_CAPS.has(normalized);
+}
+
+function enforceReadOnlyBindRest(rest: string): string {
+  // rest begins with `:<target>` or `:<target>:<opts>`
+  const secondColon = rest.indexOf(':', 1);
+  if (secondColon === -1) {
+    return `${rest}:ro`;
+  }
+  const targetPart = rest.slice(0, secondColon);
+  const rawOpts = rest
+    .slice(secondColon + 1)
+    .split(',')
+    .map((o) => o.trim())
+    .filter((o) => Boolean(o) && o.toLowerCase() !== 'rw');
+  if (!rawOpts.some((o) => o.toLowerCase() === 'ro')) {
+    rawOpts.unshift('ro');
+  }
+  return `${targetPart}:${rawOpts.join(',')}`;
+}
 
 /**
  * Rewrite `HostConfig.Binds` and `HostConfig.Mounts` (type=bind) in a Docker
@@ -188,6 +316,20 @@ export function rewriteDockerCreatePayload(
     return { rewritten: false, body: rawJson, translatedCount: 0, blocked: true, blockReason: 'Malformed container create JSON payload' };
   }
 
+  // Also guard top-level legacy VolumesFrom / CapAdd before HostConfig check
+  const topVolFrom = getCaseInsensitiveProp(parsed, 'volumesfrom');
+  if (topVolFrom?.value !== undefined && topVolFrom?.value !== null) {
+    if (!Array.isArray(topVolFrom.value) || topVolFrom.value.length > 0) {
+      return {
+        rewritten: false,
+        body: rawJson,
+        translatedCount: 0,
+        blocked: true,
+        blockReason: 'VolumesFrom is blocked by Hi0 sandbox policy',
+      };
+    }
+  }
+
   // Case-insensitive match (Go's encoding/json matches struct fields case-insensitively)
   const hcProp = getCaseInsensitiveProp(parsed, 'hostconfig');
   const hostConfig =
@@ -198,10 +340,34 @@ export function rewriteDockerCreatePayload(
     return { rewritten: false, body: rawJson, translatedCount: 0 };
   }
 
-  // Security policy: reject host-escape container privileges & namespaces
+  // Security policy: reject host-escape container privileges, VolumesFrom, MaskedPaths/ReadonlyPaths & namespaces
   const privProp = getCaseInsensitiveProp(hostConfig, 'privileged');
   if (privProp?.value === true) {
     return { rewritten: false, body: rawJson, translatedCount: 0, blocked: true, blockReason: 'Privileged containers are blocked by Hi0 sandbox policy' };
+  }
+  const volFromProp = getCaseInsensitiveProp(hostConfig, 'volumesfrom');
+  if (volFromProp?.value !== undefined && volFromProp?.value !== null) {
+    if (!Array.isArray(volFromProp.value) || volFromProp.value.length > 0) {
+      return {
+        rewritten: false,
+        body: rawJson,
+        translatedCount: 0,
+        blocked: true,
+        blockReason: 'VolumesFrom is blocked by Hi0 sandbox policy',
+      };
+    }
+  }
+  for (const maskKey of ['maskedpaths', 'readonlypaths']) {
+    const maskProp = getCaseInsensitiveProp(hostConfig, maskKey);
+    if (maskProp?.value !== undefined && maskProp?.value !== null) {
+      return {
+        rewritten: false,
+        body: rawJson,
+        translatedCount: 0,
+        blocked: true,
+        blockReason: `Custom ${maskProp.key} override is blocked by Hi0 sandbox policy`,
+      };
+    }
   }
   for (const nsKey of ['pidmode', 'networkmode', 'ipcmode', 'utsmode', 'cgroupnsmode', 'usernsmode']) {
     const nsProp = getCaseInsensitiveProp(hostConfig, nsKey);
@@ -221,13 +387,13 @@ export function rewriteDockerCreatePayload(
   const capAddProp = getCaseInsensitiveProp(hostConfig, 'capadd');
   if (Array.isArray(capAddProp?.value)) {
     for (const cap of capAddProp.value) {
-      if (typeof cap === 'string' && DISALLOWED_DOCKER_CAPS.has(cap.trim().toUpperCase())) {
+      if (typeof cap !== 'string' || isDangerousDockerCap(cap)) {
         return {
           rewritten: false,
           body: rawJson,
           translatedCount: 0,
           blocked: true,
-          blockReason: `Capability ${cap} is blocked by Hi0 sandbox policy`,
+          blockReason: `Capability ${String(cap)} is blocked by Hi0 sandbox policy`,
         };
       }
     }
@@ -269,10 +435,11 @@ export function rewriteDockerCreatePayload(
       }
       const src = entry.slice(0, firstColon);
       const rest = entry.slice(firstColon);
-      const mapped = translateContainerPathToHost(src, ctx);
+      const mapped = translateContainerBindTarget(src, ctx);
       if (mapped) {
         translatedCount += 1;
-        nextBinds.push(`${mapped}${rest}`);
+        const effectiveRest = mapped.readOnly ? enforceReadOnlyBindRest(rest) : rest;
+        nextBinds.push(`${mapped.hostPath}${effectiveRest}`);
       } else if (isRawHostPathSource(src)) {
         return {
           rewritten: false,
@@ -307,7 +474,7 @@ export function rewriteDockerCreatePayload(
         nextMounts.push(item);
         continue;
       }
-      const mapped = translateContainerPathToHost(src, ctx);
+      const mapped = translateContainerBindTarget(src, ctx);
       if (!mapped) {
         return {
           rewritten: false,
@@ -318,7 +485,16 @@ export function rewriteDockerCreatePayload(
         };
       }
       translatedCount += 1;
-      nextMounts.push({ ...mount, [srcProp!.key]: mapped });
+      const rewrittenMount: Record<string, unknown> = { ...mount, [srcProp!.key]: mapped.hostPath };
+      if (mapped.readOnly) {
+        for (const k of Object.keys(rewrittenMount)) {
+          if (k.toLowerCase() === 'readonly') {
+            delete rewrittenMount[k];
+          }
+        }
+        rewrittenMount.ReadOnly = true;
+      }
+      nextMounts.push(rewrittenMount);
     }
     hostConfig[mountsProp.key] = nextMounts;
   }
@@ -334,25 +510,52 @@ export function rewriteDockerCreatePayload(
 }
 
 const DOCKER_CREATE_PATH_RE = /^(?:\/v\d+(?:\.\d+)?)?\/containers\/create$/i;
-const UPGRADE_OR_CHUNKED_RE = /^(?:upgrade:|transfer-encoding:[ \t]*.*chunked)/im;
+const DOCKER_ARCHIVE_PATH_RE = /^(?:\/v\d+(?:\.\d+)?)?\/containers\/[^/]+\/archive$/i;
+const DOCKER_GRPC_PATH_RE = /^(?:\/v\d+(?:\.\d+)?)?\/grpc(?:\/|$)/i;
+const STRICT_CHUNK_SIZE_LINE_RE = /^([0-9a-fA-F]{1,8})(?:;[ !#$%&'*+\-.^_`|~0-9A-Za-z=]*)?$/;
+
+function parseDockerRequestTarget(
+  reqLine: string,
+): { method: string; collapsedPath: string } | { blockedReason: string } {
+  const m = /^([A-Z]+)\s+(\S+)\s+HTTP\/1\.[01]$/i.exec(reqLine.trim());
+  if (!m) {
+    return { blockedReason: 'Malformed HTTP request line on Docker relay' };
+  }
+  const method = m[1]!.toUpperCase();
+  const rawTarget = m[2]!;
+  if (rawTarget === '*') {
+    return { method, collapsedPath: '*' };
+  }
+  let parsedUrl: URL;
+  try {
+    // Reject malformed percent-encoding before URL normalization
+    decodeURIComponent(rawTarget.split('?', 1)[0] ?? '');
+    parsedUrl = new URL(rawTarget, 'http://docker');
+  } catch {
+    return { blockedReason: 'Malformed URL or percent-encoding in Docker API request' };
+  }
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(parsedUrl.pathname);
+  } catch {
+    return { blockedReason: 'Malformed percent-encoding in Docker API pathname' };
+  }
+  const collapsedPath = decodedPath.replace(/\/+/g, '/').replace(/\/$/, '') || '/';
+  if (collapsedPath.split('/').includes('..')) {
+    return { blockedReason: 'Path traversal in Docker API pathname is blocked' };
+  }
+  return { method, collapsedPath };
+}
 
 function isDockerCreateRequestLine(reqLine: string): boolean {
-  const m = /^POST\s+(\S+)\s+HTTP\/1\.[01]$/i.exec(reqLine.trim());
-  if (!m) return false;
-  const rawTarget = m[1].split('?', 1)[0] ?? '';
-  let decoded = rawTarget;
-  try {
-    decoded = decodeURIComponent(rawTarget);
-  } catch {
-    return true; // Fail closed on malformed percent-encoding on POST
-  }
-  const collapsed = decoded.replace(/\/+/g, '/').replace(/\/$/, '');
-  return DOCKER_CREATE_PATH_RE.test(collapsed);
+  const parsed = parseDockerRequestTarget(reqLine);
+  if ('blockedReason' in parsed) return true;
+  return parsed.method === 'POST' && DOCKER_CREATE_PATH_RE.test(parsed.collapsedPath);
 }
 
 /**
  * Stateful per-connection HTTP/1.1 Keep-Alive transformer:
- * - Correctly tracks request boundaries across Keep-Alive connections.
+ * - Correctly tracks request boundaries across Keep-Alive connections (including chunked requests).
  * - Fails CLOSED (blocks request instead of entering passthrough) if a `POST .../containers/create`
  *   request uses chunked encoding, Upgrade, oversized headers/body, or disallowed host mounts/privileges.
  */
@@ -360,7 +563,15 @@ export class DockerRequestPathRewriter {
   private readonly getMapping: () => DockerPathMappingContext;
   private readonly onRewrite?: (count: number) => void;
   private readonly onBlocked?: (reason: string) => void;
-  private mode: 'inspect_head' | 'buffer_create_body' | 'skip_body' | 'passthrough' | 'blocked' = 'inspect_head';
+  private mode:
+    | 'inspect_head'
+    | 'buffer_create_body'
+    | 'skip_body'
+    | 'skip_chunked_body'
+    | 'passthrough'
+    | 'blocked' = 'inspect_head';
+  private chunkSubState: 'read_size' | 'read_data' | 'read_data_crlf' | 'read_trailers' = 'read_size';
+  private chunkTrailerBytes = 0;
   private buf: Buffer = Buffer.alloc(0);
   private headText = '';
   private expectedBodyBytes = 0;
@@ -414,6 +625,92 @@ export class DockerRequestPathRewriter {
         continue;
       }
 
+      if (this.mode === 'skip_chunked_body') {
+        if (this.chunkSubState === 'read_size') {
+          const rnIdx = this.buf.indexOf('\r\n');
+          if (rnIdx === -1) {
+            if (this.buf.length > 256) {
+              return this.block('Malformed Docker chunked transfer size header');
+            }
+            break;
+          }
+          const sizeLine = this.buf.subarray(0, rnIdx).toString('latin1');
+          const sizeMatch = STRICT_CHUNK_SIZE_LINE_RE.exec(sizeLine);
+          if (!sizeMatch) {
+            return this.block('Invalid chunk size line in Docker chunked request');
+          }
+          const chunkSize = Number.parseInt(sizeMatch[1]!, 16);
+          if (!Number.isFinite(chunkSize) || chunkSize < 0 || chunkSize > 128 * 1024 * 1024) {
+            return this.block('Chunk size out of bounds in Docker chunked request');
+          }
+          emitted.push(this.buf.subarray(0, rnIdx + 2));
+          this.buf = this.buf.subarray(rnIdx + 2);
+          if (chunkSize === 0) {
+            this.chunkTrailerBytes = 0;
+            this.chunkSubState = 'read_trailers';
+          } else {
+            this.remainingSkipBytes = chunkSize;
+            this.chunkSubState = 'read_data';
+          }
+          continue;
+        }
+
+        if (this.chunkSubState === 'read_data') {
+          if (this.buf.length <= this.remainingSkipBytes) {
+            emitted.push(this.buf);
+            this.remainingSkipBytes -= this.buf.length;
+            this.buf = Buffer.alloc(0);
+            if (this.remainingSkipBytes === 0) {
+              this.chunkSubState = 'read_data_crlf';
+            }
+            break;
+          }
+          emitted.push(this.buf.subarray(0, this.remainingSkipBytes));
+          this.buf = this.buf.subarray(this.remainingSkipBytes);
+          this.remainingSkipBytes = 0;
+          this.chunkSubState = 'read_data_crlf';
+          continue;
+        }
+
+        if (this.chunkSubState === 'read_data_crlf') {
+          if (this.buf.length < 2) {
+            break;
+          }
+          if (this.buf[0] !== 0x0d || this.buf[1] !== 0x0a) {
+            return this.block('Malformed CRLF after chunk payload in Docker chunked request');
+          }
+          emitted.push(this.buf.subarray(0, 2));
+          this.buf = this.buf.subarray(2);
+          this.chunkSubState = 'read_size';
+          continue;
+        }
+
+        if (this.chunkSubState === 'read_trailers') {
+          const rnIdx = this.buf.indexOf('\r\n');
+          if (rnIdx === -1) {
+            if (this.chunkTrailerBytes + this.buf.length > 8192) {
+              return this.block('Oversized chunk trailers in Docker chunked request');
+            }
+            break;
+          }
+          if (rnIdx === 0) {
+            emitted.push(this.buf.subarray(0, 2));
+            this.buf = this.buf.subarray(2);
+            this.chunkTrailerBytes = 0;
+            this.chunkSubState = 'read_size';
+            this.mode = 'inspect_head';
+            continue;
+          }
+          this.chunkTrailerBytes += rnIdx + 2;
+          if (this.chunkTrailerBytes > 8192) {
+            return this.block('Oversized chunk trailers in Docker chunked request');
+          }
+          emitted.push(this.buf.subarray(0, rnIdx + 2));
+          this.buf = this.buf.subarray(rnIdx + 2);
+          continue;
+        }
+      }
+
       if (this.mode === 'inspect_head') {
         const sepIdx = this.buf.indexOf('\r\n\r\n');
         if (sepIdx === -1) {
@@ -426,11 +723,36 @@ export class DockerRequestPathRewriter {
         const headRaw = this.buf.subarray(0, sepIdx + 4);
         const head = this.buf.subarray(0, sepIdx).toString('latin1');
         const reqLine = head.split('\r\n', 1)[0] ?? '';
-        const isCreate = isDockerCreateRequestLine(reqLine);
+        const parsedTarget = parseDockerRequestTarget(reqLine);
+        if ('blockedReason' in parsedTarget) {
+          return this.block(parsedTarget.blockedReason);
+        }
 
-        if (UPGRADE_OR_CHUNKED_RE.test(head)) {
-          if (isCreate) {
-            return this.block('Chunked or upgraded /containers/create requests are blocked by Hi0 sandbox policy');
+        if (
+          parsedTarget.method === 'PUT' &&
+          DOCKER_ARCHIVE_PATH_RE.test(parsedTarget.collapsedPath)
+        ) {
+          return this.block('PUT /containers/{id}/archive is blocked by Hi0 sandbox policy');
+        }
+        if (DOCKER_GRPC_PATH_RE.test(parsedTarget.collapsedPath)) {
+          return this.block('Docker /grpc endpoint is blocked by Hi0 sandbox policy');
+        }
+
+        const isCreate = isDockerCreateRequestLine(reqLine);
+        const hasUpgrade = /^upgrade:/im.test(head);
+        const teHeaders = head.match(/^transfer-encoding:[ \t]*([^\r\n]*)/gim) ?? [];
+        const clHeaders = head.match(/^content-length:[ \t]*([^\r\n]*)/gim) ?? [];
+
+        if (teHeaders.length > 0 && clHeaders.length > 0) {
+          return this.block('Conflicting Content-Length and Transfer-Encoding headers blocked');
+        }
+        if (clHeaders.length > 1 || teHeaders.length > 1) {
+          return this.block('Duplicate framing headers blocked');
+        }
+
+        if (hasUpgrade) {
+          if (isCreate || teHeaders.length > 0) {
+            return this.block('Upgraded /containers/create requests are blocked by Hi0 sandbox policy');
           }
           this.mode = 'passthrough';
           emitted.push(this.buf);
@@ -438,7 +760,26 @@ export class DockerRequestPathRewriter {
           break;
         }
 
+        if (teHeaders.length > 0) {
+          if (isCreate) {
+            return this.block('Chunked /containers/create requests are blocked by Hi0 sandbox policy');
+          }
+          const teVal = teHeaders[0]!.replace(/^transfer-encoding:[ \t]*/i, '').trim();
+          if (!/^chunked$/i.test(teVal)) {
+            return this.block(`Unsupported Transfer-Encoding (${teVal}) blocked on Docker relay`);
+          }
+          emitted.push(headRaw);
+          this.buf = this.buf.subarray(sepIdx + 4);
+          this.mode = 'skip_chunked_body';
+          this.chunkSubState = 'read_size';
+          this.chunkTrailerBytes = 0;
+          continue;
+        }
+
         const clMatch = head.match(/^content-length:[ \t]*(\d+)[ \t]*\r?$/im);
+        if (clHeaders.length > 0 && !clMatch) {
+          return this.block('Malformed Content-Length header on Docker relay');
+        }
         const cl = clMatch ? Number(clMatch[1]) : 0;
 
         if (isCreate) {
@@ -499,7 +840,10 @@ export interface HostDockerRelayManagerOptions {
   buildRelaySpawnSpec?: () => GuestExecSpec | null;
   detectSocket?: () => DetectedHostDocker;
   onDiagnostic?: (line: string) => void;
+  maxStdinBufferBytes?: number;
 }
+
+const DEFAULT_MAX_STDIN_BUFFER_BYTES = 2 * 1024 * 1024;
 
 export class HostDockerRelayManager {
   private readonly configFilePath: string;
@@ -507,10 +851,12 @@ export class HostDockerRelayManager {
   private readonly buildRelaySpawnSpec?: () => GuestExecSpec | null;
   private readonly detectSocket: () => DetectedHostDocker;
   private readonly onDiagnostic?: (line: string) => void;
+  private readonly maxStdinBufferBytes: number;
 
   private enabled = false;
   private proc: ChildProcessWithoutNullStreams | null = null;
   private ready = false;
+  private stdinBackpressured = false;
   private guestSocketPath = '/run/hi0-docker/docker.sock';
   private stdoutBuf = '';
   private lastError: string | null = null;
@@ -526,6 +872,7 @@ export class HostDockerRelayManager {
     this.buildRelaySpawnSpec = options.buildRelaySpawnSpec;
     this.detectSocket = options.detectSocket ?? (() => detectHostDockerSocket());
     this.onDiagnostic = options.onDiagnostic;
+    this.maxStdinBufferBytes = Math.max(16 * 1024, options.maxStdinBufferBytes ?? DEFAULT_MAX_STDIN_BUFFER_BYTES);
     this.loadConfig();
   }
 
@@ -613,7 +960,15 @@ export class HostDockerRelayManager {
       windowsHide: true,
     });
     this.proc = proc;
+    this.stdinBackpressured = false;
     this.stdoutBuf = '';
+
+    proc.stdin.on('drain', () => {
+      this.resumeUpstreamSockets();
+    });
+    proc.stdin.on('error', () => {
+      // Ignore broken stdin pipe during shutdown
+    });
 
     const started = await new Promise<boolean>((resolveStart) => {
       let settled = false;
@@ -706,10 +1061,39 @@ export class HostDockerRelayManager {
     return started;
   }
 
+  private pauseUpstreamSockets(): void {
+    this.stdinBackpressured = true;
+    for (const entry of this.upstreamConns.values()) {
+      if (!entry.socket.destroyed && !entry.socket.isPaused()) {
+        entry.socket.pause();
+      }
+    }
+  }
+
+  private resumeUpstreamSockets(): void {
+    this.stdinBackpressured = false;
+    for (const entry of this.upstreamConns.values()) {
+      if (!entry.socket.destroyed && entry.socket.isPaused()) {
+        entry.socket.resume();
+      }
+    }
+  }
+
   private sendFrame(frame: Record<string, unknown>): void {
-    if (!this.proc || this.proc.exitCode !== null) return;
+    const proc = this.proc;
+    if (!proc || proc.exitCode !== null) return;
     try {
-      this.proc.stdin.write(`${JSON.stringify(frame)}\n`);
+      const ok = proc.stdin.write(`${JSON.stringify(frame)}\n`, () => {
+        if (
+          this.stdinBackpressured &&
+          (!this.proc || this.proc.stdin.writableLength <= (this.maxStdinBufferBytes >> 1))
+        ) {
+          this.resumeUpstreamSockets();
+        }
+      });
+      if (!ok || proc.stdin.writableLength > this.maxStdinBufferBytes) {
+        this.pauseUpstreamSockets();
+      }
     } catch {
       // Ignore write error if closing
     }
@@ -737,6 +1121,9 @@ export class HostDockerRelayManager {
       },
     );
     this.upstreamConns.set(connId, { socket: sock, rewriter });
+    if (this.stdinBackpressured) {
+      sock.pause();
+    }
 
     sock.on('data', (chunk: Buffer) => {
       this.sendFrame({ op: 'data', id: connId, b64: chunk.toString('base64') });

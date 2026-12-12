@@ -203,6 +203,7 @@ export interface GuestHttpResponse {
   contentType: string;
   body: Buffer;
   headers?: Record<string, string>;
+  setCookies?: string[];
   error?: string;
 }
 
@@ -415,6 +416,15 @@ export class DevPortProxyManager {
     try {
       const parsedOrigin = new URL(originHeader);
       if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') return false;
+      const originPort = parsedOrigin.port
+        ? Number(parsedOrigin.port)
+        : parsedOrigin.protocol === 'https:'
+          ? 443
+          : 80;
+      const hubPort = this.getHubPort();
+      if (!Number.isInteger(originPort) || (hubPort > 0 && originPort !== hubPort)) {
+        return false;
+      }
       const originHost = parsedOrigin.hostname.toLowerCase();
       if (expectedHost) {
         const expectedHostname = expectedHost.split(':')[0].toLowerCase();
@@ -450,7 +460,7 @@ export class DevPortProxyManager {
     return found && isValidDevPort(found) ? found : null;
   }
 
-  private async openTunnel(guestPort: number): Promise<{ socket: net.Socket; initialData: Buffer }> {
+  async openTunnel(guestPort: number): Promise<{ socket: net.Socket; initialData: Buffer }> {
     if (this.openTunnelOverride) {
       return await this.openTunnelOverride(guestPort);
     }
@@ -483,7 +493,12 @@ export class DevPortProxyManager {
     // so POST/PUT body chunks or GET end events are never lost before piping into proxyReq.
     req.pause();
     const guestPort = await this.resolvePortForHost(parsed);
+    if (req.destroyed || res.destroyed) {
+      req.resume();
+      return;
+    }
     if (!guestPort) {
+      req.resume();
       const body = JSON.stringify({
         ok: false,
         error: `No active Hi0 dev server matched "${parsed.label}.hi0.localhost".`,
@@ -492,6 +507,7 @@ export class DevPortProxyManager {
       res.writeHead(404, {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': Buffer.byteLength(body),
+        Connection: 'close',
       });
       res.end(body);
       return;
@@ -501,6 +517,10 @@ export class DevPortProxyManager {
     try {
       tunnel = await this.openTunnel(guestPort);
     } catch (err) {
+      req.resume();
+      if (req.destroyed || res.destroyed) {
+        return;
+      }
       const body = JSON.stringify({
         ok: false,
         error: `Cannot reach Hi0 dev server on port ${guestPort}: ${(err as Error).message}`,
@@ -508,8 +528,15 @@ export class DevPortProxyManager {
       res.writeHead(502, {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': Buffer.byteLength(body),
+        Connection: 'close',
       });
       res.end(body);
+      return;
+    }
+
+    if (req.destroyed || res.destroyed) {
+      tunnel.socket.destroy();
+      req.resume();
       return;
     }
 
@@ -612,7 +639,8 @@ export class DevPortProxyManager {
         done();
       });
 
-      if (req.complete || req.readableEnded) {
+      if (req.method === 'GET' || req.method === 'HEAD' || req.readableEnded) {
+        req.resume();
         proxyReq.end();
       } else {
         req.pipe(proxyReq);
@@ -637,6 +665,7 @@ export class DevPortProxyManager {
       return;
     }
     const guestPort = await this.resolvePortForHost(parsed);
+    if (clientSocket.destroyed) return;
     if (!guestPort) {
       clientSocket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       clientSocket.destroy();
@@ -647,8 +676,14 @@ export class DevPortProxyManager {
     try {
       tunnel = await this.openTunnel(guestPort);
     } catch {
-      clientSocket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
-      clientSocket.destroy();
+      if (!clientSocket.destroyed) {
+        clientSocket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+        clientSocket.destroy();
+      }
+      return;
+    }
+    if (clientSocket.destroyed) {
+      tunnel.socket.destroy();
       return;
     }
 
@@ -662,6 +697,8 @@ export class DevPortProxyManager {
     }
     upstream.pipe(clientSocket);
     clientSocket.pipe(upstream);
+    clientSocket.resume();
+    upstream.resume();
 
     upstream.on('error', () => clientSocket.destroy());
     clientSocket.on('error', () => upstream.destroy());
@@ -681,8 +718,16 @@ export class DevPortProxyManager {
       return { ok: false, error: `Invalid or reserved guest port: ${guestPort}` };
     }
     const desiredHostPort = requestedHostPort ?? guestPort;
-    if (!Number.isInteger(desiredHostPort) || desiredHostPort < 0 || desiredHostPort > 65535) {
-      return { ok: false, error: `Invalid hostPort: ${String(requestedHostPort)}` };
+    const hubPort = this.getHubPort();
+    if (
+      !Number.isInteger(desiredHostPort) ||
+      (desiredHostPort !== 0 && (desiredHostPort < 1024 || desiredHostPort > 65535)) ||
+      (desiredHostPort !== 0 && hubPort > 0 && desiredHostPort === hubPort) ||
+      desiredHostPort === 48080 ||
+      desiredHostPort === 48081 ||
+      (desiredHostPort >= 9222 && desiredHostPort <= 9299)
+    ) {
+      return { ok: false, error: `Invalid or reserved hostPort: ${String(desiredHostPort)}` };
     }
     const existing = this.forwards.get(desiredHostPort);
     if (existing) {
@@ -1057,8 +1102,19 @@ export class DevPortProxyManager {
                 ? res.headers['content-type']
                 : 'application/octet-stream';
             const outHeaders: Record<string, string> = {};
+            let setCookies: string[] | undefined;
             for (const [hk, hv] of Object.entries(res.headers)) {
-              if (typeof hv === 'string') outHeaders[hk.toLowerCase()] = hv;
+              const low = hk.toLowerCase();
+              if (typeof hv === 'string') {
+                outHeaders[low] = hv;
+              } else if (Array.isArray(hv) && hv.length > 0) {
+                if (low === 'set-cookie') {
+                  setCookies = [...hv];
+                  outHeaders[low] = hv.join('; ');
+                } else {
+                  outHeaders[low] = hv.join(', ');
+                }
+              }
             }
             done({
               ok: status >= 200 && status < 400,
@@ -1066,6 +1122,7 @@ export class DevPortProxyManager {
               contentType: ct,
               body: Buffer.concat(chunks),
               headers: outHeaders,
+              ...(setCookies ? { setCookies } : {}),
             });
           });
           res.on('error', (err) => {

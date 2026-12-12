@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
 import {
   CREDENTIAL_SENTINEL_PREFIX,
   CredentialSentinelRegistry,
   CredentialSubstitutionProxy,
+  isHostAllowedByEgressPolicy,
   matchesCredentialHost,
   sanitizeCredentialAllowedHost,
 } from '../src/credential-proxy.js';
@@ -296,5 +298,288 @@ hi0.result({"seen_token": tok, "status": ok_resp["status"], "json": ok_resp.get(
     await hub.close();
     await new Promise<void>((r) => upstream.close(() => r()));
     rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('P0-7: CredentialSubstitutionProxy enforces egressPolicy + Origin CSRF guard, header allowlist, cross-request multi-encoding scrubbing, SSE streaming, binary integrity, and UTF-8 cap truncation', async () => {
+  let seenAcceptEncoding = '';
+  let seenForwardUrl = '';
+  let sseUpstreamAborted = false;
+  let notifySseAborted!: () => void;
+  const sseAbortedPromise = new Promise<void>((r) => {
+    notifySseAborted = r;
+  });
+  let hugeDownloadAborted = false;
+
+  const secretWithSlash = 'sk_live_sec/ret+val=99887766';
+  const rawBinaryPayload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0xc3, 0x28, 0x80, 0x00, 0x42]);
+
+  const upstream = createServer((req, res) => {
+    seenAcceptEncoding = String(req.headers['accept-encoding'] ?? '');
+    seenForwardUrl = req.url ?? '';
+
+    if (req.url?.startsWith('/echo-variants')) {
+      const jsonSlash = secretWithSlash.replace(/\//g, '\\/');
+      const urlEnc = encodeURIComponent(secretWithSlash);
+      const b64Enc = Buffer.from(secretWithSlash, 'utf8').toString('base64');
+      const payload = JSON.stringify({
+        raw: secretWithSlash,
+        jsonEsc: jsonSlash,
+        urlEnc,
+        b64Enc,
+      });
+      if (seenAcceptEncoding.includes('gzip')) {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' });
+        res.end(gzipSync(Buffer.from(payload, 'utf8')));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(payload);
+      return;
+    }
+
+    if (req.url === '/sse-split') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+      // Split secret across two separate TCP chunks after an immediate first SSE event
+      res.write('data: hello-stream\n\n');
+      setTimeout(() => {
+        if (!res.destroyed) res.write(`data: leak=${secretWithSlash.slice(0, 12)}`);
+      }, 15);
+      setTimeout(() => {
+        if (!res.destroyed) res.write(`${secretWithSlash.slice(12)}\n\n`);
+      }, 30);
+      req.on('close', () => {
+        sseUpstreamAborted = true;
+        notifySseAborted();
+      });
+      return;
+    }
+
+    if (req.url === '/binary') {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(rawBinaryPayload);
+      return;
+    }
+
+    if (req.url === '/oversized-utf8') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      // Fill right up to 2 MiB - 1 byte with ASCII, then straddle the 2 MiB cap with 3-byte CJK '中' (e4 b8 ad)
+      const cap = 2 * 1024 * 1024;
+      const prefix = Buffer.alloc(cap - 1, 0x61); // 'a'
+      const cjk = Buffer.from('中', 'utf8'); // 3 bytes -> only first byte fits in 2 MiB!
+      res.write(Buffer.concat([prefix, cjk]));
+      const iv = setInterval(() => {
+        if (res.destroyed) {
+          clearInterval(iv);
+          return;
+        }
+        res.write(Buffer.alloc(65536, 0x62));
+      }, 10);
+      res.on('close', () => {
+        hugeDownloadAborted = true;
+        clearInterval(iv);
+      });
+      req.on('close', () => {
+        hugeDownloadAborted = true;
+        clearInterval(iv);
+      });
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, url: req.url, xApiKey: req.headers['x-api-key'] ?? null }));
+  });
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+  const upPort = (upstream.address() as { port: number }).port;
+
+  const registry = new CredentialSentinelRegistry();
+  const reg = registry.register({
+    id: 'stripe',
+    envVar: 'STRIPE_KEY',
+    realValue: secretWithSlash,
+    allowedHosts: ['api.stripe.com'],
+  });
+  assert.equal(reg.ok, true);
+  if (!reg.ok) return;
+  const sentinel = reg.binding.sentinel;
+
+  let currentPolicy = { mode: 'allowlist' as const, allowedDomains: ['api.stripe.com'] };
+  assert.equal(isHostAllowedByEgressPolicy('api.stripe.com', currentPolicy).ok, true);
+  assert.equal(isHostAllowedByEgressPolicy('unlisted.stripe.com', currentPolicy).ok, false);
+
+  const proxy = new CredentialSubstitutionProxy({
+    registry,
+    getEgressPolicy: () => currentPolicy,
+    allowLoopbackForTest: true,
+    lookupImpl: async () => [{ address: '127.0.0.1', family: 4 }],
+  });
+  const { port: proxyPort, url: proxyUrl } = await proxy.start();
+
+  try {
+    // 1. Browser Origin header MUST be rejected (CSRF guard)
+    const csrfRes = await fetch(`${proxyUrl}/forward/api.stripe.com/v1/charges`, {
+      headers: {
+        Origin: 'http://127.0.0.1:18999',
+        Authorization: `Bearer ${sentinel}`,
+        'X-Hi0-Target-Scheme': 'http',
+        'X-Hi0-Target-Port': String(upPort),
+      },
+    });
+    assert.equal(csrfRes.status, 403);
+
+    // 2. handleRequest enforces egressPolicy (blocks non-allowlisted domain & offline mode)
+    const blockedEgress = await fetch(`${proxyUrl}/forward/other.example.com/echo-variants`, {
+      headers: {
+        'X-Hi0-Target-Scheme': 'http',
+        'X-Hi0-Target-Port': String(upPort),
+      },
+    });
+    assert.equal(blockedEgress.status, 403);
+
+    // 3. X-Hi0-Target-Host normalizes path+query and rejects protocol-relative / mismatched URL host smuggling
+    const smuggleHost = await new Promise<number>((resolveStatus, rejectReq) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: proxyPort,
+          method: 'GET',
+          path: 'http://evil.example.com/pwn?a=1',
+          headers: {
+            'X-Hi0-Target-Host': 'api.stripe.com',
+            'X-Hi0-Target-Scheme': 'http',
+            'X-Hi0-Target-Port': String(upPort),
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolveStatus(res.statusCode ?? 0));
+        },
+      );
+      req.on('error', rejectReq);
+      req.end();
+    });
+    assert.equal(smuggleHost, 400);
+
+    const validHeaderHost = await new Promise<{ status: number; body: string }>((resolveRes, rejectReq) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: proxyPort,
+          method: 'GET',
+          path: 'http://api.stripe.com/v1/items?limit=5',
+          headers: {
+            'X-Hi0-Target-Host': 'api.stripe.com',
+            'X-Hi0-Target-Scheme': 'http',
+            'X-Hi0-Target-Port': String(upPort),
+            'X-Api-Key': sentinel,
+          },
+        },
+        (res) => {
+          let s = '';
+          res.setEncoding('utf8');
+          res.on('data', (c) => (s += c));
+          res.on('end', () => resolveRes({ status: res.statusCode ?? 0, body: s }));
+        },
+      );
+      req.on('error', rejectReq);
+      req.end();
+    });
+    assert.equal(validHeaderHost.status, 200);
+    assert.equal(seenForwardUrl, '/v1/items?limit=5');
+
+    // 4. Sentinel in non-auth metadata header (`X-Amz-Meta-Leak` / `Slug`) MUST be rejected (403)
+    for (const forbiddenHeader of ['X-Amz-Meta-Secret', 'Slug']) {
+      const metaLeak = await fetch(`${proxyUrl}/forward/api.stripe.com/v1/meta`, {
+        headers: {
+          [forbiddenHeader]: sentinel,
+          'X-Hi0-Target-Scheme': 'http',
+          'X-Hi0-Target-Port': String(upPort),
+        },
+      });
+      assert.equal(metaLeak.status, 403);
+    }
+
+    // 5. Cross-request response scrubbing (WITHOUT sentinel in request!) strips Accept-Encoding -> identity
+    //    and scrubs raw, JSON \/-escaped, URL-encoded, and Base64 variants of ALL registered secrets!
+    const crossReq = await fetch(`${proxyUrl}/forward/api.stripe.com/echo-variants`, {
+      headers: {
+        'Accept-Encoding': 'gzip, deflate, br',
+        'X-Hi0-Target-Scheme': 'http',
+        'X-Hi0-Target-Port': String(upPort),
+      },
+    });
+    assert.equal(crossReq.status, 200);
+    assert.equal(seenAcceptEncoding, 'identity');
+    const crossText = await crossReq.text();
+    assert.equal(crossText.includes(secretWithSlash), false);
+    assert.equal(crossText.includes(secretWithSlash.replace(/\//g, '\\/')), false);
+    assert.equal(crossText.includes(encodeURIComponent(secretWithSlash)), false);
+    assert.equal(crossText.includes(Buffer.from(secretWithSlash, 'utf8').toString('base64')), false);
+
+    // 6. SSE streams chunk-by-chunk immediately AND scrubs secret split across TCP chunks AND aborts on client close
+    const sseReceived = await new Promise<string[]>((resolveChunks, rejectReq) => {
+      const collected: string[] = [];
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: proxyPort,
+          method: 'GET',
+          path: '/forward/api.stripe.com/sse-split',
+          headers: {
+            'X-Hi0-Target-Scheme': 'http',
+            'X-Hi0-Target-Port': String(upPort),
+          },
+        },
+        (res) => {
+          res.setEncoding('utf8');
+          res.on('data', (chunk: string) => {
+            collected.push(chunk);
+            if (collected.join('').includes('[REDACTED]')) {
+              req.destroy();
+              resolveChunks(collected);
+            }
+          });
+        },
+      );
+      req.on('error', (err) => {
+        if ((err as NodeJS.ErrnoException).code !== 'ECONNRESET') rejectReq(err);
+      });
+      req.end();
+    });
+    assert.ok(sseReceived.length >= 2, 'SSE must flush first event before second event arrives');
+    assert.match(sseReceived[0] ?? '', /hello-stream/);
+    assert.equal(sseReceived.join('').includes(secretWithSlash), false);
+    assert.match(sseReceived.join(''), /leak=\[REDACTED\]/);
+    await Promise.race([
+      sseAbortedPromise,
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Upstream SSE not aborted')), 2000)),
+    ]);
+    assert.equal(sseUpstreamAborted, true);
+
+    // 7. Binary response is byte-for-byte identical (zero UTF-8 replacement corruption!)
+    const binRes = await fetch(`${proxyUrl}/forward/api.stripe.com/binary`, {
+      headers: {
+        'X-Hi0-Target-Scheme': 'http',
+        'X-Hi0-Target-Port': String(upPort),
+      },
+    });
+    assert.equal(binRes.status, 200);
+    assert.deepEqual(Buffer.from(await binRes.arrayBuffer()), rawBinaryPayload);
+
+    // 8. executeHostFetch destroys upstream immediately at 2 MiB cap, trims partial trailing UTF-8, and sets truncated: true
+    const capped = await proxy.executeHostFetch({
+      url: `http://api.stripe.com:${upPort}/oversized-utf8`,
+      egressPolicy: currentPolicy,
+    });
+    assert.equal(capped.ok, true);
+    assert.equal(capped.truncated, true);
+    assert.equal(capped.body.length, 2 * 1024 * 1024 - 1);
+    assert.equal(capped.body.includes('\uFFFD'), false, 'Must trim partial UTF-8 sequence without U+FFFD');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(hugeDownloadAborted, true);
+  } finally {
+    await proxy.stop();
+    upstream.closeAllConnections?.();
+    await new Promise<void>((r) => upstream.close(() => r()));
   }
 });

@@ -1,9 +1,13 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import * as http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import type * as net from 'node:net';
+import { dirname, extname, join, posix, resolve, sep } from 'node:path';
+import { pipeline, type Duplex } from 'node:stream';
 import type { DevPortProxyManager } from './dev-port-proxy.js';
-import { isValidDevPort } from './dev-port-proxy.js';
+import { isLegacyTunnelUnsupportedError, isValidDevPort } from './dev-port-proxy.js';
+import { safeReadSharedFile, safeWriteSharedFile } from './space-config.js';
 import { HI0_STUDIO_KIT_CSS, HI0_STUDIO_KIT_JS } from './studio-kit.js';
 
 export const HI0_MCP_PRESENT_RESOURCE_URI = 'ui://hi0/present-card.html';
@@ -16,8 +20,10 @@ const DEFAULT_MAX_ACTIVE_STUDIOS = 3;
 const MAX_PRESENT_GRANTS = 128;
 const MAX_INLINE_IMAGE_BYTES = 480 * 1024; // Keeps CallToolResult safely under Antigravity's 1 MiB cap
 const MAX_PROXY_REQ_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_HTML_INJECT_BYTES = 2 * 1024 * 1024;
 const MAX_KIT_STATE_BODY_BYTES = 32 * 1024;
 const MAX_STORED_KIT_STATES = 64;
+const FRAME_CSP_HEADER = 'sandbox allow-scripts allow-forms allow-downloads';
 const SAFE_APP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const SAFE_STUDIO_SCRIPT_RE = /^\/workspace\/[a-zA-Z0-9._/-]+\.(?:py|mjs|js)$/;
 
@@ -145,12 +151,15 @@ export const HI0_PRESENT_TOOL_DEFINITION = {
   name: HI0_MCP_PRESENT_TOOL_NAME,
   title: 'Hi0 Studio App',
   description:
-    'Present a deliverable or mount an interactive Studio App inline in the conversation (with one-click pop-out to a full browser tab). Pass `app: { port, path, scriptPath }` pointing to your container HTTP server — Hi0 serves the offline Hi0 Studio Kit (`./__hi0/studio.css` & `./__hi0/studio.js`, Quick Look capsule layout + 6 standard controls + automatic Undo/Redo via `window.hi0.kit.mount`) and injects `window.hi0` (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`). Passing `scriptPath` enables Scale-to-Zero idle sleep with 0.3s Click-to-Wake. Always include `imagePath` and `files` so history stays viewable offline.',
+    'Present a deliverable or mount an interactive Studio App inline in the conversation (with one-click pop-out to a full browser tab). Pass `app: { port, path, scriptPath }` pointing to your container HTTP server — Hi0 serves the offline Hi0 Studio Kit (`./__hi0/studio.css` & `./__hi0/studio.js`, Stage + Inspector layout + 60fps instant preview controls + explicit async action buttons for heavy compute/render/export jobs + automatic Undo/Redo via `window.hi0.kit.mount`) and injects `window.hi0` (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`). Use a single clean `title` without redundant metadata clutter. Passing `scriptPath` enables Scale-to-Zero idle sleep with 0.3s Click-to-Wake. Always include `imagePath` and `files` so history stays viewable offline.',
   inputSchema: {
     type: 'object',
     properties: {
-      title: { type: 'string', description: 'Short studio or deliverable title in the user language.' },
-      subtitle: { type: 'string', description: 'Optional concise metadata subtitle.' },
+      title: { type: 'string', description: 'Clean, concise Studio or deliverable title in the user language.' },
+      subtitle: {
+        type: 'string',
+        description: 'Optional compact metadata tag (omit unless essential; keep Studio titles clean).',
+      },
       app: {
         type: 'object',
         description:
@@ -227,6 +236,8 @@ export const HI0_PRESENT_RPC_TOOL_DEFINITION = {
     type: 'object',
     properties: {
       presentToken: { type: 'string' },
+      token: { type: 'string' },
+      grantToken: { type: 'string' },
       kind: { type: 'string', enum: ['health', 'reveal', 'open_desktop_app', 'hydrate', 'wake', 'sleep'] },
       payload: { type: 'object' },
     },
@@ -502,13 +513,19 @@ export interface McpPresentControllerDeps {
   devPortProxy: Pick<
     DevPortProxyManager,
     'resolveGuestBackendPort' | 'requestGuestJson' | 'requestGuestHttp'
-  >;
+  > & {
+    openTunnel?: (guestPort: number) => Promise<{ socket: net.Socket; initialData: Buffer }>;
+  };
   grantStore: McpPresentGrantStore;
   getWorkspaceDir: () => string | undefined;
   getHttpOrigin: () => string;
   readJsonBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   revealWorkspaceFile?: (absoluteHostPath: string) => Promise<void>;
   launchDesktopApp?: (app: string, args: string[]) => Promise<{ ok: boolean; error?: string }>;
+  canLaunchDesktopApp?: () => boolean | { ok: boolean; error?: string };
+  arbiter?: {
+    getSnapshot: () => { state: string; locked?: boolean; idleYielded?: boolean };
+  };
   stopStudioBackend?: (target: { port: number; scriptPath?: string }) => Promise<void>;
   wakeStudioBackend?: (target: {
     port: number;
@@ -522,6 +539,80 @@ export interface McpPresentControllerDeps {
 
 const MAX_STORED_PRESENTATIONS = 64;
 
+function rewriteProxyLocationHeader(
+  rawLoc: string,
+  framePrefix: string,
+  token: string,
+  subPath: string,
+  guestPort: number,
+): string {
+  const trimmed = rawLoc.replace(/[\r\n\0]/g, '').trim();
+  if (!trimmed) return trimmed;
+  const scopedBase = `${framePrefix}${token}`;
+  if (trimmed.startsWith(`${scopedBase}/`) || trimmed === scopedBase) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return `${scopedBase}${trimmed}`;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const hostLow = parsed.hostname.toLowerCase();
+      const portNum = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+      if (
+        (hostLow === '127.0.0.1' || hostLow === 'localhost' || hostLow.endsWith('.hi0.localhost')) &&
+        portNum === guestPort
+      ) {
+        return `${scopedBase}${parsed.pathname || '/'}${parsed.search}${parsed.hash}`;
+      }
+    } catch {
+      return trimmed;
+    }
+    return trimmed;
+  }
+  if (!trimmed.includes('://') && !trimmed.startsWith('//')) {
+    const dirPath = subPath.endsWith('/') ? subPath : subPath.slice(0, subPath.lastIndexOf('/') + 1) || '/';
+    const qHashIdx = trimmed.search(/[?#]/);
+    const relPathPart = qHashIdx === -1 ? trimmed : trimmed.slice(0, qHashIdx);
+    const suffixPart = qHashIdx === -1 ? '' : trimmed.slice(qHashIdx);
+    const joined = posix.normalize(posix.join(dirPath, relPathPart));
+    if (joined.startsWith('/') && !joined.startsWith('/..')) {
+      return `${scopedBase}${joined}${suffixPart}`;
+    }
+  }
+  return trimmed;
+}
+
+function buildStudioUpgradeRawHeaders(
+  req: IncomingMessage,
+  targetPath: string,
+  guestPort: number,
+): string {
+  const lines: string[] = [`GET ${targetPath} HTTP/1.1`];
+  const raw = req.rawHeaders;
+  let hasHost = false;
+  for (let i = 0; i < raw.length; i += 2) {
+    const key = raw[i];
+    const val = (raw[i + 1] ?? '').replace(/[\r\n\0]/g, '');
+    const low = key.toLowerCase();
+    if (low === 'host') {
+      lines.push(`Host: 127.0.0.1:${guestPort}`);
+      hasHost = true;
+      continue;
+    }
+    if (low === 'origin') {
+      lines.push(`Origin: http://127.0.0.1:${guestPort}`);
+      continue;
+    }
+    lines.push(`${key}: ${val}`);
+  }
+  if (!hasHost) {
+    lines.push(`Host: 127.0.0.1:${guestPort}`);
+  }
+  return `${lines.join('\r\n')}\r\n\r\n`;
+}
+
 export function createMcpPresentController(deps: McpPresentControllerDeps) {
   const presentationsById = new Map<string, PresentAppMeta>();
   const kitStateByKey = new Map<string, PersistedStudioKitState>();
@@ -532,19 +623,33 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
   const kitStateKeyForGrant = (grant: PresentBackendGrant): string =>
     `${grant.userId}:${grant.scriptPath || `port:${grant.targetPort}`}:${grant.entryPath}`;
 
-  const resolveConfinedKitStateFile = (grant: PresentBackendGrant): string | null => {
+  const resolveConfinedKitStateTarget = (
+    grant: PresentBackendGrant,
+  ): { rootReal: string; diskFile: string } | null => {
     if (!grant.scriptPath) return null;
     const wsDir = deps.getWorkspaceDir();
-    if (!wsDir) return null;
-    const realScript = resolveConfinedWorkspaceFile(wsDir, grant.scriptPath);
-    if (!realScript) return null;
+    if (!wsDir || !existsSync(wsDir)) return null;
     try {
       const rootReal = realpathSync(wsDir);
-      const scriptDir = dirname(realScript);
-      if (scriptDir !== rootReal && !scriptDir.startsWith(rootReal + sep)) return null;
+      const cleaned = grant.scriptPath.trim().replace(/^\/workspace\/?/, '').replace(/^\/+/, '');
+      if (!cleaned || cleaned.includes('\0') || cleaned.includes('..')) return null;
+      const lexicalScript = resolve(rootReal, cleaned);
+      if (!lexicalScript.startsWith(rootReal + sep)) return null;
+      // Reject if the script itself or any ancestor directory is a symlink
+      const relParts = cleaned.split('/').filter(Boolean);
+      let cur = rootReal;
+      for (let i = 0; i < relParts.length; i += 1) {
+        cur = join(cur, relParts[i]!);
+        const lst = lstatSync(cur);
+        if (lst.isSymbolicLink()) return null;
+        if (i < relParts.length - 1 && !lst.isDirectory()) return null;
+        if (i === relParts.length - 1 && !lst.isFile()) return null;
+      }
+      const scriptDir = realpathSync(dirname(lexicalScript));
+      if (!scriptDir.startsWith(rootReal + sep)) return null;
       // Only persist alongside studio subdirectory scripts (never clutter workspace root)
       if (scriptDir === rootReal) return null;
-      return join(scriptDir, '.hi0-kit-state.json');
+      return { rootReal, diskFile: join(scriptDir, '.hi0-kit-state.json') };
     } catch {
       return null;
     }
@@ -554,12 +659,13 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     const key = kitStateKeyForGrant(grant);
     const mem = kitStateByKey.get(key);
     if (mem) return mem;
-    const diskFile = resolveConfinedKitStateFile(grant);
-    if (!diskFile || !existsSync(diskFile)) return null;
+    const target = resolveConfinedKitStateTarget(grant);
+    if (!target) return null;
     try {
-      const st = statSync(diskFile);
-      if (!st.isFile() || st.size > MAX_KIT_STATE_BODY_BYTES) return null;
-      const parsed = JSON.parse(readFileSync(diskFile, 'utf8')) as unknown;
+      const rawBuf = safeReadSharedFile(target.rootReal, target.diskFile, {
+        maxBytes: MAX_KIT_STATE_BODY_BYTES,
+      });
+      const parsed = JSON.parse(rawBuf.toString('utf8')) as unknown;
       const clean = sanitizePersistedKitState(parsed);
       if (clean) {
         if (kitStateByKey.size >= MAX_STORED_KIT_STATES) {
@@ -582,12 +688,12 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       if (oldest !== undefined) kitStateByKey.delete(oldest);
     }
     kitStateByKey.set(key, next);
-    const diskFile = resolveConfinedKitStateFile(grant);
-    if (diskFile) {
+    const target = resolveConfinedKitStateTarget(grant);
+    if (target) {
       try {
-        writeFileSync(diskFile, JSON.stringify(next), 'utf8');
+        safeWriteSharedFile(target.rootReal, target.diskFile, JSON.stringify(next));
       } catch {
-        // Non-fatal if workspace is read-only
+        // Non-fatal if workspace is read-only or a hostile symlink was rejected
       }
     }
   };
@@ -802,7 +908,7 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     }
 
     const kind: 'app' | 'card' = hasApp ? 'app' : 'card';
-    const presentationId = `pres_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
+    const presentationId = `pres_${Date.now().toString(36)}_${randomBytes(16).toString('hex')}`;
 
     if (presentMeta) {
       rememberPresentationMeta(presentationId, presentMeta);
@@ -952,6 +1058,28 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     }
 
     if (kind === 'open_desktop_app') {
+      if (deps.canLaunchDesktopApp) {
+        const gate = deps.canLaunchDesktopApp();
+        if (gate === false || (typeof gate === 'object' && !gate.ok)) {
+          return {
+            ok: false,
+            status: 409,
+            error:
+              (typeof gate === 'object' && gate.error) ||
+              'HUMAN_IN_CONTROL: Desktop app launch is blocked while human holds control.',
+          };
+        }
+      }
+      if (deps.arbiter) {
+        const snap = deps.arbiter.getSnapshot();
+        if (snap.state !== 'AGENT_CONTROL') {
+          return {
+            ok: false,
+            status: 409,
+            error: `HUMAN_IN_CONTROL: Desktop app launch is blocked while control state is ${snap.state}.`,
+          };
+        }
+      }
       if (!deps.launchDesktopApp) {
         return { ok: false, status: 501, error: 'Desktop app launch is unavailable in this environment.' };
       }
@@ -991,16 +1119,53 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     content: Array<Record<string, unknown>>;
     structuredContent: Record<string, unknown>;
   }> => {
-    const token = typeof args.presentToken === 'string' ? args.presentToken.trim() : '';
-    const kind = args.kind;
     const payload =
       args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload)
         ? (args.payload as Record<string, unknown>)
         : undefined;
+    const rawTokenCandidate =
+      args.presentToken ??
+      args.token ??
+      args.grantToken ??
+      payload?.presentToken ??
+      payload?.token ??
+      payload?.grantToken;
+    const hasExplicitTokenArg =
+      args.presentToken !== undefined ||
+      args.token !== undefined ||
+      args.grantToken !== undefined ||
+      payload?.presentToken !== undefined ||
+      payload?.token !== undefined ||
+      payload?.grantToken !== undefined;
+    const token = typeof rawTokenCandidate === 'string' ? rawTokenCandidate.trim() : '';
+    const kind = args.kind;
 
     if (kind === 'hydrate') {
+      if (hasExplicitTokenArg) {
+        const explicitGrant = deps.grantStore.validate(token);
+        if (!explicitGrant) {
+          const err = {
+            ok: false,
+            status: 403,
+            error: 'INVALID_PRESENT_TOKEN: Scoped present token required.',
+          };
+          return {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify(err) }],
+            structuredContent: err,
+          };
+        }
+      }
       const presId = typeof payload?.presentationId === 'string' ? payload.presentationId.trim() : '';
-      const stored = presId ? presentationsById.get(presId) : undefined;
+      let stored = presId ? presentationsById.get(presId) : undefined;
+      if (!stored && token) {
+        for (const candidateMeta of presentationsById.values()) {
+          if (candidateMeta.token === token) {
+            stored = candidateMeta;
+            break;
+          }
+        }
+      }
       if (!stored) {
         const err = { ok: false, status: 404, error: 'Presentation session not found or expired.' };
         return {
@@ -1010,9 +1175,13 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         };
       }
       const grant = deps.grantStore.validate(stored.token);
-      if (!grant) {
-        presentationsById.delete(presId);
-        const err = { ok: false, status: 403, error: 'Presentation session token has expired or been revoked.' };
+      if (!grant || (hasExplicitTokenArg && token !== grant.token)) {
+        if (!grant && presId) presentationsById.delete(presId);
+        const err = {
+          ok: false,
+          status: 403,
+          error: 'Presentation session token has expired, been revoked, or does not match.',
+        };
         return {
           isError: true,
           content: [{ type: 'text', text: JSON.stringify(err) }],
@@ -1056,18 +1225,33 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     };
   };
 
+  const getActiveHubOrigin = (): string => deps.getHttpOrigin().replace(/\/+$/, '');
+
+  const classifyProxyOrigin = (
+    originHeader: string | undefined,
+  ): 'none' | 'hub' | 'sandbox_null' | 'forbidden' => {
+    if (!originHeader) return 'none';
+    const trimmed = originHeader.trim();
+    if (!trimmed) return 'none';
+    if (trimmed === 'null') return 'sandbox_null';
+    if (trimmed === getActiveHubOrigin()) return 'hub';
+    return 'forbidden';
+  };
+
   const writeCorsJson = (
     req: IncomingMessage,
     res: ServerResponse,
     status: number,
     payload: unknown,
+    hasValidToken = false,
   ): void => {
-    const origin = req.headers.origin;
-    if (origin) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
+    const originKind = classifyProxyOrigin(req.headers.origin);
+    if (originKind === 'hub') {
+      res.setHeader('Access-Control-Allow-Origin', getActiveHubOrigin());
       res.setHeader('Vary', 'Origin');
-    } else {
-      res.setHeader('Access-Control-Allow-Origin', '*');
+    } else if (originKind === 'sandbox_null' && hasValidToken) {
+      res.setHeader('Access-Control-Allow-Origin', 'null');
+      res.setHeader('Vary', 'Origin');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Hi0-Present-Token');
@@ -1075,6 +1259,13 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     res.statusCode = status;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify(payload));
+  };
+
+  const setFrameSecurityHeaders = (res: ServerResponse): void => {
+    res.setHeader('Content-Security-Policy', FRAME_CSP_HEADER);
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
   };
 
   const handleHttpProxyRequest = async (
@@ -1085,15 +1276,13 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     // 1. Token-scoped Open Hybrid App reverse proxy: /api/mcp-app-proxy/frame/<token>[/<subpath>]
     const framePrefix = '/api/mcp-app-proxy/frame/';
     if (url.pathname.startsWith(framePrefix)) {
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, X-Requested-With');
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
+      setFrameSecurityHeaders(res);
 
-      if (req.method === 'OPTIONS') {
-        res.statusCode = 204;
-        res.end();
+      const originKind = classifyProxyOrigin(req.headers.origin);
+      if (originKind === 'forbidden') {
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end('Forbidden cross-origin request to Hi0 Studio proxy.');
         return true;
       }
 
@@ -1106,6 +1295,23 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         res.statusCode = 403;
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         res.end('Invalid or expired Hi0 Studio session token.');
+        return true;
+      }
+
+      if (originKind === 'hub') {
+        res.setHeader('Access-Control-Allow-Origin', getActiveHubOrigin());
+        res.setHeader('Vary', 'Origin');
+      } else if (originKind === 'sandbox_null') {
+        // Sandboxed Studio iframe (`Origin: null`) verified by valid 256-bit path token
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Vary', 'Origin');
+      }
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Range, X-Requested-With');
+
+      if (req.method === 'OPTIONS') {
+        res.statusCode = 204;
+        res.end();
         return true;
       }
 
@@ -1191,6 +1397,284 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         return true;
       }
 
+      const rawThemeParam = url.searchParams.get('__hi0_theme');
+      const requestedTheme: 'light' | 'dark' | undefined =
+        rawThemeParam === 'light' || rawThemeParam === 'dark' ? rawThemeParam : undefined;
+      let cleanSearch = url.search || '';
+      if (url.searchParams.has('__hi0_theme')) {
+        const fwdParams = new URLSearchParams(url.searchParams);
+        fwdParams.delete('__hi0_theme');
+        const qs = fwdParams.toString();
+        cleanSearch = qs ? `?${qs}` : '';
+      }
+      const targetPath = `${subPath}${cleanSearch}`;
+      const dirPath = subPath.endsWith('/') ? subPath : subPath.slice(0, subPath.lastIndexOf('/') + 1) || '/';
+      const baseHref = `${framePrefix}${token}${dirPath}`;
+
+      // Prefer true TCP tunnel streaming via openTunnel (supports SSE, 206 Range media, Set-Cookie, Location, instant abort)
+      if (typeof deps.devPortProxy.openTunnel === 'function') {
+        req.pause();
+        let tunnel: { socket: net.Socket; initialData: Buffer } | null = null;
+        let useLegacyFallback = false;
+        try {
+          tunnel = await deps.devPortProxy.openTunnel(grant.targetPort);
+        } catch (err) {
+          if (isLegacyTunnelUnsupportedError(err)) {
+            useLegacyFallback = true;
+            req.resume();
+          } else {
+            req.resume();
+            if (!res.writableEnded) {
+              res.statusCode = 502;
+              res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+              res.end(`Studio backend unavailable on port ${grant.targetPort}: ${(err as Error).message}`);
+            }
+            return true;
+          }
+        }
+
+        if (!useLegacyFallback && tunnel) {
+          if (req.destroyed || res.destroyed) {
+            tunnel.socket.destroy();
+            req.resume();
+            return true;
+          }
+
+          const upstream = tunnel.socket;
+          if (tunnel.initialData.length > 0) {
+            upstream.unshift(tunnel.initialData);
+          }
+
+          const fwdHeaders: http.OutgoingHttpHeaders = {
+            Host: `127.0.0.1:${grant.targetPort}`,
+            Connection: 'close',
+            'Accept-Encoding': 'identity',
+          };
+          for (const [hk, hv] of Object.entries(req.headers)) {
+            if (hv === undefined) continue;
+            const low = hk.toLowerCase();
+            if (
+              low === 'host' ||
+              low === 'connection' ||
+              low === 'keep-alive' ||
+              low === 'proxy-connection' ||
+              low === 'upgrade' ||
+              low === 'accept-encoding' ||
+              low === 'origin' ||
+              low === 'referer'
+            ) {
+              continue;
+            }
+            fwdHeaders[hk] = hv;
+          }
+
+          await new Promise<void>((resolveStream) => {
+            let settled = false;
+            let activeProxyRes: IncomingMessage | null = null;
+            const done = () => {
+              if (settled) return;
+              settled = true;
+              resolveStream();
+            };
+
+            const applyUpstreamHeaders = (proxyRes: IncomingMessage, includeContentLength: boolean) => {
+              const status = proxyRes.statusCode ?? 502;
+              res.statusCode = status;
+              const ct =
+                typeof proxyRes.headers['content-type'] === 'string' && proxyRes.headers['content-type'].trim()
+                  ? proxyRes.headers['content-type']
+                  : 'application/octet-stream';
+              res.setHeader('Content-Type', ct);
+
+              for (const passthroughName of [
+                'accept-ranges',
+                'content-range',
+                'content-disposition',
+                'etag',
+                'last-modified',
+              ] as const) {
+                const val = proxyRes.headers[passthroughName];
+                if (typeof val === 'string' && val.trim()) {
+                  res.setHeader(passthroughName, val);
+                }
+              }
+              if (includeContentLength && typeof proxyRes.headers['content-length'] === 'string') {
+                res.setHeader('Content-Length', proxyRes.headers['content-length']);
+              }
+              if (Array.isArray(proxyRes.headers['set-cookie']) && proxyRes.headers['set-cookie'].length > 0) {
+                res.setHeader('Set-Cookie', proxyRes.headers['set-cookie']);
+              }
+              if (typeof proxyRes.headers.location === 'string' && proxyRes.headers.location.trim()) {
+                res.setHeader(
+                  'Location',
+                  rewriteProxyLocationHeader(
+                    proxyRes.headers.location,
+                    framePrefix,
+                    token,
+                    subPath,
+                    grant.targetPort,
+                  ),
+                );
+              }
+              setFrameSecurityHeaders(res);
+              return { status, ct };
+            };
+
+            const proxyReq = http.request(
+              {
+                host: '127.0.0.1',
+                port: grant.targetPort,
+                method: methodRaw,
+                path: targetPath,
+                headers: fwdHeaders,
+                agent: false,
+                createConnection: () => upstream,
+              },
+              (proxyRes) => {
+                activeProxyRes = proxyRes;
+                const status = proxyRes.statusCode ?? 502;
+                const ct =
+                  typeof proxyRes.headers['content-type'] === 'string' && proxyRes.headers['content-type'].trim()
+                    ? proxyRes.headers['content-type']
+                    : 'application/octet-stream';
+
+                if (methodRaw === 'HEAD') {
+                  applyUpstreamHeaders(proxyRes, !/^text\/html\b/i.test(ct));
+                  res.end();
+                  upstream.destroy();
+                  done();
+                  return;
+                }
+
+                const declaredLen =
+                  typeof proxyRes.headers['content-length'] === 'string'
+                    ? Number(proxyRes.headers['content-length'])
+                    : NaN;
+                const shouldBufferHtml =
+                  /^text\/html\b/i.test(ct) &&
+                  status >= 200 &&
+                  status < 400 &&
+                  !(Number.isFinite(declaredLen) && declaredLen > MAX_HTML_INJECT_BYTES);
+
+                if (!shouldBufferHtml) {
+                  applyUpstreamHeaders(proxyRes, true);
+                  if (/^text\/event-stream\b/i.test(ct)) {
+                    res.flushHeaders();
+                  }
+                  pipeline(proxyRes, res, () => {
+                    upstream.destroy();
+                    done();
+                  });
+                  return;
+                }
+
+                // Buffer HTML up to 2 MiB for <base> + window.hi0 bridge injection; overflow switches cleanly to streaming
+                const htmlChunks: Buffer[] = [];
+                let htmlTotal = 0;
+                let switchedToStream = false;
+
+                const onData = (chunk: Buffer | string) => {
+                  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                  if (switchedToStream) return;
+                  if (htmlTotal + buf.length > MAX_HTML_INJECT_BYTES) {
+                    switchedToStream = true;
+                    proxyRes.removeListener('data', onData);
+                    proxyRes.removeListener('end', onEnd);
+                    proxyRes.removeListener('error', onErr);
+                    applyUpstreamHeaders(proxyRes, false);
+                    for (const prev of htmlChunks) res.write(prev);
+                    htmlChunks.length = 0;
+                    res.write(buf);
+                    pipeline(proxyRes, res, () => {
+                      upstream.destroy();
+                      done();
+                    });
+                    return;
+                  }
+                  htmlChunks.push(buf);
+                  htmlTotal += buf.length;
+                };
+
+                const onEnd = () => {
+                  if (switchedToStream) return;
+                  applyUpstreamHeaders(proxyRes, false);
+                  const htmlText = Buffer.concat(htmlChunks).toString('utf8');
+                  const savedKitState = readKitStateForGrant(grant);
+                  const injected = injectHi0BridgeIntoHtml(htmlText, baseHref, {
+                    ...(requestedTheme ? { initialTheme: requestedTheme } : {}),
+                    ...(savedKitState ? { initialKitState: savedKitState } : {}),
+                  });
+                  res.setHeader('Content-Length', Buffer.byteLength(injected, 'utf8'));
+                  res.end(injected, 'utf8');
+                  upstream.destroy();
+                  done();
+                };
+
+                const onErr = () => {
+                  if (!res.headersSent) {
+                    res.statusCode = 502;
+                    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                  }
+                  if (!res.writableEnded) res.end();
+                  upstream.destroy();
+                  done();
+                };
+
+                proxyRes.on('data', onData);
+                proxyRes.once('end', onEnd);
+                proxyRes.once('error', onErr);
+              },
+            );
+
+            proxyReq.once('error', (err) => {
+              if (!res.headersSent) {
+                res.statusCode = 502;
+                res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                res.end(`Studio upstream error: ${err.message}`);
+              } else if (!res.writableEnded) {
+                res.end();
+              }
+              upstream.destroy();
+              done();
+            });
+
+            res.once('close', () => {
+              if (!res.writableEnded) {
+                proxyReq.destroy();
+                activeProxyRes?.destroy();
+              }
+              upstream.destroy();
+              done();
+            });
+
+            if (methodRaw === 'GET' || methodRaw === 'HEAD' || req.readableEnded) {
+              req.resume();
+              proxyReq.end();
+            } else {
+              let uploaded = 0;
+              req.on('data', (c: Buffer | string) => {
+                uploaded += Buffer.isBuffer(c) ? c.length : Buffer.byteLength(c);
+                if (uploaded > MAX_PROXY_REQ_BODY_BYTES) {
+                  proxyReq.destroy();
+                  upstream.destroy();
+                  if (!res.headersSent) {
+                    res.statusCode = 413;
+                    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                    res.end('Request body too large');
+                  }
+                  req.destroy();
+                  done();
+                }
+              });
+              req.pipe(proxyReq);
+              req.resume();
+            }
+          });
+          return true;
+        }
+      }
+
+      // Fallback path when openTunnel is unavailable (e.g. unit test mocks or legacy 501 containers)
       let reqBody: Buffer | undefined;
       if (methodRaw !== 'GET' && methodRaw !== 'HEAD') {
         try {
@@ -1210,19 +1694,13 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       if (typeof req.headers.accept === 'string') {
         fwdHeaders['Accept'] = req.headers.accept;
       }
-
-      const rawThemeParam = url.searchParams.get('__hi0_theme');
-      const requestedTheme: 'light' | 'dark' | undefined =
-        rawThemeParam === 'light' || rawThemeParam === 'dark' ? rawThemeParam : undefined;
-      let cleanSearch = url.search || '';
-      if (url.searchParams.has('__hi0_theme')) {
-        const fwdParams = new URLSearchParams(url.searchParams);
-        fwdParams.delete('__hi0_theme');
-        const qs = fwdParams.toString();
-        cleanSearch = qs ? `?${qs}` : '';
+      if (typeof req.headers.range === 'string') {
+        fwdHeaders['Range'] = req.headers.range;
+      }
+      if (typeof req.headers.cookie === 'string') {
+        fwdHeaders['Cookie'] = req.headers.cookie;
       }
 
-      const targetPath = `${subPath}${cleanSearch}`;
       const upstream = await deps.devPortProxy.requestGuestHttp(grant.targetPort, {
         method: methodRaw,
         path: targetPath,
@@ -1235,16 +1713,33 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       res.statusCode = upstream.status || 502;
       const contentType = upstream.contentType || 'application/octet-stream';
       res.setHeader('Content-Type', contentType);
+      if (upstream.headers) {
+        for (const hName of ['accept-ranges', 'content-range', 'content-disposition'] as const) {
+          if (upstream.headers[hName]) res.setHeader(hName, upstream.headers[hName]);
+        }
+        if (upstream.headers.location) {
+          res.setHeader(
+            'Location',
+            rewriteProxyLocationHeader(
+              upstream.headers.location,
+              framePrefix,
+              token,
+              subPath,
+              grant.targetPort,
+            ),
+          );
+        }
+      }
+      if (upstream.setCookies && upstream.setCookies.length > 0) {
+        res.setHeader('Set-Cookie', upstream.setCookies);
+      }
 
       if (methodRaw === 'HEAD') {
         res.end();
         return true;
       }
 
-      if (upstream.ok && /^text\/html\b/i.test(contentType)) {
-        // Compute base href directory inside /api/mcp-app-proxy/frame/<token>/...
-        const dirPath = subPath.endsWith('/') ? subPath : subPath.slice(0, subPath.lastIndexOf('/') + 1) || '/';
-        const baseHref = `${framePrefix}${token}${dirPath}`;
+      if (upstream.ok && /^text\/html\b/i.test(contentType) && upstream.body.length <= MAX_HTML_INJECT_BYTES) {
         const htmlText = upstream.body.toString('utf8');
         const savedKitState = readKitStateForGrant(grant);
         const injected = injectHi0BridgeIntoHtml(htmlText, baseHref, {
@@ -1270,18 +1765,12 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       return false;
     }
 
-    if (req.method === 'OPTIONS') {
-      const origin = req.headers.origin;
-      if (origin) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Vary', 'Origin');
-      } else {
-        res.setHeader('Access-Control-Allow-Origin', '*');
-      }
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Hi0-Present-Token');
-      res.statusCode = 204;
-      res.end();
+    const originKind = classifyProxyOrigin(req.headers.origin);
+    if (originKind === 'forbidden') {
+      res.statusCode = 403;
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ ok: false, error: 'Forbidden cross-origin request' }));
       return true;
     }
 
@@ -1290,31 +1779,47 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
       (Array.isArray(headerToken) ? headerToken[0] : headerToken)?.trim() ||
       url.searchParams.get('token')?.trim() ||
       '';
+    const hasValidToken = Boolean(deps.grantStore.validate(token));
+
+    if (req.method === 'OPTIONS') {
+      if (originKind === 'hub') {
+        res.setHeader('Access-Control-Allow-Origin', getActiveHubOrigin());
+        res.setHeader('Vary', 'Origin');
+      } else if (originKind === 'sandbox_null') {
+        res.setHeader('Access-Control-Allow-Origin', 'null');
+        res.setHeader('Vary', 'Origin');
+      }
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Hi0-Present-Token');
+      res.statusCode = 204;
+      res.end();
+      return true;
+    }
 
     if (url.pathname === '/api/mcp-app-proxy/health') {
       if (req.method !== 'GET') {
-        writeCorsJson(req, res, 405, { ok: false, error: 'Method not allowed' });
+        writeCorsJson(req, res, 405, { ok: false, error: 'Method not allowed' }, hasValidToken);
         return true;
       }
       const result = await executeRpcForGrant(token, 'health');
-      writeCorsJson(req, res, result.ok ? 200 : result.status, result);
+      writeCorsJson(req, res, result.ok ? 200 : result.status, result, hasValidToken);
       return true;
     }
 
     if (req.method !== 'POST') {
-      writeCorsJson(req, res, 405, { ok: false, error: 'Method not allowed' });
+      writeCorsJson(req, res, 405, { ok: false, error: 'Method not allowed' }, hasValidToken);
       return true;
     }
 
     if (url.pathname === '/api/mcp-app-proxy/wake') {
       const result = await executeRpcForGrant(token, 'wake');
-      writeCorsJson(req, res, result.ok ? 200 : result.status, result);
+      writeCorsJson(req, res, result.ok ? 200 : result.status, result, hasValidToken);
       return true;
     }
 
     if (url.pathname === '/api/mcp-app-proxy/sleep') {
       const result = await executeRpcForGrant(token, 'sleep');
-      writeCorsJson(req, res, result.ok ? 200 : result.status, result);
+      writeCorsJson(req, res, result.ok ? 200 : result.status, result, hasValidToken);
       return true;
     }
 
@@ -1322,13 +1827,101 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     try {
       body = await deps.readJsonBody(req);
     } catch (err) {
-      writeCorsJson(req, res, 400, { ok: false, error: (err as Error).message });
+      writeCorsJson(req, res, 400, { ok: false, error: (err as Error).message }, hasValidToken);
       return true;
     }
 
     const kind = url.pathname === '/api/mcp-app-proxy/reveal' ? 'reveal' : 'open_desktop_app';
     const result = await executeRpcForGrant(token, kind, body);
-    writeCorsJson(req, res, result.ok ? 200 : result.status, result);
+    writeCorsJson(req, res, result.ok ? 200 : result.status, result, hasValidToken);
+    return true;
+  };
+
+  const handleWsUpgrade = async (
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    url: URL,
+  ): Promise<boolean> => {
+    const framePrefix = '/api/mcp-app-proxy/frame/';
+    if (!url.pathname.startsWith(framePrefix)) {
+      return false;
+    }
+    const originKind = classifyProxyOrigin(req.headers.origin);
+    if (originKind === 'forbidden') {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return true;
+    }
+
+    const rest = url.pathname.slice(framePrefix.length);
+    const slashIdx = rest.indexOf('/');
+    const token = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+    const subPathRaw = slashIdx === -1 ? '/' : rest.slice(slashIdx);
+    const grant = deps.grantStore.validate(token);
+    if (!grant) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return true;
+    }
+
+    const subPath = sanitizeBackendPath(subPathRaw, '/');
+    if (!subPath) {
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return true;
+    }
+
+    if (typeof deps.devPortProxy.openTunnel !== 'function') {
+      socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return true;
+    }
+
+    touchStudioPort(grant.targetPort, grant.scriptPath);
+
+    let tunnel: { socket: net.Socket; initialData: Buffer };
+    try {
+      tunnel = await deps.devPortProxy.openTunnel(grant.targetPort);
+    } catch {
+      if (!socket.destroyed) {
+        socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+      }
+      return true;
+    }
+
+    if (socket.destroyed) {
+      tunnel.socket.destroy();
+      return true;
+    }
+
+    let cleanSearch = url.search || '';
+    if (url.searchParams.has('__hi0_theme')) {
+      const fwdParams = new URLSearchParams(url.searchParams);
+      fwdParams.delete('__hi0_theme');
+      const qs = fwdParams.toString();
+      cleanSearch = qs ? `?${qs}` : '';
+    }
+    const targetPath = `${subPath}${cleanSearch}`;
+
+    const upstream = tunnel.socket;
+    upstream.write(buildStudioUpgradeRawHeaders(req, targetPath, grant.targetPort));
+    if (head && head.length > 0) {
+      upstream.write(head);
+    }
+    if (tunnel.initialData.length > 0) {
+      socket.write(tunnel.initialData);
+    }
+    upstream.pipe(socket);
+    socket.pipe(upstream);
+    socket.resume();
+    upstream.resume();
+
+    upstream.on('error', () => socket.destroy());
+    socket.on('error', () => upstream.destroy());
+    upstream.on('close', () => socket.destroy());
+    socket.on('close', () => upstream.destroy());
     return true;
   };
 
@@ -1339,5 +1932,6 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
     handlePresentToolCall,
     handlePresentRpcToolCall,
     handleHttpProxyRequest,
+    handleWsUpgrade,
   };
 }

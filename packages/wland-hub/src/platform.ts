@@ -91,15 +91,16 @@ export function normalizeComparablePath(
   inputPath: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
+  const nfc = inputPath.normalize('NFC');
   if (platform === 'win32') {
-    let norm = inputPath.replace(/\//g, '\\').replace(/\\+$/, '');
+    let norm = nfc.replace(/\//g, '\\').replace(/\\+$/, '');
     // Preserve drive root trailing backslash (e.g. "c:\")
     if (/^[a-zA-Z]:$/.test(norm)) {
       norm += '\\';
     }
     return norm.toLowerCase();
   }
-  const norm = inputPath.replace(/\/+$/, '') || '/';
+  const norm = nfc.replace(/\/+$/, '') || '/';
   return platform === 'darwin' ? norm.toLowerCase() : norm;
 }
 

@@ -93,20 +93,43 @@ test('redactSecretText scrubs high-confidence tokens and private keys without ma
   const sample = [
     'Normal line: count=42, revenue=$12,500',
     'OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456',
+    'SVC=sk-svcacct-abcdefghijklmnopqrstuvwxyz123456',
+    'ANT=sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456',
     'Token ghp_1234567890abcdefghij1234567890abcd leaked',
     'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig',
+    'Authorization: Basic dXNlcjpzdXBlcnNlY3JldHBhc3M=',
+    'Authorization: Token tok_9876543210abcdef987654',
+    'Raw JWT: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzQifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+    'Git URL: https://deploy:s3cr3tP4ss!@git.example.com/org/repo.git',
+    'AWS temp: ASIA1234567890ABCDEF and permanent AKIA1234567890ABCDEF',
+    'CLI args: --api_key=my_api_key_value_12345 password="MyPassword98765" client_secret: topSecretClientVal',
     '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtest\n-----END RSA PRIVATE KEY-----',
   ].join('\n');
 
   const out = redactSecretText(sample);
   assert.match(out, /Normal line: count=42, revenue=\$12,500/);
   assert.doesNotMatch(out, /sk-proj-abcdef/);
+  assert.doesNotMatch(out, /sk-svcacct-abcdef/);
+  assert.doesNotMatch(out, /sk-ant-api03-abcdef/);
   assert.doesNotMatch(out, /ghp_1234567890/);
   assert.doesNotMatch(out, /eyJhbGciOiJIUzI1Ni/);
+  assert.doesNotMatch(out, /dXNlcjpzdXBlcnNlY3JldHBhc3M=/);
+  assert.doesNotMatch(out, /tok_9876543210abcdef987654/);
+  assert.doesNotMatch(out, /SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c/);
+  assert.doesNotMatch(out, /s3cr3tP4ss!/);
+  assert.doesNotMatch(out, /ASIA1234567890ABCDEF/);
+  assert.doesNotMatch(out, /AKIA1234567890ABCDEF/);
+  assert.doesNotMatch(out, /my_api_key_value_12345/);
+  assert.doesNotMatch(out, /MyPassword98765/);
+  assert.doesNotMatch(out, /topSecretClientVal/);
   assert.doesNotMatch(out, /MIIEowIBAAKCAQEAtest/);
   assert.match(out, /OPENAI_API_KEY=\[redacted\]/);
   assert.match(out, /Authorization: Bearer \[redacted\]/);
+  assert.match(out, /Authorization: Basic \[redacted\]/);
+  assert.match(out, /Authorization: Token \[redacted\]/);
+  assert.match(out, /https:\/\/deploy:\[redacted\]@git\.example\.com/);
   assert.match(out, /\[redacted-private-key\]/);
+  assert.equal(redactSecretText(out), out, 'redactSecretText must be idempotent');
 });
 
 test('redactPngRegions masks sensitive rectangles cleanly while preserving surrounding pixels', () => {

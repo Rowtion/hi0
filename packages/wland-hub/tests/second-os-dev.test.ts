@@ -510,29 +510,261 @@ test('ShadowCompositor auto-disconnects after idleDisconnectMs when idle and ski
     isBusy: () => busy,
   });
 
-  // Inject minimal fake headless instance to test idle disconnect timer cleanly without wlandr
-  const internals = shadow as unknown as {
-    headless: { dispose: () => void } | null;
-    synced: boolean;
-  };
-  internals.headless = {
-    dispose: () => {
-      disposed += 1;
+  try {
+    // Inject minimal fake headless instance to test idle disconnect timer cleanly without wlandr
+    const internals = shadow as unknown as {
+      headless: { dispose: () => void } | null;
+      synced: boolean;
+    };
+    internals.headless = {
+      dispose: () => {
+        disposed += 1;
+      },
+    };
+    internals.synced = true;
+    shadow.touchActivity();
+
+    // While busy, idle timer must keep connection alive
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(shadow.isConnected(), true);
+    assert.equal(disposed, 0);
+
+    // Once idle, connection automatically drops after idleDisconnectMs
+    busy = false;
+    await new Promise((r) => setTimeout(r, 180));
+    assert.equal(shadow.isConnected(), false);
+    assert.equal(disposed, 1);
+  } finally {
+    shadow.disconnect();
+  }
+});
+
+test('DevPortProxyManager pins Origin port to hubPort, restricts hostForward ports, cleans up early-aborted/404 requests, preserves multi Set-Cookie, and proxies WS upgrades', async () => {
+  const devServer = http.createServer((req, res) => {
+    if (req.url === '/cookies') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Set-Cookie': ['sid=alpha; Path=/', 'theme=dark; SameSite=Lax'],
+      });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  devServer.on('upgrade', (_req, socket) => {
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+    );
+    socket.on('data', (chunk) => socket.write(Buffer.concat([Buffer.from('WS_UP:'), chunk])));
+    socket.on('end', () => socket.destroy());
+    socket.on('error', () => socket.destroy());
+    socket.resume();
+  });
+  await new Promise<void>((r) => devServer.listen(0, '127.0.0.1', r));
+  const devPort = (devServer.address() as net.AddressInfo).port;
+
+  let hubPort = 0;
+  let openedUpstreamSockets: net.Socket[] = [];
+  let delayOpenTunnelMs = 0;
+
+  const proxy = new DevPortProxyManager({
+    getLauncherPort: () => null,
+    getHubPort: () => hubPort,
+    fetchGuestPorts: async () => [
+      {
+        port: devPort,
+        bind: '127.0.0.1',
+        protocol: 'tcp',
+        pid: 101,
+        process: 'vite',
+        cmdline: 'vite',
+        suggestedName: 'web',
+      },
+    ],
+    openTunnel: async (guestPort) => {
+      if (delayOpenTunnelMs > 0) {
+        await new Promise((r) => setTimeout(r, delayOpenTunnelMs));
+      }
+      const socket = await new Promise<net.Socket>((resConn, rejConn) => {
+        const s = net.createConnection({ host: '127.0.0.1', port: guestPort }, () => resConn(s));
+        s.once('error', rejConn);
+      });
+      openedUpstreamSockets.push(socket);
+      return { socket, initialData: Buffer.alloc(0) };
     },
-  };
-  internals.synced = true;
-  shadow.touchActivity();
+  });
 
-  // While busy, idle timer must keep connection alive
-  await new Promise((r) => setTimeout(r, 140));
-  assert.equal(shadow.isConnected(), true);
-  assert.equal(disposed, 0);
+  const hostServer = http.createServer((req, res) => {
+    const parsed = parsePortlessHost(req.headers.host);
+    if (!parsed) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    void proxy.handlePortlessHttp(req, res, parsed);
+  });
+  hostServer.on('upgrade', (req, socket, head) => {
+    const parsed = parsePortlessHost(req.headers.host);
+    if (!parsed) {
+      socket.destroy();
+      return;
+    }
+    void proxy.handlePortlessUpgrade(req, socket, head, parsed);
+  });
+  await new Promise<void>((r) => hostServer.listen(0, '127.0.0.1', r));
+  hubPort = (hostServer.address() as net.AddressInfo).port;
 
-  // Once idle, connection automatically drops after idleDisconnectMs
-  busy = false;
-  await new Promise((r) => setTimeout(r, 180));
-  assert.equal(shadow.isConnected(), false);
-  assert.equal(disposed, 1);
+  try {
+    // 1. Cross-port localhost Origin (`http://localhost:3000`) MUST be rejected with 403, while hubPort Origin succeeds
+    const crossPortStatus = await new Promise<number>((resolveStatus, rejectReq) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: hubPort,
+          path: '/cookies',
+          method: 'GET',
+          headers: {
+            Host: `web.hi0.localhost:${hubPort}`,
+            Origin: 'http://localhost:3000',
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolveStatus(res.statusCode ?? 0));
+        },
+      );
+      req.on('error', rejectReq);
+      req.end();
+    });
+    assert.equal(crossPortStatus, 403);
+
+    const samePortStatus = await new Promise<number>((resolveStatus, rejectReq) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: hubPort,
+          path: '/cookies',
+          method: 'GET',
+          headers: {
+            Host: `web.hi0.localhost:${hubPort}`,
+            Origin: `http://127.0.0.1:${hubPort}`,
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolveStatus(res.statusCode ?? 0));
+        },
+      );
+      req.on('error', rejectReq);
+      req.end();
+    });
+    assert.equal(samePortStatus, 200);
+
+    // 2. startHostForward rejects privileged ports (<1024 except 0) and hubPort itself
+    assert.equal((await proxy.startHostForward(devPort, 80)).ok, false);
+    assert.equal((await proxy.startHostForward(devPort, hubPort)).ok, false);
+
+    // 3. Paused POST request hitting early 404 completes cleanly without hanging socket
+    const early404 = await new Promise<number>((resolveStatus, rejectReq) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: hubPort,
+          path: '/upload',
+          method: 'POST',
+          headers: {
+            Host: `missing-app.hi0.localhost:${hubPort}`,
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': 1024,
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolveStatus(res.statusCode ?? 0));
+        },
+      );
+      req.on('error', rejectReq);
+      req.write(Buffer.alloc(512, 0x61));
+      req.end(Buffer.alloc(512, 0x62));
+    });
+    assert.equal(early404, 404);
+
+    // 4. Client abort while openTunnel is awaiting destroys upstream socket immediately
+    openedUpstreamSockets = [];
+    delayOpenTunnelMs = 80;
+    await new Promise<void>((resolveAbort) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: hubPort,
+        path: '/slow',
+        method: 'GET',
+        headers: { Host: `web.hi0.localhost:${hubPort}` },
+      });
+      req.on('error', () => {});
+      req.end();
+      setTimeout(() => {
+        req.destroy();
+        resolveAbort();
+      }, 20);
+    });
+    await new Promise((r) => setTimeout(r, 110));
+    delayOpenTunnelMs = 0;
+    for (const s of openedUpstreamSockets) {
+      assert.equal(s.destroyed, true, 'Upstream tunnel socket must be destroyed when client aborts early');
+    }
+
+    // 5. requestGuestHttp preserves multi-value Set-Cookie headers
+    const guestHttpRes = await proxy.requestGuestHttp(devPort, { method: 'GET', path: '/cookies' });
+    assert.equal(guestHttpRes.ok, true);
+    assert.deepEqual(guestHttpRes.setCookies, ['sid=alpha; Path=/', 'theme=dark; SameSite=Lax']);
+    assert.match(guestHttpRes.headers?.['set-cookie'] ?? '', /sid=alpha/);
+    assert.match(guestHttpRes.headers?.['set-cookie'] ?? '', /theme=dark/);
+
+    // 6. handlePortlessUpgrade rejects cross-port Origin and relays valid WS upgrades
+    const badWsUpgrade = await new Promise<string>((resolveLine, rejectSock) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port: hubPort }, () => {
+        sock.write(
+          `GET /hmr HTTP/1.1\r\nHost: web.hi0.localhost:${hubPort}\r\nOrigin: http://localhost:3000\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`,
+        );
+      });
+      sock.once('data', (c) => {
+        resolveLine(c.toString('latin1').split('\r\n', 1)[0] ?? '');
+        sock.destroy();
+      });
+      sock.once('error', rejectSock);
+    });
+    assert.match(badWsUpgrade, /403/);
+
+    const okWsUpgrade = await new Promise<string>((resolveData, rejectSock) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port: hubPort }, () => {
+        sock.write(
+          `GET /hmr HTTP/1.1\r\nHost: web.hi0.localhost:${hubPort}\r\nOrigin: http://web.hi0.localhost:${hubPort}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`,
+        );
+      });
+      let acc = '';
+      let sent = false;
+      sock.on('data', (c) => {
+        acc += c.toString('latin1');
+        if (!sent && acc.includes('\r\n\r\n')) {
+          sent = true;
+          sock.write('HELLO_HMR');
+        } else if (acc.includes('WS_UP:HELLO_HMR')) {
+          sock.destroy();
+          resolveData(acc);
+        }
+      });
+      sock.once('error', rejectSock);
+    });
+    assert.match(okWsUpgrade, /101 Switching Protocols/);
+    assert.match(okWsUpgrade, /WS_UP:HELLO_HMR/);
+  } finally {
+    await proxy.close();
+    hostServer.closeAllConnections?.();
+    devServer.closeAllConnections?.();
+    await new Promise<void>((r) => hostServer.close(() => r()));
+    await new Promise<void>((r) => devServer.close(() => r()));
+  }
 });
 
 test('DockerRequestPathRewriter rewrites POST /containers/create after GET /_ping on the SAME Keep-Alive connection', () => {

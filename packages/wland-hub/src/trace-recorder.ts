@@ -13,6 +13,7 @@ import type { ActionTier, ErrorCode } from '@hi0/protocol';
 import type { ActivityEntry, ActivityHighlight, ActivityLiveHierarchy, ActivityToolName } from './activity.js';
 import type { DeclaredOutputInput } from './declared-outputs.js';
 import type { EfficiencyScorecard } from './mcp-behavior.js';
+import { redactSecretText } from './redaction.js';
 import {
   applyPlanUpdate,
   classifyStepForPhase,
@@ -251,47 +252,15 @@ const SAFE_TRACE_ID_RE = /^[a-z0-9][a-z0-9_-]{3,63}$/i;
 const SAFE_TURN_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const SAFE_FRAME_FILE_RE = /^step-\d{4}\.jpg$/;
 
-const SECRET_PATTERNS: Array<{ re: RegExp; replacement: string }> = [
-  // Authorization Bearer tokens
-  { re: /(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, replacement: '$1[REDACTED]' },
-  // 3-segment JWT tokens (even without Bearer prefix)
-  { re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, replacement: '[REDACTED_JWT]' },
-  // OpenAI / Anthropic / Stripe / generic sk- keys
-  { re: /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}/g, replacement: '[REDACTED_KEY]' },
-  // GitHub tokens (classic, OAuth, fine-grained PAT)
-  { re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, replacement: '[REDACTED_GH_TOKEN]' },
-  { re: /\bgithub_pat_[A-Za-z0-9_]{20,}/g, replacement: '[REDACTED_GH_TOKEN]' },
-  // Google API keys
-  { re: /\bAIza[0-9A-Za-z_-]{20,}/g, replacement: '[REDACTED_GOOGLE_KEY]' },
-  // AWS Access Keys
-  { re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, replacement: '[REDACTED_AWS_KEY]' },
-  // Slack tokens
-  { re: /\bxox[baprs]-[A-Za-z0-9-]{16,}/g, replacement: '[REDACTED_SLACK_TOKEN]' },
-  // Key=value secrets in env / CLI flags
-  {
-    re: /((?:api[_-]?key|secret|password|passwd|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret)\s*[=:]\s*['"]?)([^\s'"&;]{6,})/gi,
-    replacement: '$1[REDACTED]',
-  },
-  // Basic auth embedded in URLs: https://user:pass@host
-  { re: /(https?:\/\/[^:\s/@]+:)([^@\s/]{4,})(@)/gi, replacement: '$1[REDACTED]$3' },
-  // PEM private key blocks
-  {
-    re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-    replacement: '[REDACTED_PRIVATE_KEY]',
-  },
-];
-
 /**
  * Redact common API keys, tokens, passwords, and private keys before persisting
- * or exporting trace text fields.
+ * or exporting trace text fields (delegates to the unified scrubber in redaction.ts).
  */
 export function redactTraceText(raw: string): string {
-  if (!raw) return raw;
-  let out = raw;
-  for (const { re, replacement } of SECRET_PATTERNS) {
-    out = out.replace(re, replacement);
-  }
-  return out;
+  return redactSecretText(raw, {
+    placeholder: '[REDACTED]',
+    privateKeyPlaceholder: '[REDACTED_PRIVATE_KEY]',
+  });
 }
 
 export function isPrivacySensitiveStep(
@@ -734,7 +703,11 @@ export class VisualTraceRecorder {
    * Wait for any queued async disk writes to flush (handy for tests & export).
    */
   async flush(): Promise<void> {
-    await this.persistQueue;
+    while (true) {
+      const current = this.persistQueue;
+      await current;
+      if (this.persistQueue === current) break;
+    }
   }
 
   private resolveTransportKey(
@@ -2580,21 +2553,6 @@ export class VisualTraceRecorder {
     return this.readTraceFromDisk(tracesRoot, traceId);
   }
 
-  readTraceFrame(traceId: string, frameFile: string): Buffer | null {
-    if (!SAFE_TRACE_ID_RE.test(traceId)) return null;
-    const cleanFile = basename(frameFile);
-    if (!SAFE_FRAME_FILE_RE.test(cleanFile)) return null;
-    const tracesRoot = this.ensureTracesRoot();
-    if (!tracesRoot) return null;
-    const abs = join(tracesRoot, traceId, 'frames', cleanFile);
-    if (!existsSync(abs)) return null;
-    try {
-      return readFileSync(abs);
-    } catch {
-      return null;
-    }
-  }
-
   deleteTrace(traceId: string): boolean {
     if (!SAFE_TRACE_ID_RE.test(traceId)) return false;
     const tracesRoot = this.ensureTracesRoot();
@@ -2621,24 +2579,6 @@ export class VisualTraceRecorder {
       rmSync(dir, { recursive: true, force: true });
     }
     return true;
-  }
-
-  clearAllTraces(): number {
-    const tracesRoot = this.ensureTracesRoot();
-    if (!tracesRoot) return 0;
-    const memCount = Math.max(this.activeTraces.size, this.memoryArchive.size);
-    this.transportPins.clear();
-    this.activeTraces.clear();
-    this.memoryArchive.clear();
-    this.lastActiveTraceId = null;
-    if (tracesRoot === '__memory__') return memCount;
-    let removed = 0;
-    for (const ent of readdirSync(tracesRoot, { withFileTypes: true })) {
-      if (!ent.isDirectory() || !SAFE_TRACE_ID_RE.test(ent.name)) continue;
-      rmSync(join(tracesRoot, ent.name), { recursive: true, force: true });
-      removed += 1;
-    }
-    return removed;
   }
 
   /**
@@ -2705,7 +2645,22 @@ export class VisualTraceRecorder {
         }
       }
       if (step.frameFile) {
-        const buf = this.readTraceFrame(traceId, step.frameFile);
+        let buf: Buffer | null = null;
+        const cleanFile = basename(step.frameFile);
+        const tracesRoot =
+          SAFE_TRACE_ID_RE.test(traceId) && SAFE_FRAME_FILE_RE.test(cleanFile)
+            ? this.ensureTracesRoot()
+            : null;
+        if (tracesRoot && tracesRoot !== '__memory__') {
+          const abs = join(tracesRoot, traceId, 'frames', cleanFile);
+          if (existsSync(abs)) {
+            try {
+              buf = readFileSync(abs);
+            } catch {
+              buf = null;
+            }
+          }
+        }
         if (buf) {
           framesBase64[step.frameFile] = `data:image/jpeg;base64,${buf.toString('base64')}`;
           frameCount += 1;

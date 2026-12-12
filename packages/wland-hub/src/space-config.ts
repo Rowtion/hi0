@@ -1,17 +1,22 @@
 import { randomBytes } from 'node:crypto';
 import {
   accessSync,
+  closeSync,
   constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
@@ -226,6 +231,13 @@ export function isSensitiveHostRoot(
       `${home}\\.codex`,
       `${home}\\.cursor`,
       `${home}\\.gemini`,
+      `${home}\\.vscode`,
+      `${home}\\.local`,
+      `${home}\\.agents`,
+      `${home}\\.orbstack`,
+      `${home}\\.colima`,
+      `${home}\\.rd`,
+      `${home}\\.oh-my-zsh`,
       `${appData}\\Hi0`,
       `${localAppData}\\Hi0`,
       `${appData}\\Microsoft\\Protect`,
@@ -276,6 +288,13 @@ export function isSensitiveHostRoot(
     posix.join(home, '.codex'),
     posix.join(home, '.cursor'),
     posix.join(home, '.gemini'),
+    posix.join(home, '.vscode'),
+    posix.join(home, '.local'),
+    posix.join(home, '.agents'),
+    posix.join(home, '.orbstack'),
+    posix.join(home, '.colima'),
+    posix.join(home, '.rd'),
+    posix.join(home, '.oh-my-zsh'),
     posix.join(home, '.npmrc'),
     posix.join(home, '.netrc'),
     posix.join(home, '.pypirc'),
@@ -288,6 +307,183 @@ function realpathCanonical(targetPath: string): string {
   return typeof realpathSync.native === 'function'
     ? realpathSync.native(targetPath)
     : realpathSync(targetPath);
+}
+
+function assertSafeSharedAncestors(
+  rootReal: string,
+  parentDir: string,
+  createParents: boolean,
+): void {
+  if (!isPathEqualOrInside(parentDir, rootReal)) {
+    throw Object.assign(new Error('Shared file parent escapes root directory'), { code: 'EACCES' });
+  }
+  const relParent = relative(rootReal, parentDir);
+  if (relParent && relParent !== '.') {
+    const parts = relParent.split(sep).filter(Boolean);
+    let cur = rootReal;
+    for (const part of parts) {
+      if (part === '..' || part === '.') {
+        throw Object.assign(new Error('Invalid relative segment in shared path'), { code: 'EACCES' });
+      }
+      cur = join(cur, part);
+      let lst;
+      try {
+        lst = lstatSync(cur);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT' && createParents) {
+          mkdirSync(cur, { mode: 0o755 });
+          lst = lstatSync(cur);
+        } else {
+          throw err;
+        }
+      }
+      if (lst.isSymbolicLink()) {
+        throw Object.assign(new Error(`Symlink directory component rejected: ${cur}`), { code: 'ELOOP' });
+      }
+      if (!lst.isDirectory()) {
+        throw Object.assign(new Error(`Ancestor is not a directory: ${cur}`), { code: 'ENOTDIR' });
+      }
+    }
+  }
+  const realParent = realpathCanonical(parentDir);
+  if (!isPathEqualOrInside(realParent, rootReal)) {
+    throw Object.assign(new Error('Shared file parent resolves outside root directory'), { code: 'EACCES' });
+  }
+}
+
+/**
+ * Safely read a regular file inside a guest-shared host directory (`O_NOFOLLOW` + `lstatSync` +
+ * ancestor `realpathSync` confinement), rejecting symlinks (including intermediate symlink dirs).
+ */
+export function safeReadSharedFile(
+  rootDir: string,
+  targetPath: string,
+  options?: { maxBytes?: number },
+): Buffer {
+  const rootReal = realpathCanonical(resolve(rootDir));
+  const full = resolve(rootReal, targetPath);
+  if (
+    !isPathEqualOrInside(full, rootReal) ||
+    normalizeComparablePath(full) === normalizeComparablePath(rootReal)
+  ) {
+    throw Object.assign(new Error('Target path escapes shared root directory'), { code: 'EACCES' });
+  }
+  assertSafeSharedAncestors(rootReal, dirname(full), false);
+  const lst = lstatSync(full);
+  if (lst.isSymbolicLink()) {
+    throw Object.assign(new Error('Refusing to read symbolic link in shared directory'), { code: 'ELOOP' });
+  }
+  if (!lst.isFile()) {
+    throw Object.assign(new Error('Shared read target is not a regular file'), { code: 'EISDIR' });
+  }
+  if (options?.maxBytes !== undefined && lst.size > options.maxBytes) {
+    throw Object.assign(new Error(`Shared file exceeds maxBytes (${options.maxBytes})`), { code: 'EFBIG' });
+  }
+  const openFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  const fd = openSync(full, openFlags);
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || fst.ino !== lst.ino || fst.dev !== lst.dev) {
+      throw Object.assign(new Error('Shared file changed type/inode during open'), { code: 'EACCES' });
+    }
+    if (options?.maxBytes !== undefined && fst.size > options.maxBytes) {
+      throw Object.assign(new Error(`Shared file exceeds maxBytes (${options.maxBytes})`), { code: 'EFBIG' });
+    }
+    const buf = Buffer.allocUnsafe(fst.size);
+    let offset = 0;
+    while (offset < fst.size) {
+      const n = readSync(fd, buf, offset, fst.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return offset === fst.size ? buf : buf.subarray(0, offset);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Safely and atomically write a regular file inside a guest-shared host directory:
+ * verifies every ancestor via `lstatSync` + `realpathSync`, rejects target symlinks
+ * (including dangling symlinks!), writes to an exclusive random temp sibling (`O_EXCL | O_NOFOLLOW`),
+ * and atomically renames over the target.
+ */
+export function safeWriteSharedFile(
+  rootDir: string,
+  targetPath: string,
+  data: string | Uint8Array,
+  options?: { mode?: number; createParents?: boolean },
+): void {
+  const rootReal = realpathCanonical(resolve(rootDir));
+  const full = resolve(rootReal, targetPath);
+  if (
+    !isPathEqualOrInside(full, rootReal) ||
+    normalizeComparablePath(full) === normalizeComparablePath(rootReal)
+  ) {
+    throw Object.assign(new Error('Target path escapes shared root directory'), { code: 'EACCES' });
+  }
+  const parentDir = dirname(full);
+  assertSafeSharedAncestors(rootReal, parentDir, Boolean(options?.createParents));
+
+  const checkTargetNotSymlinkOrDir = (): void => {
+    try {
+      const lst = lstatSync(full);
+      if (lst.isSymbolicLink()) {
+        throw Object.assign(new Error('Refusing to write through symbolic link in shared directory'), {
+          code: 'ELOOP',
+        });
+      }
+      if (lst.isDirectory()) {
+        throw Object.assign(new Error('Refusing to overwrite directory in shared directory'), {
+          code: 'EISDIR',
+        });
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw err;
+      }
+    }
+  };
+
+  checkTargetNotSymlinkOrDir();
+
+  const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  const tmpPath = join(
+    parentDir,
+    `.${basename(full)}.hi0tmp.${process.pid}.${randomBytes(6).toString('hex')}`,
+  );
+  const createFlags =
+    constants.O_WRONLY |
+    constants.O_CREAT |
+    constants.O_EXCL |
+    (constants.O_NOFOLLOW ?? 0);
+  const fd = openSync(tmpPath, createFlags, options?.mode ?? 0o600);
+  let closed = false;
+  try {
+    let offset = 0;
+    while (offset < buf.length) {
+      offset += writeSync(fd, buf, offset, buf.length - offset);
+    }
+    closeSync(fd);
+    closed = true;
+    assertSafeSharedAncestors(rootReal, parentDir, false);
+    checkTargetNotSymlinkOrDir();
+    renameSync(tmpPath, full);
+  } catch (err) {
+    if (!closed) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close failure
+      }
+    }
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Ignore temp cleanup failure
+    }
+    throw err;
+  }
 }
 
 export function validateLinkedHostFolder(

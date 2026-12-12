@@ -8,6 +8,9 @@ import {
 } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
+import type { Readable } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import {
   canonicalizeHostname,
   matchesAllowedDomain,
@@ -16,7 +19,7 @@ import {
   type DnsLookupFn,
   type EgressViolationReason,
 } from './egress-proxy.js';
-import type { NetworkEgressPolicy } from './network-egress.js';
+import { DEFAULT_NETWORK_EGRESS_POLICY, type NetworkEgressPolicy } from './network-egress.js';
 
 export const CREDENTIAL_SENTINEL_PREFIX = 'hi0_cred_';
 const SENTINEL_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789_-';
@@ -38,6 +41,108 @@ const HOP_BY_HOP_HEADERS = new Set([
   'x-hi0-target-port',
   'x-hi0-target-scheme',
 ]);
+
+const DEFAULT_AUTH_SUBSTITUTION_HEADERS = new Set([
+  'authorization',
+  'x-api-key',
+  'api-key',
+  'proxy-authorization',
+]);
+
+export function isHostAllowedByEgressPolicy(
+  targetHost: string,
+  policy: NetworkEgressPolicy,
+): { ok: true } | { ok: false; reason: 'egress_offline' | 'domain_not_allowlisted'; error: string } {
+  if (policy.mode === 'none') {
+    return {
+      ok: false,
+      reason: 'egress_offline',
+      error: 'Blocked: network egress is offline',
+    };
+  }
+  if (policy.mode === 'allowlist' && !matchesAllowedDomain(targetHost, policy.allowedDomains)) {
+    return {
+      ok: false,
+      reason: 'domain_not_allowlisted',
+      error: `Blocked by network allowlist: ${targetHost}`,
+    };
+  }
+  return { ok: true };
+}
+
+function isTextualContentType(rawContentType: string | undefined): boolean {
+  if (!rawContentType) return false;
+  const semi = rawContentType.indexOf(';');
+  const mime = (semi === -1 ? rawContentType : rawContentType.slice(0, semi)).trim().toLowerCase();
+  if (!mime) return false;
+  if (mime.startsWith('text/')) return true;
+  if (mime.endsWith('+json') || mime.endsWith('+xml')) return true;
+  return (
+    mime === 'application/json' ||
+    mime === 'application/xml' ||
+    mime === 'application/javascript' ||
+    mime === 'application/ecmascript' ||
+    mime === 'application/x-www-form-urlencoded' ||
+    mime === 'application/graphql' ||
+    mime === 'application/yaml' ||
+    mime === 'application/x-yaml' ||
+    mime === 'application/x-ndjson' ||
+    mime === 'application/jsonl'
+  );
+}
+
+function buildSecretVariants(realValue: string): string[] {
+  if (!realValue) return [];
+  const variants = new Set<string>();
+  variants.add(realValue);
+  variants.add(realValue.replace(/\//g, '\\/'));
+  const jsonBody = JSON.stringify(realValue).slice(1, -1);
+  if (jsonBody) {
+    variants.add(jsonBody);
+    variants.add(jsonBody.replace(/\//g, '\\/'));
+  }
+  const urlEnc = encodeURIComponent(realValue);
+  if (urlEnc) variants.add(urlEnc);
+  const b64 = Buffer.from(realValue, 'utf8').toString('base64');
+  if (b64.length >= 6) {
+    variants.add(b64);
+    const unpadded = b64.replace(/=+$/, '');
+    if (unpadded.length >= 6) variants.add(unpadded);
+  }
+  const b64Url = Buffer.from(realValue, 'utf8').toString('base64url');
+  if (b64Url.length >= 6) variants.add(b64Url);
+  return [...variants].filter(Boolean);
+}
+
+function scrubTextWithPatterns(text: string, patterns: readonly string[]): string {
+  if (!text || patterns.length === 0) return text;
+  let out = text;
+  for (const pat of patterns) {
+    if (pat && out.includes(pat)) {
+      out = out.split(pat).join('[REDACTED]');
+    }
+  }
+  return out;
+}
+
+function computeSecretPrefixHoldback(text: string, patterns: readonly string[]): number {
+  if (!text || patterns.length === 0) return 0;
+  let maxLen = 0;
+  for (const p of patterns) {
+    if (p.length > maxLen) maxLen = p.length;
+  }
+  if (maxLen <= 1) return 0;
+  const maxCheck = Math.min(text.length, maxLen - 1);
+  for (let len = maxCheck; len >= 1; len -= 1) {
+    const suffix = text.slice(text.length - len);
+    for (const pat of patterns) {
+      if (pat.length > len && pat.startsWith(suffix)) {
+        return len;
+      }
+    }
+  }
+  return 0;
+}
 
 export interface CredentialBindingInput {
   id: string;
@@ -146,6 +251,7 @@ export function matchesCredentialHost(hostname: string, allowedHosts: readonly s
 export class CredentialSentinelRegistry {
   private readonly byId = new Map<string, StoredCredentialBinding>();
   private readonly bySentinel = new Map<string, StoredCredentialBinding>();
+  private cachedScrubPatterns: string[] | null = null;
 
   register(input: CredentialBindingInput): { ok: true; binding: PublicCredentialBinding } | { ok: false; error: string } {
     const id = input.id.trim().toLowerCase();
@@ -184,7 +290,11 @@ export class CredentialSentinelRegistry {
     let setHeader: string | null = null;
     if (typeof input.setHeader === 'string' && input.setHeader.trim()) {
       const cleanHeader = input.setHeader.trim().toLowerCase();
-      if (!VALID_HEADER_NAME_RE.test(cleanHeader) || HOP_BY_HOP_HEADERS.has(cleanHeader) || cleanHeader === 'host') {
+      if (
+        !VALID_HEADER_NAME_RE.test(cleanHeader) ||
+        (HOP_BY_HOP_HEADERS.has(cleanHeader) && cleanHeader !== 'proxy-authorization') ||
+        cleanHeader === 'host'
+      ) {
         return { ok: false, error: `Invalid setHeader: ${input.setHeader}` };
       }
       setHeader = cleanHeader;
@@ -213,6 +323,7 @@ export class CredentialSentinelRegistry {
     };
     this.byId.set(id, stored);
     this.bySentinel.set(sentinel, stored);
+    this.cachedScrubPatterns = null;
     return { ok: true, binding: this.toPublic(stored) };
   }
 
@@ -222,7 +333,26 @@ export class CredentialSentinelRegistry {
     if (!existing) return false;
     this.byId.delete(cleanId);
     this.bySentinel.delete(existing.sentinel);
+    this.cachedScrubPatterns = null;
     return true;
+  }
+
+  hasBindings(): boolean {
+    return this.byId.size > 0;
+  }
+
+  getScrubPatterns(): readonly string[] {
+    if (this.cachedScrubPatterns !== null) {
+      return this.cachedScrubPatterns;
+    }
+    const all = new Set<string>();
+    for (const b of this.byId.values()) {
+      for (const variant of buildSecretVariants(b.realValue)) {
+        all.add(variant);
+      }
+    }
+    this.cachedScrubPatterns = [...all].sort((a, b) => b.length - a.length);
+    return this.cachedScrubPatterns;
   }
 
   listPublic(): PublicCredentialBinding[] {
@@ -263,12 +393,15 @@ export class CredentialSentinelRegistry {
       return true;
     };
 
-    const transformValue = (val: string): string => {
+    const transformValue = (lowHeaderName: string, val: string): string => {
       if (!val.includes(CREDENTIAL_SENTINEL_PREFIX)) return val;
       let next = val;
       for (const [sentinel, binding] of this.bySentinel.entries()) {
         if (!next.includes(sentinel)) continue;
-        if (matchesPolicy(binding)) {
+        const headerAllowed = binding.setHeader
+          ? lowHeaderName === binding.setHeader
+          : DEFAULT_AUTH_SUBSTITUTION_HEADERS.has(lowHeaderName);
+        if (headerAllowed && matchesPolicy(binding)) {
           next = next.split(sentinel).join(binding.realValue);
           substitutedSet.add(binding.id);
           activeSecrets.push(binding.realValue);
@@ -280,11 +413,20 @@ export class CredentialSentinelRegistry {
     };
 
     for (const [k, v] of Object.entries(headers)) {
-      if (HOP_BY_HOP_HEADERS.has(k.toLowerCase())) continue;
+      const low = k.toLowerCase();
+      if (HOP_BY_HOP_HEADERS.has(low)) {
+        const hasSentinel =
+          typeof v === 'string'
+            ? v.includes(CREDENTIAL_SENTINEL_PREFIX)
+            : Array.isArray(v) && v.some((item) => item.includes(CREDENTIAL_SENTINEL_PREFIX));
+        if (!(low === 'proxy-authorization' && hasSentinel)) {
+          continue;
+        }
+      }
       if (typeof v === 'string') {
-        out[k] = transformValue(v);
+        out[k] = transformValue(low, v);
       } else if (Array.isArray(v)) {
-        out[k] = v.map(transformValue);
+        out[k] = v.map((item) => transformValue(low, item));
       } else {
         out[k] = v;
       }
@@ -344,6 +486,17 @@ export interface CredentialSubstitutionProxyOptions {
   port?: number;
   allowLoopbackForTest?: boolean;
   lookupImpl?: DnsLookupFn;
+  egressPolicy?: NetworkEgressPolicy;
+  getEgressPolicy?: () => NetworkEgressPolicy;
+  onEgressViolation?: (ev: {
+    method: 'HTTP';
+    host: string;
+    port: number;
+    reason: EgressViolationReason;
+    detail: string;
+  }) => void;
+  maxTextStreamBytes?: number;
+  maxBinaryStreamBytes?: number;
 }
 
 /**
@@ -363,6 +516,11 @@ export class CredentialSubstitutionProxy {
   private readonly requestedPort: number;
   private readonly allowLoopbackForTest: boolean;
   private readonly lookupImpl?: DnsLookupFn;
+  private readonly getEgressPolicyFn?: () => NetworkEgressPolicy;
+  private readonly onEgressViolation?: CredentialSubstitutionProxyOptions['onEgressViolation'];
+  private readonly maxTextStreamBytes: number;
+  private readonly maxBinaryStreamBytes: number;
+  public egressPolicy: NetworkEgressPolicy;
   private server: Server | null = null;
   private boundPort: number | null = null;
   private audit: CredentialAuditEvent[] = [];
@@ -374,6 +532,21 @@ export class CredentialSubstitutionProxy {
     this.requestedPort = options.port ?? 0;
     this.allowLoopbackForTest = Boolean(options.allowLoopbackForTest);
     this.lookupImpl = options.lookupImpl;
+    this.egressPolicy = options.egressPolicy
+      ? { mode: options.egressPolicy.mode, allowedDomains: [...options.egressPolicy.allowedDomains] }
+      : { mode: DEFAULT_NETWORK_EGRESS_POLICY.mode, allowedDomains: [...DEFAULT_NETWORK_EGRESS_POLICY.allowedDomains] };
+    this.getEgressPolicyFn = options.getEgressPolicy;
+    this.onEgressViolation = options.onEgressViolation;
+    this.maxTextStreamBytes = Math.max(65_536, options.maxTextStreamBytes ?? 16 * 1024 * 1024);
+    this.maxBinaryStreamBytes = Math.max(65_536, options.maxBinaryStreamBytes ?? 64 * 1024 * 1024);
+  }
+
+  setEgressPolicy(policy: NetworkEgressPolicy): void {
+    this.egressPolicy = { mode: policy.mode, allowedDomains: [...policy.allowedDomains] };
+  }
+
+  private resolveEgressPolicy(): NetworkEgressPolicy {
+    return this.getEgressPolicyFn ? this.getEgressPolicyFn() : this.egressPolicy;
   }
 
   async start(): Promise<{ port: number; url: string }> {
@@ -444,6 +617,7 @@ export class CredentialSubstitutionProxy {
     status: number;
     headers: Record<string, string>;
     body: string;
+    truncated?: boolean;
     json?: unknown;
     error?: string;
   }> {
@@ -471,34 +645,19 @@ export class CredentialSubstitutionProxy {
         ? 443
         : 80;
 
-    if (input.egressPolicy.mode === 'none') {
+    const egressCheck = isHostAllowedByEgressPolicy(targetHost, input.egressPolicy);
+    if (!egressCheck.ok) {
       input.onEgressViolation?.({
         method: 'HTTP',
         host: targetHost,
         port: targetPort,
-        reason: 'egress_offline',
-        detail: 'Network egress is set to offline (none)',
+        reason: egressCheck.reason,
+        detail:
+          egressCheck.reason === 'egress_offline'
+            ? 'Network egress is set to offline (none)'
+            : `Domain ${targetHost} is not in allowlist`,
       });
-      return { ok: false, status: 403, headers: {}, body: '', error: 'Blocked: network egress is offline' };
-    }
-    if (
-      input.egressPolicy.mode === 'allowlist' &&
-      !matchesAllowedDomain(targetHost, input.egressPolicy.allowedDomains)
-    ) {
-      input.onEgressViolation?.({
-        method: 'HTTP',
-        host: targetHost,
-        port: targetPort,
-        reason: 'domain_not_allowlisted',
-        detail: `Domain ${targetHost} is not in allowlist`,
-      });
-      return {
-        ok: false,
-        status: 403,
-        headers: {},
-        body: '',
-        error: `Blocked by network allowlist: ${targetHost}`,
-      };
+      return { ok: false, status: 403, headers: {}, body: '', error: egressCheck.error };
     }
 
     const forwardPath = `${parsed.pathname}${parsed.search}`;
@@ -577,27 +736,29 @@ export class CredentialSubstitutionProxy {
     }
 
     const outHeaders: Record<string, string | string[] | undefined> = { ...applied.headers };
+    if (this.registry.hasBindings()) {
+      for (const hk of Object.keys(outHeaders)) {
+        if (hk.toLowerCase() === 'accept-encoding') {
+          delete outHeaders[hk];
+        }
+      }
+      outHeaders['accept-encoding'] = 'identity';
+    }
     outHeaders.host = parsed.host;
     const bodyBuf = typeof input.body === 'string' ? Buffer.from(input.body, 'utf8') : null;
     if (bodyBuf && !Object.keys(outHeaders).some((k) => k.toLowerCase() === 'content-length')) {
       outHeaders['content-length'] = String(bodyBuf.length);
     }
 
-    const scrubStr = (text: string): string => {
-      let out = text;
-      for (const secret of applied.activeRealSecrets) {
-        if (secret && out.includes(secret)) {
-          out = out.split(secret).join('[REDACTED]');
-        }
-      }
-      return out;
-    };
+    const patterns = this.registry.getScrubPatterns();
+    const scrubStr = (text: string): string => scrubTextWithPatterns(text, patterns);
 
     const reqFn = parsed.protocol === 'https:' ? httpsRequest : httpRequest;
     const timeoutMs = Math.max(1_000, Math.min(60_000, Math.round(input.timeoutMs ?? 20_000)));
     const MAX_RESP_BYTES = 2 * 1024 * 1024;
 
     return await new Promise((resolveFetch) => {
+      let settled = false;
       const upReq = reqFn(
         {
           host: guarded.resolvedIp,
@@ -610,26 +771,27 @@ export class CredentialSubstitutionProxy {
           timeout: timeoutMs,
         },
         (upRes) => {
-          const chunks: Buffer[] = [];
+          const decoder = new StringDecoder('utf8');
+          const textParts: string[] = [];
           let totalBytes = 0;
-          upRes.on('data', (c) => {
-            const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
-            if (totalBytes < MAX_RESP_BYTES) {
-              const take = buf.subarray(0, MAX_RESP_BYTES - totalBytes);
-              chunks.push(take);
-              totalBytes += take.length;
+          let truncated = false;
+
+          const finalize = () => {
+            if (settled) return;
+            settled = true;
+            if (!truncated) {
+              const tail = decoder.end();
+              if (tail) textParts.push(tail);
             }
-          });
-          upRes.on('end', () => {
             const status = upRes.statusCode ?? 502;
-            const safeBody = scrubStr(Buffer.concat(chunks).toString('utf8'));
+            const safeBody = scrubStr(textParts.join(''));
             const safeHeaders: Record<string, string> = {};
             for (const [hk, hv] of Object.entries(upRes.headers)) {
               if (typeof hv === 'string') safeHeaders[hk.toLowerCase()] = scrubStr(hv);
               else if (Array.isArray(hv)) safeHeaders[hk.toLowerCase()] = scrubStr(hv.join(', '));
             }
             let parsedJson: unknown;
-            if ((safeHeaders['content-type'] ?? '').includes('application/json')) {
+            if (!truncated && (safeHeaders['content-type'] ?? '').includes('application/json')) {
               try {
                 parsedJson = JSON.parse(safeBody);
               } catch {
@@ -641,12 +803,49 @@ export class CredentialSubstitutionProxy {
               status,
               headers: safeHeaders,
               body: safeBody,
+              ...(truncated ? { truncated: true } : {}),
               ...(parsedJson !== undefined ? { json: parsedJson } : {}),
+            });
+          };
+
+          upRes.on('data', (c) => {
+            if (settled) return;
+            const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+            if (totalBytes + buf.length > MAX_RESP_BYTES) {
+              const remaining = MAX_RESP_BYTES - totalBytes;
+              if (remaining > 0) {
+                const decoded = decoder.write(buf.subarray(0, remaining));
+                if (decoded) textParts.push(decoded);
+                totalBytes += remaining;
+              }
+              truncated = true;
+              upRes.destroy();
+              finalize();
+              return;
+            }
+            const decoded = decoder.write(buf);
+            if (decoded) textParts.push(decoded);
+            totalBytes += buf.length;
+          });
+          upRes.on('end', () => {
+            finalize();
+          });
+          upRes.on('error', (err) => {
+            if (settled) return;
+            settled = true;
+            resolveFetch({
+              ok: false,
+              status: 502,
+              headers: {},
+              body: '',
+              error: scrubStr(err instanceof Error ? err.message : String(err)),
             });
           });
         },
       );
       upReq.once('error', (err) => {
+        if (settled) return;
+        settled = true;
         resolveFetch({
           ok: false,
           status: 502,
@@ -685,6 +884,7 @@ export class CredentialSubstitutionProxy {
     forwardPath: string;
   } | null {
     const rawUrl = req.url ?? '/';
+    if (/[\r\n\0]/.test(rawUrl)) return null;
     const headerHost =
       typeof req.headers['x-hi0-target-host'] === 'string' ? req.headers['x-hi0-target-host'].trim() : '';
     const headerPortRaw =
@@ -694,18 +894,55 @@ export class CredentialSubstitutionProxy {
         ? req.headers['x-hi0-target-scheme'].trim().toLowerCase()
         : '';
 
-    let targetHost = headerHost;
-    let forwardPath = rawUrl;
-    if (!targetHost) {
+    let cleanHost: string | null = null;
+    let forwardPath = '/';
+
+    if (headerHost) {
+      cleanHost = canonicalizeHostname(headerHost);
+      if (!cleanHost) return null;
+      if (rawUrl.startsWith('//')) return null;
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl)) {
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(rawUrl);
+        } catch {
+          return null;
+        }
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return null;
+        if (parsedUrl.username || parsedUrl.password) return null;
+        if (canonicalizeHostname(parsedUrl.hostname) !== cleanHost) return null;
+        forwardPath = `${parsedUrl.pathname || '/'}${parsedUrl.search}`;
+      } else {
+        try {
+          const parsedRel = new URL(rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`, 'http://hi0.internal');
+          forwardPath = `${parsedRel.pathname || '/'}${parsedRel.search}`;
+        } catch {
+          return null;
+        }
+      }
+    } else {
       const m = rawUrl.match(/^\/forward\/([^/?#]+)(\/.*|\?.*)?$/);
       if (!m) return null;
-      targetHost = decodeURIComponent(m[1]!);
-      forwardPath = m[2] || '/';
-      if (!forwardPath.startsWith('/')) forwardPath = `/${forwardPath}`;
+      let decodedHost: string;
+      try {
+        decodedHost = decodeURIComponent(m[1]!);
+      } catch {
+        return null;
+      }
+      cleanHost = canonicalizeHostname(decodedHost);
+      if (!cleanHost) return null;
+      let candidatePath = m[2] || '/';
+      if (!candidatePath.startsWith('/')) candidatePath = `/${candidatePath}`;
+      if (candidatePath.startsWith('//')) return null;
+      try {
+        const parsedRel = new URL(candidatePath, 'http://hi0.internal');
+        forwardPath = `${parsedRel.pathname || '/'}${parsedRel.search}`;
+      } catch {
+        return null;
+      }
     }
 
-    const cleanHost = canonicalizeHostname(targetHost);
-    if (!cleanHost) return null;
+    if (!cleanHost || !forwardPath.startsWith('/') || forwardPath.startsWith('//')) return null;
 
     const scheme: 'https' | 'http' =
       this.allowLoopbackForTest && headerSchemeRaw === 'http' ? 'http' : 'https';
@@ -719,10 +956,50 @@ export class CredentialSubstitutionProxy {
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = (req.method ?? 'GET').toUpperCase();
+
+    // 0. Reject browser Origin requests (CSRF guard: proxy is exclusively for non-browser CLI/container traffic)
+    if (req.headers.origin !== undefined) {
+      this.recordAudit({
+        outcome: 'blocked_invalid',
+        targetHost: String(req.headers['x-hi0-target-host'] ?? 'browser-origin'),
+        method,
+        bindingIds: [],
+        detail: 'Browser Origin header rejected on credential substitution proxy',
+      });
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: 'Browser Origin requests are forbidden' }));
+      return;
+    }
+
     const target = this.parseTarget(req);
     if (!target) {
       res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'Missing or invalid target host (/forward/<host>/<path>)' }));
+      return;
+    }
+
+    // 0.5. Enforce active NetworkEgressPolicy (`none` / `allowlist`) identically to executeHostFetch
+    const egressCheck = isHostAllowedByEgressPolicy(target.targetHost, this.resolveEgressPolicy());
+    if (!egressCheck.ok) {
+      this.onEgressViolation?.({
+        method: 'HTTP',
+        host: target.targetHost,
+        port: target.targetPort,
+        reason: egressCheck.reason,
+        detail:
+          egressCheck.reason === 'egress_offline'
+            ? 'Network egress is set to offline (none)'
+            : `Domain ${target.targetHost} is not in allowlist`,
+      });
+      this.recordAudit({
+        outcome: 'blocked_invalid',
+        targetHost: target.targetHost,
+        method,
+        bindingIds: [],
+        detail: egressCheck.error,
+      });
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: egressCheck.error }));
       return;
     }
 
@@ -779,6 +1056,10 @@ export class CredentialSubstitutionProxy {
       return;
     }
 
+    if (req.destroyed || res.destroyed) {
+      return;
+    }
+
     if (applied.substitutedIds.length > 0) {
       this.recordAudit({
         outcome: 'substituted',
@@ -790,25 +1071,24 @@ export class CredentialSubstitutionProxy {
     }
 
     const outHeaders = { ...applied.headers };
+    if (this.registry.hasBindings()) {
+      for (const hk of Object.keys(outHeaders)) {
+        if (hk.toLowerCase() === 'accept-encoding') {
+          delete outHeaders[hk];
+        }
+      }
+      outHeaders['accept-encoding'] = 'identity';
+    }
     outHeaders.host =
       (target.scheme === 'https' && target.targetPort === 443) ||
       (target.scheme === 'http' && target.targetPort === 80)
         ? target.targetHost
         : `${target.targetHost}:${target.targetPort}`;
 
-    const scrubText = (buf: Buffer): Buffer => {
-      if (applied.activeRealSecrets.length === 0) return buf;
-      let text = buf.toString('utf8');
-      let changed = false;
-      for (const secret of applied.activeRealSecrets) {
-        if (secret && text.includes(secret)) {
-          text = text.split(secret).join('[REDACTED]');
-          changed = true;
-        }
-      }
-      return changed ? Buffer.from(text, 'utf8') : buf;
-    };
+    const patterns = this.registry.getScrubPatterns();
+    const scrubHeaderStr = (val: string): string => scrubTextWithPatterns(val, patterns);
 
+    let activeUpRes: IncomingMessage | null = null;
     const reqFn = target.scheme === 'https' ? httpsRequest : httpRequest;
     const upReq = reqFn(
       {
@@ -822,34 +1102,142 @@ export class CredentialSubstitutionProxy {
         timeout: 25_000,
       },
       (upRes) => {
-        const chunks: Buffer[] = [];
-        upRes.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
-        upRes.on('end', () => {
-          const rawBody = Buffer.concat(chunks);
-          const safeBody = scrubText(rawBody);
-          const safeHeaders: Record<string, string | string[] | undefined> = {};
-          for (const [hk, hv] of Object.entries(upRes.headers)) {
-            if (hk.toLowerCase() === 'content-length' || hk.toLowerCase() === 'transfer-encoding') continue;
-            if (typeof hv === 'string') {
-              safeHeaders[hk] = scrubText(Buffer.from(hv, 'utf8')).toString('utf8');
-            } else if (Array.isArray(hv)) {
-              safeHeaders[hk] = hv.map((item) => scrubText(Buffer.from(item, 'utf8')).toString('utf8'));
-            } else {
-              safeHeaders[hk] = hv;
+        activeUpRes = upRes;
+        const rawCt = typeof upRes.headers['content-type'] === 'string' ? upRes.headers['content-type'] : '';
+        const rawEnc =
+          typeof upRes.headers['content-encoding'] === 'string'
+            ? upRes.headers['content-encoding'].trim().toLowerCase()
+            : '';
+        const textual = isTextualContentType(rawCt);
+
+        const safeHeaders: Record<string, string | string[] | undefined> = {};
+        for (const [hk, hv] of Object.entries(upRes.headers)) {
+          const low = hk.toLowerCase();
+          if (low === 'transfer-encoding') continue;
+          if (textual && (low === 'content-length' || (patterns.length > 0 && low === 'content-encoding'))) {
+            continue;
+          }
+          if (typeof hv === 'string') {
+            safeHeaders[hk] = scrubHeaderStr(hv);
+          } else if (Array.isArray(hv)) {
+            safeHeaders[hk] = hv.map(scrubHeaderStr);
+          } else {
+            safeHeaders[hk] = hv;
+          }
+        }
+
+        res.writeHead(upRes.statusCode ?? 502, safeHeaders);
+        if (/^text\/event-stream\b/i.test(rawCt)) {
+          res.flushHeaders();
+        }
+        if (method === 'HEAD') {
+          res.end();
+          upRes.destroy();
+          return;
+        }
+
+        // Binary responses bypass UTF-8 re-encoding completely so arbitrary bytes are never corrupted
+        if (!textual) {
+          let streamedBytes = 0;
+          upRes.on('data', (chunk: Buffer | string) => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            streamedBytes += buf.length;
+            if (streamedBytes > this.maxBinaryStreamBytes) {
+              upRes.destroy();
+              if (!res.writableEnded) res.end();
+              return;
+            }
+            if (!res.writableEnded && !res.write(buf)) {
+              upRes.pause();
+            }
+          });
+          res.on('drain', () => {
+            if (!upRes.destroyed) upRes.resume();
+          });
+          upRes.on('end', () => {
+            if (!res.writableEnded) res.end();
+          });
+          upRes.on('error', () => {
+            if (!res.writableEnded) res.end();
+          });
+          return;
+        }
+
+        // Textual response: decompress if needed when secrets exist, then stream via bounded sliding-window scrubber
+        let sourceStream: Readable = upRes;
+        if (patterns.length > 0 && (rawEnc === 'gzip' || rawEnc === 'x-gzip')) {
+          const gunzip = createGunzip();
+          upRes.pipe(gunzip);
+          sourceStream = gunzip;
+        } else if (patterns.length > 0 && rawEnc === 'deflate') {
+          const inflate = createInflate();
+          upRes.pipe(inflate);
+          sourceStream = inflate;
+        } else if (patterns.length > 0 && rawEnc === 'br') {
+          const brotli = createBrotliDecompress();
+          upRes.pipe(brotli);
+          sourceStream = brotli;
+        }
+
+        const decoder = new StringDecoder('utf8');
+        let carry = '';
+        let totalTextBytes = 0;
+
+        sourceStream.on('data', (chunk: Buffer | string) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalTextBytes += buf.length;
+          if (totalTextBytes > this.maxTextStreamBytes) {
+            upRes.destroy();
+            if (sourceStream !== upRes) sourceStream.destroy();
+            if (!res.writableEnded) res.end();
+            return;
+          }
+          const combined = carry + decoder.write(buf);
+          const scrubbed = scrubTextWithPatterns(combined, patterns);
+          const holdback = computeSecretPrefixHoldback(scrubbed, patterns);
+          const emitPart = holdback > 0 ? scrubbed.slice(0, scrubbed.length - holdback) : scrubbed;
+          carry = holdback > 0 ? scrubbed.slice(scrubbed.length - holdback) : '';
+          if (emitPart && !res.writableEnded) {
+            if (!res.write(emitPart, 'utf8')) {
+              sourceStream.pause();
             }
           }
-          safeHeaders['content-length'] = String(safeBody.length);
-          res.writeHead(upRes.statusCode ?? 502, safeHeaders);
-          res.end(safeBody);
+        });
+
+        res.on('drain', () => {
+          if (!sourceStream.destroyed) sourceStream.resume();
+        });
+
+        sourceStream.on('end', () => {
+          const finalText = scrubTextWithPatterns(carry + decoder.end(), patterns);
+          carry = '';
+          if (!res.writableEnded) {
+            if (finalText) res.write(finalText, 'utf8');
+            res.end();
+          }
+        });
+
+        sourceStream.on('error', () => {
+          upRes.destroy();
+          if (!res.writableEnded) res.end();
         });
       },
     );
 
+    res.once('close', () => {
+      if (!res.writableEnded) {
+        upReq.destroy();
+        activeUpRes?.destroy();
+      }
+    });
+
     upReq.once('error', () => {
       if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Upstream request failed' }));
+      } else if (!res.writableEnded) {
+        res.end();
       }
-      res.end(JSON.stringify({ ok: false, error: 'Upstream request failed' }));
     });
     upReq.once('timeout', () => upReq.destroy(new Error('Upstream timeout')));
     req.pipe(upReq);

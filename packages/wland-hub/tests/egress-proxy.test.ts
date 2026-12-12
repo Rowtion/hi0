@@ -12,7 +12,10 @@ import {
   resolveAndGuardHost,
   sanitizeViolationText,
 } from '../src/egress-proxy.js';
-import type { NetworkEgressPolicy } from '../src/network-egress.js';
+import {
+  HI0_EGRESS_FIREWALL_APPLY_PY,
+  type NetworkEgressPolicy,
+} from '../src/network-egress.js';
 import { createHubServer } from '../src/server.js';
 
 test('matchesAllowedDomain supports true wildcards and rejects IP literals', () => {
@@ -79,11 +82,11 @@ test('HostEgressProxy enforces wildcard allowlist on HTTP + CONNECT tunnels and 
     getPolicy: () => policy,
     allowLoopbackForTest: true,
     lookupImpl: async (host) => {
-      if (host.endsWith('.allowed.example') || host === 'allowed.example') {
-        return [{ address: '127.0.0.1', family: 4 }];
-      }
       if (host === 'ssrf.allowed.example') {
         return [{ address: '169.254.169.254', family: 4 }];
+      }
+      if (host.endsWith('.allowed.example') || host === 'allowed.example') {
+        return [{ address: '127.0.0.1', family: 4 }];
       }
       return [{ address: '127.0.0.1', family: 4 }];
     },
@@ -155,6 +158,40 @@ test('HostEgressProxy enforces wildcard allowlist on HTTP + CONNECT tunnels and 
     assert.match(connectReply, /200 Connection Established/);
     assert.match(connectReply, /"path":"\/tunneled"/);
 
+    // 3.5. Allowlisted subdomain resolving to cloud metadata IP (`ssrf.allowed.example`) MUST fail closed (403)
+    const ssrfHttpRes = await new Promise<{ status: number }>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: proxyPort,
+          method: 'GET',
+          path: `http://ssrf.allowed.example:${upPort}/latest/meta-data/`,
+          headers: { Host: `ssrf.allowed.example:${upPort}` },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve({ status: res.statusCode ?? 0 }));
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(ssrfHttpRes.status, 403);
+    assert.equal(proxy.getViolations().at(-1)?.host, 'ssrf.allowed.example');
+    assert.equal(proxy.getViolations().at(-1)?.reason, 'resolved_address_denied');
+
+    const ssrfConnect = await new Promise<string>((resolve, reject) => {
+      const sock = netConnect({ host: '127.0.0.1', port: proxyPort });
+      let buf = '';
+      sock.once('connect', () => {
+        sock.write(`CONNECT ssrf.allowed.example:${upPort} HTTP/1.1\r\nHost: ssrf.allowed.example:${upPort}\r\n\r\n`);
+      });
+      sock.on('data', (c) => (buf += c.toString('utf8')));
+      sock.once('close', () => resolve(buf));
+      sock.once('error', reject);
+    });
+    assert.match(ssrfConnect, /^HTTP\/1\.1 403 Forbidden/);
+
     // 4. Offline mode blocks even previously allowed domain
     policy = { mode: 'none', allowedDomains: ['*.allowed.example'] };
     const offlineConnect = await new Promise<string>((resolve, reject) => {
@@ -197,5 +234,79 @@ test('Hub exposes /api/system/egress/proxy and /api/system/egress/violations', a
   } finally {
     await hub.close();
     rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('P0-6 & P0-7: HI0_EGRESS_FIREWALL_APPLY_PY syncs all blocked IPv4/IPv6 CIDRs and HostEgressProxy aborts upstream on client disconnect', async () => {
+  for (const cidr of [
+    '198.18.0.0/15',
+    '168.63.129.16/32',
+    '192.0.0.0/24',
+    '::ffff:0:0/96',
+    '64:ff9b::/96',
+    '2002::/16',
+  ]) {
+    assert.ok(
+      HI0_EGRESS_FIREWALL_APPLY_PY.includes(`"${cidr}"`),
+      `Expected HI0_EGRESS_FIREWALL_APPLY_PY to block CIDR ${cidr}`,
+    );
+  }
+
+  let upstreamClosed = false;
+  let notifyClosed!: () => void;
+  const closedPromise = new Promise<void>((r) => {
+    notifyClosed = r;
+  });
+
+  const slowUpstream = createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: start\n\n');
+    req.on('close', () => {
+      upstreamClosed = true;
+      notifyClosed();
+    });
+  });
+  await new Promise<void>((r) => slowUpstream.listen(0, '127.0.0.1', r));
+  const upPort = (slowUpstream.address() as { port: number }).port;
+
+  const proxy = new HostEgressProxy({
+    getPolicy: () => ({ mode: 'all', allowedDomains: [] }),
+    allowLoopbackForTest: true,
+    lookupImpl: async () => [{ address: '127.0.0.1', family: 4 }],
+  });
+  const { port: proxyPort } = await proxy.start();
+
+  try {
+    await new Promise<void>((resolveFirst, rejectReq) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: proxyPort,
+          method: 'GET',
+          path: `http://stream.example.com:${upPort}/events`,
+          headers: { Host: `stream.example.com:${upPort}` },
+        },
+        (res) => {
+          res.once('data', () => {
+            req.destroy();
+            resolveFirst();
+          });
+        },
+      );
+      req.on('error', (err) => {
+        if ((err as NodeJS.ErrnoException).code !== 'ECONNRESET') rejectReq(err);
+      });
+      req.end();
+    });
+
+    await Promise.race([
+      closedPromise,
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error('HostEgressProxy leaked upstream on client abort')), 2000)),
+    ]);
+    assert.equal(upstreamClosed, true);
+  } finally {
+    await proxy.stop();
+    slowUpstream.closeAllConnections?.();
+    await new Promise<void>((r) => slowUpstream.close(() => r()));
   }
 });
