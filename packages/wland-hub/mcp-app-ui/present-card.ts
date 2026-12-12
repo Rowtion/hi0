@@ -9,6 +9,7 @@ import {
   postBridgeCommand,
   postBridgeInit,
   renderFallbackSnapshot,
+  st,
   wireStudioIframeBridge,
   type ActiveStudioPayload,
   type PresentAppMeta,
@@ -50,9 +51,21 @@ let currentTheme: 'dark' | 'light' =
   window.matchMedia('(prefers-color-scheme: light)').matches
     ? 'light'
     : 'dark';
+let hostThemeDriven = false;
 document.documentElement.dataset.theme = currentTheme;
 document.documentElement.dataset.hi0Theme = currentTheme;
 let appConnected = false;
+
+if (typeof window !== 'undefined' && window.matchMedia) {
+  const mq = window.matchMedia('(prefers-color-scheme: light)');
+  mq.addEventListener?.('change', (ev) => {
+    if (hostThemeDriven) return;
+    currentTheme = ev.matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = currentTheme;
+    document.documentElement.dataset.hi0Theme = currentTheme;
+    postBridgeInit(elFrame, currentTheme, currentStudio?.files, currentStudio?.frameUrl);
+  });
+}
 
 const VIEWPORT_SLEEP_DELAY_MS = 120_000;
 
@@ -80,11 +93,12 @@ function showToast(msg: string): void {
 function applyHostContext(hostCtx: McpUiHostContext | undefined): void {
   if (!hostCtx) return;
   if (hostCtx.theme) {
+    hostThemeDriven = true;
     applyDocumentTheme(hostCtx.theme);
     currentTheme = hostCtx.theme === 'light' ? 'light' : 'dark';
     document.documentElement.dataset.theme = currentTheme;
     document.documentElement.dataset.hi0Theme = currentTheme;
-    postBridgeInit(elFrame, currentTheme, currentStudio?.files);
+    postBridgeInit(elFrame, currentTheme, currentStudio?.files, currentStudio?.frameUrl);
   }
   if (hostCtx.styles?.variables) {
     applyHostStyleVariables(hostCtx.styles.variables);
@@ -103,7 +117,7 @@ function revealDeliverableInFinder(explicitPath?: string): void {
     app,
     canCallServerTools,
   }).then((r) => {
-    if (!r.ok) showToast(r.error || 'Reveal failed');
+    if (!r.ok) showToast(r.error || st('revealFailed'));
   });
 }
 
@@ -124,7 +138,7 @@ async function probeStudio(studio: ActiveStudioPayload): Promise<void> {
   });
   if (currentStudio?.id !== id) return;
   studioOnline = res.ok;
-  offlineReason = res.ok ? '' : res.error || 'Studio backend offline — showing snapshot';
+  offlineReason = res.ok ? '' : res.error || st('backendOfflineSnapshot');
   render();
 }
 
@@ -138,7 +152,7 @@ async function closeStudioManually(): Promise<void> {
   historyState = { supported: false, canUndo: false, canRedo: false };
   loadedUrl = '';
   elFrame.src = 'about:blank';
-  offlineReason = 'Closed · backend stopped';
+  offlineReason = st('closedBackendStopped');
   render();
   if (s.token) {
     await callPresentProxyRpc({
@@ -162,7 +176,7 @@ async function wakeOrResumeStudio(): Promise<void> {
   }
   if (!s.token) return;
   wakingStudio = true;
-  offlineReason = 'Starting Studio…';
+  offlineReason = st('startingStudio');
   render();
   try {
     const res = await callPresentProxyRpc({
@@ -181,7 +195,7 @@ async function wakeOrResumeStudio(): Promise<void> {
       loadedUrl = '';
     } else {
       studioOnline = false;
-      offlineReason = res.error || 'Studio offline — showing snapshot';
+      offlineReason = res.error || st('offlineSnapshot');
     }
   } finally {
     wakingStudio = false;
@@ -233,7 +247,7 @@ function render(): void {
   elTitle.textContent = s?.title?.trim() || 'Hi0 Studio';
   // Keep top bar crisp: show transient toast, or subtle status when closed/starting
   const barStatus =
-    toastText || (userClosed ? (wakingStudio ? 'Starting…' : 'Closed') : '');
+    toastText || (userClosed ? (wakingStudio ? st('startingShort') : st('closedShort')) : '');
   elSub.textContent = barStatus;
   elSub.style.display = barStatus ? 'inline' : 'none';
 
@@ -250,14 +264,24 @@ function render(): void {
   elHistoryGroup.style.display = showLive && historyState.supported ? 'inline-flex' : 'none';
   elBtnUndo.disabled = !historyState.canUndo;
   elBtnRedo.disabled = !historyState.canRedo;
+  elBtnUndo.title = st('undoTitle');
+  elBtnUndo.setAttribute('aria-label', st('undo'));
+  elBtnRedo.title = st('redoTitle');
+  elBtnRedo.setAttribute('aria-label', st('redo'));
   elBtnFiles.style.display = hasRevealTarget ? 'inline-flex' : 'none';
-  elBtnFiles.title = 'Show in Finder';
-  elBtnFiles.setAttribute('aria-label', 'Show in Finder');
+  elBtnFiles.title = st('showInFileManager');
+  elBtnFiles.setAttribute('aria-label', st('showInFileManager'));
   const openHref = s?.openUrl || s?.frameUrl;
   elBtnReopen.style.display = userClosed && s?.hasApp && s?.token ? 'inline-flex' : 'none';
   elBtnReopen.disabled = wakingStudio;
+  elBtnReopen.title = st('reopenStudio');
+  elBtnReopen.setAttribute('aria-label', st('reopenStudio'));
   elBtnOpen.style.display = canOpenLinks && openHref && showLive ? 'inline-flex' : 'none';
+  elBtnOpen.title = st('openInBrowser');
+  elBtnOpen.setAttribute('aria-label', st('openInBrowser'));
   elBtnClose.style.display = showLive ? 'inline-flex' : 'none';
+  elBtnClose.title = st('closeStudio');
+  elBtnClose.setAttribute('aria-label', st('closeStudio'));
 
   elShell.classList.toggle('is-closed', userClosed);
 
@@ -292,8 +316,8 @@ function render(): void {
     renderFallbackSnapshot(elFallback, s, {
       offlineReason: s.hasApp
         ? viewportAsleep
-          ? 'Paused off-screen to save GPU & memory'
-          : offlineReason || 'Paused · click to reopen'
+          ? st('pausedOffscreen')
+          : offlineReason || st('pausedClickReopen')
         : undefined,
       sleeping: viewportAsleep,
       waking: wakingStudio,
@@ -308,7 +332,7 @@ function render(): void {
               app,
               canCallServerTools,
             }).then((r) => {
-              if (!r.ok) showToast(r.error || 'Reveal failed');
+              if (!r.ok) showToast(r.error || st('revealFailed'));
             });
           }
         : undefined,
@@ -387,11 +411,11 @@ function ingestToolResult(result: unknown): void {
 
 elBtnUndo.addEventListener('click', () => {
   if (!historyState.canUndo) return;
-  postBridgeCommand(elFrame, 'undo');
+  postBridgeCommand(elFrame, 'undo', currentStudio?.frameUrl);
 });
 elBtnRedo.addEventListener('click', () => {
   if (!historyState.canRedo) return;
-  postBridgeCommand(elFrame, 'redo');
+  postBridgeCommand(elFrame, 'redo', currentStudio?.frameUrl);
 });
 window.addEventListener('keydown', (e) => {
   if (!historyState.supported || userClosed || viewportAsleep) return;
@@ -401,11 +425,11 @@ window.addEventListener('keydown', (e) => {
   if (key === 'z' && !e.shiftKey) {
     if (!historyState.canUndo) return;
     e.preventDefault();
-    postBridgeCommand(elFrame, 'undo');
+    postBridgeCommand(elFrame, 'undo', currentStudio?.frameUrl);
   } else if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey && e.ctrlKey)) {
     if (!historyState.canRedo) return;
     e.preventDefault();
-    postBridgeCommand(elFrame, 'redo');
+    postBridgeCommand(elFrame, 'redo', currentStudio?.frameUrl);
   }
 });
 elBtnFiles.addEventListener('click', () => {

@@ -221,7 +221,9 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.hi0Theme = theme;
     document.documentElement.style.colorScheme = theme;
+    window.hi0Native?.setTheme?.(theme);
     try {
       localStorage.setItem('hi0.theme', themePreference);
     } catch {
@@ -2465,11 +2467,11 @@ export function App() {
       ) : null}
 
       {windowsShell ? (
-        <div className="hi0-shell-win-controls" role="group" aria-label="Window controls">
+        <div className="hi0-shell-win-controls" role="group" aria-label={t('desktop.window.controlsAria')}>
           <button
             type="button"
             className="hi0-shell-win-controls__btn"
-            aria-label="Minimize"
+            aria-label={t('stage.window.minimize')}
             onClick={() => window.hi0Native?.minimizeWindow?.()}
           >
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
@@ -2479,7 +2481,7 @@ export function App() {
           <button
             type="button"
             className="hi0-shell-win-controls__btn"
-            aria-label="Maximize"
+            aria-label={t('stage.window.maximize')}
             onClick={() => window.hi0Native?.toggleWindowZoom?.()}
           >
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
@@ -2489,7 +2491,7 @@ export function App() {
           <button
             type="button"
             className="hi0-shell-win-controls__btn hi0-shell-win-controls__btn--close"
-            aria-label="Close"
+            aria-label={t('common.close')}
             onClick={() => window.hi0Native?.closeWindow?.()}
           >
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
@@ -2499,10 +2501,11 @@ export function App() {
         </div>
       ) : null}
 
-      {!handoffVisible && !folderApprovalVisible && !fullscreenWindow && !setupModalOpen ? (
+      {!folderApprovalVisible && !fullscreenWindow && !setupModalOpen ? (
         <>
           <AgentActivityDrawer
             demoMode={demoMode}
+            handoffActive={handoffVisible}
             open={activityDrawerOpen}
             onOpenChange={setActivityDrawerOpen}
             requestedTab={activityRequestedTab}
@@ -2848,7 +2851,6 @@ export function App() {
                 <div className="hi0-launcher__empty">
                   <ArcEmptyState
                     title={t('desktop.launcher.noMatchTitle')}
-                    description={t('desktop.launcher.noMatchDesc')}
                     icon={<Search size={20} />}
                   />
                 </div>
@@ -2904,7 +2906,7 @@ export function App() {
                             <button
                               type="button"
                               className="hi0-launcher__tile-menu"
-                              aria-label={`${title} · ${locale.startsWith('zh') ? '管理' : 'Manage'}`}
+                              aria-label={t('desktop.launcher.manageTileAria', { title })}
                               title={title}
                               onClick={(ev) => {
                                 const rect = ev.currentTarget.getBoundingClientRect();

@@ -121,16 +121,23 @@ mod imp {
         }
     }
 
-    pub fn apply_window_chrome(hwnd: isize) {
+    pub fn set_window_dark_mode(hwnd: isize, is_dark: bool) {
         unsafe {
             let hwnd_ptr = hwnd as windows_sys::Win32::Foundation::HWND;
-            let dark: i32 = 1;
+            let dark: i32 = if is_dark { 1 } else { 0 };
             let _ = DwmSetWindowAttribute(
                 hwnd_ptr,
                 DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
                 (&dark as *const i32).cast(),
                 std::mem::size_of::<i32>() as u32,
             );
+        }
+    }
+
+    pub fn apply_window_chrome(hwnd: isize, is_dark: bool) {
+        set_window_dark_mode(hwnd, is_dark);
+        unsafe {
+            let hwnd_ptr = hwnd as windows_sys::Win32::Foundation::HWND;
             let corner = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd_ptr,
@@ -186,7 +193,11 @@ mod imp {
         pub fn assign_child(&self, _child: &Child) {}
     }
 
-    pub fn apply_window_chrome(_hwnd: isize) {}
+    #[allow(dead_code)]
+    pub fn set_window_dark_mode(_hwnd: isize, _is_dark: bool) {}
+
+    #[allow(dead_code)]
+    pub fn apply_window_chrome(_hwnd: isize, _is_dark: bool) {}
 
     pub fn detect_system_locale() -> String {
         std::env::var("LANG").unwrap_or_else(|_| "en-US".to_string())
@@ -197,9 +208,10 @@ mod imp {
     }
 }
 
+#[allow(unused_imports)]
 pub use imp::{
-    apply_window_chrome, detect_system_locale, show_error_yes_no_dialog, JobObjectGuard,
-    SingleInstanceGuard,
+    apply_window_chrome, detect_system_locale, set_window_dark_mode, show_error_yes_no_dialog,
+    JobObjectGuard, SingleInstanceGuard,
 };
 
 pub fn assign_child_to_job(job: &Option<JobObjectGuard>, child: &Child) {

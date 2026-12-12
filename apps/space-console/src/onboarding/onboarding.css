@@ -5,36 +5,34 @@
  * ============================================================================= */
 
 .hi0-os-ob {
-  --ob-bg: #f6f7f9;
-  --ob-ink-strong: #0f1115;
-  --ob-ink: #2c313a;
-  --ob-ink-muted: #6e7582;
-  --ob-ink-faint: #9aa1ae;
-  --ob-hairline: rgba(15, 17, 21, 0.085);
-  --ob-btn-bg: #0f1115;
+  --ob-bg: var(--hi0-canvas, #f9f9fa);
+  --ob-ink-strong: var(--hi0-ink-strong, #111318);
+  --ob-ink: var(--hi0-ink, #1c1f26);
+  --ob-ink-muted: var(--hi0-ink-secondary, #525866);
+  --ob-ink-faint: var(--hi0-ink-tertiary, #616775);
+  --ob-hairline: var(--hi0-border, rgba(17, 19, 24, 0.085));
+  --ob-btn-bg: #111318;
   --ob-btn-fg: #ffffff;
   --ob-btn-hover: #242830;
-  --ob-ghost-hover: rgba(15, 17, 21, 0.055);
+  --ob-ghost-hover: var(--hi0-control-hover, #eaeaef);
 
-  --ob-card-bg: #f8fafd;
-  --ob-card-border: rgba(15, 23, 42, 0.1);
-  --ob-card-shadow:
-    0 2px 6px rgba(15, 17, 21, 0.035),
-    0 28px 72px rgba(15, 17, 21, 0.075);
-  --ob-head: #0f1115;
-  --ob-pct: #0f1115;
-  --ob-row: #12161e;
-  --ob-row-done: rgba(15, 17, 21, 0.36);
-  --ob-sub: rgba(15, 17, 21, 0.54);
-  --ob-check: #2573e8;
-  --ob-warn: #d97706;
-  --ob-warn-bg: rgba(217, 119, 6, 0.12);
-  --ob-danger: #dc2626;
-  --ob-danger-bg: rgba(220, 38, 38, 0.11);
-  --ob-done-bg: rgba(22, 163, 74, 0.12);
-  --ob-done-border: rgba(22, 163, 74, 0.26);
-  --ob-done-ink: #15803d;
-  --ob-inline-bg: rgba(255, 255, 255, 0.84);
+  --ob-card-bg: var(--hi0-card, #ffffff);
+  --ob-card-border: var(--hi0-border, rgba(17, 19, 24, 0.085));
+  --ob-card-shadow: var(--hi0-shadow-raised, 0 3px 8px rgba(17, 19, 24, 0.04), 0 22px 56px rgba(17, 19, 24, 0.068));
+  --ob-head: var(--hi0-ink-strong, #111318);
+  --ob-pct: var(--hi0-ink-strong, #111318);
+  --ob-row: var(--hi0-ink, #1c1f26);
+  --ob-row-done: var(--hi0-ink-tertiary, #616775);
+  --ob-sub: var(--hi0-ink-secondary, #525866);
+  --ob-check: var(--hi0-accent, #1868c4);
+  --ob-warn: var(--hi0-warning, #a65d08);
+  --ob-warn-bg: var(--hi0-warning-soft, rgba(166, 93, 8, 0.12));
+  --ob-danger: var(--hi0-danger, #c93838);
+  --ob-danger-bg: var(--hi0-danger-soft, rgba(201, 56, 56, 0.11));
+  --ob-done-bg: var(--hi0-success-soft, rgba(22, 128, 63, 0.11));
+  --ob-done-border: rgba(22, 128, 63, 0.26);
+  --ob-done-ink: var(--hi0-success, #16803f);
+  --ob-inline-bg: var(--hi0-card, #ffffff);
 
   position: fixed;
   inset: 0;
@@ -51,14 +49,12 @@
   user-select: none;
   opacity: 1;
   transform: scale(1);
-  filter: blur(0px);
-  will-change: opacity, transform, filter;
+  will-change: opacity, transform;
   transition:
-    background-color 260ms ease,
-    color 220ms ease,
-    opacity 460ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 500ms cubic-bezier(0.16, 1, 0.3, 1),
-    filter 460ms cubic-bezier(0.16, 1, 0.3, 1);
+    background-color 240ms ease,
+    color 200ms ease,
+    opacity 280ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 300ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 :root[data-hi0-shell='macos'] .hi0-os-ob,
@@ -88,8 +84,7 @@
 
 .hi0-os-ob[data-exiting='true'] {
   opacity: 0;
-  transform: scale(1.032);
-  filter: blur(12px);
+  transform: scale(1.024);
   pointer-events: none;
 }
 
@@ -100,41 +95,38 @@
 
   .hi0-os-ob[data-exiting='true'] {
     transform: none;
-    filter: none;
   }
 }
 
 :root[data-theme='dark'] .hi0-os-ob {
-  --ob-bg: #06070a;
-  --ob-ink-strong: #f5f6f8;
-  --ob-ink: #cbd0da;
-  --ob-ink-muted: #7c8494;
-  --ob-ink-faint: #4e5563;
-  --ob-hairline: rgba(255, 255, 255, 0.085);
-  --ob-btn-bg: #f5f6f8;
-  --ob-btn-fg: #08090c;
-  --ob-btn-hover: #ffffff;
-  --ob-ghost-hover: rgba(255, 255, 255, 0.07);
+  --ob-bg: var(--hi0-canvas, #05070a);
+  --ob-ink-strong: var(--hi0-ink-strong, #ffffff);
+  --ob-ink: var(--hi0-ink, #eaf0f7);
+  --ob-ink-muted: var(--hi0-ink-secondary, #92a2b4);
+  --ob-ink-faint: var(--hi0-ink-tertiary, #77879a);
+  --ob-hairline: var(--hi0-border, rgba(196, 226, 248, 0.08));
+  --ob-btn-bg: #ffffff;
+  --ob-btn-fg: #05070a;
+  --ob-btn-hover: #eaf0f7;
+  --ob-ghost-hover: var(--hi0-control-hover, #181f2b);
 
-  --ob-card-bg: #101218;
-  --ob-card-border: rgba(255, 255, 255, 0.075);
-  --ob-card-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 32px 84px rgba(0, 0, 0, 0.68);
-  --ob-head: #f5f7fa;
+  --ob-card-bg: var(--hi0-card, #0b0e13);
+  --ob-card-border: var(--hi0-border, rgba(196, 226, 248, 0.08));
+  --ob-card-shadow: var(--hi0-shadow-raised, inset 0 1px 0 rgba(196, 226, 248, 0.14), 0 12px 34px rgba(0, 0, 0, 0.84));
+  --ob-head: #ffffff;
   --ob-pct: #ffffff;
-  --ob-row: #f4f6fa;
-  --ob-row-done: rgba(235, 240, 248, 0.42);
-  --ob-sub: rgba(232, 240, 252, 0.68);
-  --ob-check: #2d7ff9;
-  --ob-warn: #f59e0b;
-  --ob-warn-bg: rgba(245, 158, 11, 0.18);
-  --ob-danger: #f87171;
-  --ob-danger-bg: rgba(248, 113, 113, 0.16);
-  --ob-done-bg: rgba(16, 56, 36, 0.86);
-  --ob-done-border: rgba(74, 222, 128, 0.32);
-  --ob-done-ink: #4ade80;
-  --ob-inline-bg: rgba(8, 10, 16, 0.72);
+  --ob-row: #eaf0f7;
+  --ob-row-done: #77879a;
+  --ob-sub: #92a2b4;
+  --ob-check: var(--hi0-accent, #2474db);
+  --ob-warn: var(--hi0-warning, #f2a63b);
+  --ob-warn-bg: var(--hi0-warning-soft, rgba(242, 166, 59, 0.14));
+  --ob-danger: var(--hi0-danger, #f06a6a);
+  --ob-danger-bg: var(--hi0-danger-soft, rgba(240, 106, 106, 0.14));
+  --ob-done-bg: var(--hi0-success-soft, rgba(43, 194, 104, 0.14));
+  --ob-done-border: rgba(43, 194, 104, 0.32);
+  --ob-done-ink: var(--hi0-success, #2bc268);
+  --ob-inline-bg: var(--hi0-control, #121720);
 }
 
 /* Top Bar: Brand Mark + 11-Locale Autonym Switcher */
@@ -383,11 +375,18 @@
 }
 
 .hi0-os-ob__pct {
-  font-size: 28px;
-  font-weight: 640;
+  font-size: 26px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.03em;
   color: var(--ob-pct);
+}
+
+.hi0-os-ob__phase-label {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ob-ink-muted);
+  white-space: nowrap;
 }
 
 .hi0-os-ob__done-badge {
@@ -481,7 +480,7 @@
   background: var(--ob-warn-bg);
   color: var(--ob-warn);
   font-size: 12px;
-  font-weight: 750;
+  font-weight: 600;
   display: grid;
   place-items: center;
 }
@@ -493,7 +492,7 @@
   background: var(--ob-danger-bg);
   color: var(--ob-danger);
   font-size: 12px;
-  font-weight: 750;
+  font-weight: 600;
   display: grid;
   place-items: center;
 }
@@ -583,10 +582,8 @@
 }
 
 .hi0-os-ob__inline-box {
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--ob-inline-bg);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--ob-hairline);
   padding: 15px 18px;
   display: flex;

@@ -78,5 +78,3 @@ export function Badge({ tone = "neutral", size = "md", icon, className, children
     </motion.span>
   </span>;
 }
-
-export default Badge;

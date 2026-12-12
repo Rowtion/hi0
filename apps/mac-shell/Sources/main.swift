@@ -39,168 +39,6 @@ private struct ShellStrings {
                 paste: "粘贴",
                 selectAll: "全选"
             )
-        case "zh-Hant":
-            return ShellStrings(
-                openSpace: "開啟 Hi0 Computer",
-                hideWindow: "隱藏視窗",
-                runtimeRunning: "Runtime 執行中",
-                runtimeRunningPort: "Runtime 執行中 · :17700",
-                runtimeStarting: "正在啟動 Runtime…",
-                openInBrowser: "在瀏覽器中開啟",
-                reload: "重新載入",
-                quitHi0: "結束 Hi0 Computer",
-                editMenu: "編輯",
-                undo: "還原",
-                redo: "重做",
-                cut: "剪下",
-                copy: "拷貝",
-                paste: "貼上",
-                selectAll: "全選"
-            )
-        case "ja":
-            return ShellStrings(
-                openSpace: "Hi0 Computer を開く",
-                hideWindow: "ウインドウを隠す",
-                runtimeRunning: "Runtime 実行中",
-                runtimeRunningPort: "Runtime 実行中 · :17700",
-                runtimeStarting: "Runtime を起動中…",
-                openInBrowser: "ブラウザで開く",
-                reload: "再読み込み",
-                quitHi0: "Hi0 Computer を終了",
-                editMenu: "編集",
-                undo: "取り消す",
-                redo: "やり直す",
-                cut: "カット",
-                copy: "コピー",
-                paste: "ペースト",
-                selectAll: "すべてを選択"
-            )
-        case "ko":
-            return ShellStrings(
-                openSpace: "Hi0 Computer 열기",
-                hideWindow: "윈도우 가리기",
-                runtimeRunning: "Runtime 실행 중",
-                runtimeRunningPort: "Runtime 실행 중 · :17700",
-                runtimeStarting: "Runtime 시작 중…",
-                openInBrowser: "브라우저에서 열기",
-                reload: "새로 고침",
-                quitHi0: "Hi0 Computer 종료",
-                editMenu: "편집",
-                undo: "실행 취소",
-                redo: "실행 복귀",
-                cut: "오려두기",
-                copy: "복사하기",
-                paste: "붙여넣기",
-                selectAll: "전체 선택"
-            )
-        case "fr":
-            return ShellStrings(
-                openSpace: "Ouvrir Hi0 Computer",
-                hideWindow: "Masquer la fenêtre",
-                runtimeRunning: "Runtime actif",
-                runtimeRunningPort: "Runtime actif · :17700",
-                runtimeStarting: "Démarrage du Runtime…",
-                openInBrowser: "Ouvrir dans le navigateur",
-                reload: "Recharger",
-                quitHi0: "Quitter Hi0 Computer",
-                editMenu: "Édition",
-                undo: "Annuler",
-                redo: "Rétablir",
-                cut: "Couper",
-                copy: "Copier",
-                paste: "Coller",
-                selectAll: "Tout sélectionner"
-            )
-        case "de":
-            return ShellStrings(
-                openSpace: "Hi0 Computer öffnen",
-                hideWindow: "Fenster ausblenden",
-                runtimeRunning: "Runtime aktiv",
-                runtimeRunningPort: "Runtime aktiv · :17700",
-                runtimeStarting: "Runtime wird gestartet…",
-                openInBrowser: "Im Browser öffnen",
-                reload: "Neu laden",
-                quitHi0: "Hi0 Computer beenden",
-                editMenu: "Bearbeiten",
-                undo: "Widerrufen",
-                redo: "Wiederholen",
-                cut: "Ausschneiden",
-                copy: "Kopieren",
-                paste: "Einsetzen",
-                selectAll: "Alles auswählen"
-            )
-        case "es":
-            return ShellStrings(
-                openSpace: "Abrir Hi0 Computer",
-                hideWindow: "Ocultar ventana",
-                runtimeRunning: "Runtime en ejecución",
-                runtimeRunningPort: "Runtime en ejecución · :17700",
-                runtimeStarting: "Iniciando Runtime…",
-                openInBrowser: "Abrir en el navegador",
-                reload: "Recargar",
-                quitHi0: "Salir de Hi0 Computer",
-                editMenu: "Edición",
-                undo: "Deshacer",
-                redo: "Rehacer",
-                cut: "Cortar",
-                copy: "Copiar",
-                paste: "Pegar",
-                selectAll: "Seleccionar todo"
-            )
-        case "it":
-            return ShellStrings(
-                openSpace: "Apri Hi0 Computer",
-                hideWindow: "Nascondi finestra",
-                runtimeRunning: "Runtime in esecuzione",
-                runtimeRunningPort: "Runtime in esecuzione · :17700",
-                runtimeStarting: "Avvio di Runtime…",
-                openInBrowser: "Apri nel browser",
-                reload: "Ricarica",
-                quitHi0: "Esci da Hi0 Computer",
-                editMenu: "Modifica",
-                undo: "Annulla",
-                redo: "Ripristina",
-                cut: "Taglia",
-                copy: "Copia",
-                paste: "Incolla",
-                selectAll: "Seleziona tutto"
-            )
-        case "pt-BR":
-            return ShellStrings(
-                openSpace: "Abrir Hi0 Computer",
-                hideWindow: "Ocultar janela",
-                runtimeRunning: "Runtime em execução",
-                runtimeRunningPort: "Runtime em execução · :17700",
-                runtimeStarting: "Iniciando Runtime…",
-                openInBrowser: "Abrir no navegador",
-                reload: "Recarregar",
-                quitHi0: "Encerrar Hi0 Computer",
-                editMenu: "Editar",
-                undo: "Desfazer",
-                redo: "Refazer",
-                cut: "Recortar",
-                copy: "Copiar",
-                paste: "Colar",
-                selectAll: "Selecionar tudo"
-            )
-        case "ru":
-            return ShellStrings(
-                openSpace: "Открыть Hi0 Computer",
-                hideWindow: "Скрыть окно",
-                runtimeRunning: "Runtime запущен",
-                runtimeRunningPort: "Runtime запущен · :17700",
-                runtimeStarting: "Запуск Runtime…",
-                openInBrowser: "Открыть в браузере",
-                reload: "Перезагрузить",
-                quitHi0: "Завершить Hi0 Computer",
-                editMenu: "Правка",
-                undo: "Отменить",
-                redo: "Повторить",
-                cut: "Вырезать",
-                copy: "Скопировать",
-                paste: "Вставить",
-                selectAll: "Выбрать всё"
-            )
         default:
             return ShellStrings(
                 openSpace: "Open Hi0 Computer",
@@ -226,20 +64,8 @@ private struct ShellStrings {
         guard let raw else { return "en" }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-")
         let lower = trimmed.lowercased()
-        if lower.hasPrefix("zh-hant") || lower == "zh-tw" || lower == "zh-hk" || lower == "zh-mo"
-            || lower.hasPrefix("zh-tw-") || lower.hasPrefix("zh-hk-") || lower.hasPrefix("zh-mo-") {
-            return "zh-Hant"
-        }
         if lower.hasPrefix("zh") { return "zh-Hans" }
-        let base = lower.split(separator: "-").first.map(String.init) ?? ""
-        switch base {
-        case "en", "ja", "ko", "fr", "de", "es", "it", "ru":
-            return base
-        case "pt":
-            return "pt-BR"
-        default:
-            return "en"
-        }
+        return "en"
     }
 }
 
@@ -333,6 +159,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 }
               } catch (_) {}
             },
+            setTheme: function(theme) {
+              try {
+                if (typeof theme === 'string' && theme) {
+                  window.webkit.messageHandlers.hi0SetTheme.postMessage(theme);
+                }
+              } catch (_) {}
+            },
             quitForUpdate: function() {
               try { window.webkit.messageHandlers.hi0QuitForUpdate.postMessage('apply'); } catch (_) {}
             },
@@ -354,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         userContent.add(self, name: "hi0PickFolder")
         userContent.add(self, name: "hi0WindowDrag")
         userContent.add(self, name: "hi0SetLocale")
+        userContent.add(self, name: "hi0SetTheme")
         userContent.add(self, name: "hi0QuitForUpdate")
         userContent.add(self, name: "hi0Retry")
         userContent.add(self, name: "hi0RequestAttention")
@@ -380,7 +214,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.backgroundColor = NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .black : .white
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor(srgbRed: 5.0 / 255.0, green: 7.0 / 255.0, blue: 10.0 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 249.0 / 255.0, green: 249.0 / 255.0, blue: 250.0 / 255.0, alpha: 1.0)
         }
         window.title = "Hi0 Computer"
         window.titleVisibility = .hidden
@@ -492,6 +328,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 self.currentLocale = next
                 self.setupMenu()
                 self.refreshStatusMenuTitles()
+            }
+            return
+        }
+        if message.name == "hi0SetTheme" {
+            guard isTrustedBootOrHubFrame(message.frameInfo), let raw = message.body as? String else { return }
+            let mode = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                switch mode {
+                case "dark":
+                    self.window.appearance = NSAppearance(named: .darkAqua)
+                case "light":
+                    self.window.appearance = NSAppearance(named: .aqua)
+                default:
+                    self.window.appearance = nil
+                }
             }
             return
         }
@@ -882,9 +734,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         <head>
         <meta charset="utf-8" />
         <style>
-          html, body { height: 100%; margin: 0; background: #ffffff; }
+          html, body { height: 100%; margin: 0; background: #F9F9FA; }
           @media (prefers-color-scheme: dark) {
-            html, body { background: #000000; }
+            html, body { background: #05070A; }
           }
         </style>
         </head>
@@ -922,25 +774,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
           html, body {
             height: 100%; margin: 0; display: grid; place-items: center;
             font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-            background: #F2F5F9; color: #0F1A26;
+            background: #F9F9FA; color: #1C1F26;
           }
           .card {
-            max-width: 440px; padding: 28px 32px; border-radius: 18px;
-            background: #FFFFFF; border: 1px solid rgba(26,48,69,0.08);
-            text-align: center; box-shadow: 0 12px 36px rgba(15,26,38,0.08);
+            max-width: 440px; padding: 24px 28px; border-radius: 16px;
+            background: #FFFFFF; border: 1px solid rgba(17,19,24,0.085);
+            text-align: center; box-shadow: 0 3px 8px rgba(17,19,24,0.04), 0 22px 56px rgba(17,19,24,0.068);
           }
-          h1 { margin: 0 0 10px; font-size: 18px; font-weight: 600; }
-          .detail { margin: 0 0 22px; font-size: 13px; line-height: 1.55; color: #4E5E70; word-break: break-word; }
+          h1 { margin: 0 0 8px; font-size: 18px; font-weight: 600; color: #111318; }
+          .detail { margin: 0 0 20px; font-size: 13px; line-height: 1.55; color: #525866; word-break: break-word; }
           button {
-            appearance: none; border: 0; border-radius: 999px;
-            background: #1868C4; color: #FFFFFF; font-size: 14px; font-weight: 600;
-            padding: 10px 28px; cursor: pointer;
+            appearance: none; border: 0; border-radius: 8px;
+            background: #1868C4; color: #FFFFFF; font-size: 13px; font-weight: 560;
+            height: 36px; padding: 0 20px; cursor: pointer;
           }
-          button:hover { background: #1458A8; }
+          button:hover { background: #1459AC; }
+          button:focus-visible { outline: 2px solid #1868C4; outline-offset: 2px; }
           @media (prefers-color-scheme: dark) {
             html, body { background: #05070A; color: #EAF0F7; }
-            .card { background: #0F141D; border-color: rgba(196,226,248,0.12); box-shadow: 0 16px 48px rgba(0,0,0,0.55); }
+            .card { background: #0B0E13; border-color: rgba(196,226,248,0.08); box-shadow: inset 0 1px 0 rgba(196,226,248,0.14), 0 12px 34px rgba(0,0,0,0.84); }
+            h1 { color: #FFFFFF; }
             .detail { color: #92A2B4; }
+            button { background: #2474DB; }
+            button:hover { background: #3888F0; }
           }
         </style>
         </head>

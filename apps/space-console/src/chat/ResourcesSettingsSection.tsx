@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { X } from 'lucide-react';
-import { ArcBadge, ArcButton } from '../ui/arc';
+import { Alert, Badge, Button, Input, SegmentedControl } from '../ui';
 import { useI18n, type LocaleId } from '../i18n';
 import { CredentialBindingsSection } from './CredentialBindingsSection';
 import type { RuntimeGpuInfo, RuntimeResourcesInfo } from './SettingsModal';
@@ -303,9 +303,9 @@ export function ResourcesSettingsSection({
             })}
           </span>
           {demoMode ? (
-            <ArcBadge size="sm" tone="neutral">
-              {locale.startsWith('zh') ? '预览已锁定' : 'Locked in Preview'}
-            </ArcBadge>
+            <Badge size="sm" tone="neutral">
+              {t('settings.network.lockedPreview')}
+            </Badge>
           ) : null}
         </div>
 
@@ -414,7 +414,7 @@ export function ResourcesSettingsSection({
           style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
         >
           <span>{t('settings.network.section')}</span>
-          <ArcBadge
+          <Badge
             size="sm"
             tone={
               demoMode
@@ -433,73 +433,55 @@ export function ResourcesSettingsSection({
                 : egressMode === 'allowlist'
                   ? t('settings.network.badgeAllowlist', { count: allowedDomains.length })
                   : t('settings.network.badgeAll')}
-          </ArcBadge>
+          </Badge>
         </div>
 
         <div className="hi0-macset__group">
           <div className="hi0-macset__row">
             <span className="hi0-macset__row-title">{t('settings.network.egressLabel')}</span>
-            <div
-              className="hi0-macset__seg"
-              role="radiogroup"
-              aria-label={t('settings.network.egressLabel')}
-            >
-              {(['all', 'allowlist', 'none'] as const).map((mode) => {
-                const labelKey =
-                  mode === 'all'
-                    ? 'settings.network.modeAll'
-                    : mode === 'allowlist'
-                      ? 'settings.network.modeAllowlist'
-                      : 'settings.network.modeNone';
-                const activeMode = egressMode === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    role="radio"
-                    aria-checked={activeMode}
-                    className="hi0-macset__seg-btn"
-                    data-active={activeMode}
-                    disabled={demoMode || savingNetwork}
-                    onClick={() => {
-                      if (!demoMode && !savingNetwork && mode !== egressMode) {
-                        void saveNetworkPolicy({ mode });
-                      }
-                    }}
-                  >
-                    {t(labelKey)}
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedControl
+              label={t('settings.network.egressLabel')}
+              value={egressMode}
+              options={[
+                { value: 'all', label: t('settings.network.modeAll') },
+                { value: 'allowlist', label: t('settings.network.modeAllowlist') },
+                { value: 'none', label: t('settings.network.modeNone') },
+              ]}
+              onValueChange={(next) => {
+                const mode = next as NetworkEgressMode;
+                if (!demoMode && !savingNetwork && mode !== egressMode) {
+                  void saveNetworkPolicy({ mode });
+                }
+              }}
+            />
           </div>
 
           {egressMode === 'allowlist' ? (
             <div className="hi0-macset__row hi0-macset__row--col">
-              <div className="hi0-macset__toolbar" style={{ width: '100%' }}>
-                <input
-                  type="text"
-                  className="hi0-macset__inline-input"
-                  value={domainDraft}
-                  disabled={demoMode || savingNetwork}
-                  placeholder={t('settings.network.domainPlaceholder')}
-                  aria-label={t('settings.network.allowedDomainsAria')}
-                  onChange={(ev) => setDomainDraft(ev.currentTarget.value)}
-                  onKeyDown={(ev) => {
-                    if (ev.key === 'Enter') {
-                      ev.preventDefault();
-                      handleAddDomains();
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  className="hi0-macset__pill-btn"
+              <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, width: '100%' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <Input
+                    label={t('settings.network.allowedDomainsAria')}
+                    value={domainDraft}
+                    disabled={demoMode || savingNetwork}
+                    placeholder={t('settings.network.domainPlaceholder')}
+                    onChange={(ev) => setDomainDraft(ev.currentTarget.value)}
+                    onKeyDown={(ev) => {
+                      if (ev.key === 'Enter') {
+                        ev.preventDefault();
+                        handleAddDomains();
+                      }
+                    }}
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
                   disabled={demoMode || savingNetwork || !domainDraft.trim()}
                   onClick={handleAddDomains}
                 >
                   {t('settings.network.addDomain')}
-                </button>
+                </Button>
               </div>
               {allowedDomains.length > 0 ? (
                 <div className="hi0-mcp-caps__chips" style={{ marginTop: 8 }}>
@@ -540,13 +522,7 @@ export function ResourcesSettingsSection({
 
           {egressError ? (
             <div className="hi0-macset__row">
-              <span
-                className="hi0-macset__row-sub"
-                role="alert"
-                style={{ color: 'var(--hi0-danger)' }}
-              >
-                {egressError}
-              </span>
+              <Alert tone="danger" title={egressError} />
             </div>
           ) : null}
         </div>
@@ -564,7 +540,7 @@ export function ResourcesSettingsSection({
       {!demoMode && restartRequired && onResetVm ? (
         <div className="hi0-macset__notice">
           <span>{t('settings.resources.restartNotice')}</span>
-          <ArcButton
+          <Button
             size="sm"
             variant="primary"
             loading={resetting}
@@ -574,7 +550,7 @@ export function ResourcesSettingsSection({
             }}
           >
             {t('settings.resources.applyRestart')}
-          </ArcButton>
+          </Button>
         </div>
       ) : null}
     </div>

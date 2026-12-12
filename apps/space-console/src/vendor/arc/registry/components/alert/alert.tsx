@@ -105,5 +105,3 @@ export function Alert({ open, onDismiss, ...props }: AlertProps) {
     </motion.div>}
   </AnimatePresence>;
 }
-
-export default Alert;

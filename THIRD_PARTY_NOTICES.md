@@ -71,7 +71,6 @@ The container image contains unmodified upstream packages from Debian Trixie (`m
 - **License:** CC0-1.0 (for icon SVG data). Brand trademarks remain the property of their respective owners.
 
 ### Fonts (SIL Open Font License 1.1)
-- **Varela Round** — Copyright 2023 The Varela Round Project Authors (https://github.com/alefalefalef/Varela-Round-Hebrew/), Reserved Font Names `'Varela'` and `'Varela Round'`, licensed under **SIL OFL 1.1** (`apps/space-console/src/space/HiCommandButton-OFL.txt`).
 - **Schibsted Grotesk** — Copyright 2022 Schibsted Media Group (https://github.com/schibsted/Schibsted-Grotesk), licensed under **SIL OFL 1.1** (used in `@hi0/website`).
 - **Fragment Mono** — Copyright 2022 The Fragment Mono Project Authors (https://github.com/weiweihuanghuang/fragment-mono), licensed under **SIL OFL 1.1** (used in `@hi0/website`).
 - **Geist / Geist Mono** — Copyright Vercel Inc. (https://vercel.com/font), licensed under **SIL OFL 1.1** (used in `@hi0/float-surface` demo).

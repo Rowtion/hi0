@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { AlertTriangle, ArrowUpRight, Download } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { getDemoCopy, HI0_LANDING_PAGE_URL } from './demo-helpers';
@@ -12,6 +13,18 @@ export interface DemoUnsupportedModalProps {
 export function DemoUnsupportedModal({ open, reason, onClose }: DemoUnsupportedModalProps) {
   const { locale } = useI18n();
   const copy = getDemoCopy(locale);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, onClose]);
 
   if (!open) return null;
 

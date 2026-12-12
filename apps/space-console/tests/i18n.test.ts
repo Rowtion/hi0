@@ -141,3 +141,40 @@ test('runtime setLocale switches between zh-Hans and en cleanly', async () => {
     await setLocale(original || DEFAULT_LOCALE, { persist: false });
   }
 });
+
+test('Windows zh-Hans tp() preserves Chinese "访达" -> "文件资源管理器" instead of English "File Explorer"', async () => {
+  const originalLocale = getLocale();
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+      configurable: true,
+    });
+    await setLocale('zh-Hans', { persist: false });
+    const adapted = tp('在访达中显示 {{count}} 项', 2);
+    assert.equal(adapted, '在文件资源管理器中显示 2 项');
+    assert.ok(!adapted.includes('File Explorer'));
+  } finally {
+    if (prevNavDesc) {
+      Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+    } else {
+      delete (globalThis as { navigator?: unknown }).navigator;
+    }
+    await setLocale(originalLocale || DEFAULT_LOCALE, { persist: false });
+  }
+});
+
+test('hi0_present and hi0_present_rpc are localized in trace-i18n, activity.status.live is translated in zh-Hans, and dead noMatchDesc is removed', async () => {
+  const { formatMcpToolName } = await import('../src/lib/trace-i18n');
+  assert.notEqual(formatMcpToolName('hi0_present', 'zh-Hans'), 'hi0_present');
+  assert.notEqual(formatMcpToolName('hi0_present', 'en'), 'hi0_present');
+  assert.notEqual(formatMcpToolName('hi0_present_rpc', 'zh-Hans'), 'hi0_present_rpc');
+  assert.notEqual(formatMcpToolName('hi0_present_rpc', 'en'), 'hi0_present_rpc');
+
+  assert.equal(t('activity.status.live', undefined, 'zh-Hans'), '实时');
+
+  const zhDesktop = readNamespace('zh-Hans', 'desktop');
+  const enDesktop = readNamespace('en', 'desktop');
+  assert.equal('desktop.launcher.noMatchDesc' in zhDesktop, false);
+  assert.equal('desktop.launcher.noMatchDesc' in enDesktop, false);
+});

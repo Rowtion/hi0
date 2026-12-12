@@ -450,5 +450,3 @@ export function DesignSystemShowcase({ standalone = false }: DesignSystemShowcas
     </div>
   );
 }
-
-export default DesignSystemShowcase;

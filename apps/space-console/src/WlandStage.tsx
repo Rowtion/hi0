@@ -1941,7 +1941,7 @@ export function WlandStage({
 
       const active = document.activeElement;
       if (isEditableTarget(active, host) || isEditableTarget(ev.target, host)) return;
-      if (active instanceof HTMLElement && active.closest('[role="dialog"], .hi0-launcher, .space-chat-page')) {
+      if (active instanceof HTMLElement && active.closest('[role="dialog"], .hi0-launcher')) {
         return;
       }
       const onCanvas =
@@ -3180,17 +3180,11 @@ export function WlandStage({
                   stageAppleInst?.phase === 'downloading' || stageAppleInst?.phase === 'verifying';
                 const label =
                   stageAppleInst?.phase === 'downloading'
-                    ? locale.startsWith('zh')
-                      ? `下载中 ${stageAppleInst.percent}%`
-                      : `Downloading ${stageAppleInst.percent}%`
+                    ? t('stage.status.downloadingEngine', { percent: stageAppleInst.percent })
                     : stageAppleInst?.phase === 'verifying'
-                      ? locale.startsWith('zh')
-                        ? '校验签名…'
-                        : 'Verifying…'
+                      ? t('stage.status.verifyingEngine')
                       : stageAppleInst?.phase === 'opened'
-                        ? locale.startsWith('zh')
-                          ? '已打开安装器'
-                          : 'Installer Opened'
+                        ? t('stage.status.installerOpened')
                         : t('stage.status.downloadContainer');
                 return (
                   <button

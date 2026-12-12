@@ -14,10 +14,30 @@ const DesignSystemShowcase = lazy(() =>
   })),
 );
 
+function applyInitialTheme(): void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  let pref: 'light' | 'dark' | 'system' = 'system';
+  try {
+    const saved = window.localStorage.getItem('hi0.theme');
+    if (saved === 'light' || saved === 'dark' || saved === 'system') {
+      pref = saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  const systemDark = Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  const resolved: 'light' | 'dark' = pref === 'system' ? (systemDark ? 'dark' : 'light') : pref;
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.hi0Theme = resolved;
+  document.documentElement.style.colorScheme = resolved;
+  window.hi0Native?.setTheme?.(resolved);
+}
+
 if (typeof document !== 'undefined' && typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent)) {
   document.documentElement.dataset.os = 'windows';
 }
 
+applyInitialTheme();
 applyFirstPaintWallpaperHint();
 
 const isDesignSystemView =

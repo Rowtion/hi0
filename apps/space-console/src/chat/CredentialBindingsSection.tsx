@@ -1,7 +1,7 @@
 import { Check, Copy, KeyRound, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useI18n } from '../i18n';
-import { ArcBadge, ArcButton } from '../ui/arc';
+import { Alert, Badge, Button, Input, PasswordField, Tooltip } from '../ui';
 
 interface EgressViolationDto {
   id: string;
@@ -162,13 +162,13 @@ export function CredentialBindingsSection({
               <span>{t('settings.network.blockedDomains')}</span>
             </span>
             {!demoMode ? (
-              <button
-                type="button"
-                className="hi0-macset__pill-btn"
+              <Button
+                size="sm"
+                variant="secondary"
                 onClick={() => void handleClearViolations()}
               >
                 {t('settings.network.clearViolations')}
-              </button>
+              </Button>
             ) : null}
           </div>
           <div className="hi0-macset__group">
@@ -179,17 +179,16 @@ export function CredentialBindingsSection({
                   <span className="hi0-macset__row-sub">{v.reason}</span>
                 </div>
                 {v.reason === 'domain_not_allowlisted' && onQuickAllowDomain && !demoMode ? (
-                  <button
-                    type="button"
-                    className="hi0-macset__pill-btn"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  <Button
+                    size="sm"
+                    variant="secondary"
                     onClick={() => {
                       void Promise.resolve(onQuickAllowDomain(v.host)).then(() => loadData());
                     }}
                   >
                     <Plus size={12} aria-hidden="true" />
                     <span>{t('settings.network.addDomain')}</span>
-                  </button>
+                  </Button>
                 ) : null}
               </div>
             ))}
@@ -207,9 +206,9 @@ export function CredentialBindingsSection({
             <span>{t('settings.credentials.section')}</span>
           </span>
           {bindings.length > 0 ? (
-            <ArcBadge size="sm" tone="neutral">
+            <Badge size="sm" tone="neutral">
               {bindings.length}
-            </ArcBadge>
+            </Badge>
           ) : null}
         </div>
 
@@ -223,78 +222,80 @@ export function CredentialBindingsSection({
                 </span>
               </div>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                <button
-                  type="button"
-                  className="hi0-macset__pill-btn"
-                  title={t('settings.credentials.copySentinel')}
-                  aria-label={t('settings.credentials.copySentinel')}
-                  onClick={() => void handleCopySentinel(b)}
-                >
-                  {copiedId === b.id ? (
-                    <Check size={12} aria-hidden="true" />
-                  ) : (
-                    <Copy size={12} aria-hidden="true" />
-                  )}
-                </button>
-                {!demoMode ? (
-                  <button
-                    type="button"
-                    className="hi0-macset__pill-btn"
-                    disabled={saving}
-                    title={t('settings.credentials.revoke')}
-                    aria-label={t('settings.credentials.revoke')}
-                    onClick={() => void handleDeleteBinding(b.id)}
+                <Tooltip content={t('settings.credentials.copySentinel')}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    aria-label={t('settings.credentials.copySentinel')}
+                    onClick={() => void handleCopySentinel(b)}
                   >
-                    <Trash2 size={12} aria-hidden="true" />
-                  </button>
+                    {copiedId === b.id ? (
+                      <Check size={12} aria-hidden="true" />
+                    ) : (
+                      <Copy size={12} aria-hidden="true" />
+                    )}
+                  </Button>
+                </Tooltip>
+                {!demoMode ? (
+                  <Tooltip content={t('settings.credentials.revoke')}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={saving}
+                      aria-label={t('settings.credentials.revoke')}
+                      onClick={() => void handleDeleteBinding(b.id)}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                    </Button>
+                  </Tooltip>
                 ) : null}
               </div>
             </div>
           ))}
 
           {!demoMode ? (
-            <div className="hi0-macset__row hi0-macset__row--col" style={{ gap: 8 }}>
-              <div style={{ display: 'flex', gap: 8, width: '100%', flexWrap: 'wrap' }}>
-                <input
-                  type="text"
-                  className="hi0-macset__inline-input hi0-macset__mono"
-                  style={{ flex: '1 1 130px' }}
+            <div className="hi0-macset__row hi0-macset__row--col" style={{ gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(130px, 1fr) minmax(180px, 2fr)', gap: 8, width: '100%' }}>
+                <Input
+                  label={t('settings.credentials.envVarLabel')}
+                  className="hi0-macset__mono"
                   value={envVar}
                   disabled={saving}
                   placeholder={t('settings.credentials.envVarPlaceholder')}
-                  aria-label={t('settings.credentials.envVarPlaceholder')}
                   onChange={(ev) => setEnvVar(ev.currentTarget.value)}
                 />
-                <input
-                  type="text"
-                  className="hi0-macset__inline-input hi0-macset__mono"
-                  style={{ flex: '2 1 180px' }}
+                <Input
+                  label={t('settings.credentials.hostsLabel')}
+                  className="hi0-macset__mono"
                   value={hostsDraft}
                   disabled={saving}
                   placeholder={t('settings.credentials.hostsPlaceholder')}
-                  aria-label={t('settings.credentials.hostsPlaceholder')}
                   onChange={(ev) => setHostsDraft(ev.currentTarget.value)}
                 />
               </div>
-              <div style={{ display: 'flex', gap: 8, width: '100%' }}>
-                <input
-                  type="password"
-                  className="hi0-macset__inline-input hi0-macset__mono"
-                  style={{ flex: 1 }}
-                  value={secretValue}
-                  disabled={saving}
-                  autoComplete="off"
-                  placeholder={t('settings.credentials.secretPlaceholder')}
-                  aria-label={t('settings.credentials.secretPlaceholder')}
-                  onChange={(ev) => setSecretValue(ev.currentTarget.value)}
-                  onKeyDown={(ev) => {
-                    if (ev.key === 'Enter') {
-                      ev.preventDefault();
-                      void handleAddBinding();
-                    }
-                  }}
-                />
-                <ArcButton
+              <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, width: '100%' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <PasswordField
+                    label={t('settings.credentials.secretLabel')}
+                    className="hi0-macset__mono"
+                    value={secretValue}
+                    disabled={saving}
+                    autoComplete="off"
+                    placeholder={t('settings.credentials.secretPlaceholder')}
+                    messages={{
+                      showPassword: t('settings.agent.showKey'),
+                      hidePassword: t('settings.agent.hideKey'),
+                    }}
+                    onChange={(ev) => setSecretValue(ev.currentTarget.value)}
+                    onKeyDown={(ev) => {
+                      if (ev.key === 'Enter') {
+                        ev.preventDefault();
+                        void handleAddBinding();
+                      }
+                    }}
+                  />
+                </div>
+                <Button
                   size="sm"
                   variant="primary"
                   loading={saving}
@@ -302,16 +303,14 @@ export function CredentialBindingsSection({
                   onClick={() => void handleAddBinding()}
                 >
                   {t('settings.credentials.add')}
-                </ArcButton>
+                </Button>
               </div>
             </div>
           ) : null}
 
           {errorMsg ? (
             <div className="hi0-macset__row">
-              <span className="hi0-macset__row-sub" role="alert" style={{ color: 'var(--hi0-danger)' }}>
-                {errorMsg}
-              </span>
+              <Alert tone="danger" title={errorMsg} />
             </div>
           ) : null}
         </div>

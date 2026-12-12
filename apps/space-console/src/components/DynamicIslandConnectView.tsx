@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useReducedMotion } from 'motion/react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Bot, Check, ChevronLeft, Copy, LoaderCircle, Plus, X } from 'lucide-react';
 import { Hi0Wordmark } from './Hi0BootLogo';
 import { useI18n } from '../i18n';
@@ -29,83 +28,6 @@ export interface DynamicIslandConnectViewProps {
   onAgentChanged?: () => void;
 }
 
-function SparklingBridgeCanvas({
-  connected,
-  reducedMotion,
-}: {
-  connected: boolean;
-  reducedMotion: boolean;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const connectedRef = useRef(connected);
-  connectedRef.current = connected;
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const w = 78;
-    const h = 32;
-    const particles = Array.from({ length: 16 }, (_, i) => ({
-      x: (i / 16 + 0.04) % 1,
-      y: 0.25 + ((i * 37) % 100) / 200,
-      vx: 0.24 + ((i * 17) % 100) / 380,
-      r: 1.0 + ((i * 23) % 100) / 90,
-      phase: i * 0.72,
-    }));
-
-    const drawFrame = (ts: number) => {
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-        canvas.width = w * dpr;
-        canvas.height = h * dpr;
-      }
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
-
-      const isConn = connectedRef.current;
-      const t = ts * 0.001;
-      for (const p of particles) {
-        if (!reducedMotion) {
-          p.x = (p.x + p.vx * 0.012) % 1;
-        }
-        const px = 8 + p.x * (w - 16);
-        const py = reducedMotion
-          ? h * 0.5
-          : h * 0.5 + Math.sin(p.x * Math.PI * 2 + t * 2.2 + p.phase) * 6.5 + (p.y - 0.5) * 7;
-        const edgeFade = Math.sin(p.x * Math.PI);
-        const twinkle = reducedMotion ? 0.75 : 0.42 + 0.58 * Math.sin(t * 4.6 + p.phase * 2.2);
-        const alpha = edgeFade * twinkle * (isConn ? 0.96 : 0.72);
-        ctx.fillStyle = isConn
-          ? `rgba(52, 211, 153, ${alpha.toFixed(3)})`
-          : `rgba(147, 197, 253, ${alpha.toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(px, py, p.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-    };
-
-    if (reducedMotion) {
-      drawFrame(0);
-      return;
-    }
-
-    let rafId = 0;
-    const loop = (ts: number) => {
-      drawFrame(ts);
-      rafId = window.requestAnimationFrame(loop);
-    };
-    rafId = window.requestAnimationFrame(loop);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [reducedMotion]);
-
-  return <canvas ref={canvasRef} className="hi0-di-bridge-canvas" aria-hidden="true" />;
-}
-
 function resolveOrbToneClass(avClass?: string): string {
   if (avClass === 'hi0-ob-av-claude') return 'hi0-di-orb--claude';
   if (avClass === 'hi0-ob-av-light') return 'hi0-di-orb--light';
@@ -119,7 +41,6 @@ export function DynamicIslandConnectView({
   onAgentChanged,
 }: DynamicIslandConnectViewProps) {
   const { t, locale } = useI18n();
-  const reducedMotion = useReducedMotion() ?? false;
 
   const [localClients, setLocalClients] = useState<HostMcpClientStatus[]>(clients);
   const [localCustomUsers, setLocalCustomUsers] = useState<IslandCustomAgentUser[]>(customUsers);
@@ -387,12 +308,16 @@ export function DynamicIslandConnectView({
         </div>
 
         <h3 className="hi0-di-custom__title">{t('drawer.connect.customTitle')}</h3>
-        <p className="hi0-di-custom__sub">{t('drawer.connect.customSub')}</p>
 
         <form className="hi0-di-custom__form" onSubmit={(ev) => void handleCreateCustom(ev)}>
+          <label className="hi0-sr-only" htmlFor="hi0-di-custom-agent-name">
+            {t('drawer.connect.customPlaceholder')}
+          </label>
           <input
+            id="hi0-di-custom-agent-name"
             type="text"
             className="hi0-di-custom__input"
+            aria-label={t('drawer.connect.customPlaceholder')}
             placeholder={t('drawer.connect.customPlaceholder')}
             value={customName}
             disabled={creatingCustom}
@@ -480,12 +405,12 @@ export function DynamicIslandConnectView({
         </button>
       </div>
 
-      {/* Sparkling visual connection bridge: [Hi0] ···✨··· [Active Client or Generic Bot] */}
+      {/* Static hairline visual connection bridge */}
       <div className="hi0-di-bridge" aria-hidden="true">
         <div className="hi0-di-bridge-tile hi0-di-bridge-tile--brand">
           <Hi0Wordmark style={{ height: 14, width: 'auto' }} />
         </div>
-        <SparklingBridgeCanvas connected={connectedCount > 0} reducedMotion={reducedMotion} />
+        <span className="hi0-di-bridge-line" data-connected={connectedCount > 0} aria-hidden="true" />
         {activePreviewMeta ? (
           <div className={`hi0-di-bridge-tile ${resolveOrbToneClass(activePreviewMeta.avClass)}`}>
             <img

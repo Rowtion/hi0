@@ -4,6 +4,7 @@ import { Check, ChevronDown, Globe } from 'lucide-react';
 import { selectSpaceDir } from '../chat/space-types';
 import { Hi0Wordmark } from '../components/Hi0BootLogo';
 import { SUPPORTED_LOCALES, useI18n } from '../i18n';
+import { Badge } from '../ui';
 import './onboarding.css';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
@@ -194,47 +195,67 @@ function formatSpeed(bps: number): string {
   return mbps >= 1 ? `${mbps.toFixed(1)} MB/s` : `${Math.round(bps / 1024)} KB/s`;
 }
 
-function resolveOverallPercent(snap: RuntimeBootstrapSnapshot | null, confirmed: boolean): number {
+export function resolveDownloadPercent(
+  snap: Pick<
+    RuntimeBootstrapSnapshot,
+    'phase' | 'ready' | 'downloadedBytes' | 'totalBytes' | 'percent'
+  > | null,
+  confirmed: boolean,
+): number | null {
+  if (!confirmed || !snap || snap.ready || snap.phase !== 'downloading') {
+    return null;
+  }
+  const hasRealBytes =
+    (Number.isFinite(snap.totalBytes) && snap.totalBytes > 0) ||
+    (Number.isFinite(snap.downloadedBytes) && snap.downloadedBytes > 0) ||
+    (Number.isFinite(snap.percent) && snap.percent > 0);
+  if (!hasRealBytes) {
+    return null;
+  }
+  return Math.max(0, Math.min(100, Math.round(snap.percent)));
+}
+
+function resolveWaveStepRatio(snap: RuntimeBootstrapSnapshot | null, confirmed: boolean): number {
   if (!confirmed) return 0;
-  if (!snap) return 4;
-  if (snap.ready || snap.phase === 'ready') return 100;
+  if (!snap) return 0.04;
+  if (snap.ready || snap.phase === 'ready') return 1;
   switch (snap.phase) {
     case 'idle':
     case 'checking':
-      return 6;
+      return 0.06;
     case 'need_container_cli':
-      return 12;
+      return 0.12;
     case 'starting_engine':
-      return 14;
+      return 0.14;
     case 'downloading': {
-      const p = Math.max(0, Math.min(100, snap.percent || 0));
-      return Math.round(14 + p * 0.7);
+      const p = resolveDownloadPercent(snap, confirmed) ?? 0;
+      return (14 + p * 0.7) / 100;
     }
     case 'verifying':
-      return 88;
+      return 0.88;
     case 'importing':
-      return 93;
+      return 0.93;
     case 'starting_vm':
-      return 97;
+      return 0.97;
     case 'error': {
       switch (snap.errorCode) {
         case 'VM_START_FAILED':
-          return 97;
+          return 0.97;
         case 'IMPORT_FAILED':
-          return 93;
+          return 0.93;
         case 'CHECKSUM_MISMATCH':
-          return 88;
+          return 0.88;
         case 'DOWNLOAD_FAILED':
         case 'MANIFEST_FETCH_FAILED': {
           const p = Math.max(0, Math.min(100, snap.percent || 0));
-          return Math.max(14, Math.min(84, Math.round(14 + p * 0.7)));
+          return Math.max(14, Math.min(84, Math.round(14 + p * 0.7))) / 100;
         }
         default:
-          return 12;
+          return 0.12;
       }
     }
     default:
-      return 8;
+      return 0.08;
   }
 }
 
@@ -826,8 +847,12 @@ export function Hi0Onboarding({
     }
   }, [isWslEngine, t, triggerBootstrapStart]);
 
-  const overallPct = useMemo(() => resolveOverallPercent(bootstrap, confirmed), [bootstrap, confirmed]);
-  const waveTarget = isReady ? 1.07 : confirmed ? Math.max(0.04, overallPct / 100) : 0;
+  const downloadPct = useMemo(
+    () => resolveDownloadPercent(bootstrap, confirmed),
+    [bootstrap, confirmed],
+  );
+  const waveRatio = useMemo(() => resolveWaveStepRatio(bootstrap, confirmed), [bootstrap, confirmed]);
+  const waveTarget = isReady ? 1.07 : confirmed ? Math.max(0.04, waveRatio) : 0;
 
   // Map real backend bootstrap phase into the 4 strictly progressive rows
   const phase = bootstrap?.phase ?? 'idle';
@@ -902,10 +927,27 @@ export function Hi0Onboarding({
   const downloadSpeed = formatSpeed(bootstrap?.speedBps ?? 0);
   const row1Sub =
     row1State === 'active'
-      ? downloadSpeed
-        ? `${Math.round(bootstrap?.percent ?? 0)}% · ${downloadSpeed}`
-        : `${Math.round(bootstrap?.percent ?? 0)}%`
+      ? downloadPct !== null
+        ? downloadSpeed
+          ? `${downloadPct}% · ${downloadSpeed}`
+          : `${downloadPct}%`
+        : downloadSpeed
       : '';
+
+  const phaseHeaderLabel =
+    phase === 'need_container_cli'
+      ? t('onboarding.os.subNeedInstall')
+      : phase === 'checking' || phase === 'starting_engine'
+        ? t('onboarding.os.subChecking')
+        : phase === 'downloading'
+          ? t('onboarding.os.taskDownload')
+          : phase === 'verifying'
+            ? t('onboarding.os.subVerifying')
+            : phase === 'importing'
+              ? t('onboarding.os.subImporting')
+              : phase === 'starting_vm'
+                ? t('onboarding.os.subBooting')
+                : '';
 
   const row2Sub =
     row2State === 'active'
@@ -1096,10 +1138,14 @@ export function Hi0Onboarding({
                   <span className="hi0-os-ob__card-title">{t('onboarding.os.cardTitle')}</span>
                   <div className="hi0-os-ob__header-right">
                     {isReady ? (
-                      <span className="hi0-os-ob__done-badge">{t('onboarding.os.doneBadge')}</span>
-                    ) : (
-                      <span className="hi0-os-ob__pct">{overallPct}%</span>
-                    )}
+                      <Badge size="sm" tone="success">
+                        {t('onboarding.os.doneBadge')}
+                      </Badge>
+                    ) : downloadPct !== null ? (
+                      <span className="hi0-os-ob__pct">{downloadPct}%</span>
+                    ) : phaseHeaderLabel ? (
+                      <span className="hi0-os-ob__phase-label">{phaseHeaderLabel}</span>
+                    ) : null}
                   </div>
                 </div>
 
@@ -1261,6 +1307,7 @@ export function Hi0Onboarding({
               <input
                 type="text"
                 className="hi0-os-ob__ws-input"
+                aria-label={t('onboarding.os.wsPrefix')}
                 value={draftDir}
                 onChange={(ev) => setDraftDir(ev.target.value)}
                 onKeyDown={(ev) => {

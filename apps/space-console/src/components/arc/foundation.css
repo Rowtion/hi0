@@ -5,37 +5,37 @@
  */
 .arc-ui {
   color-scheme: light;
-  --background: var(--hi0-canvas, #F2F5F9);
+  --background: var(--hi0-canvas, #F9F9FA);
   --surface: var(--hi0-card, #FFFFFF);
   --surface-raised: var(--hi0-control, #FFFFFF);
-  --surface-muted: var(--hi0-sunken, #E7ECF3);
-  --foreground: var(--hi0-ink, #1A2B3C);
-  --text-secondary: var(--hi0-ink-secondary, #4E5E70);
-  --text-muted: var(--hi0-ink-tertiary, #59697B);
-  --border: var(--hi0-border, rgba(26, 48, 69, 0.075));
-  --border-subtle: var(--hi0-border-subtle, rgba(26, 48, 69, 0.035));
-  --border-strong: var(--hi0-border-strong, rgba(26, 48, 69, 0.16));
+  --surface-muted: var(--hi0-sunken, #EDEEF0);
+  --foreground: var(--hi0-ink, #1C1F26);
+  --text-secondary: var(--hi0-ink-secondary, #525866);
+  --text-muted: var(--hi0-ink-tertiary, #6E7685);
+  --border: var(--hi0-border, rgba(17, 19, 24, 0.085));
+  --border-subtle: var(--hi0-border-subtle, rgba(17, 19, 24, 0.045));
+  --border-strong: var(--hi0-border-strong, rgba(17, 19, 24, 0.16));
   --accent: var(--hi0-accent, #1868C4);
   --accent-strong: var(--hi0-accent-hover, #1459AC);
   --accent-subtle: var(--hi0-accent-soft, #EBF2FE);
   --accent-foreground: var(--hi0-accent-on, #FFFFFF);
   --control-on: var(--hi0-accent, #1868C4);
   --control-glyph: var(--hi0-accent-on, #FFFFFF);
-  --control-track: #D5DCE6;
-  --control-track-hover: #C3CDD9;
+  --control-track: #D6D9DF;
+  --control-track-hover: #C6CAD2;
   --control-thumb: #FFFFFF;
   --control-thumb-on: #FFFFFF;
-  --control-thumb-shadow: 0 0 0 0.5px rgba(26, 48, 69, 0.08), 0 1px 2px rgba(26, 48, 69, 0.16), 0 2px 4px rgba(26, 48, 69, 0.06);
+  --control-thumb-shadow: 0 0 0 0.5px rgba(17, 19, 24, 0.08), 0 1px 2px rgba(17, 19, 24, 0.16), 0 2px 4px rgba(17, 19, 24, 0.06);
   --control-on-subtle: color-mix(in oklab, var(--control-on) 12%, transparent);
   --control-fill: var(--control-on);
   --focus-ring: var(--hi0-accent, #1868C4);
   --focus-outline: var(--focus-accent, var(--hi0-accent, #1868C4));
   --success: var(--hi0-success, #16803F);
-  --warning: var(--hi0-warning, #B5660A);
+  --warning: var(--hi0-warning, #A65D08);
   --danger: var(--hi0-danger, #C93838);
-  --shadow-resting: var(--hi0-shadow-resting, inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 2px 5px rgba(26, 48, 69, 0.025), 0 14px 36px rgba(26, 48, 69, 0.045));
-  --shadow-raised: var(--hi0-shadow-raised, inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 3px 8px rgba(26, 48, 69, 0.025), 0 26px 72px rgba(26, 48, 69, 0.068));
-  --shadow-floating: var(--hi0-shadow-float, inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 12px 28px rgba(26, 48, 69, 0.06), 0 36px 84px rgba(26, 48, 69, 0.10));
+  --shadow-resting: var(--hi0-shadow-resting, inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 2px 5px rgba(17, 19, 24, 0.025), 0 14px 36px rgba(17, 19, 24, 0.045));
+  --shadow-raised: var(--hi0-shadow-raised, inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 3px 8px rgba(17, 19, 24, 0.025), 0 26px 72px rgba(17, 19, 24, 0.068));
+  --shadow-floating: var(--hi0-shadow-float, inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 12px 28px rgba(17, 19, 24, 0.06), 0 36px 84px rgba(17, 19, 24, 0.10));
 
   /* Spacing & Desktop HIG 2.0 Geometry */
   --space-1: 4px;

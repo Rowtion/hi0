@@ -16,6 +16,8 @@ const KNOWN_MCP_TOOLS = new Set([
   'hi0_search',
   'hi0_execute',
   'hi0_screenshot',
+  'hi0_present',
+  'hi0_present_rpc',
 ]);
 
 /**

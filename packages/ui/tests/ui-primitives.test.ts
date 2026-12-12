@@ -402,3 +402,20 @@ test('All UI SDK controllers and Agent Bridge helpers are exported', () => {
     assert.equal(typeof fn, 'function');
   }
 });
+
+test('Cloud & Abyss @hi0/ui CSS enforces system-dark @media fallback, zero idle standby breathing, and desktop control scale', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { dirname, resolve } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const here = dirname(fileURLToPath(import.meta.url));
+  const baseCss = readFileSync(resolve(here, '../src/styles/base.css'), 'utf8');
+  const extendedCss = readFileSync(resolve(here, '../src/styles/extended.css'), 'utf8');
+  const signatureCss = readFileSync(resolve(here, '../src/styles/signature.css'), 'utf8');
+
+  assert.match(baseCss, /@media\s*\(prefers-color-scheme:\s*dark\)/);
+  assert.match(extendedCss, /@media\s*\(prefers-color-scheme:\s*dark\)/);
+  assert.match(signatureCss, /@media\s*\(prefers-color-scheme:\s*dark\)/);
+  assert.doesNotMatch(baseCss, /#1a2b3c/i);
+  assert.doesNotMatch(signatureCss, /animation:\s*hui-standby-breathe/);
+  assert.doesNotMatch(signatureCss, /min-height:\s*50px/);
+});

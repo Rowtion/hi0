@@ -6,7 +6,7 @@
   width: 100%;
   height: 100%;
   min-height: 0;
-  background-color: var(--hi0-bg-subtle, #f6f7f9);
+  background-color: var(--hi0-canvas, #f9f9fa);
 }
 
 /* Top Minimal Sort + Host File Manager Bar */
@@ -110,28 +110,17 @@
   border-color: var(--hi0-border-strong, rgba(17, 19, 24, 0.18));
 }
 
-/* Bounded Whiteboard Scroll Surface (Vertical Infinite Scroll, Dot-Matrix Paper Feel) */
+/* Bounded Whiteboard Scroll Surface (Pure Solid Matte Canvas — zero dot-matrix noise) */
 .hi0-outboard-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  background-color: var(--hi0-bg-subtle, #f6f7f9);
-  background-image: radial-gradient(
-    circle,
-    color-mix(in srgb, var(--hi0-ink, #1c1f26) 11%, transparent) 1px,
-    transparent 1px
-  );
-  background-size: 22px 22px;
+  background-color: var(--hi0-canvas, #f9f9fa);
 }
 
 :root[data-theme='dark'] .hi0-outboard-scroll {
-  background-color: var(--hi0-bg, #111318);
-  background-image: radial-gradient(
-    circle,
-    rgba(255, 255, 255, 0.075) 1px,
-    transparent 1px
-  );
+  background-color: var(--hi0-canvas, #05070a);
 }
 
 .hi0-outboard-inner {
@@ -171,9 +160,10 @@
 
 .hi0-outboard-group__count {
   font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   font-weight: 500;
-  opacity: 0.65;
+  color: var(--hi0-ink-tertiary, #616775);
 }
 
 /* Strictly 4-Column Grid on Standard Desktop Window */
@@ -248,10 +238,9 @@
   gap: 2px;
   padding: 2px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--hi0-card, #ffffff) 92%, transparent);
-  border: 1px solid var(--hi0-border, rgba(17, 19, 24, 0.11));
-  backdrop-filter: blur(10px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  background: var(--hi0-control, #ffffff);
+  border: 1px solid var(--hi0-border, rgba(17, 19, 24, 0.085));
+  box-shadow: var(--hi0-shadow-resting, 0 4px 12px rgba(0, 0, 0, 0.12));
   opacity: 0;
   pointer-events: none;
   transform: translateY(-2px);
@@ -286,11 +275,11 @@
 }
 
 .hi0-outboard-act-btn[data-copied='true'] {
-  color: #1f8a52;
+  color: var(--hi0-success, #16803f);
 }
 
 :root[data-theme='dark'] .hi0-outboard-act-btn[data-copied='true'] {
-  color: #4cc38a;
+  color: var(--hi0-success, #2bc268);
 }
 
 /* Card Upper Preview Stage (Fixed Crisp Aspect Height) */
@@ -427,29 +416,22 @@
   left: 8px;
   bottom: 8px;
   font-size: 10px;
-  font-weight: 620;
+  font-weight: 600;
   padding: 2px 6px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--hi0-card, #ffffff) 92%, transparent);
-  border: 1px solid var(--hi0-border-subtle, rgba(17, 19, 24, 0.09));
+  border-radius: 6px;
+  background: var(--hi0-card, #ffffff);
+  border: 1px solid var(--hi0-border, rgba(17, 19, 24, 0.085));
   color: var(--hi0-ink-secondary, #525866);
-  backdrop-filter: blur(8px);
 }
 
 .hi0-outboard-type-pill[data-tone='web'] {
-  color: var(--hi0-accent, #1868c4);
+  color: var(--hi0-accent-text, var(--hi0-accent, #1868c4));
 }
 .hi0-outboard-type-pill[data-tone='pdf'] {
-  color: #d4382c;
+  color: var(--hi0-danger, #c93838);
 }
 .hi0-outboard-type-pill[data-tone='data'] {
-  color: #218358;
-}
-:root[data-theme='dark'] .hi0-outboard-type-pill[data-tone='pdf'] {
-  color: #ff7b70;
-}
-:root[data-theme='dark'] .hi0-outboard-type-pill[data-tone='data'] {
-  color: #5fd19a;
+  color: var(--hi0-success, #16803f);
 }
 
 /* Card Lower Body: Human-Readable Title + Owner & Time */
@@ -493,6 +475,7 @@
 
 .hi0-outboard-time {
   font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
   font-size: 10.5px;
   flex-shrink: 0;
 }

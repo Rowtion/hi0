@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import type { LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import { openInFinder } from '../chat/space-types';
-import { useI18n } from '../i18n';
+import { useI18n, type MessageKey } from '../i18n';
 import { detectClientHostOs } from '../lib/host-platform';
 import {
   ACTIVITY_IMAGE_EXTS,
@@ -20,6 +20,7 @@ import {
   normalizeWorkspaceRel,
 } from '../native-apps/activity-helpers';
 import { classifyWorkspaceFile } from '../native-apps/file-types';
+import { Badge, Button, Tooltip } from '../ui';
 import './space-outputs-board.css';
 
 export type OutputSortMode = 'created' | 'modified' | 'user' | 'type';
@@ -64,19 +65,19 @@ function classifyDeliverableKind(name: string): DeliverableKind {
 
 function deliverableKindMeta(
   kind: DeliverableKind,
-  isZh: boolean,
+  t: (key: MessageKey) => string,
 ): { label: string; color: string; order: number } {
   switch (kind) {
     case 'web':
-      return { label: isZh ? '网页' : 'Web Pages', color: '#1868c4', order: 0 };
+      return { label: t('outputs.kind.web'), color: '#1868c4', order: 0 };
     case 'image':
-      return { label: isZh ? '图片' : 'Images', color: '#d97706', order: 1 };
+      return { label: t('outputs.kind.image'), color: '#d97706', order: 1 };
     case 'doc':
-      return { label: isZh ? '文档' : 'Documents', color: '#6e56cf', order: 2 };
+      return { label: t('outputs.kind.doc'), color: '#6e56cf', order: 2 };
     case 'data':
-      return { label: isZh ? '数据' : 'Data', color: '#218358', order: 3 };
+      return { label: t('outputs.kind.data'), color: '#218358', order: 3 };
     default:
-      return { label: isZh ? '其他' : 'Other', color: '#6b7280', order: 4 };
+      return { label: t('outputs.kind.other'), color: '#6b7280', order: 4 };
   }
 }
 
@@ -127,32 +128,23 @@ function timeBucket(
   ms: number,
   todayStart: number,
   yesterdayStart: number,
-  isZh: boolean,
+  t: (key: MessageKey) => string,
 ): { id: string; label: string; color: string; order: number } {
   if (ms >= todayStart) {
-    return { id: 'today', label: isZh ? '今天' : 'Today', color: '#1868c4', order: 0 };
+    return { id: 'today', label: t('outputs.time.today'), color: '#1868c4', order: 0 };
   }
   if (ms >= yesterdayStart) {
-    return { id: 'yesterday', label: isZh ? '昨天' : 'Yesterday', color: '#d97706', order: 1 };
+    return { id: 'yesterday', label: t('outputs.time.yesterday'), color: '#d97706', order: 1 };
   }
-  return { id: 'earlier', label: isZh ? '更早' : 'Earlier', color: '#6b7280', order: 2 };
+  return { id: 'earlier', label: t('outputs.time.earlier'), color: '#6b7280', order: 2 };
 }
 
-function hostFileManagerLabel(isZh: boolean): { open: string; reveal: string } {
+function hostFileManagerLabel(t: (key: MessageKey) => string): { open: string; reveal: string } {
   const os = detectClientHostOs();
-  if (os === 'windows') {
-    return isZh
-      ? { open: '在资源管理器打开', reveal: '在资源管理器显示' }
-      : { open: 'Open in Explorer', reveal: 'Reveal in Explorer' };
-  }
   if (os === 'linux') {
-    return isZh
-      ? { open: '在文件管理器打开', reveal: '在文件管理器显示' }
-      : { open: 'Open Folder', reveal: 'Show in Folder' };
+    return { open: t('outputs.host.openFolder'), reveal: t('outputs.host.revealFolder') };
   }
-  return isZh
-    ? { open: '在 Finder 打开', reveal: '在 Finder 显示' }
-    : { open: 'Open in Finder', reveal: 'Reveal in Finder' };
+  return { open: t('outputs.host.openFinder'), reveal: t('outputs.host.revealFinder') };
 }
 
 export function SpaceOutputsBoard({
@@ -163,9 +155,8 @@ export function SpaceOutputsBoard({
   onRemoveOutput,
   onOpenHostFileManager,
 }: SpaceOutputsBoardProps) {
-  const { locale } = useI18n();
-  const isZh = locale.startsWith('zh');
-  const hostOsLabels = useMemo(() => hostFileManagerLabel(isZh), [isZh]);
+  const { locale, t } = useI18n();
+  const hostOsLabels = useMemo(() => hostFileManagerLabel(t), [t, locale]);
 
   const [copiedRel, setCopiedRel] = useState<string | null>(null);
   const [snippets, setSnippets] = useState<Record<string, string>>({});
@@ -185,7 +176,7 @@ export function SpaceOutputsBoard({
       const sorted = list.slice().sort((a, b) => getTs(b) - getTs(a));
       const map = new Map<string, { order: number; group: BoardGroup }>();
       for (const item of sorted) {
-        const b = timeBucket(getTs(item), todayStart, yesterdayStart, isZh);
+        const b = timeBucket(getTs(item), todayStart, yesterdayStart, t);
         let entry = map.get(b.id);
         if (!entry) {
           entry = { order: b.order, group: { id: b.id, label: b.label, color: b.color, items: [] } };
@@ -206,7 +197,7 @@ export function SpaceOutputsBoard({
       const map = new Map<string, BoardGroup>();
       for (const item of sorted) {
         const uid = item.ownerUserId || item.ownerDisplayName || '__unknown__';
-        const label = item.ownerDisplayName || (isZh ? '未标注 Agent' : 'Agent');
+        const label = item.ownerDisplayName || t('outputs.ownerFallback');
         const color = item.ownerColor || '#1868c4';
         let g = map.get(uid);
         if (!g) {
@@ -226,7 +217,7 @@ export function SpaceOutputsBoard({
     const map = new Map<DeliverableKind, { order: number; group: BoardGroup }>();
     for (const item of sorted) {
       const kind = classifyDeliverableKind(item.name);
-      const meta = deliverableKindMeta(kind, isZh);
+      const meta = deliverableKindMeta(kind, t);
       let entry = map.get(kind);
       if (!entry) {
         entry = {
@@ -241,7 +232,7 @@ export function SpaceOutputsBoard({
       .sort((a, b) => a.order - b.order)
       .map((x) => x.group);
     return { groups: gs, orderedFlat: gs.flatMap((g) => g.items) };
-  }, [outputs, sortMode, isZh]);
+  }, [outputs, sortMode, t, locale]);
 
   // Lazily load concise text previews for doc/data deliverables
   useEffect(() => {
@@ -324,14 +315,10 @@ export function SpaceOutputsBoard({
           </div>
           <div className="hi0-outboard-empty__title">{emptyTitle}</div>
           {onOpenHostFileManager ? (
-            <button
-              type="button"
-              className="hi0-outboard-os-btn"
-              onClick={onOpenHostFileManager}
-            >
+            <Button size="sm" variant="secondary" onClick={onOpenHostFileManager}>
               <FolderOpen size={13} aria-hidden="true" />
               <span>{hostOsLabels.open}</span>
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>
@@ -365,22 +352,20 @@ export function SpaceOutputsBoard({
                     : item.mtimeMs || item.createdAtMs || 0;
                 const snippet = snippets[rel];
                 const isCopied = copiedRel === rel;
-                const pillTone =
+                const badgeTone: 'info' | 'danger' | 'success' | 'neutral' =
                   kind === 'web'
-                    ? 'web'
+                    ? 'info'
                     : ext === 'PDF'
-                      ? 'pdf'
+                      ? 'danger'
                       : kind === 'data'
-                        ? 'data'
+                        ? 'success'
                         : 'neutral';
                 const pillText =
                   kind === 'web'
-                    ? isZh
-                      ? '网页'
-                      : 'Web'
+                    ? t('outputs.kind.webShort')
                     : kind === 'image'
-                      ? ext || (isZh ? '图片' : 'IMG')
-                      : ext || (isZh ? '文档' : 'DOC');
+                      ? ext || t('outputs.kind.imageShort')
+                      : ext || t('outputs.kind.docShort');
 
                 return (
                   <div
@@ -404,41 +389,44 @@ export function SpaceOutputsBoard({
                       data-copied={isCopied}
                       onClick={(ev) => ev.stopPropagation()}
                     >
-                      <button
-                        type="button"
-                        className="hi0-outboard-act-btn"
-                        data-copied={isCopied}
-                        title={isCopied ? (isZh ? '已复制路径' : 'Copied') : isZh ? '复制路径' : 'Copy path'}
-                        aria-label={isZh ? '复制路径' : 'Copy path'}
-                        onClick={() => handleCopyPath(rel)}
-                      >
-                        {isCopied ? (
-                          <Check size={12.5} aria-hidden="true" />
-                        ) : (
-                          <Copy size={12.5} aria-hidden="true" />
-                        )}
-                      </button>
-                      {onOpenHostFileManager ? (
+                      <Tooltip content={isCopied ? t('outputs.copiedPath') : t('outputs.copyPath')}>
                         <button
                           type="button"
                           className="hi0-outboard-act-btn"
-                          title={hostOsLabels.reveal}
-                          aria-label={hostOsLabels.reveal}
-                          onClick={() => void openInFinder(rel)}
+                          data-copied={isCopied}
+                          aria-label={t('outputs.copyPath')}
+                          onClick={() => handleCopyPath(rel)}
                         >
-                          <FolderOpen size={12.5} aria-hidden="true" />
+                          {isCopied ? (
+                            <Check size={12.5} aria-hidden="true" />
+                          ) : (
+                            <Copy size={12.5} aria-hidden="true" />
+                          )}
                         </button>
+                      </Tooltip>
+                      {onOpenHostFileManager ? (
+                        <Tooltip content={hostOsLabels.reveal}>
+                          <button
+                            type="button"
+                            className="hi0-outboard-act-btn"
+                            aria-label={hostOsLabels.reveal}
+                            onClick={() => void openInFinder(rel)}
+                          >
+                            <FolderOpen size={12.5} aria-hidden="true" />
+                          </button>
+                        </Tooltip>
                       ) : null}
                       {onRemoveOutput ? (
-                        <button
-                          type="button"
-                          className="hi0-outboard-act-btn"
-                          title={isZh ? '从产出库移除' : 'Remove from Outputs'}
-                          aria-label={isZh ? '从产出库移除' : 'Remove from Outputs'}
-                          onClick={() => onRemoveOutput(item)}
-                        >
-                          <X size={12.5} aria-hidden="true" />
-                        </button>
+                        <Tooltip content={t('outputs.remove')}>
+                          <button
+                            type="button"
+                            className="hi0-outboard-act-btn"
+                            aria-label={t('outputs.remove')}
+                            onClick={() => onRemoveOutput(item)}
+                          >
+                            <X size={12.5} aria-hidden="true" />
+                          </button>
+                        </Tooltip>
                       ) : null}
                     </div>
 
@@ -467,9 +455,9 @@ export function SpaceOutputsBoard({
                             <span className="hi0-outboard-web__hint">{item.name}</span>
                           </div>
                         </div>
-                        <span className="hi0-outboard-type-pill" data-tone={pillTone}>
+                        <Badge size="sm" tone={badgeTone} className="hi0-outboard-type-pill">
                           {pillText}
-                        </span>
+                        </Badge>
                       </div>
                     ) : (
                       <div className="hi0-outboard-stage">
@@ -502,9 +490,9 @@ export function SpaceOutputsBoard({
                             </div>
                           )}
                         </div>
-                        <span className="hi0-outboard-type-pill" data-tone={pillTone}>
+                        <Badge size="sm" tone={badgeTone} className="hi0-outboard-type-pill">
                           {pillText}
-                        </span>
+                        </Badge>
                       </div>
                     )}
 

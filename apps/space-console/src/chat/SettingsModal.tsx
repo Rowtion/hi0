@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { ArcBadge, ArcButton } from '../ui/arc';
+import { Badge, Button } from '../ui';
 import { Hi0Wordmark } from '../components/Hi0BootLogo';
 import { RollingNumber } from '../components/MotionPrimitives';
 import {
@@ -452,7 +452,6 @@ export function SettingsModal({
 
                       {!demoMode
                         ? (() => {
-                            const isZh = locale === 'zh-Hans';
                             const canSelf = Boolean(updateInfo?.canSelfUpdate || hubSelfUpdate);
                             const upPhase = inAppUpdater?.phase ?? 'idle';
                             const upBusy =
@@ -461,37 +460,35 @@ export function SettingsModal({
                               upPhase === 'applying';
                             const upSpeed = inAppUpdater ? formatUpdateSpeed(inAppUpdater.speedBps) : '';
                             const statusText = checkingUpdate
-                              ? isZh
-                                ? '检查中…'
-                                : 'Checking…'
+                              ? t('settings.update.checking')
                               : upPhase === 'downloading'
-                                ? isZh
-                                  ? `下载中 ${inAppUpdater?.percent ?? 0}%${upSpeed ? ` · ${upSpeed}` : ''}`
-                                  : `Downloading ${inAppUpdater?.percent ?? 0}%${upSpeed ? ` · ${upSpeed}` : ''}`
+                                ? upSpeed
+                                  ? t('settings.update.downloadingSpeed', {
+                                      percent: inAppUpdater?.percent ?? 0,
+                                      speed: upSpeed,
+                                    })
+                                  : t('settings.update.downloading', {
+                                      percent: inAppUpdater?.percent ?? 0,
+                                    })
                                 : upPhase === 'verifying'
-                                  ? isZh
-                                    ? '正在校验签名…'
-                                    : 'Verifying…'
+                                  ? t('settings.update.verifying')
                                   : upPhase === 'ready_to_restart'
-                                    ? isZh
-                                      ? `v${inAppUpdater?.targetVersion ?? updateInfo?.latestVersion ?? ''} 已就绪`
-                                      : `v${inAppUpdater?.targetVersion ?? updateInfo?.latestVersion ?? ''} ready`
+                                    ? t('settings.update.readyVersion', {
+                                        version:
+                                          inAppUpdater?.targetVersion ?? updateInfo?.latestVersion ?? '',
+                                      })
                                     : upPhase === 'applying'
-                                      ? isZh
-                                        ? '正在重启安装…'
-                                        : 'Restarting…'
+                                      ? t('settings.update.restarting')
                                       : upPhase === 'error'
-                                        ? isZh
-                                          ? '更新失败，请重试'
-                                          : 'Update failed'
+                                        ? t('settings.update.failed')
                                         : updateInfo?.updateAvailable && updateInfo.latestVersion
-                                          ? isZh
-                                            ? `新版本 v${updateInfo.latestVersion}`
-                                            : `v${updateInfo.latestVersion} available`
+                                          ? t('settings.update.availableVersion', {
+                                              version: updateInfo.latestVersion,
+                                            })
                                           : updateInfo?.ok
-                                            ? isZh
-                                              ? `已是最新 v${updateInfo.currentVersion}`
-                                              : `Up to date · v${updateInfo.currentVersion}`
+                                            ? t('settings.update.upToDateVersion', {
+                                                version: updateInfo.currentVersion,
+                                              })
                                             : `v${updateInfo?.currentVersion ?? HI0_OS_VERSION}`;
                             const hasAvail = Boolean(
                               updateInfo?.updateAvailable && updateInfo.latestVersion,
@@ -504,16 +501,12 @@ export function SettingsModal({
                                       <RefreshCw size={13} aria-hidden="true" />
                                     </span>
                                     <span className="hi0-macset__row-title">
-                                      {isZh ? '软件更新' : 'Software Update'}
+                                      {t('settings.update.title')}
                                     </span>
                                     {hasAvail ? (
-                                      <span
-                                        className="hi0-macset__nav-badge hi0-macset__nav-badge--alert"
-                                        style={{ marginLeft: 4 }}
-                                        aria-hidden="true"
-                                      >
+                                      <Badge size="sm" tone="danger">
                                         1
-                                      </span>
+                                      </Badge>
                                     ) : null}
                                   </span>
                                   <span className="hi0-macset__row-right" style={{ gap: 10 }}>
@@ -521,13 +514,13 @@ export function SettingsModal({
                                       {statusText}
                                     </span>
                                     {canSelf && upPhase === 'ready_to_restart' ? (
-                                      <ArcButton
+                                      <Button
                                         size="sm"
                                         variant="primary"
                                         onClick={() => void applyInAppUpdate()}
                                       >
-                                        {isZh ? '重启并更新' : 'Restart to Update'}
-                                      </ArcButton>
+                                        {t('settings.update.restartAction')}
+                                      </Button>
                                     ) : hasAvail && updateInfo ? (
                                       canSelf ? (
                                         <button
@@ -567,20 +560,18 @@ export function SettingsModal({
                                           >
                                             {upPhase === 'downloading' ? (
                                               <>
-                                                {isZh ? '更新中 ' : 'Updating '}
+                                                {t('settings.update.updatingPrefix')}
                                                 <RollingNumber value={`${inAppUpdater?.percent ?? 0}%`} />
                                               </>
                                             ) : upBusy ? (
-                                              isZh ? '校验中…' : 'Verifying…'
-                                            ) : isZh ? (
-                                              '立即更新'
+                                              t('settings.update.verifying')
                                             ) : (
-                                              'Update Now'
+                                              t('settings.update.updateNow')
                                             )}
                                           </span>
                                         </button>
                                       ) : (
-                                        <ArcButton
+                                        <Button
                                           size="sm"
                                           variant="primary"
                                           onClick={() =>
@@ -589,18 +580,18 @@ export function SettingsModal({
                                             )
                                           }
                                         >
-                                          {isZh ? '下载更新' : 'Download'}
-                                        </ArcButton>
+                                          {t('settings.update.downloadAction')}
+                                        </Button>
                                       )
                                     ) : (
-                                      <ArcButton
+                                      <Button
                                         size="sm"
                                         variant="secondary"
                                         disabled={checkingUpdate}
                                         onClick={() => void handleCheckUpdate(true)}
                                       >
-                                        {isZh ? '检查更新' : 'Check'}
-                                      </ArcButton>
+                                        {t('settings.update.checkAction')}
+                                      </Button>
                                     )}
                                   </span>
                                 </div>
@@ -688,7 +679,7 @@ export function SettingsModal({
                               </span>
                               <span className="hi0-macset__row-text" style={{ minWidth: 0 }}>
                                 <span className="hi0-macset__row-title">
-                                  {locale.startsWith('zh') ? '工作区目录' : 'Workspace Folder'}
+                                  {t('settings.general.workspaceFolder')}
                                 </span>
                                 <span
                                   className="hi0-macset__row-sub hi0-macset__mono"
@@ -706,16 +697,16 @@ export function SettingsModal({
                             </span>
                             <span className="hi0-macset__row-right" style={{ gap: 6 }}>
                               {onOpenSpaceFinder ? (
-                                <ArcButton size="sm" variant="secondary" onClick={onOpenSpaceFinder}>
-                                  {locale.startsWith('zh') ? '打开' : 'Open'}
-                                </ArcButton>
+                                <Button size="sm" variant="secondary" onClick={onOpenSpaceFinder}>
+                                  {t('settings.general.openFolder')}
+                                </Button>
                               ) : null}
                               {onChangeSpaceDir &&
                               typeof window !== 'undefined' &&
                               typeof window.hi0Native?.pickFolder === 'function' ? (
-                                <ArcButton size="sm" variant="secondary" onClick={onChangeSpaceDir}>
-                                  {locale.startsWith('zh') ? '更改…' : 'Change…'}
-                                </ArcButton>
+                                <Button size="sm" variant="secondary" onClick={onChangeSpaceDir}>
+                                  {t('settings.general.changeFolder')}
+                                </Button>
                               ) : null}
                             </span>
                           </div>
@@ -731,7 +722,7 @@ export function SettingsModal({
                             </span>
                           </span>
                           <span className="hi0-macset__row-right">
-                            <ArcBadge size="sm" tone={firewallActive ? 'success' : 'neutral'}>
+                            <Badge size="sm" tone={firewallActive ? 'success' : 'neutral'}>
                               {firewallActive
                                 ? blockedCidrs.length > 0
                                   ? t('settings.security.firewallEnabledCidrs', {
@@ -739,7 +730,7 @@ export function SettingsModal({
                                     })
                                   : t('settings.security.firewallEnabled')
                                 : t('settings.security.firewallDisabled')}
-                            </ArcBadge>
+                            </Badge>
                           </span>
                         </div>
                       </div>
@@ -751,7 +742,7 @@ export function SettingsModal({
                           <span className="hi0-macset__row-title">
                             {t('settings.general.resetContainer')}
                           </span>
-                          <ArcButton
+                          <Button
                             size="sm"
                             variant="danger"
                             disabled={resetting}
@@ -763,7 +754,7 @@ export function SettingsModal({
                                 ? t('settings.general.resetting')
                                 : t('settings.general.resetButton')}
                             </span>
-                          </ArcButton>
+                          </Button>
                         </div>
 
                         <AnimatePresence initial={false}>
@@ -807,15 +798,15 @@ export function SettingsModal({
                                   </div>
                                 </div>
                                 <div className="hi0-macset__inline-confirm-actions">
-                                  <ArcButton
+                                  <Button
                                     size="sm"
                                     variant="secondary"
                                     disabled={resetting}
                                     onClick={() => setResetConfirmOpen(false)}
                                   >
                                     {t('common.cancel')}
-                                  </ArcButton>
-                                  <ArcButton
+                                  </Button>
+                                  <Button
                                     size="sm"
                                     variant="danger"
                                     loading={resetting}
@@ -826,7 +817,7 @@ export function SettingsModal({
                                   >
                                     <RotateCcw size={13} aria-hidden="true" />
                                     <span>{t('settings.general.resetConfirmAction')}</span>
-                                  </ArcButton>
+                                  </Button>
                                 </div>
                               </div>
                             </motion.div>
@@ -847,9 +838,9 @@ export function SettingsModal({
                       <div className="hi0-macset__about-name">Hi0 Computer</div>
                       <div className="hi0-macset__about-ver">
                         <span className="hi0-macset__mono">v{HI0_OS_VERSION}</span>
-                        <ArcBadge size="sm" tone="info">
+                        <Badge size="sm" tone="info">
                           {t('settings.about.betaTag')}
-                        </ArcBadge>
+                        </Badge>
                       </div>
                     </div>
                     <div className="hi0-macset__group">

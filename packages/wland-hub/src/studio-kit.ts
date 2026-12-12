@@ -18,23 +18,23 @@
 export const HI0_STUDIO_KIT_CSS = `/* Hi0 Studio Kit v2 — Cloud & Abyss Matte Grammar */
 :root {
   --hi0-bg: #0b0e13;
-  --hi0-stage: #07090d;
+  --hi0-stage: #05070a;
   --hi0-surface: #0b0e13;
-  --hi0-surface-solid: #0f131a;
-  --hi0-control: #1b2230;
-  --hi0-control-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(196, 226, 248, 0.1);
-  --hi0-capsule: rgba(15, 19, 26, 0.94);
-  --hi0-capsule-hover: #1a212e;
-  --hi0-sunken: #11161f;
-  --hi0-sunken-hover: #151c27;
-  --hi0-fg: #f4f7fb;
+  --hi0-surface-solid: #0b0e13;
+  --hi0-control: #121720;
+  --hi0-control-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(196, 226, 248, 0.14);
+  --hi0-capsule: #121720;
+  --hi0-capsule-hover: #181f2b;
+  --hi0-sunken: #0e131b;
+  --hi0-sunken-hover: #181f2b;
+  --hi0-fg: #eaf0f7;
   --hi0-muted: #92a2b4;
-  --hi0-faint: #647488;
-  --hi0-border: rgba(196, 226, 248, 0.085);
-  --hi0-border-subtle: rgba(196, 226, 248, 0.055);
+  --hi0-faint: #7e8fa3;
+  --hi0-border: rgba(196, 226, 248, 0.08);
+  --hi0-border-subtle: rgba(196, 226, 248, 0.045);
   --hi0-track: rgba(196, 226, 248, 0.14);
-  --hi0-track-fill: #dce5f0;
-  --hi0-cta-bg: #f4f7fb;
+  --hi0-track-fill: #eaf0f7;
+  --hi0-cta-bg: #ffffff;
   --hi0-cta-fg: #0b0e13;
   --hi0-accent: #3888f0;
   --hi0-ok: #2bc268;
@@ -43,35 +43,35 @@ export const HI0_STUDIO_KIT_CSS = `/* Hi0 Studio Kit v2 — Cloud & Abyss Matte 
   --hi0-shadow-stage: 0 18px 46px rgba(0, 0, 0, 0.38), 0 2px 8px rgba(0, 0, 0, 0.2);
   --hi0-shadow-pill: 0 6px 20px rgba(0, 0, 0, 0.26), 0 1px 3px rgba(0, 0, 0, 0.16);
   --hi0-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --hi0-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
-  --hi0-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --hi0-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --hi0-mono: ui-monospace, SFMono-Regular, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
   color-scheme: dark;
 }
 
 :root[data-theme="light"],
 :root[data-hi0-theme="light"] {
   --hi0-bg: #ffffff;
-  --hi0-stage: #f3f4f7;
+  --hi0-stage: #f9f9fa;
   --hi0-surface: #ffffff;
   --hi0-surface-solid: #ffffff;
   --hi0-control: #ffffff;
   --hi0-control-shadow: 0 1px 2.5px rgba(17, 19, 24, 0.08), 0 0 0 0.5px rgba(17, 19, 24, 0.055);
-  --hi0-capsule: rgba(255, 255, 255, 0.96);
-  --hi0-capsule-hover: #f5f6f9;
-  --hi0-sunken: #efeff3;
-  --hi0-sunken-hover: #e7e8ee;
+  --hi0-capsule: #ffffff;
+  --hi0-capsule-hover: #eaeaef;
+  --hi0-sunken: #efeff2;
+  --hi0-sunken-hover: #e1e1e8;
   --hi0-fg: #111318;
   --hi0-muted: #525866;
-  --hi0-faint: #848b99;
-  --hi0-border: rgba(17, 19, 24, 0.08);
-  --hi0-border-subtle: rgba(17, 19, 24, 0.05);
+  --hi0-faint: #616775;
+  --hi0-border: rgba(17, 19, 24, 0.085);
+  --hi0-border-subtle: rgba(17, 19, 24, 0.045);
   --hi0-track: rgba(17, 19, 24, 0.12);
   --hi0-track-fill: #1c1f26;
   --hi0-cta-bg: #111318;
   --hi0-cta-fg: #ffffff;
   --hi0-accent: #1868c4;
   --hi0-ok: #16803f;
-  --hi0-warn: #b5660a;
+  --hi0-warn: #a65d08;
   --hi0-err: #c93838;
   --hi0-shadow-stage: 0 16px 40px rgba(17, 19, 24, 0.08), 0 1px 4px rgba(17, 19, 24, 0.04);
   --hi0-shadow-pill: 0 6px 18px rgba(17, 19, 24, 0.07), 0 1px 3px rgba(17, 19, 24, 0.04);
@@ -176,6 +176,10 @@ html, body {
 }
 
 .hi0-stage-history button:hover:not(:disabled) { background: var(--hi0-sunken); }
+.hi0-stage-history button:focus-visible {
+  outline: 2px solid var(--hi0-accent);
+  outline-offset: 1px;
+}
 .hi0-stage-history button:disabled { opacity: 0.28; cursor: default; }
 .hi0-stage-history svg {
   width: 13px;
@@ -268,6 +272,10 @@ html, body {
 }
 
 .hi0-stage-views button:hover { color: var(--hi0-fg); }
+.hi0-stage-views button:focus-visible {
+  outline: 2px solid var(--hi0-accent);
+  outline-offset: 1px;
+}
 
 .hi0-stage-views button[aria-pressed="true"] {
   color: var(--hi0-fg);
@@ -278,14 +286,14 @@ html, body {
   box-shadow: var(--hi0-control-shadow);
 }
 
-/* Bottom-center floating Quick Look caption pill */
+/* Bottom-center caption pill (hidden when empty or embedded per DESIGN.md §5.2) */
 .hi0-caption {
   position: absolute;
   left: 50%;
   bottom: 14px;
   transform: translateX(-50%);
   z-index: 12;
-  display: inline-flex;
+  display: none;
   flex-direction: column;
   align-items: center;
   gap: 2px;
@@ -296,6 +304,11 @@ html, body {
   border: 1px solid var(--hi0-border);
   box-shadow: var(--hi0-shadow-pill);
   pointer-events: none;
+}
+
+.hi0-caption:empty,
+.hi0-caption[data-empty="1"] {
+  display: none !important;
 }
 
 .hi0-caption-title {
@@ -499,6 +512,10 @@ html, body {
 }
 
 .hi0-seg button:hover { color: var(--hi0-fg); }
+.hi0-seg button:focus-visible {
+  outline: 2px solid var(--hi0-accent);
+  outline-offset: -1px;
+}
 
 .hi0-seg button[aria-pressed="true"] {
   color: var(--hi0-fg);
@@ -589,6 +606,10 @@ html, body {
 }
 
 .hi0-swatch:hover { transform: scale(1.09); }
+.hi0-swatch:focus-visible {
+  outline: 2px solid var(--hi0-accent);
+  outline-offset: 2px;
+}
 
 .hi0-swatch[aria-pressed="true"] {
   box-shadow:
@@ -612,6 +633,10 @@ html, body {
 }
 
 .hi0-color-wrap:hover { transform: scale(1.09); }
+.hi0-color-wrap:focus-within {
+  outline: 2px solid var(--hi0-accent);
+  outline-offset: 2px;
+}
 
 .hi0-color-pick {
   width: 100%;
@@ -668,6 +693,10 @@ html, body {
 .hi0-switch[aria-checked="true"]::after {
   transform: translateX(15px);
   background: #ffffff;
+}
+.hi0-switch:focus-visible {
+  outline: 2px solid var(--hi0-accent);
+  outline-offset: 2px;
 }
 
 /* Primitive 5: Custom Popover Select (32px trigger + 28px menu items, zero OS chrome) */
@@ -888,6 +917,10 @@ html, body {
 }
 
 .hi0-btn-primary:hover:not(:disabled) { opacity: 0.91; }
+.hi0-btn-primary:focus-visible {
+  outline: 2px solid var(--hi0-accent);
+  outline-offset: 2px;
+}
 .hi0-btn-primary:active:not(:disabled) { transform: scale(0.985); }
 .hi0-btn-primary:disabled { opacity: 0.62; cursor: progress; }
 
@@ -966,6 +999,10 @@ html, body {
 }
 
 .hi0-btn-secondary:hover:not(:disabled) { background: var(--hi0-sunken-hover); }
+.hi0-btn-secondary:focus-visible {
+  outline: 2px solid var(--hi0-accent);
+  outline-offset: 2px;
+}
 .hi0-btn-secondary:disabled { opacity: 0.45; cursor: default; }
 
 .hi0-status {
@@ -1026,8 +1063,69 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v2 — Declarative Shell, St
     document.documentElement.dataset.hi0Theme ||
     (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
   applyTheme(bootTheme);
+  var hostThemeDriven = false;
   if (window.hi0 && typeof window.hi0.onThemeChange === 'function') {
-    window.hi0.onThemeChange(applyTheme);
+    window.hi0.onThemeChange(function (nextTheme) {
+      hostThemeDriven = true;
+      applyTheme(nextTheme);
+    });
+  }
+  if (window.matchMedia) {
+    var mqLight = window.matchMedia('(prefers-color-scheme: light)');
+    var onSysThemeChange = function (ev) {
+      var standaloneNow = Boolean(
+        (window.hi0 && window.hi0.isStandalone) ||
+        (function () { try { return window.parent === window; } catch (_) { return false; } })()
+      );
+      if (standaloneNow || !hostThemeDriven) {
+        applyTheme(ev.matches ? 'light' : 'dark');
+      }
+    };
+    if (typeof mqLight.addEventListener === 'function') {
+      mqLight.addEventListener('change', onSysThemeChange);
+    }
+  }
+
+  function resolveKitLocale() {
+    var raw =
+      (window.hi0 && window.hi0.locale) ||
+      (document.documentElement && document.documentElement.lang) ||
+      (typeof navigator !== 'undefined' && navigator.language) ||
+      'en';
+    return /^zh/i.test(String(raw).trim()) ? 'zh-Hans' : 'en';
+  }
+  function isApplePlatform() {
+    if (typeof navigator === 'undefined') return true;
+    var ua = ((navigator.platform || '') + ' ' + (navigator.userAgent || '')).toLowerCase();
+    return ua.indexOf('win') === -1 && ua.indexOf('linux') === -1;
+  }
+  var KIT_I18N = {
+    'zh-Hans': {
+      undo: '撤销',
+      redo: '重做',
+      resetHint: '双击恢复默认值',
+      customColor: '自定义颜色',
+      customSuffix: '自定义',
+      studioParams: 'Studio 参数',
+    },
+    en: {
+      undo: 'Undo',
+      redo: 'Redo',
+      resetHint: 'Double-click to reset',
+      customColor: 'Custom color',
+      customSuffix: 'custom',
+      studioParams: 'Studio Parameters',
+    },
+  };
+  function kt(key) {
+    var loc = resolveKitLocale();
+    var dict = KIT_I18N[loc] || KIT_I18N.en;
+    return dict[key] || KIT_I18N.en[key] || key;
+  }
+  var uidSeq = 0;
+  function nextUid(prefix) {
+    uidSeq += 1;
+    return 'hi0-kit-' + prefix + '-' + uidSeq;
   }
 
   function el(tag, cls, text) {
@@ -1207,19 +1305,21 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v2 — Declarative Shell, St
         topbar.appendChild(viewBar);
       }
       if (isStandalone) {
+        var undoSc = isApplePlatform() ? '⌘Z' : 'Ctrl+Z';
+        var redoSc = isApplePlatform() ? '⇧⌘Z' : 'Ctrl+Y';
         var histBar = el('div', 'hi0-stage-history');
         standaloneUndoBtn = el('button', '');
         standaloneUndoBtn.type = 'button';
         standaloneUndoBtn.disabled = true;
-        standaloneUndoBtn.title = 'Undo (⌘Z)';
-        standaloneUndoBtn.setAttribute('aria-label', 'Undo');
+        standaloneUndoBtn.title = kt('undo') + ' (' + undoSc + ')';
+        standaloneUndoBtn.setAttribute('aria-label', kt('undo'));
         standaloneUndoBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>';
         standaloneUndoBtn.addEventListener('click', function () { undo(); });
         standaloneRedoBtn = el('button', '');
         standaloneRedoBtn.type = 'button';
         standaloneRedoBtn.disabled = true;
-        standaloneRedoBtn.title = 'Redo (⇧⌘Z)';
-        standaloneRedoBtn.setAttribute('aria-label', 'Redo');
+        standaloneRedoBtn.title = kt('redo') + ' (' + redoSc + ')';
+        standaloneRedoBtn.setAttribute('aria-label', kt('redo'));
         standaloneRedoBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg>';
         standaloneRedoBtn.addEventListener('click', function () { redo(); });
         histBar.appendChild(standaloneUndoBtn);
@@ -1241,24 +1341,28 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v2 — Declarative Shell, St
     captionMeta.appendChild(captionMetaText);
     captionWrap.appendChild(captionTitle);
     captionWrap.appendChild(captionMeta);
+    captionWrap.dataset.empty = '1';
     captionWrap.style.display = 'none';
     stage.appendChild(captionWrap);
 
     function setCaption(title, meta) {
-      var hasAny = Boolean((title && String(title).trim()) || (meta && String(meta).trim()));
-      captionWrap.style.display = hasAny ? 'inline-flex' : 'none';
-      captionTitle.textContent = title || '';
-      captionTitle.style.display = title ? 'block' : 'none';
-      captionMetaText.textContent = meta || '';
-      captionMeta.style.display = meta ? 'inline-flex' : 'none';
+      var cleanTitle = title ? String(title).trim() : '';
+      var cleanMeta = meta ? String(meta).trim() : '';
+      var hasAny = Boolean(cleanTitle || cleanMeta);
+      captionWrap.dataset.empty = hasAny ? '0' : '1';
+      captionTitle.textContent = cleanTitle;
+      captionTitle.style.display = cleanTitle ? 'block' : 'none';
+      captionMetaText.textContent = cleanMeta;
+      captionMeta.style.display = cleanMeta ? 'inline-flex' : 'none';
+      captionWrap.style.display = hasAny && isStandalone ? 'inline-flex' : 'none';
     }
     if (spec.caption) {
       setCaption(spec.caption.title, spec.caption.meta);
     }
 
-    // 2. Inspector Rail
+    // 2. Inspector Rail (suppress duplicate header when embedded inside present-card)
     var rail = el('aside', 'hi0-rail');
-    if (spec.title || spec.badge) {
+    if (isStandalone && (spec.title || spec.badge)) {
       var hdr = el('div', 'hi0-rail-hdr');
       var brand = el('div', 'hi0-rail-brand');
       brand.appendChild(el('span', 'hi0-rail-glyph'));
@@ -1428,11 +1532,14 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v2 — Declarative Shell, St
         syncFns[c.id](state[c.id]);
         field.appendChild(seg);
       } else if (c.type === 'slider') {
+        var sliderId = nextUid('rng');
         var sLbl = el('label', 'hi0-label');
+        sLbl.htmlFor = sliderId;
         sLbl.appendChild(el('span', '', c.label || c.id));
         var readout = el('span', 'hi0-readout');
         sLbl.appendChild(readout);
         var input = document.createElement('input');
+        input.id = sliderId;
         input.type = 'range';
         input.className = 'hi0-range';
         var minNum = c.min != null ? Number(c.min) : 0;
@@ -1456,7 +1563,7 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v2 — Declarative Shell, St
           var isMod = Math.abs(num - defaultNum) > 1e-6;
           if (isMod) {
             readout.dataset.modified = '1';
-            sLbl.title = 'Double-click to reset (' + fmt(defaultNum) + ')';
+            sLbl.title = kt('resetHint') + ' (' + fmt(defaultNum) + ')';
             input.title = sLbl.title;
           } else {
             delete readout.dataset.modified;
@@ -1567,11 +1674,11 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v2 — Declarative Shell, St
         var picker = null;
         if (c.allowCustom !== false) {
           var pickWrap = el('span', 'hi0-color-wrap');
-          pickWrap.title = 'Custom color';
+          pickWrap.title = kt('customColor');
           picker = document.createElement('input');
           picker.type = 'color';
           picker.className = 'hi0-color-pick';
-          picker.setAttribute('aria-label', (c.label || c.id) + ' custom');
+          picker.setAttribute('aria-label', (c.label || c.id) + ' ' + kt('customSuffix'));
           picker.addEventListener('input', function () {
             var val = picker.value.toUpperCase();
             state[c.id] = val;
@@ -1602,10 +1709,14 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v2 — Declarative Shell, St
         field.appendChild(swWrap);
       } else if (c.type === 'toggle') {
         var row = el('div', 'hi0-field-row');
-        row.appendChild(el('span', 'hi0-label', c.label || c.id));
+        var tglLblId = nextUid('tgl');
+        var tglLbl = el('span', 'hi0-label', c.label || c.id);
+        tglLbl.id = tglLblId;
+        row.appendChild(tglLbl);
         var sw = el('button', 'hi0-switch');
         sw.type = 'button';
         sw.setAttribute('role', 'switch');
+        sw.setAttribute('aria-labelledby', tglLblId);
         syncFns[c.id] = function (v) {
           sw.setAttribute('aria-checked', v ? 'true' : 'false');
         };
@@ -1620,12 +1731,23 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v2 — Declarative Shell, St
         row.appendChild(sw);
         field.appendChild(row);
       } else if (c.type === 'select') {
-        if (c.label) field.appendChild(el('div', 'hi0-label', c.label));
+        var selLblId = '';
+        if (c.label) {
+          selLblId = nextUid('sel');
+          var selLbl = el('div', 'hi0-label', c.label);
+          selLbl.id = selLblId;
+          field.appendChild(selLbl);
+        }
         var selWrap = el('div', 'hi0-select-wrap');
         var trigger = el('button', 'hi0-select-trigger');
         trigger.type = 'button';
         trigger.setAttribute('aria-haspopup', 'listbox');
         trigger.setAttribute('aria-expanded', 'false');
+        if (selLblId) {
+          trigger.setAttribute('aria-labelledby', selLblId);
+        } else {
+          trigger.setAttribute('aria-label', String(c.id));
+        }
         var valSpan = el('span', 'hi0-select-value');
         var chev = el('span', 'hi0-select-chevron');
         chev.setAttribute('aria-hidden', 'true');
@@ -1750,7 +1872,7 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v2 — Declarative Shell, St
       actionBtns[act.id] = btn;
       btn.addEventListener('click', function () {
         if (act.type === 'askAI' && window.hi0 && typeof window.hi0.askAI === 'function') {
-          api.attachToChat(act.contextLabel || spec.title || 'Studio Parameters');
+          api.attachToChat(act.contextLabel || spec.title || kt('studioParams'));
           return;
         }
         if (typeof spec.onAction === 'function') {
@@ -1777,7 +1899,7 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v2 — Declarative Shell, St
 
     if (secondaries.length > 0) {
       var sRow = el('div', 'hi0-dock-secondary');
-      secondaries.slice(0, 3).forEach(function (act) {
+      secondaries.slice(0, 1).forEach(function (act) {
         var sBtn = el('button', 'hi0-btn-secondary', act.label || act.id);
         sBtn.type = 'button';
         bindAction(sBtn, act);
@@ -1861,7 +1983,7 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v2 — Declarative Shell, St
         }
         var payload = Object.assign({}, state);
         if (activeStageView) payload.stageView = activeStageView;
-        return window.hi0.askAI(JSON.stringify(payload, null, 2), label || spec.title || 'Studio Parameters');
+        return window.hi0.askAI(JSON.stringify(payload, null, 2), label || spec.title || kt('studioParams'));
       },
     };
 

@@ -28,6 +28,8 @@ import {
   LockOpen,
   Maximize2,
   ScrollText,
+  ShieldAlert,
+  Square,
   X,
 } from 'lucide-react';
 import { openInFinder } from './chat/space-types';
@@ -45,6 +47,7 @@ import {
 } from './components/MotionPrimitives';
 import './components/dynamic-island-morph.css';
 import { useI18n } from './i18n';
+import { Tooltip } from './ui';
 import { formatActivitySummary } from './lib/activity-summary';
 import { formatTracePhaseTitle } from './lib/trace-i18n';
 import {
@@ -216,6 +219,7 @@ export interface BlockedAgentNotice {
 
 export interface AgentActivityDrawerProps {
   demoMode?: boolean;
+  handoffActive?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   requestedTab?: { tab: 'stream' | 'outputs'; seq: number } | null;
@@ -233,6 +237,8 @@ export interface AgentActivityDrawerProps {
   customAgentUsers?: IslandCustomAgentUser[];
   onAgentChanged?: () => void;
   blockedNotice: BlockedAgentNotice | null;
+  blockedEgressDomain?: string | null;
+  onQuickAllowDomain?: (domain: string) => Promise<void> | void;
   onDismissBlocked: () => void;
   onHandback: () => void;
   onLockHuman: () => void;
@@ -261,6 +267,37 @@ function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export async function allowBlockedEgressDomainViaApi(
+  domain: string,
+  locale: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const prefRes = await fetchImpl('/api/system/preferences');
+  if (!prefRes.ok) return false;
+  const prefJson = (await prefRes.json().catch(() => null)) as {
+    ok?: boolean;
+    preferences?: { network?: { allowedDomains?: unknown } };
+  } | null;
+  if (!prefJson || prefJson.ok === false) return false;
+  const existing = prefJson.preferences?.network?.allowedDomains;
+  if (!Array.isArray(existing)) return false;
+  const cleanExisting = existing.filter((d): d is string => typeof d === 'string');
+  const nextDomains = Array.from(new Set([...cleanExisting, domain]));
+  const putRes = await fetchImpl('/api/system/preferences', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      language: locale,
+      network: { mode: 'allowlist', allowedDomains: nextDomains },
+    }),
+  });
+  if (!putRes.ok) return false;
+  const putJson = (await putRes.json().catch(() => null)) as { ok?: boolean } | null;
+  if (putJson && putJson.ok === false) return false;
+  await fetchImpl('/api/system/egress/violations', { method: 'DELETE' }).catch(() => null);
+  return true;
 }
 
 function classifyArtifact(name: string): Exclude<ArtifactCategory, 'all'> {
@@ -333,6 +370,7 @@ function AgentPillIcon({
 
 export function AgentActivityDrawer({
   demoMode = false,
+  handoffActive = false,
   open,
   onOpenChange,
   requestedTab,
@@ -349,10 +387,13 @@ export function AgentActivityDrawer({
   customAgentUsers = [],
   onAgentChanged,
   blockedNotice,
+  blockedEgressDomain,
+  onQuickAllowDomain,
   onDismissBlocked,
   onHandback,
   onLockHuman,
   onUnlockHuman,
+  onPauseAgent,
   onOpenOutput,
   onViewOutputs,
   onExpandWindow,
@@ -393,6 +434,68 @@ export function AgentActivityDrawer({
   );
 
   const isBlocked = Boolean(blockedNotice && controlState === 'HUMAN_TAKEOVER');
+  const [polledBlockedDomain, setPolledBlockedDomain] = useState<string | null>(null);
+  const [dismissedBlockedDomain, setDismissedBlockedDomain] = useState<string | null>(null);
+  const [allowingDomain, setAllowingDomain] = useState(false);
+
+  useEffect(() => {
+    if (demoMode || blockedEgressDomain !== undefined) return;
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+    let cancelled = false;
+    const pollViolations = async () => {
+      try {
+        const res = await fetch('/api/system/egress/violations?limit=5');
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          violations?: Array<{ host?: string; reason?: string }>;
+        };
+        if (cancelled || !data.ok || !Array.isArray(data.violations)) return;
+        const candidate = data.violations.find(
+          (v) => v.reason === 'domain_not_allowlisted' && typeof v.host === 'string' && v.host.trim(),
+        );
+        setPolledBlockedDomain(candidate?.host?.trim() ?? null);
+      } catch {
+        // Ignore transient offline/boot fetch errors
+      }
+    };
+    void pollViolations();
+    const timer = window.setInterval(() => {
+      void pollViolations();
+    }, 6_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [blockedEgressDomain, demoMode, entries.length]);
+
+  const activeBlockedDomain =
+    blockedEgressDomain ??
+    (polledBlockedDomain && polledBlockedDomain !== dismissedBlockedDomain
+      ? polledBlockedDomain
+      : null);
+
+  const handleAllowBlockedDomain = async (domain: string) => {
+    if (allowingDomain) return;
+    setAllowingDomain(true);
+    try {
+      let ok = false;
+      if (onQuickAllowDomain) {
+        await Promise.resolve(onQuickAllowDomain(domain));
+        ok = true;
+      } else if (!demoMode && typeof fetch === 'function') {
+        ok = await allowBlockedEgressDomainViaApi(domain, locale);
+      }
+      if (ok) {
+        setDismissedBlockedDomain(domain);
+        setPolledBlockedDomain(null);
+      }
+    } catch {
+      // Keep blocked domain pill visible if allow fails
+    } finally {
+      setAllowingDomain(false);
+    }
+  };
   const [recentlyRunning, setRecentlyRunning] = useState(false);
   const prevRunningRef = useRef(false);
   useEffect(() => {
@@ -434,7 +537,7 @@ export function AgentActivityDrawer({
   }, [open, isEmptyUnconnected]);
 
   const islandState: 'blocked' | 'working' | 'locked' | 'human' | 'unconnected' | 'ready' =
-    isBlocked
+    activeBlockedDomain || isBlocked
       ? 'blocked'
       : isLockedMode
         ? 'locked'
@@ -555,31 +658,47 @@ export function AgentActivityDrawer({
     liveHierarchies[0]?.phases[liveHierarchies[0].phases.length - 1]?.kind ??
     null;
 
-  const morphMode: 'idle' | 'unconnected' | 'locked' | 'compact' | 'expanded' | 'alert' = open
+  const morphMode:
+    | 'idle'
+    | 'unconnected'
+    | 'human'
+    | 'locked'
+    | 'compact'
+    | 'expanded'
+    | 'alert'
+    | 'egress-blocked' = open
     ? 'expanded'
-    : isBlocked && blockedNotice
-      ? 'alert'
-      : isLockedMode
-        ? 'locked'
-        : isVisuallyWorking
-          ? 'compact'
-          : isUnconnectedSystem
-            ? 'unconnected'
-            : 'idle';
+    : activeBlockedDomain
+      ? 'egress-blocked'
+      : isBlocked && blockedNotice
+        ? 'alert'
+        : isLockedMode
+          ? 'locked'
+          : isVisuallyWorking
+            ? 'compact'
+            : isUnconnectedSystem
+              ? 'unconnected'
+              : isTemporaryHuman
+                ? 'human'
+                : 'idle';
 
   const targetWidth: number | 'auto' =
     morphMode === 'expanded'
       ? expandedView === 'connect'
         ? 472
         : 520
-      : morphMode === 'alert'
+      : morphMode === 'alert' || morphMode === 'egress-blocked'
         ? 356
         : morphMode === 'compact'
-          ? 316
+          ? 340
           : 'auto';
 
   const targetHeight: number | 'auto' =
-    morphMode === 'expanded' ? 'auto' : morphMode === 'alert' ? 40 : 36;
+    morphMode === 'expanded'
+      ? 'auto'
+      : morphMode === 'alert' || morphMode === 'egress-blocked'
+        ? 40
+        : 36;
 
   // 18px is already a full semicircle pill at 36px height -> morphing 18px <-> 22px stays optically pure under FLIP
   const targetRadius =
@@ -587,7 +706,7 @@ export function AgentActivityDrawer({
       ? expandedView === 'connect'
         ? 24
         : 22
-      : morphMode === 'alert'
+      : morphMode === 'alert' || morphMode === 'egress-blocked'
         ? 20
         : 18;
 
@@ -612,13 +731,11 @@ export function AgentActivityDrawer({
           ? String(entries.length)
           : null;
 
-  const contentBlurEnter = reducedMotion ? 'none' : 'blur(4px)';
-  const contentBlurExit = reducedMotion ? 'none' : 'blur(3px)';
-
   return (
     <div
       ref={islandRef}
       className="hi0-di-anchor arc-ui"
+      data-handoff-active={handoffActive ? 'true' : undefined}
       role="region"
       aria-label={t('drawer.islandAria')}
       onWheel={(ev) => ev.stopPropagation()}
@@ -630,7 +747,7 @@ export function AgentActivityDrawer({
         <motion.div
           layout={!reducedMotion}
           className="hi0-di-shell"
-          data-state={morphMode === 'alert' ? 'alert' : islandState}
+          data-state={morphMode === 'alert' ? 'blocked' : islandState}
           data-locked={isLockedMode ? 'true' : undefined}
           data-mode={morphMode}
           data-open={open}
@@ -645,18 +762,53 @@ export function AgentActivityDrawer({
           <span className="hi0-island__rim" aria-hidden="true" />
 
           <AnimatePresence mode="popLayout" initial={false}>
-            {morphMode === 'alert' && blockedNotice ? (
+            {morphMode === 'egress-blocked' && activeBlockedDomain ? (
+              <motion.div
+                key="mode-egress-blocked"
+                layout={reducedMotion ? false : 'position'}
+                className="hi0-di-alert"
+                initial={{ opacity: 0 }}
+                animate={{
+                  opacity: 1,
+                  transition: { delay: reducedMotion ? 0 : 0.04, duration: 0.16, ease: [0.16, 1, 0.3, 1] },
+                }}
+                exit={{ opacity: 0, transition: { duration: 0.08, ease: [0.7, 0, 0.84, 0] } }}
+              >
+                <span className="hi0-di-alert__ring" aria-hidden="true">
+                  <ShieldAlert size={14} />
+                </span>
+                <span className="hi0-di-alert__text" onClick={() => onOpenChange(true)}>
+                  {t('drawer.state.blockedDomain', { domain: activeBlockedDomain })}
+                </span>
+                <button
+                  type="button"
+                  className="hi0-di-alert__cta"
+                  data-action="allow-domain"
+                  disabled={allowingDomain}
+                  onClick={() => void handleAllowBlockedDomain(activeBlockedDomain)}
+                >
+                  {t('drawer.action.allowDomain')}
+                </button>
+                <button
+                  type="button"
+                  className="hi0-di-micro-btn"
+                  aria-label={t('drawer.action.dismissRequestAria')}
+                  onClick={() => setDismissedBlockedDomain(activeBlockedDomain)}
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </motion.div>
+            ) : morphMode === 'alert' && blockedNotice ? (
               <motion.div
                 key="mode-alert"
                 layout={reducedMotion ? false : 'position'}
                 className="hi0-di-alert"
-                initial={{ opacity: 0, filter: contentBlurEnter }}
+                initial={{ opacity: 0 }}
                 animate={{
                   opacity: 1,
-                  filter: 'blur(0px)',
                   transition: { delay: reducedMotion ? 0 : 0.04, duration: 0.16, ease: [0.16, 1, 0.3, 1] },
                 }}
-                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.08, ease: [0.7, 0, 0.84, 0] } }}
+                exit={{ opacity: 0, transition: { duration: 0.08, ease: [0.7, 0, 0.84, 0] } }}
               >
                 <span className="hi0-di-alert__ring" aria-hidden="true">
                   <Hand size={15} />
@@ -683,6 +835,39 @@ export function AgentActivityDrawer({
                   <X size={13} aria-hidden="true" />
                 </button>
               </motion.div>
+            ) : morphMode === 'human' ? (
+              <motion.div
+                key="mode-human-pill"
+                layout={reducedMotion ? false : 'position'}
+                className="hi0-di-pill-row hi0-di-pill-row--human"
+                initial={{ opacity: 0 }}
+                animate={{
+                  opacity: 1,
+                  transition: { delay: reducedMotion ? 0 : 0.04, duration: 0.16, ease: [0.16, 1, 0.3, 1] },
+                }}
+                exit={{ opacity: 0, transition: { duration: 0.08, ease: [0.7, 0, 0.84, 0] } }}
+              >
+                <button
+                  type="button"
+                  className="hi0-di-pill-main"
+                  aria-expanded={false}
+                  onClick={() => onOpenChange(true)}
+                >
+                  <span className="hi0-di-status-dot" data-tone="amber" aria-hidden="true" />
+                  <MorphingLabel
+                    text={t('drawer.state.humanControl')}
+                    className="hi0-di-pill-idle-text"
+                  />
+                </button>
+                <button
+                  type="button"
+                  className="hi0-di-pill-cta hi0-di-pill-cta--handback"
+                  data-action="hand-back"
+                  onClick={onHandback}
+                >
+                  {t('drawer.action.handback')}
+                </button>
+              </motion.div>
             ) : morphMode === 'idle' || morphMode === 'locked' || morphMode === 'unconnected' ? (
               <motion.button
                 key="mode-status-pill"
@@ -694,13 +879,12 @@ export function AgentActivityDrawer({
                     : 'hi0-di-pill-btn hi0-di-pill-btn--idle'
                 }
                 aria-expanded={false}
-                initial={{ opacity: 0, filter: contentBlurEnter }}
+                initial={{ opacity: 0 }}
                 animate={{
                   opacity: 1,
-                  filter: 'blur(0px)',
                   transition: { delay: reducedMotion ? 0 : 0.04, duration: 0.16, ease: [0.16, 1, 0.3, 1] },
                 }}
-                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.08, ease: [0.7, 0, 0.84, 0] } }}
+                exit={{ opacity: 0, transition: { duration: 0.08, ease: [0.7, 0, 0.84, 0] } }}
                 onClick={() => onOpenChange(true)}
               >
                 <span
@@ -743,45 +927,60 @@ export function AgentActivityDrawer({
                 )}
               </motion.button>
             ) : morphMode === 'compact' ? (
-              <motion.button
+              <motion.div
                 key="mode-compact"
                 layout={reducedMotion ? false : 'position'}
-                type="button"
-                className="hi0-di-pill-btn"
-                aria-expanded={false}
-                initial={{ opacity: 0, filter: contentBlurEnter }}
+                className="hi0-di-pill-row"
+                initial={{ opacity: 0 }}
                 animate={{
                   opacity: 1,
-                  filter: 'blur(0px)',
                   transition: { delay: reducedMotion ? 0 : 0.04, duration: 0.16, ease: [0.16, 1, 0.3, 1] },
                 }}
-                exit={{ opacity: 0, filter: contentBlurExit, transition: { duration: 0.08, ease: [0.7, 0, 0.84, 0] } }}
-                onClick={() => onOpenChange(true)}
+                exit={{ opacity: 0, transition: { duration: 0.08, ease: [0.7, 0, 0.84, 0] } }}
               >
-                <span className="hi0-di-pill-left">
-                  {isLockedMode ? (
-                    <span className="hi0-di-status-dot" data-tone="amber" aria-hidden="true" />
-                  ) : (
-                    <span className="hi0-di-pill-avatar" data-working={isVisuallyWorking}>
-                      <AgentPillIcon userId={pillUser.id} color={pillUser.color} size={13} />
-                    </span>
-                  )}
-                  <MorphingLabel text={compactTitle} className="hi0-di-pill-title" title={compactTitle} />
-                </span>
-                <span className="hi0-di-pill-right">
-                  {isVisuallyWorking ? (
-                    <PixelStatusMatrix
-                      variant={resolvePixelVariantForPhase(activePhaseKind)}
-                      color="var(--hi0-accent, #60a5fa)"
-                      size={14}
-                    />
-                  ) : compactBadge ? (
-                    <span className="hi0-di-pill-badge">
-                      <RollingNumber value={compactBadge} />
-                    </span>
-                  ) : null}
-                </span>
-              </motion.button>
+                <button
+                  type="button"
+                  className="hi0-di-pill-main"
+                  aria-expanded={false}
+                  onClick={() => onOpenChange(true)}
+                >
+                  <span className="hi0-di-pill-left">
+                    {isLockedMode ? (
+                      <span className="hi0-di-status-dot" data-tone="amber" aria-hidden="true" />
+                    ) : (
+                      <span className="hi0-di-pill-avatar" data-working={isVisuallyWorking}>
+                        <AgentPillIcon userId={pillUser.id} color={pillUser.color} size={13} />
+                      </span>
+                    )}
+                    <MorphingLabel text={compactTitle} className="hi0-di-pill-title" title={compactTitle} />
+                  </span>
+                  <span className="hi0-di-pill-right">
+                    {isVisuallyWorking ? (
+                      <PixelStatusMatrix
+                        variant={resolvePixelVariantForPhase(activePhaseKind)}
+                        color="var(--hi0-accent, #58a0f8)"
+                        size={14}
+                      />
+                    ) : compactBadge ? (
+                      <span className="hi0-di-pill-badge">
+                        <RollingNumber value={compactBadge} />
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+                {isVisuallyWorking && onPauseAgent ? (
+                  <button
+                    type="button"
+                    className="hi0-di-pill-cta hi0-di-pill-cta--stop"
+                    data-action="stop-agent"
+                    aria-label={t('drawer.action.stop')}
+                    onClick={onPauseAgent}
+                  >
+                    <Square size={9} fill="currentColor" aria-hidden="true" />
+                    <span>{t('drawer.action.stop')}</span>
+                  </button>
+                ) : null}
+              </motion.div>
             ) : expandedView === 'connect' ? (
               <motion.div
                 key="mode-expanded-connect"
@@ -791,12 +990,10 @@ export function AgentActivityDrawer({
                 initial={{
                   opacity: 0,
                   scale: reducedMotion ? 1 : 0.96,
-                  filter: reducedMotion ? 'none' : 'blur(6px)',
                 }}
                 animate={{
                   opacity: 1,
                   scale: 1,
-                  filter: 'blur(0px)',
                   transition: {
                     delay: reducedMotion ? 0 : 0.055,
                     duration: 0.2,
@@ -806,7 +1003,6 @@ export function AgentActivityDrawer({
                 exit={{
                   opacity: 0,
                   scale: reducedMotion ? 1 : 0.97,
-                  filter: reducedMotion ? 'none' : 'blur(4px)',
                   transition: { duration: 0.095, ease: [0.7, 0, 0.84, 0] },
                 }}
               >
@@ -826,12 +1022,10 @@ export function AgentActivityDrawer({
                 initial={{
                   opacity: 0,
                   scale: reducedMotion ? 1 : 0.96,
-                  filter: reducedMotion ? 'none' : 'blur(6px)',
                 }}
                 animate={{
                   opacity: 1,
                   scale: 1,
-                  filter: 'blur(0px)',
                   transition: {
                     delay: reducedMotion ? 0 : 0.055,
                     duration: 0.2,
@@ -841,7 +1035,6 @@ export function AgentActivityDrawer({
                 exit={{
                   opacity: 0,
                   scale: reducedMotion ? 1 : 0.97,
-                  filter: reducedMotion ? 'none' : 'blur(4px)',
                   transition: { duration: 0.095, ease: [0.7, 0, 0.84, 0] },
                 }}
               >
@@ -904,57 +1097,76 @@ export function AgentActivityDrawer({
                       </LayoutGroup>
 
                       <div className="hi0-di-expanded__tools">
+                        {isVisuallyWorking && onPauseAgent ? (
+                          <Tooltip content={t('drawer.action.stop')}>
+                            <button
+                              type="button"
+                              className="hi0-di-micro-btn"
+                              data-action="stop-agent"
+                              aria-label={t('drawer.action.stop')}
+                              onClick={onPauseAgent}
+                            >
+                              <Square size={10} fill="currentColor" aria-hidden="true" />
+                            </button>
+                          </Tooltip>
+                        ) : null}
                         {isLockedMode ? (
-                          <motion.button
-                            key="lock-active"
-                            type="button"
-                            className="hi0-di-lock-toggle"
-                            data-locked="true"
-                            aria-pressed={true}
-                            aria-label={t('drawer.action.unlock')}
-                            title={t('drawer.action.unlock')}
-                            onClick={onUnlockHuman ?? onHandback}
-                            initial={reducedMotion ? false : { scale: 0.84 }}
-                            animate={{ scale: 1 }}
-                            transition={
-                              reducedMotion
-                                ? { duration: 0 }
-                                : { type: 'spring', stiffness: 540, damping: 24 }
-                            }
-                          >
-                            <Lock size={11.5} strokeWidth={2.35} aria-hidden="true" />
-                          </motion.button>
+                          <Tooltip content={t('drawer.action.unlock')}>
+                            <motion.button
+                              key="lock-active"
+                              type="button"
+                              className="hi0-di-lock-toggle"
+                              data-locked="true"
+                              aria-pressed={true}
+                              aria-label={t('drawer.action.unlock')}
+                              onClick={onUnlockHuman ?? onHandback}
+                              initial={reducedMotion ? false : { scale: 0.84 }}
+                              animate={{ scale: 1 }}
+                              transition={
+                                reducedMotion
+                                  ? { duration: 0 }
+                                  : { type: 'spring', stiffness: 540, damping: 24 }
+                              }
+                            >
+                              <Lock size={11.5} strokeWidth={2.35} aria-hidden="true" />
+                            </motion.button>
+                          </Tooltip>
                         ) : onLockHuman ? (
-                          <button
-                            type="button"
-                            className="hi0-di-lock-toggle"
-                            data-locked="false"
-                            aria-pressed={false}
-                            title={t('drawer.action.lockTitle')}
-                            aria-label={t('drawer.action.lock')}
-                            onClick={onLockHuman}
-                          >
-                            <Lock size={11.5} aria-hidden="true" />
-                          </button>
+                          <Tooltip content={t('drawer.action.lockTitle')}>
+                            <button
+                              type="button"
+                              className="hi0-di-lock-toggle"
+                              data-locked="false"
+                              aria-pressed={false}
+                              aria-label={t('drawer.action.lock')}
+                              onClick={onLockHuman}
+                            >
+                              <Lock size={11.5} aria-hidden="true" />
+                            </button>
+                          </Tooltip>
                         ) : null}
                         {onExpandWindow ? (
+                          <Tooltip content={t('drawer.action.expandTitle')}>
+                            <button
+                              type="button"
+                              className="hi0-di-micro-btn"
+                              aria-label={t('drawer.action.expandTitle')}
+                              onClick={() => onExpandWindow(activeTab === 'outputs' ? 'gallery' : 'stream')}
+                            >
+                              <Maximize2 size={11.5} aria-hidden="true" />
+                            </button>
+                          </Tooltip>
+                        ) : null}
+                        <Tooltip content={t('common.close')}>
                           <button
                             type="button"
                             className="hi0-di-micro-btn"
-                            title={t('drawer.action.expandTitle')}
-                            onClick={() => onExpandWindow(activeTab === 'outputs' ? 'gallery' : 'stream')}
+                            aria-label={t('common.close')}
+                            onClick={() => onOpenChange(false)}
                           >
-                            <Maximize2 size={11.5} aria-hidden="true" />
+                            <X size={12.5} aria-hidden="true" />
                           </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          className="hi0-di-micro-btn"
-                          aria-label={t('common.close')}
-                          onClick={() => onOpenChange(false)}
-                        >
-                          <X size={12.5} aria-hidden="true" />
-                        </button>
+                        </Tooltip>
                       </div>
                     </div>
 
@@ -967,13 +1179,13 @@ export function AgentActivityDrawer({
                           initial={
                             reducedMotion
                               ? { opacity: 0 }
-                              : { opacity: 0, y: -6, filter: 'blur(4px)' }
+                              : { opacity: 0, y: -6 }
                           }
-                          animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                          animate={{ opacity: 1, y: 0 }}
                           exit={
                             reducedMotion
                               ? { opacity: 0 }
-                              : { opacity: 0, y: -4, filter: 'blur(3px)' }
+                              : { opacity: 0, y: -4 }
                           }
                           transition={
                             reducedMotion
@@ -1203,13 +1415,13 @@ export function AgentActivityDrawer({
                 initial={
                   reducedMotion
                     ? { opacity: 0 }
-                    : { opacity: 0, y: -12, scale: 0.94, filter: 'blur(3px)' }
+                    : { opacity: 0, y: -12, scale: 0.94 }
                 }
-                animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={
                   reducedMotion
                     ? { opacity: 0 }
-                    : { opacity: 0, y: -10, scale: 0.92, filter: 'blur(2px)' }
+                    : { opacity: 0, y: -10, scale: 0.92 }
                 }
                 transition={
                   reducedMotion

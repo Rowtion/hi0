@@ -758,7 +758,7 @@
   align-items: center;
   gap: 7px;
   padding: 8px 13px 10px;
-  border-radius: 24px;
+  border-radius: 22px;
   background:
     radial-gradient(72% 85% at 50% -18%, rgb(196 226 248 / 4%), transparent 68%),
     linear-gradient(180deg, #0c1016 0%, #080a0e 100%);
@@ -785,11 +785,11 @@
 
 :root[data-theme='light'] .hi0-dock {
   background: #ffffff;
-  border: 1px solid rgb(26 48 69 / 4.5%);
+  border: 1px solid rgb(17 19 24 / 6%);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 92%),
-    0 3px 8px rgb(26 48 69 / 4%),
-    0 24px 64px rgb(26 48 69 / 10%);
+    0 3px 8px rgb(17 19 24 / 4%),
+    0 24px 64px rgb(17 19 24 / 10%);
 }
 
 .hi0-dock__slot {
@@ -797,8 +797,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
   flex-shrink: 0;
   margin-inline: 0;
   transition:
@@ -830,7 +830,7 @@
     transform: scale(0.55) translateY(8px);
   }
   to {
-    width: 42px;
+    width: 44px;
     margin-inline: 0;
     opacity: 1;
     transform: scale(1) translateY(0);
@@ -850,8 +850,8 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border-radius: 12px;
   color: rgb(235 240 245 / 0.86);
@@ -973,10 +973,10 @@
   height: 16px;
   padding: 0 4px;
   border-radius: 9999px;
-  background: #ff3b30;
+  background: var(--hi0-danger);
   color: #ffffff;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 16px;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -2799,18 +2799,14 @@
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
-  background: #3888f0;
+  background: var(--hi0-accent);
   color: #ffffff;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 16px;
   text-align: center;
   font-variant-numeric: tabular-nums;
   box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
-}
-
-:root[data-theme='light'] .hi0-dock-stack-badge {
-  background: #1868c4;
 }
 
 .hi0-dock-stack-peek {

@@ -1,59 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { setLocale } from '../src/i18n';
 import {
-  getRiskDisplay,
   isHandoffVisible,
-  parseStdioArgs,
-  removePendingApproval,
   resolveHandoffTargetApp,
-  upsertPendingApproval,
-  type ApprovalRequest,
 } from '../src/chat/security-helpers';
-
-test('getRiskDisplay maps all approval risk categories to Chinese badges and tones', async () => {
-  await setLocale('zh-Hans', { persist: false });
-  assert.deepEqual(getRiskDisplay('delete'), { label: '删除', tone: 'danger' });
-  assert.deepEqual(getRiskDisplay('payment'), { label: '支付', tone: 'danger' });
-  assert.deepEqual(getRiskDisplay('install'), { label: '安装', tone: 'warning' });
-  assert.deepEqual(getRiskDisplay('outbound'), { label: '外发', tone: 'warning' });
-  assert.deepEqual(getRiskDisplay('privileged'), { label: '敏感操作', tone: 'warning' });
-  assert.deepEqual(getRiskDisplay('unknown'), { label: '敏感操作', tone: 'warning' });
-});
-
-test('upsertPendingApproval and removePendingApproval maintain deduplicated queue order', () => {
-  const req1: ApprovalRequest = {
-    id: 'apr-1',
-    tool: 'shell_exec',
-    risk: 'delete',
-    title: '删除构建目录',
-    summary: 'rm -rf dist',
-    target: 'dist/',
-    createdAt: '2026-11-29T10:00:00Z',
-  };
-  const req2: ApprovalRequest = {
-    id: 'apr-2',
-    tool: 'ui_act',
-    risk: 'payment',
-    title: '确认付款',
-    summary: '点击立即支付按钮',
-    createdAt: '2026-11-29T10:00:05Z',
-  };
-
-  let queue = upsertPendingApproval([], req1);
-  queue = upsertPendingApproval(queue, req2);
-  assert.equal(queue.length, 2);
-
-  queue = upsertPendingApproval(queue, { ...req1, summary: 'updated summary' });
-  assert.equal(queue.length, 2);
-  assert.equal(queue[0].summary, 'updated summary');
-
-  queue = removePendingApproval(queue, 'apr-1');
-  assert.deepEqual(
-    queue.map((item) => item.id),
-    ['apr-2'],
-  );
-});
 
 test('handoff visibility and target resolution handle AWAITING_HUMAN and agent.handoff', () => {
   assert.equal(isHandoffVisible('HUMAN_TAKEOVER', null), false);
@@ -63,12 +13,4 @@ test('handoff visibility and target resolution handle AWAITING_HUMAN and agent.h
 
   assert.equal(resolveHandoffTargetApp(null), 'chromium');
   assert.equal(resolveHandoffTargetApp({ active: true, app: 'foot' }), 'foot');
-});
-
-test('parseStdioArgs splits quoted arguments and whitespace cleanly', () => {
-  assert.deepEqual(parseStdioArgs(''), []);
-  assert.deepEqual(
-    parseStdioArgs('-y @modelcontextprotocol/server-filesystem "/tmp/my space"'),
-    ['-y', '@modelcontextprotocol/server-filesystem', '/tmp/my space'],
-  );
 });

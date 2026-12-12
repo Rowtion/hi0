@@ -11,6 +11,7 @@ declare global {
       closeWindow?: () => void;
       pickFolder?: () => Promise<string | null>;
       setLocale?: (locale: string) => void;
+      setTheme?: (theme: 'light' | 'dark' | 'system') => void;
       quitForUpdate?: () => void;
       requestAttention?: () => void;
     };

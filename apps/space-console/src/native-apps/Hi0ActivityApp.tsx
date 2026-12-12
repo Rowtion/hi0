@@ -550,8 +550,7 @@ export function Hi0ActivityApp({
   initialTarget,
   onOpenOutput,
 }: Hi0ActivityAppProps) {
-  const { t, locale } = useI18n();
-  const isZh = locale.startsWith('zh');
+  const { t, tp, locale } = useI18n();
   const reducedMotion = useReducedMotion() ?? false;
 
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -1092,14 +1091,10 @@ export function Hi0ActivityApp({
                           const selected = activePane === tab;
                           const tabLabel =
                             tab === 'output'
-                              ? isZh
-                                ? '输出'
-                                : 'Output'
+                              ? t('activity.console.output')
                               : step.code
                                 ? (step.language ?? 'python').toLowerCase()
-                                : isZh
-                                  ? '参数'
-                                  : 'Params';
+                                : t('activity.console.params');
                           return (
                             <button
                               key={tab}
@@ -1141,7 +1136,7 @@ export function Hi0ActivityApp({
                     <SpamSafeCopyButton
                       copied={Boolean(copiedKeys[`step:${step.actionId}:${activePane}`])}
                       compact
-                      title={isZh ? '复制内容' : 'Copy'}
+                      title={t('activity.console.copy')}
                       reducedMotion={reducedMotion}
                       onCopy={() => triggerCopy(`step:${step.actionId}:${activePane}`, copyContent)}
                     />
@@ -1260,7 +1255,7 @@ export function Hi0ActivityApp({
                     <span className="hi0-act-phase__right">
                       {phase.stepCount > 1 ? (
                         <span className="hi0-act-phase__steps">
-                          {isZh ? `${phase.stepCount} 步` : `${phase.stepCount} steps`}
+                          {tp('activity.run.steps', phase.stepCount)}
                         </span>
                       ) : null}
                       {phaseElapsed ? (
@@ -1299,9 +1294,7 @@ export function Hi0ActivityApp({
                             <div className="hi0-act-subway__coalesced">
                               {phase.targets.length > 0
                                 ? phase.targets.join(' · ')
-                                : isZh
-                                  ? `${phase.stepCount} 个操作已完成`
-                                  : `${phase.stepCount} action(s) completed`}
+                                : tp('activity.run.actionsCompleted', phase.stepCount)}
                             </div>
                           )}
                         </div>
@@ -1363,12 +1356,8 @@ export function Hi0ActivityApp({
           );
 
     const progressSummary = isRunning
-      ? isZh
-        ? `${doneUnits}/${totalUnits} 已完成`
-        : `${doneUnits} of ${totalUnits} complete`
-      : isZh
-        ? `${story.stepCount} 步已完成`
-        : `${story.stepCount} step${story.stepCount === 1 ? '' : 's'} complete`;
+      ? t('activity.run.progressRunning', { done: doneUnits, total: totalUnits })
+      : tp('activity.run.progressDone', story.stepCount);
 
     return (
       <section key={story.traceId} className="hi0-act-primary" data-status={story.status}>
@@ -1407,7 +1396,7 @@ export function Hi0ActivityApp({
             {story.allSteps.length > 0 ? (
               <SpamSafeCopyButton
                 copied={Boolean(copiedKeys[`run:${story.traceId}`])}
-                title={isZh ? '复制运行记录' : 'Copy run log'}
+                title={t('activity.run.copyLog')}
                 reducedMotion={reducedMotion}
                 onCopy={() => triggerCopy(`run:${story.traceId}`, buildRunCopyPayload(story))}
               />
@@ -1446,9 +1435,7 @@ export function Hi0ActivityApp({
           <span className="hi0-act-history-item__meta">
             {story.deliverables.length > 0 ? (
               <span className="hi0-act-history-item__files">
-                {isZh
-                  ? `${story.deliverables.length} 产出`
-                  : `${story.deliverables.length} file${story.deliverables.length === 1 ? '' : 's'}`}
+                {tp('activity.run.deliverables', story.deliverables.length)}
               </span>
             ) : null}
             {startClock ? <span>{startClock}</span> : null}
@@ -1570,7 +1557,7 @@ export function Hi0ActivityApp({
               key: 'all-activity',
               active: topMode === 'activity' && selectedUserId === null,
               icon: <Activity size={15.5} strokeWidth={1.9} aria-hidden="true" />,
-              label: isZh ? '全部活动' : 'All activity',
+              label: t('activity.stream.allActivity'),
               live: anyRunning && selectedUserId !== null,
               onClick: () => {
                 setTopMode('activity');
@@ -1602,7 +1589,7 @@ export function Hi0ActivityApp({
               key: 'mcp',
               active: topMode === 'mcp',
               icon: <PlugZap size={15.5} strokeWidth={1.85} aria-hidden="true" />,
-              label: isZh ? t('settings.cat.mcp') : 'AI & MCP',
+              label: t('settings.cat.mcp'),
               onClick: () => setTopMode('mcp'),
             })}
 
@@ -1610,7 +1597,7 @@ export function Hi0ActivityApp({
               key: 'resources',
               active: topMode === 'resources',
               icon: <Cpu size={15.5} strokeWidth={1.85} aria-hidden="true" />,
-              label: isZh ? t('settings.cat.resources') : 'Resources',
+              label: t('settings.cat.resources'),
               trailing: memSummary || undefined,
               onClick: () => setTopMode('resources'),
             })}
@@ -1677,9 +1664,9 @@ export function Hi0ActivityApp({
                     {renderPrimaryRun(primaryStory)}
 
                     {earlierStories.length > 0 ? (
-                      <section className="hi0-act-history" aria-label={isZh ? '更早记录' : 'Earlier'}>
+                      <section className="hi0-act-history" aria-label={t('activity.history.earlier')}>
                         <div className="hi0-act-history__head">
-                          <span>{isZh ? '更早记录' : 'Earlier'}</span>
+                          <span>{t('activity.history.earlier')}</span>
                         </div>
                         <div className="hi0-act-history__list">
                           {earlierStories.map((story) => renderHistoryRun(story))}

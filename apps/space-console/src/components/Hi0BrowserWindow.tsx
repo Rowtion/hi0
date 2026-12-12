@@ -226,7 +226,7 @@ export function Hi0BrowserWindow({
   useEffect(() => {
     if (!focused) return;
     const onKey = (ev: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"], .hi0-launcher, .space-chat-page')) return;
+      if (document.querySelector('[role="dialog"], .hi0-launcher')) return;
 
       // Ctrl+Tab / Ctrl+Shift+Tab cycles tabs
       if (ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key === 'Tab' && tabs.length > 1) {

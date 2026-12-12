@@ -12,7 +12,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -63,6 +63,7 @@ function renderThemeVars(t, mode) {
     `  --hi0-rim: ${t.border.rim};`,
     `  --hi0-accent: ${t.accent.base};`,
     `  --hi0-accent-hover: ${t.accent.hover};`,
+    `  --hi0-accent-text: ${t.accent.text || t.accent.base};`,
     `  --hi0-accent-soft: ${t.accent.soft};`,
     `  --hi0-accent-on: ${t.accent.on};`,
     `  --hi0-success: ${t.signal.success};`,
@@ -234,9 +235,7 @@ function buildConsoleTokensCss() {
 ${renderThemeVars(themes.light, 'light')}
 }
 
-${localeBlocks}
-
-@media (prefers-color-scheme: dark) {
+${localeBlocks ? `${localeBlocks}\n\n` : ''}@media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
 ${renderThemeVars(themes.dark, 'dark')}
   }
@@ -939,6 +938,7 @@ function renderSdkThemeVars(t) {
     `  --hi0-rim: ${t.border.rim};`,
     `  --hi0-accent: ${t.accent.base};`,
     `  --hi0-accent-hover: ${t.accent.hover};`,
+    `  --hi0-accent-text: ${t.accent.text || t.accent.base};`,
     `  --hi0-accent-soft: ${t.accent.soft};`,
     `  --hi0-accent-on: ${t.accent.on};`,
     `  --hi0-success: ${t.signal.success};`,
@@ -998,9 +998,7 @@ function buildHi0AppSdkCss() {
 ${renderSdkThemeVars(L)}
 }
 
-${sdkLocaleBlocks}
-
-@media (prefers-color-scheme: dark) {
+${sdkLocaleBlocks ? `${sdkLocaleBlocks}\n\n` : ''}@media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
 ${renderSdkThemeVars(D).replace(/^  /gm, '    ')}
@@ -1324,24 +1322,33 @@ body {
 `;
 }
 
-const outputs = [
-  writeOut('apps/space-console/src/styles/generated-tokens.css', buildConsoleTokensCss()),
-  writeOut('container/configs/gtk-4.0-light.css', buildGtk4Css('light')),
-  writeOut('container/configs/gtk-4.0-dark.css', buildGtk4Css('dark')),
-  writeOut('container/configs/gtk-4.0.css', buildGtk4Css('dark')),
-  writeOut('container/configs/gtk-light.css', buildGtk3Css('light')),
-  writeOut('container/configs/gtk-dark.css', buildGtk3Css('dark')),
-  writeOut('container/configs/gtk.css', buildGtk3Css('dark')),
-  writeOut('container/configs/qt-light.qss', buildQtQss('light')),
-  writeOut('container/configs/qt-dark.qss', buildQtQss('dark')),
-  writeOut('container/configs/qt.qss', buildQtQss('dark')),
-  writeOut('container/configs/foot-light.ini', buildFootIni('light')),
-  writeOut('container/configs/foot-dark.ini', buildFootIni('dark')),
-  writeOut('container/configs/foot.ini', buildFootIni('dark')),
-  writeOut('container/configs/hi0-app.css', buildHi0AppSdkCss()),
-];
+export function compileTokensTargets() {
+  return {
+    'apps/space-console/src/styles/generated-tokens.css': buildConsoleTokensCss(),
+    'container/configs/gtk-4.0-light.css': buildGtk4Css('light'),
+    'container/configs/gtk-4.0-dark.css': buildGtk4Css('dark'),
+    'container/configs/gtk-4.0.css': buildGtk4Css('dark'),
+    'container/configs/gtk-light.css': buildGtk3Css('light'),
+    'container/configs/gtk-dark.css': buildGtk3Css('dark'),
+    'container/configs/gtk.css': buildGtk3Css('dark'),
+    'container/configs/qt-light.qss': buildQtQss('light'),
+    'container/configs/qt-dark.qss': buildQtQss('dark'),
+    'container/configs/qt.qss': buildQtQss('dark'),
+    'container/configs/foot-light.ini': buildFootIni('light'),
+    'container/configs/foot-dark.ini': buildFootIni('dark'),
+    'container/configs/foot.ini': buildFootIni('dark'),
+    'container/configs/hi0-app.css': buildHi0AppSdkCss(),
+  };
+}
 
-console.log(`Hi0 Design System v${tokens.meta.version} compiled ${outputs.length} targets:`);
-for (const file of outputs) {
-  console.log(`  ✓ ${file}`);
+const isCliEntry =
+  Boolean(process.argv[1]) && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+
+if (isCliEntry) {
+  const compiled = compileTokensTargets();
+  const outputs = Object.entries(compiled).map(([rel, content]) => writeOut(rel, content));
+  console.log(`Hi0 Design System v${tokens.meta.version} compiled ${outputs.length} targets:`);
+  for (const file of outputs) {
+    console.log(`  ✓ ${file}`);
+  }
 }

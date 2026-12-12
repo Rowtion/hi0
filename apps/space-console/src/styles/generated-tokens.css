@@ -83,12 +83,13 @@
   --hi0-rim: rgba(255, 255, 255, 0.92);
   --hi0-accent: #1868C4;
   --hi0-accent-hover: #1459AC;
+  --hi0-accent-text: #1868C4;
   --hi0-accent-soft: #EDF4FE;
   --hi0-accent-on: #FFFFFF;
   --hi0-success: #16803F;
   --hi0-success-soft: rgba(22, 128, 63, 0.11);
-  --hi0-warning: #B5660A;
-  --hi0-warning-soft: rgba(181, 102, 10, 0.12);
+  --hi0-warning: #A65D08;
+  --hi0-warning-soft: rgba(166, 93, 8, 0.12);
   --hi0-danger: #C93838;
   --hi0-danger-soft: rgba(201, 56, 56, 0.11);
   --hi0-shadow-resting: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 1px 3px rgba(17, 19, 24, 0.035), 0 10px 28px rgba(17, 19, 24, 0.045);
@@ -126,53 +127,8 @@
   --signal-busy: #1868C4;
   --signal-calm: #D4D5DC;
   --signal-down: #C93838;
-  --signal-attend: #B5660A;
+  --signal-attend: #A65D08;
   --signal-ok: #16803F;
-}
-
-:root:lang(zh-Hant) {
-  --hi0-font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang TC", "Hiragino Sans CNS", "Segoe UI Variable Display", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", "Noto Sans CJK TC", system-ui, sans-serif;
-  --font-display: var(--hi0-font-display);
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Hiragino Sans CNS", "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", "Noto Sans CJK TC", system-ui, sans-serif;
-  --font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", Menlo, "Noto Sans Mono CJK TC", ui-monospace, monospace;
-}
-
-[lang="zh-Hant"]:not(:root) {
-  --hi0-font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang TC", "Hiragino Sans CNS", "Segoe UI Variable Display", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", "Noto Sans CJK TC", system-ui, sans-serif;
-  --font-display: var(--hi0-font-display);
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Hiragino Sans CNS", "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", "Noto Sans CJK TC", system-ui, sans-serif;
-  --font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", Menlo, "Noto Sans Mono CJK TC", ui-monospace, monospace;
-  font-family: var(--font-ui);
-}
-
-:root:lang(ja) {
-  --hi0-font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Segoe UI Variable Display", "Segoe UI", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
-  --font-display: var(--hi0-font-display);
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
-  --font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", Menlo, "Noto Sans Mono CJK JP", ui-monospace, monospace;
-}
-
-[lang="ja"]:not(:root) {
-  --hi0-font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Segoe UI Variable Display", "Segoe UI", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
-  --font-display: var(--hi0-font-display);
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
-  --font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", Menlo, "Noto Sans Mono CJK JP", ui-monospace, monospace;
-  font-family: var(--font-ui);
-}
-
-:root:lang(ko) {
-  --hi0-font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Apple SD Gothic Neo", "Segoe UI Variable Display", "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
-  --font-display: var(--hi0-font-display);
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
-  --font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", Menlo, "Noto Sans Mono CJK KR", ui-monospace, monospace;
-}
-
-[lang="ko"]:not(:root) {
-  --hi0-font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Apple SD Gothic Neo", "Segoe UI Variable Display", "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
-  --font-display: var(--hi0-font-display);
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
-  --font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", Menlo, "Noto Sans Mono CJK KR", ui-monospace, monospace;
-  font-family: var(--font-ui);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -198,6 +154,7 @@
   --hi0-rim: rgba(196, 226, 248, 0.14);
   --hi0-accent: #2474DB;
   --hi0-accent-hover: #3888F0;
+  --hi0-accent-text: #58A0F8;
   --hi0-accent-soft: rgba(120, 186, 248, 0.14);
   --hi0-accent-on: #FFFFFF;
   --hi0-success: #2BC268;
@@ -269,6 +226,7 @@
   --hi0-rim: rgba(196, 226, 248, 0.14);
   --hi0-accent: #2474DB;
   --hi0-accent-hover: #3888F0;
+  --hi0-accent-text: #58A0F8;
   --hi0-accent-soft: rgba(120, 186, 248, 0.14);
   --hi0-accent-on: #FFFFFF;
   --hi0-success: #2BC268;
@@ -339,12 +297,13 @@
   --hi0-rim: rgba(255, 255, 255, 0.92);
   --hi0-accent: #1868C4;
   --hi0-accent-hover: #1459AC;
+  --hi0-accent-text: #1868C4;
   --hi0-accent-soft: #EDF4FE;
   --hi0-accent-on: #FFFFFF;
   --hi0-success: #16803F;
   --hi0-success-soft: rgba(22, 128, 63, 0.11);
-  --hi0-warning: #B5660A;
-  --hi0-warning-soft: rgba(181, 102, 10, 0.12);
+  --hi0-warning: #A65D08;
+  --hi0-warning-soft: rgba(166, 93, 8, 0.12);
   --hi0-danger: #C93838;
   --hi0-danger-soft: rgba(201, 56, 56, 0.11);
   --hi0-shadow-resting: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 1px 3px rgba(17, 19, 24, 0.035), 0 10px 28px rgba(17, 19, 24, 0.045);
@@ -382,7 +341,7 @@
   --signal-busy: #1868C4;
   --signal-calm: #D4D5DC;
   --signal-down: #C93838;
-  --signal-attend: #B5660A;
+  --signal-attend: #A65D08;
   --signal-ok: #16803F;
 }
 
@@ -403,7 +362,7 @@
   --font-body: var(--font-ui);
   --danger: #C93838;
   --success: #16803F;
-  --warning: #B5660A;
+  --warning: #A65D08;
   --accent: #1868C4;
   --accent-strong: #1459AC;
   --accent-subtle: #EDF4FE;
@@ -524,7 +483,7 @@
   --font-body: var(--font-ui);
   --danger: #C93838;
   --success: #16803F;
-  --warning: #B5660A;
+  --warning: #A65D08;
   --accent: #1868C4;
   --accent-strong: #1459AC;
   --accent-subtle: #EDF4FE;

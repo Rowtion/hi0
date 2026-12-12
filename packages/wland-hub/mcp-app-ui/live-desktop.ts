@@ -108,16 +108,85 @@ let lastMoveSentAt = 0;
 let imeComposing = false;
 let canCallServerTools = true;
 let canOpenLinks = false;
-let currentTheme: 'dark' | 'light' = 'dark';
+let currentTheme: 'dark' | 'light' =
+  typeof window !== 'undefined' &&
+  window.matchMedia &&
+  window.matchMedia('(prefers-color-scheme: light)').matches
+    ? 'light'
+    : 'dark';
+let hostThemeDriven = false;
+document.documentElement.dataset.theme = currentTheme;
+document.documentElement.dataset.hi0Theme = currentTheme;
+
+function resolveUiLocale(): 'zh-Hans' | 'en' {
+  const raw =
+    document.documentElement.lang ||
+    (typeof navigator !== 'undefined' ? navigator.language : '') ||
+    'en';
+  return /^zh/i.test(raw.trim()) ? 'zh-Hans' : 'en';
+}
+
+const LIVE_I18N = {
+  'zh-Hans': {
+    takeover: '已接管',
+    awaitingYou: '等待确认',
+    paused: '已暂停',
+    live: '实时',
+    idle: '空闲',
+    handBack: '交还控制',
+    takeOver: '接管操作',
+    confirmNeeded: '需要人工确认',
+    noActiveWindow: '暂无活动窗口',
+    openInBrowser: '在浏览器中打开 Hi0',
+    pinnedHint: '（已固定 — 点击恢复自动跟随）',
+    clickToPin: '（点击固定）',
+  },
+  en: {
+    takeover: 'Takeover',
+    awaitingYou: 'Awaiting you',
+    paused: 'Paused',
+    live: 'Live',
+    idle: 'Idle',
+    handBack: 'Hand Back',
+    takeOver: 'Take Over',
+    confirmNeeded: 'Human confirmation needed',
+    noActiveWindow: 'No active window',
+    openInBrowser: 'Open Hi0 in browser',
+    pinnedHint: ' (pinned — click to auto-follow)',
+    clickToPin: ' (click to pin)',
+  },
+} as const;
+
+function lt(key: keyof (typeof LIVE_I18N)['en']): string {
+  return LIVE_I18N[resolveUiLocale()][key];
+}
+
+if (typeof window !== 'undefined' && window.matchMedia) {
+  const mq = window.matchMedia('(prefers-color-scheme: light)');
+  mq.addEventListener?.('change', (ev) => {
+    if (hostThemeDriven) return;
+    const nextTheme: 'dark' | 'light' = ev.matches ? 'light' : 'dark';
+    if (nextTheme !== currentTheme) {
+      currentTheme = nextTheme;
+      document.documentElement.dataset.theme = currentTheme;
+      document.documentElement.dataset.hi0Theme = currentTheme;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'theme', theme: currentTheme }));
+      }
+    }
+  });
+}
 
 function applyHostContext(hostCtx: McpUiHostContext | undefined): void {
   if (!hostCtx) return;
   if (hostCtx.theme) {
+    hostThemeDriven = true;
     applyDocumentTheme(hostCtx.theme);
     const nextTheme: 'dark' | 'light' = hostCtx.theme === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = nextTheme;
+    document.documentElement.dataset.hi0Theme = nextTheme;
     if (nextTheme !== currentTheme) {
       currentTheme = nextTheme;
-      document.documentElement.dataset.hi0Theme = currentTheme;
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'theme', theme: currentTheme }));
       }
@@ -159,19 +228,19 @@ function renderChrome(): void {
   elDot.className = 'dot';
   if (st === 'HUMAN_TAKEOVER' && currentState.locked) {
     elDot.classList.add('dot-takeover');
-    elStatusLabel.textContent = 'Takeover';
+    elStatusLabel.textContent = lt('takeover');
   } else if (st === 'AWAITING_HUMAN') {
     elDot.classList.add('dot-awaiting');
-    elStatusLabel.textContent = 'Awaiting you';
+    elStatusLabel.textContent = lt('awaitingYou');
   } else if (st === 'PAUSED') {
     elDot.classList.add('dot-paused');
-    elStatusLabel.textContent = 'Paused';
+    elStatusLabel.textContent = lt('paused');
   } else if (hasFrame || wins.length > 0) {
     elDot.classList.add('dot-live');
-    elStatusLabel.textContent = activeWin?.title?.trim() || activeWin?.appId || 'Live';
+    elStatusLabel.textContent = activeWin?.title?.trim() || activeWin?.appId || lt('live');
   } else {
     elDot.classList.add('dot-offline');
-    elStatusLabel.textContent = currentState.vmRunning ? 'Idle' : 'Hi0 Computer';
+    elStatusLabel.textContent = currentState.vmRunning ? lt('idle') : 'Hi0 Computer';
   }
 
   const sub =
@@ -195,7 +264,7 @@ function renderChrome(): void {
       btn.className = `win-pill${isActive ? ' active' : ''}${isPinned ? ' pinned' : ''}`;
       const label = (w.title || w.appId || w.id).slice(0, 16);
       btn.textContent = isPinned ? `• ${label}` : label;
-      btn.title = isPinned ? `${w.title || w.id} (pinned — click to auto-follow)` : `${w.title || w.id} (click to pin)`;
+      btn.title = isPinned ? `${w.title || w.id}${lt('pinnedHint')}` : `${w.title || w.id}${lt('clickToPin')}`;
       btn.addEventListener('click', () => {
         const nextPin = isPinned ? null : w.id;
         selectedWindowId = nextPin;
@@ -209,13 +278,15 @@ function renderChrome(): void {
 
   elBtnTakeover.style.display = hasFrame || interactive || wins.length > 0 ? 'inline-flex' : 'none';
   if (interactive) {
-    elBtnTakeover.textContent = 'Hand Back';
+    elBtnTakeover.textContent = lt('handBack');
     elBtnTakeover.className = st === 'AWAITING_HUMAN' ? 'btn btn-accent' : 'btn btn-primary';
   } else {
-    elBtnTakeover.textContent = 'Take Over';
+    elBtnTakeover.textContent = lt('takeOver');
     elBtnTakeover.className = 'btn';
   }
-
+  elBtnHandoffDone.textContent = lt('handBack');
+  elBtnOpen.title = lt('openInBrowser');
+  elBtnOpen.setAttribute('aria-label', lt('openInBrowser'));
   elBtnOpen.style.display = canOpenLinks && currentGrant?.httpUrl ? 'inline-flex' : 'none';
 
   // Desktop stage interactive styling
@@ -224,7 +295,7 @@ function renderChrome(): void {
 
   if (st === 'AWAITING_HUMAN') {
     elHandoffBar.style.display = 'flex';
-    elHandoffReason.textContent = currentState.takeoverReason?.trim() || 'Human confirmation needed';
+    elHandoffReason.textContent = currentState.takeoverReason?.trim() || lt('confirmNeeded');
   } else {
     elHandoffBar.style.display = 'none';
   }
@@ -237,7 +308,7 @@ function renderChrome(): void {
     elEmpty.style.display = 'flex';
     elEmptyLabel.textContent =
       currentState.activePhase?.trim() ||
-      (currentState.vmRunning ? 'No active window' : 'Hi0 Computer');
+      (currentState.vmRunning ? lt('noActiveWindow') : 'Hi0 Computer');
   }
 }
 

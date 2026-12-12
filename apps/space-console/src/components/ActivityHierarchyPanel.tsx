@@ -242,8 +242,7 @@ export function ActivityHierarchyPanel({
   onSelectPhase,
   onSelectStep,
 }: ActivityHierarchyPanelProps) {
-  const { locale } = useI18n();
-  const isZh = locale.startsWith('zh');
+  const { t, tp, locale } = useI18n();
   const reducedMotion = useReducedMotion() ?? false;
   const copyTimerRef = useRef<number | null>(null);
 
@@ -332,13 +331,10 @@ export function ActivityHierarchyPanel({
     );
 
   const donePhases = active.phases.filter((p) => p.status === 'ok').length;
-  const progressMeta = isRunning && active.phases.length > 0
-    ? isZh
+  const progressMeta =
+    isRunning && active.phases.length > 0
       ? `${donePhases}/${active.phases.length}`
-      : `${donePhases}/${active.phases.length}`
-    : isZh
-      ? `${active.stepCount} 步`
-      : `${active.stepCount} step${active.stepCount === 1 ? '' : 's'}`;
+      : tp('activity.run.steps', active.stepCount);
 
   const handleCopy = (cmd: string) => {
     void navigator.clipboard?.writeText(cmd).catch(() => null);
@@ -473,7 +469,7 @@ export function ActivityHierarchyPanel({
                                 <button
                                   type="button"
                                   className="hi0-hier__copy-btn"
-                                  aria-label={isZh ? '复制命令' : 'Copy command'}
+                                  aria-label={t('activity.copyCommand')}
                                   onClick={(ev) => {
                                     ev.stopPropagation();
                                     handleCopy(step.command!);
@@ -514,9 +510,7 @@ export function ActivityHierarchyPanel({
                           <span className="hi0-hier__l4-summary">
                             {phase.targets.length > 0
                               ? phase.targets.join(' · ')
-                              : isZh
-                                ? `${phase.stepCount} 个操作已完成`
-                                : `${phase.stepCount} action(s) completed`}
+                              : tp('activity.run.actionsCompleted', phase.stepCount)}
                           </span>
                         </div>
                       )}
@@ -537,7 +531,7 @@ export function ActivityHierarchyPanel({
             className="hi0-hier__open-run"
             onClick={() => onOpenRun(active.traceId)}
           >
-            <span>{isZh ? '打开活动窗口' : 'Open Activity'}</span>
+            <span>{t('activity.openWindow')}</span>
             <ArrowUpRight size={13} aria-hidden="true" />
           </button>
         </div>

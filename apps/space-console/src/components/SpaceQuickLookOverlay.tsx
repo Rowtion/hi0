@@ -65,21 +65,10 @@ export function SpaceQuickLookOverlay({
   onClose,
   onSelectPath,
 }: SpaceQuickLookOverlayProps) {
-  const { locale } = useI18n();
-  const isZh = locale.startsWith('zh');
+  const { t } = useI18n();
   const hostOs = detectClientHostOs();
   const revealLabel =
-    hostOs === 'windows'
-      ? isZh
-        ? '在资源管理器显示'
-        : 'Explorer'
-      : hostOs === 'linux'
-        ? isZh
-          ? '显示文件位置'
-          : 'Show Folder'
-        : isZh
-          ? '在 Finder 显示'
-          : 'Finder';
+    hostOs === 'linux' ? t('outputs.host.revealFolder') : t('outputs.host.revealFinder');
   const reducedMotion = useReducedMotion() ?? false;
 
   const [copiedPath, setCopiedPath] = useState(false);
@@ -215,7 +204,7 @@ export function SpaceQuickLookOverlay({
           <button
             type="button"
             className="hi0-ql-close"
-            aria-label={isZh ? '关闭快速查看 (Esc)' : 'Close Quick Look (Esc)'}
+            aria-label={t('quickLook.closeAria')}
             onClick={onClose}
           >
             <X size={15} aria-hidden="true" />
@@ -226,7 +215,7 @@ export function SpaceQuickLookOverlay({
             <button
               type="button"
               className="hi0-ql-nav hi0-ql-nav--prev"
-              aria-label={isZh ? '上一个文件' : 'Previous file'}
+              aria-label={t('quickLook.prevAria')}
               onClick={(ev) => {
                 ev.stopPropagation();
                 onSelectPath(browsableList[currentIdx - 1].rel);
@@ -240,7 +229,7 @@ export function SpaceQuickLookOverlay({
             <button
               type="button"
               className="hi0-ql-nav hi0-ql-nav--next"
-              aria-label={isZh ? '下一个文件' : 'Next file'}
+              aria-label={t('quickLook.nextAria')}
               onClick={(ev) => {
                 ev.stopPropagation();
                 onSelectPath(browsableList[currentIdx + 1].rel);
@@ -335,7 +324,7 @@ export function SpaceQuickLookOverlay({
                 </header>
                 <div className="hi0-ql-card__body">
                   {docState.loading && docState.path === activeMeta.rel ? (
-                    <div className="hi0-ql-muted">{isZh ? '加载中…' : 'Loading…'}</div>
+                    <div className="hi0-ql-muted">{t('quickLook.loading')}</div>
                   ) : activeMeta.kind === 'markdown' && docState.text ? (
                     <div className="hi0-md-view">{renderMarkdownDocument(docState.text)}</div>
                   ) : activeMeta.kind === 'data' && docState.text ? (
@@ -377,11 +366,7 @@ export function SpaceQuickLookOverlay({
                   ) : docState.text ? (
                     <pre className="hi0-ql-code">{docState.text}</pre>
                   ) : (
-                    <div className="hi0-ql-muted">
-                      {isZh
-                        ? '暂不支持预览此文件格式'
-                        : 'Preview unavailable for this file type'}
-                    </div>
+                    <div className="hi0-ql-muted">{t('quickLook.unsupported')}</div>
                   )}
                 </div>
               </motion.article>
@@ -406,7 +391,7 @@ export function SpaceQuickLookOverlay({
                   style={{ textDecoration: 'none' }}
                 >
                   <Download size={13} aria-hidden="true" />
-                  <span>{isZh ? '下载' : 'Download'}</span>
+                  <span>{t('quickLook.download')}</span>
                 </a>
                 {activeMeta.kind !== 'doc' ? (
                   <a
@@ -417,7 +402,7 @@ export function SpaceQuickLookOverlay({
                     style={{ textDecoration: 'none' }}
                   >
                     <ExternalLink size={13} aria-hidden="true" />
-                    <span>{isZh ? '新标签打开' : 'Open tab'}</span>
+                    <span>{t('quickLook.openTab')}</span>
                   </a>
                 ) : null}
               </>
@@ -442,7 +427,7 @@ export function SpaceQuickLookOverlay({
                   }}
                 >
                   {copiedPath ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-                  <span>{copiedPath ? (isZh ? '已复制' : 'Copied') : isZh ? '复制路径' : 'Copy path'}</span>
+                  <span>{copiedPath ? t('common.copied') : t('outputs.copyPath')}</span>
                 </button>
                 {activeMeta.kind === 'html' ? (
                   <button
@@ -452,7 +437,7 @@ export function SpaceQuickLookOverlay({
                     onClick={() => void openInFinder(activeMeta.rel, 'open')}
                   >
                     <ExternalLink size={13} aria-hidden="true" />
-                    <span>{isZh ? '在浏览器中打开' : 'Open in Browser'}</span>
+                    <span>{t('quickLook.openBrowser')}</span>
                   </button>
                 ) : null}
               </>

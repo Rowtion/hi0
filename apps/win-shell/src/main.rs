@@ -31,9 +31,10 @@ use crate::runtime::{
     check_hub_status, is_local_port_available, log_shell, open_logs_folder, open_url_in_browser,
     pick_free_local_port, resolve_runtime_paths, spawn_hub_process, webview_data_dir,
 };
+#[cfg(windows)]
+use crate::win32::{apply_window_chrome, set_window_dark_mode};
 use crate::win32::{
-    apply_window_chrome, detect_system_locale, show_error_yes_no_dialog, JobObjectGuard,
-    SingleInstanceGuard,
+    detect_system_locale, show_error_yes_no_dialog, JobObjectGuard, SingleInstanceGuard,
 };
 
 const WINDOW_TITLE: &str = "Hi0 Computer";
@@ -66,6 +67,8 @@ enum IpcMessage {
     PickFolder { id: String },
     #[serde(rename = "setLocale")]
     SetLocale { locale: String },
+    #[serde(rename = "setTheme")]
+    SetTheme { theme: String },
     #[serde(rename = "retry")]
     Retry,
     #[serde(rename = "quitForUpdate")]
@@ -76,6 +79,7 @@ enum IpcMessage {
 
 const NATIVE_BRIDGE_INIT_SCRIPT: &str = r#"
 (function() {
+  if (window !== window.top) return;
   var nextId = 1;
   var pending = Object.create(null);
   function post(payload) {
@@ -121,8 +125,17 @@ const NATIVE_BRIDGE_INIT_SCRIPT: &str = r#"
         post({ type: 'setLocale', locale: locale });
       }
     },
+    setTheme: function(theme) {
+      if (typeof theme === 'string' && theme) {
+        post({ type: 'setTheme', theme: theme });
+      }
+    },
     quitForUpdate: function() { post({ type: 'quitForUpdate' }); }
   };
+  try {
+    var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    post({ type: 'setTheme', theme: sysDark ? 'dark' : 'light' });
+  } catch (_) {}
   var origErr = console.error;
   console.error = function() {
     post({ type: 'log', message: 'console.error: ' + Array.prototype.slice.call(arguments).map(String).join(' ') });
@@ -144,6 +157,113 @@ const NATIVE_BRIDGE_INIT_SCRIPT: &str = r#"
 })();
 "#;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MainFrameNavPolicy {
+    Allow,
+    OpenExternal,
+    Block,
+}
+
+fn match_local_hub_path<'a>(uri: &'a str, hub_port: u16) -> Option<&'a str> {
+    let trimmed = uri.trim();
+    for host in ["127.0.0.1", "localhost"] {
+        let prefix = format!("http://{host}:{hub_port}");
+        if trimmed.len() >= prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(&prefix) {
+            let rest = &trimmed[prefix.len()..];
+            if rest.is_empty() {
+                return Some("/");
+            }
+            if rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#') {
+                let end = rest.find(['?', '#']).unwrap_or(rest.len());
+                let path = &rest[..end];
+                return Some(if path.is_empty() { "/" } else { path });
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode_path(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            let decoded = ((hi << 4) | lo) as u8;
+            if decoded == 0 {
+                return None;
+            }
+            out.push(decoded);
+            i += 3;
+        } else {
+            if bytes[i] == 0 {
+                return None;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn is_untrusted_subframe_hub_path(path: &str) -> bool {
+    let Some(decoded_once) = percent_decode_path(path) else {
+        return true;
+    };
+    // Reject double-encoded paths (`%25...`) outright so multi-pass proxy normalization cannot diverge.
+    if decoded_once.contains('%') {
+        return true;
+    }
+    let mut segments = Vec::new();
+    for seg in decoded_once.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return true;
+        }
+        segments.push(seg.to_ascii_lowercase());
+    }
+    matches!(segments.first().map(String::as_str), Some("api"))
+}
+
+fn is_trusted_ipc_sender_uri(uri: &str, hub_port: u16, hub_loaded: bool) -> bool {
+    let trimmed = uri.trim();
+    if let Some(path) = match_local_hub_path(trimmed, hub_port) {
+        return !is_untrusted_subframe_hub_path(path);
+    }
+    if !hub_loaded {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower == "about:blank" || lower.starts_with("data:text/html") {
+            return true;
+        }
+    }
+    false
+}
+
+fn classify_main_frame_navigation(uri: &str, hub_port: u16, hub_loaded: bool) -> MainFrameNavPolicy {
+    let trimmed = uri.trim();
+    if let Some(path) = match_local_hub_path(trimmed, hub_port) {
+        if !is_untrusted_subframe_hub_path(path) {
+            return MainFrameNavPolicy::Allow;
+        }
+        return MainFrameNavPolicy::OpenExternal;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !hub_loaded && (lower == "about:blank" || lower.starts_with("data:text/html")) {
+        return MainFrameNavPolicy::Allow;
+    }
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        return MainFrameNavPolicy::OpenExternal;
+    }
+    MainFrameNavPolicy::Block
+}
+
 fn boot_html(locale: &str) -> String {
     format!(
         r#"<!doctype html>
@@ -151,9 +271,9 @@ fn boot_html(locale: &str) -> String {
 <head>
 <meta charset="utf-8" />
 <style>
-  html, body {{ height: 100%; margin: 0; background: #ffffff; }}
+  html, body {{ height: 100%; margin: 0; background: #F9F9FA; }}
   @media (prefers-color-scheme: dark) {{
-    html, body {{ background: #000000; }}
+    html, body {{ background: #05070A; }}
   }}
 </style>
 </head>
@@ -182,25 +302,29 @@ fn startup_error_html(locale: &str, title: &str, detail: &str) -> String {
   html, body {{
     height: 100%; margin: 0; display: grid; place-items: center;
     font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-    background: #F2F5F9; color: #0F1A26;
+    background: #F9F9FA; color: #1C1F26;
   }}
   .card {{
-    max-width: 440px; padding: 28px 32px; border-radius: 18px;
-    background: #FFFFFF; border: 1px solid rgba(26,48,69,0.08);
-    text-align: center; box-shadow: 0 12px 36px rgba(15,26,38,0.08);
+    max-width: 440px; padding: 24px 28px; border-radius: 16px;
+    background: #FFFFFF; border: 1px solid rgba(17,19,24,0.085);
+    text-align: center; box-shadow: 0 3px 8px rgba(17,19,24,0.04), 0 22px 56px rgba(17,19,24,0.068);
   }}
-  h1 {{ margin: 0 0 10px; font-size: 18px; font-weight: 600; }}
-  .detail {{ margin: 0 0 22px; font-size: 13px; line-height: 1.55; color: #4E5E70; word-break: break-word; }}
+  h1 {{ margin: 0 0 8px; font-size: 18px; font-weight: 600; color: #111318; }}
+  .detail {{ margin: 0 0 20px; font-size: 13px; line-height: 1.55; color: #525866; word-break: break-word; }}
   button {{
-    appearance: none; border: 0; border-radius: 999px;
-    background: #1868C4; color: #FFFFFF; font-size: 14px; font-weight: 600;
-    padding: 10px 28px; cursor: pointer;
+    appearance: none; border: 0; border-radius: 8px;
+    background: #1868C4; color: #FFFFFF; font-size: 13px; font-weight: 560;
+    height: 36px; padding: 0 20px; cursor: pointer;
   }}
-  button:hover {{ background: #1458A8; }}
+  button:hover {{ background: #1459AC; }}
+  button:focus-visible {{ outline: 2px solid #1868C4; outline-offset: 2px; }}
   @media (prefers-color-scheme: dark) {{
     html, body {{ background: #05070A; color: #EAF0F7; }}
-    .card {{ background: #0F141D; border-color: rgba(196,226,248,0.12); box-shadow: 0 16px 48px rgba(0,0,0,0.55); }}
+    .card {{ background: #0B0E13; border-color: rgba(196,226,248,0.08); box-shadow: inset 0 1px 0 rgba(196,226,248,0.14), 0 12px 34px rgba(0,0,0,0.84); }}
+    h1 {{ color: #FFFFFF; }}
     .detail {{ color: #92A2B4; }}
+    button {{ background: #2474DB; }}
+    button:hover {{ background: #3888F0; }}
   }}
 </style>
 </head>
@@ -434,16 +558,44 @@ fn main() {
 
     #[cfg(windows)]
     {
-        apply_window_chrome(window.hwnd());
+        apply_window_chrome(window.hwnd(), false);
     }
 
     let ipc_proxy = proxy.clone();
+    let ipc_hub_state = Arc::clone(&hub_state);
+    let nav_hub_state = Arc::clone(&hub_state);
     let mut web_context = WebContext::new(Some(webview_data_dir()));
     let webview = match WebViewBuilder::with_web_context(&mut web_context)
         .with_html(boot_html(initial_locale))
-        .with_initialization_script(NATIVE_BRIDGE_INIT_SCRIPT)
-        .with_devtools(true)
+        .with_initialization_script_for_main_only(NATIVE_BRIDGE_INIT_SCRIPT, true)
+        .with_devtools(cfg!(debug_assertions))
+        .with_navigation_handler(move |uri| {
+            let (port, loaded) = {
+                let g = nav_hub_state.lock().unwrap();
+                (g.port, g.loaded)
+            };
+            match classify_main_frame_navigation(&uri, port, loaded) {
+                MainFrameNavPolicy::Allow => true,
+                MainFrameNavPolicy::OpenExternal => {
+                    open_url_in_browser(&uri);
+                    false
+                }
+                MainFrameNavPolicy::Block => {
+                    log_shell(&format!("blocked untrusted main-frame navigation: {uri}"));
+                    false
+                }
+            }
+        })
         .with_ipc_handler(move |req| {
+            let (port, loaded) = {
+                let g = ipc_hub_state.lock().unwrap();
+                (g.port, g.loaded)
+            };
+            let sender_uri = req.uri().to_string();
+            if !is_trusted_ipc_sender_uri(&sender_uri, port, loaded) {
+                log_shell(&format!("blocked untrusted IPC sender: {sender_uri}"));
+                return;
+            }
             let body = req.body();
             if let Ok(msg) = serde_json::from_str::<IpcMessage>(body) {
                 let _ = ipc_proxy.send_event(UserEvent::Ipc(msg));
@@ -535,6 +687,7 @@ fn main() {
                     item_runtime.set_text(format!("{} · :{port}", s.runtime_running));
                 }
                 UserEvent::ShowStartupError { title, detail } => {
+                    hub_state.lock().unwrap().loaded = false;
                     let loc = *locale_ref.lock().unwrap();
                     let _ = webview.load_html(&startup_error_html(loc, &title, &detail));
                 }
@@ -603,7 +756,19 @@ fn main() {
                             item_quit.set_text(s.quit_hi0);
                         }
                     }
+                    IpcMessage::SetTheme { theme } => {
+                        let is_dark = theme.trim().eq_ignore_ascii_case("dark");
+                        #[cfg(windows)]
+                        {
+                            set_window_dark_mode(window.hwnd(), is_dark);
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let _ = is_dark;
+                        }
+                    }
                     IpcMessage::Retry => {
+                        hub_state.lock().unwrap().loaded = false;
                         let loc = *locale_ref.lock().unwrap();
                         let _ = webview.load_html(&boot_html(loc));
                         kick_hub_bootstrap(
@@ -694,4 +859,109 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        boot_html, classify_main_frame_navigation, is_trusted_ipc_sender_uri, startup_error_html,
+        MainFrameNavPolicy,
+    };
+
+    #[test]
+    fn enforces_webview2_ipc_origin_and_subframe_path_isolation() {
+        assert!(is_trusted_ipc_sender_uri("about:blank", 17700, false));
+        assert!(is_trusted_ipc_sender_uri("data:text/html;charset=utf-8,<html>", 17700, false));
+        assert!(!is_trusted_ipc_sender_uri("about:blank", 17700, true));
+
+        assert!(is_trusted_ipc_sender_uri("http://127.0.0.1:17700/", 17700, true));
+        assert!(is_trusted_ipc_sender_uri("http://localhost:17700/design-system?x=1", 17700, true));
+        assert!(!is_trusted_ipc_sender_uri("http://127.0.0.1:19999/", 17700, true));
+        assert!(!is_trusted_ipc_sender_uri("https://evil.example/", 17700, true));
+        assert!(!is_trusted_ipc_sender_uri(
+            "http://127.0.0.1:17700/api/mcp-app-proxy/frame/tok/index.html",
+            17700,
+            true
+        ));
+        assert!(!is_trusted_ipc_sender_uri(
+            "http://127.0.0.1:17700/api/space/preview/report.html",
+            17700,
+            true
+        ));
+        assert!(!is_trusted_ipc_sender_uri(
+            "http://127.0.0.1:17700//api/mcp-app-proxy/frame/tok/index.html",
+            17700,
+            true
+        ));
+        assert!(!is_trusted_ipc_sender_uri(
+            "http://127.0.0.1:17700/%61pi/mcp-app-proxy/frame/tok/index.html",
+            17700,
+            true
+        ));
+        assert!(!is_trusted_ipc_sender_uri(
+            "http://127.0.0.1:17700/%2f%41PI/status",
+            17700,
+            true
+        ));
+        assert!(!is_trusted_ipc_sender_uri(
+            "http://127.0.0.1:17700/api",
+            17700,
+            true
+        ));
+    }
+
+    #[test]
+    fn pins_main_frame_navigation_to_hub_origin() {
+        assert_eq!(
+            classify_main_frame_navigation("about:blank", 18123, false),
+            MainFrameNavPolicy::Allow
+        );
+        assert_eq!(
+            classify_main_frame_navigation("http://127.0.0.1:18123/", 18123, true),
+            MainFrameNavPolicy::Allow
+        );
+        assert_eq!(
+            classify_main_frame_navigation(
+                "http://127.0.0.1:18123/api/mcp-app-proxy/frame/tok/index.html",
+                18123,
+                true
+            ),
+            MainFrameNavPolicy::OpenExternal
+        );
+        assert_eq!(
+            classify_main_frame_navigation(
+                "http://127.0.0.1:18123//api/mcp-app-proxy/frame/tok/index.html",
+                18123,
+                true
+            ),
+            MainFrameNavPolicy::OpenExternal
+        );
+        assert_eq!(
+            classify_main_frame_navigation(
+                "http://127.0.0.1:18123/%61pi/status",
+                18123,
+                true
+            ),
+            MainFrameNavPolicy::OpenExternal
+        );
+        assert_eq!(
+            classify_main_frame_navigation("https://example.com/docs", 18123, true),
+            MainFrameNavPolicy::OpenExternal
+        );
+        assert_eq!(
+            classify_main_frame_navigation("file:///C:/Windows/win.ini", 18123, true),
+            MainFrameNavPolicy::Block
+        );
+    }
+
+    #[test]
+    fn boot_and_error_surfaces_use_cloud_and_abyss_tokens() {
+        let boot = boot_html("zh-Hans");
+        assert!(boot.contains("#F9F9FA") && boot.contains("#05070A"));
+        assert!(!boot.contains("#000000"));
+
+        let err = startup_error_html("en", "Err", "Detail");
+        assert!(err.contains("#F9F9FA") && err.contains("#0B0E13"));
+        assert!(!err.contains("#F2F5F9") && !err.contains("#0F1A26"));
+    }
 }

@@ -710,11 +710,13 @@
 
 .hi0-act-phase__steps {
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .hi0-act-phase__time {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .hi0-act-phase__chev {
@@ -1200,6 +1202,7 @@
 .hi0-act-history-item__time {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .hi0-act-history-item__body {

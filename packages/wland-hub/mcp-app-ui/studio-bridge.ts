@@ -56,6 +56,136 @@ function basenameOf(p: string): string {
   return parts[parts.length - 1] || p;
 }
 
+export function resolveStudioUiLocale(): 'zh-Hans' | 'en' {
+  const raw =
+    (typeof document !== 'undefined' ? document.documentElement.lang : '') ||
+    (typeof navigator !== 'undefined' ? navigator.language : '') ||
+    'en';
+  return /^zh/i.test(raw.trim()) ? 'zh-Hans' : 'en';
+}
+
+function isWindowsHost(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
+  return ua.includes('win');
+}
+
+function isAppleHost(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  const ua = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
+  return !ua.includes('win') && !ua.includes('linux');
+}
+
+export type StudioUiKey =
+  | 'undo'
+  | 'redo'
+  | 'undoTitle'
+  | 'redoTitle'
+  | 'showInFileManager'
+  | 'reopenStudio'
+  | 'openStudio'
+  | 'openingStudio'
+  | 'openInBrowser'
+  | 'closeStudio'
+  | 'startingShort'
+  | 'closedShort'
+  | 'startingStudio'
+  | 'closedBackendStopped'
+  | 'backendOfflineSnapshot'
+  | 'offlineSnapshot'
+  | 'pausedOffscreen'
+  | 'pausedClickReopen'
+  | 'revealFailed'
+  | 'previewAlt';
+
+export function st(key: StudioUiKey): string {
+  const zh = resolveStudioUiLocale() === 'zh-Hans';
+  const apple = isAppleHost();
+  const win = isWindowsHost();
+  const fm = zh ? (win ? '文件资源管理器' : '访达') : win ? 'File Explorer' : 'Finder';
+  const undoSc = apple ? '⌘Z' : 'Ctrl+Z';
+  const redoSc = apple ? '⇧⌘Z' : 'Ctrl+Y';
+  switch (key) {
+    case 'undo':
+      return zh ? '撤销' : 'Undo';
+    case 'redo':
+      return zh ? '重做' : 'Redo';
+    case 'undoTitle':
+      return zh ? `撤销 (${undoSc})` : `Undo (${undoSc})`;
+    case 'redoTitle':
+      return zh ? `重做 (${redoSc})` : `Redo (${redoSc})`;
+    case 'showInFileManager':
+      return zh ? `在${fm}中显示` : `Show in ${fm}`;
+    case 'reopenStudio':
+      return zh ? '重新打开 Studio' : 'Reopen Studio';
+    case 'openStudio':
+      return zh ? '打开 Studio' : 'Open Studio';
+    case 'openingStudio':
+      return zh ? '正在打开 Studio…' : 'Opening Studio…';
+    case 'openInBrowser':
+      return zh ? '在浏览器中打开' : 'Open in browser';
+    case 'closeStudio':
+      return zh ? '关闭 Studio' : 'Close Studio';
+    case 'startingShort':
+      return zh ? '启动中…' : 'Starting…';
+    case 'closedShort':
+      return zh ? '已关闭' : 'Closed';
+    case 'startingStudio':
+      return zh ? '正在启动 Studio…' : 'Starting Studio…';
+    case 'closedBackendStopped':
+      return zh ? '已关闭 · 后台已停止' : 'Closed · backend stopped';
+    case 'backendOfflineSnapshot':
+      return zh ? 'Studio 后台离线 — 当前显示快照' : 'Studio backend offline — showing snapshot';
+    case 'offlineSnapshot':
+      return zh ? 'Studio 离线 — 当前显示快照' : 'Studio offline — showing snapshot';
+    case 'pausedOffscreen':
+      return zh ? '移出视口已暂停以节省内存' : 'Paused off-screen to save GPU & memory';
+    case 'pausedClickReopen':
+      return zh ? '已暂停 · 点击重新打开' : 'Paused · click to reopen';
+    case 'revealFailed':
+      return zh ? '定位文件失败' : 'Reveal failed';
+    case 'previewAlt':
+      return zh ? '预览' : 'Preview';
+  }
+}
+
+function resolveIframeTargetOrigin(iframe: HTMLIFrameElement | null, frameUrl?: string): string {
+  if (!iframe) return '*';
+  // Sandboxed Studio iframes run inside an opaque `null` origin;
+  // concrete HTTP targetOrigins would be silently dropped by the browser for opaque origins.
+  if (iframe.hasAttribute('sandbox')) {
+    return '*';
+  }
+  const raw = frameUrl || iframe.getAttribute('src') || '';
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      return new URL(raw).origin;
+    } catch {
+      return '*';
+    }
+  }
+  return '*';
+}
+
+function isAllowedIframeEventOrigin(
+  evOrigin: string,
+  iframe: HTMLIFrameElement,
+  frameUrl?: string,
+): boolean {
+  if (iframe.hasAttribute('sandbox')) {
+    return evOrigin === 'null';
+  }
+  if (evOrigin === 'null') return true;
+  if (frameUrl && /^https?:\/\//i.test(frameUrl)) {
+    try {
+      return evOrigin === new URL(frameUrl).origin;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export async function callPresentProxyRpc(params: {
   httpUrl?: string;
   token?: string;
@@ -151,11 +281,18 @@ export function postBridgeInit(
   iframe: HTMLIFrameElement | null,
   theme: 'dark' | 'light',
   files?: StudioFileItem[],
+  frameUrl?: string,
 ): void {
   try {
+    const targetOrigin = resolveIframeTargetOrigin(iframe, frameUrl);
     iframe?.contentWindow?.postMessage(
-      { type: 'hi0:bridge:init', theme, files: files ?? [] },
-      '*',
+      {
+        type: 'hi0:bridge:init',
+        theme,
+        locale: resolveStudioUiLocale(),
+        files: files ?? [],
+      },
+      targetOrigin,
     );
   } catch {
     // Ignore cross-frame post failure while frame is navigating
@@ -165,9 +302,11 @@ export function postBridgeInit(
 export function postBridgeCommand(
   iframe: HTMLIFrameElement | null,
   command: 'undo' | 'redo',
+  frameUrl?: string,
 ): void {
   try {
-    iframe?.contentWindow?.postMessage({ type: 'hi0:bridge:cmd', command }, '*');
+    const targetOrigin = resolveIframeTargetOrigin(iframe, frameUrl);
+    iframe?.contentWindow?.postMessage({ type: 'hi0:bridge:cmd', command }, targetOrigin);
   } catch {
     // Ignore cross-frame post failure
   }
@@ -177,6 +316,8 @@ export function wireStudioIframeBridge(cb: StudioBridgeHostCallbacks): () => voi
   const onMessage = (ev: MessageEvent) => {
     const iframe = cb.getIframe();
     if (!iframe || ev.source !== iframe.contentWindow) return;
+    const studio = cb.getStudio();
+    if (!isAllowedIframeEventOrigin(ev.origin, iframe, studio?.frameUrl)) return;
     const msg = ev.data as {
       type?: string;
       id?: string;
@@ -188,9 +329,8 @@ export function wireStudioIframeBridge(cb: StudioBridgeHostCallbacks): () => voi
     } | null;
     if (!msg || typeof msg !== 'object') return;
 
-    const studio = cb.getStudio();
     if (msg.type === 'hi0:bridge:ready') {
-      postBridgeInit(iframe, cb.getTheme(), studio?.files);
+      postBridgeInit(iframe, cb.getTheme(), studio?.files, studio?.frameUrl);
       return;
     }
 
@@ -205,9 +345,10 @@ export function wireStudioIframeBridge(cb: StudioBridgeHostCallbacks): () => voi
 
     if (msg.type !== 'hi0:bridge:req' || !msg.id || !msg.action) return;
     const reqId = msg.id;
+    const targetOrigin = resolveIframeTargetOrigin(iframe, studio?.frameUrl);
     const reply = (result: Record<string, unknown>) => {
       try {
-        iframe.contentWindow?.postMessage({ type: 'hi0:bridge:res', id: reqId, result }, '*');
+        iframe.contentWindow?.postMessage({ type: 'hi0:bridge:res', id: reqId, result }, targetOrigin);
       } catch {
         // Ignore postMessage failure
       }
@@ -227,7 +368,7 @@ export function wireStudioIframeBridge(cb: StudioBridgeHostCallbacks): () => voi
         canCallServerTools: cb.canCallServerTools(),
       }).then((r) => {
         if (r.ok && path) cb.onFileRevealed?.(path);
-        if (!r.ok) cb.onToast?.(r.error || 'Reveal failed');
+        if (!r.ok) cb.onToast?.(r.error || st('revealFailed'));
         reply(r);
       });
       return;
@@ -245,7 +386,8 @@ export function wireStudioIframeBridge(cb: StudioBridgeHostCallbacks): () => voi
         canCallServerTools: cb.canCallServerTools(),
       }).then((r) => {
         if (r.ok) {
-          cb.onToast?.(`Opened in ${appId}`);
+          const zh = resolveStudioUiLocale() === 'zh-Hans';
+          cb.onToast?.(zh ? `已在 ${appId} 中打开` : `Opened in ${appId}`);
           cb.onSwitchToDesktop?.();
         }
         reply(r);
@@ -273,7 +415,12 @@ export function wireStudioIframeBridge(cb: StudioBridgeHostCallbacks): () => voi
       void cb.app
         .updateModelContext({ content: [block as { type: 'text'; text: string }] })
         .then(() => {
-          cb.onToast?.(`Attached "${label || 'context'}" to your next message`);
+          const zh = resolveStudioUiLocale() === 'zh-Hans';
+          cb.onToast?.(
+            zh
+              ? `已将「${label || '参数'}」附加到下一条消息`
+              : `Attached "${label || 'context'}" to your next message`,
+          );
           reply({ ok: true });
         })
         .catch((err) => reply({ ok: false, error: String(err) }));
@@ -423,7 +570,7 @@ export function renderFallbackSnapshot(
     const img = document.createElement('img');
     img.className = 'fb-img';
     img.src = studio.previewDataUrl;
-    img.alt = studio.title || 'Preview';
+    img.alt = studio.title || st('previewAlt');
     imgWrap.appendChild(img);
     if (opts.onWakeStudio) {
       imgWrap.addEventListener('click', () => opts.onWakeStudio?.());
@@ -431,26 +578,18 @@ export function renderFallbackSnapshot(
     inner.appendChild(imgWrap);
   }
 
-  // Quick Look floating caption pill (title + concise subtitle/status)
-  if (studio.title || studio.subtitle || opts.offlineReason) {
+  // Concise offline/sleeping status note (only when status exists, avoiding duplicate bottom title capsule)
+  const metaText = opts.offlineReason || studio.subtitle || '';
+  if (metaText) {
     const cap = document.createElement('div');
     cap.className = 'fb-ql-caption';
-    if (studio.title) {
-      const name = document.createElement('div');
-      name.className = 'fb-ql-caption-title';
-      name.textContent = studio.title;
-      cap.appendChild(name);
-    }
-    const metaText = opts.offlineReason || studio.subtitle || '';
-    if (metaText) {
-      const meta = document.createElement('div');
-      meta.className = 'fb-ql-caption-meta';
-      const dot = document.createElement('span');
-      dot.className = opts.sleeping ? 'fb-ql-dot fb-ql-dot--sleep' : 'fb-ql-dot';
-      meta.appendChild(dot);
-      meta.appendChild(document.createTextNode(metaText));
-      cap.appendChild(meta);
-    }
+    const meta = document.createElement('div');
+    meta.className = 'fb-ql-caption-meta';
+    const dot = document.createElement('span');
+    dot.className = opts.sleeping ? 'fb-ql-dot fb-ql-dot--sleep' : 'fb-ql-dot';
+    meta.appendChild(dot);
+    meta.appendChild(document.createTextNode(metaText));
+    cap.appendChild(meta);
     inner.appendChild(cap);
   }
 
@@ -497,10 +636,10 @@ export function renderFallbackSnapshot(
       wakeBtn.className = 'fb-ql-btn fb-ql-btn--primary';
       wakeBtn.disabled = Boolean(opts.waking);
       wakeBtn.textContent = opts.waking
-        ? 'Opening Studio…'
+        ? st('openingStudio')
         : opts.sleeping
-          ? 'Reopen Studio'
-          : 'Open Studio';
+          ? st('reopenStudio')
+          : st('openStudio');
       wakeBtn.addEventListener('click', () => opts.onWakeStudio?.());
       bar.appendChild(wakeBtn);
     }
@@ -509,7 +648,7 @@ export function renderFallbackSnapshot(
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'fb-ql-btn';
-        btn.title = opts.onRevealFile ? `Reveal ${f.path} in Finder` : f.path;
+        btn.title = opts.onRevealFile ? `${st('showInFileManager')} · ${f.path}` : f.path;
         const sz = formatBytes(f.sizeBytes);
         btn.textContent = sz
           ? `${f.title || basenameOf(f.path)} · ${sz} ↗`

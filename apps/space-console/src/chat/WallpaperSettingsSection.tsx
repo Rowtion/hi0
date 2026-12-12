@@ -288,7 +288,7 @@ export function WallpaperSettingsSection({
                     />
                   </span>
                   <span className="hi0-macset__wp-name">
-                    {tDynamic(`settings.wallpaper.preset.${preset.id}`, preset.name)}
+                    {tDynamic(`wallpaper.preset.${preset.id}`, preset.name)}
                   </span>
                 </button>
               );

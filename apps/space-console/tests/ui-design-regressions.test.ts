@@ -1,0 +1,289 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+(globalThis as { React?: unknown }).React = React;
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith('?raw')) {
+      return nextResolve(specifier.slice(0, -4), context);
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (/\.(svg|png|webp|jpg|jpeg|ico)(\?.*)?$/i.test(url)) {
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source: `export default ${JSON.stringify(url)};`,
+      };
+    }
+    if (/\.css(\?.*)?$/i.test(url)) {
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source: 'export default {};',
+      };
+    }
+    if (/\.md(\?.*)?$/i.test(url)) {
+      const cleanPath = fileURLToPath(url.split('?')[0]!);
+      const raw = readFileSync(cleanPath, 'utf8');
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source: `export default ${JSON.stringify(raw)};`,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const consoleRoot = resolve(__dirname, '..');
+const repoRoot = resolve(consoleRoot, '..', '..');
+
+test('main.tsx stamps dataset.theme and dataset.hi0Theme synchronously before createRoot', () => {
+  const mainSrc = readFileSync(resolve(consoleRoot, 'src/main.tsx'), 'utf8');
+  const stampIdx = mainSrc.indexOf('applyInitialTheme');
+  const rootIdx = mainSrc.indexOf('createRoot(');
+  assert.ok(stampIdx !== -1 && stampIdx < rootIdx, 'main.tsx must stamp theme synchronously before createRoot');
+});
+
+test('Hi0Onboarding shows numeric % ONLY during downloading when real byte progress exists', async () => {
+  const obMod = (await import('../src/onboarding/Hi0Onboarding')) as Record<string, unknown>;
+  const resolveDownloadPercent = obMod.resolveDownloadPercent as
+    | ((
+        snap: {
+          phase: string;
+          ready: boolean;
+          downloadedBytes: number;
+          totalBytes: number;
+          percent: number;
+        } | null,
+        confirmed: boolean,
+      ) => number | null)
+    | undefined;
+  assert.equal(typeof resolveDownloadPercent, 'function', 'Hi0Onboarding must export resolveDownloadPercent');
+  assert.equal(resolveDownloadPercent!(null, true), null);
+  for (const phase of [
+    'idle',
+    'checking',
+    'need_container_cli',
+    'starting_engine',
+    'verifying',
+    'importing',
+    'starting_vm',
+  ]) {
+    assert.equal(
+      resolveDownloadPercent!(
+        { phase, ready: false, downloadedBytes: 0, totalBytes: 0, percent: 0 },
+        true,
+      ),
+      null,
+      `Phase ${phase} must not fabricate a numeric percentage`,
+    );
+  }
+  assert.equal(
+    resolveDownloadPercent!(
+      { phase: 'downloading', ready: false, downloadedBytes: 0, totalBytes: 0, percent: 0 },
+      true,
+    ),
+    null,
+    'Downloading with zero byte evidence must not show fake 0%',
+  );
+  assert.equal(
+    resolveDownloadPercent!(
+      { phase: 'downloading', ready: false, downloadedBytes: 512, totalBytes: 1024, percent: 50 },
+      true,
+    ),
+    50,
+  );
+});
+
+test('AgentActivityDrawer wires Working + Stop, Human + Hand Back, and Blocked egress domain quick-allow', async () => {
+  const { AgentActivityDrawer } = await import('../src/AgentActivityDrawer');
+  const workingHtml = renderToStaticMarkup(
+    React.createElement(AgentActivityDrawer, {
+      open: false,
+      onOpenChange: () => undefined,
+      controlState: 'AGENT_CONTROL',
+      entries: [
+        {
+          actionId: '1',
+          client: 'claude-code',
+          tier: 'T1',
+          tool: 'hi0_execute',
+          summary: 'Running script',
+          phaseTitle: 'Running script',
+          status: 'running',
+          startedAt: Date.now(),
+          outputTail: '',
+        },
+      ],
+      recentOutputs: [],
+      recentClientCount: 1,
+      mcpClientsLoaded: true,
+      connectedAgentCount: 1,
+      blockedNotice: null,
+      onDismissBlocked: () => undefined,
+      onHandback: () => undefined,
+      onLockHuman: () => undefined,
+      onPauseAgent: () => undefined,
+      onOpenOutput: () => undefined,
+    }),
+  );
+  assert.match(workingHtml, /data-action="stop-agent"/, 'Working state must render Stop action');
+
+  const humanHtml = renderToStaticMarkup(
+    React.createElement(AgentActivityDrawer, {
+      open: false,
+      onOpenChange: () => undefined,
+      controlState: 'HUMAN_TAKEOVER',
+      controlLocked: false,
+      entries: [],
+      recentOutputs: [],
+      recentClientCount: 1,
+      mcpClientsLoaded: true,
+      connectedAgentCount: 1,
+      blockedNotice: null,
+      onDismissBlocked: () => undefined,
+      onHandback: () => undefined,
+      onLockHuman: () => undefined,
+      onOpenOutput: () => undefined,
+    }),
+  );
+  assert.match(humanHtml, /data-state="human"/, 'Temporary HUMAN_TAKEOVER must render human state, not ready');
+  assert.match(humanHtml, /data-action="hand-back"/, 'Temporary HUMAN_TAKEOVER must render Hand Back CTA');
+
+  const egressBlockedHtml = renderToStaticMarkup(
+    React.createElement(AgentActivityDrawer, {
+      open: false,
+      onOpenChange: () => undefined,
+      controlState: 'AGENT_CONTROL',
+      entries: [],
+      recentOutputs: [],
+      recentClientCount: 1,
+      mcpClientsLoaded: true,
+      connectedAgentCount: 1,
+      blockedNotice: null,
+      blockedEgressDomain: 'api.stripe.com',
+      onQuickAllowDomain: () => undefined,
+      onDismissBlocked: () => undefined,
+      onHandback: () => undefined,
+      onLockHuman: () => undefined,
+      onOpenOutput: () => undefined,
+    }),
+  );
+  assert.match(egressBlockedHtml, /api\.stripe\.com/);
+  assert.match(egressBlockedHtml, /data-action="allow-domain"/);
+});
+
+test('DockOutputsStack binds data-open on running dot and CredentialBindingsSection uses PasswordField + labels', async () => {
+  const { DockOutputsStack } = await import('../src/components/DockOutputsStack');
+  const { CredentialBindingsSection } = await import('../src/chat/CredentialBindingsSection');
+  const dockHtml = renderToStaticMarkup(
+    React.createElement(DockOutputsStack, {
+      open: false,
+      windowOpen: true,
+      onOpenChange: () => undefined,
+      outputs: [],
+      onOpenOutput: () => undefined,
+      onViewAllOutputs: () => undefined,
+    }),
+  );
+  assert.match(dockHtml, /class="hi0-dock__dot"[^>]*data-open="true"/);
+
+  const credHtml = renderToStaticMarkup(
+    React.createElement(CredentialBindingsSection, {
+      active: false,
+      demoMode: false,
+    }),
+  );
+  assert.match(credHtml, /<label/, 'CredentialBindingsSection must render explicit <label> elements');
+  assert.match(
+    credHtml,
+    /type="password"[\s\S]*aria-pressed="false"/,
+    'CredentialBindingsSection secret field must use PasswordField with show/hide toggle',
+  );
+});
+
+test('Studio Kit v2 complies with Cloud & Abyss WCAG contrast, focus-visible, aria-labelledby, standalone matchMedia, and bilingual dictionary', () => {
+  const studioSrc = readFileSync(resolve(repoRoot, 'packages/wland-hub/src/studio-kit.ts'), 'utf8');
+  assert.doesNotMatch(studioSrc, /#647488|#848b99/, 'Studio Kit must replace low-contrast faint hex values');
+  assert.match(studioSrc, /:focus-visible/, 'Studio Kit controls must define :focus-visible styles');
+  assert.match(studioSrc, /aria-labelledby/, 'Studio Kit switch/select must wire aria-labelledby');
+  assert.match(studioSrc, /secondaries\.slice\(0,\s*1\)/, 'Studio Kit must cap secondary actions to 1');
+  assert.match(studioSrc, /if\s*\(\s*isStandalone\s*&&\s*\(spec\.title\s*\|\|\s*spec\.badge\)\s*\)/);
+  assert.match(studioSrc, /addEventListener\(['"]change['"]/, 'Standalone Studio Kit must listen to matchMedia change');
+  assert.match(studioSrc, /zh-Hans|撤销/, 'Studio Kit must include zh-Hans bilingual dictionary');
+
+  const mcpBuildSrc = readFileSync(resolve(repoRoot, 'packages/wland-hub/scripts/build-mcp-app.mjs'), 'utf8');
+  assert.match(
+    mcpBuildSrc,
+    /\[data-theme="light"\]\s*\.btn-accent\s*\{\s*color:\s*#ffffff;\s*\}/,
+    'Light-theme .btn-accent must use #ffffff text on #a65d08 (--warn) for >= 4.5:1 WCAG AA contrast',
+  );
+});
+
+test('allowBlockedEgressDomainViaApi preserves saved allowlist on failed GET and does not report success on failed PUT', async () => {
+  const { allowBlockedEgressDomainViaApi } = await import('../src/AgentActivityDrawer');
+
+  let putCalled = false;
+  const failedGetOk = await allowBlockedEgressDomainViaApi('api.stripe.com', 'en', (async (url, init) => {
+    if (init?.method === 'PUT') putCalled = true;
+    return new Response('server error', { status: 500 });
+  }) as typeof fetch);
+  assert.equal(failedGetOk, false);
+  assert.equal(putCalled, false, 'Failed GET must never overwrite allowedDomains via PUT');
+
+  const malformedGetOk = await allowBlockedEgressDomainViaApi('api.stripe.com', 'en', (async (_url, init) => {
+    if (init?.method === 'PUT') putCalled = true;
+    return new Response(JSON.stringify({ ok: true, preferences: {} }), { status: 200 });
+  }) as typeof fetch);
+  assert.equal(malformedGetOk, false);
+  assert.equal(putCalled, false, 'Missing allowedDomains array must never overwrite via PUT');
+
+  const savedPayloads: Array<{ network?: { allowedDomains?: string[] } }> = [];
+  let deleteCalled = false;
+  const failedPutOk = await allowBlockedEgressDomainViaApi('api.stripe.com', 'en', (async (url, init) => {
+    if (String(url).includes('/egress/violations') && init?.method === 'DELETE') {
+      deleteCalled = true;
+      return new Response('{}', { status: 200 });
+    }
+    if (init?.method === 'PUT') {
+      savedPayloads.push(JSON.parse(String(init.body)) as { network?: { allowedDomains?: string[] } });
+      return new Response(JSON.stringify({ ok: false }), { status: 502 });
+    }
+    return new Response(
+      JSON.stringify({ ok: true, preferences: { network: { allowedDomains: ['github.com'] } } }),
+      { status: 200 },
+    );
+  }) as typeof fetch);
+  assert.equal(failedPutOk, false, 'Failed PUT must return false so alert is not dismissed');
+  assert.equal(deleteCalled, false, 'Failed PUT must not clear egress violations');
+  assert.deepEqual(savedPayloads.at(-1)?.network?.allowedDomains, ['github.com', 'api.stripe.com']);
+
+  const successOk = await allowBlockedEgressDomainViaApi('api.stripe.com', 'zh-Hans', (async (url, init) => {
+    if (String(url).includes('/egress/violations') && init?.method === 'DELETE') {
+      deleteCalled = true;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (init?.method === 'PUT') {
+      savedPayloads.push(JSON.parse(String(init.body)) as { network?: { allowedDomains?: string[] } });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({ ok: true, preferences: { network: { allowedDomains: ['github.com'] } } }),
+      { status: 200 },
+    );
+  }) as typeof fetch);
+  assert.equal(successOk, true);
+  assert.equal(deleteCalled, true);
+  assert.deepEqual(savedPayloads.at(-1)?.network?.allowedDomains, ['github.com', 'api.stripe.com']);
+});

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { LiveWorkspaceOutput } from '../AgentActivityDrawer';
 import { useI18n } from '../i18n';
+import { Tooltip } from '../ui';
 import { MacScrollArea } from './MacScrollArea';
 import { RollingNumber } from './MotionPrimitives';
 
@@ -221,13 +222,13 @@ export function DockOutputsStack({
             initial={
               reducedMotion
                 ? { opacity: 0 }
-                : { opacity: 0, scale: 0.9, y: 12, filter: 'blur(3px)' }
+                : { opacity: 0, scale: 0.9, y: 12 }
             }
-            animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={
               reducedMotion
                 ? { opacity: 0 }
-                : { opacity: 0, scale: 0.92, y: 8, filter: 'blur(2px)' }
+                : { opacity: 0, scale: 0.92, y: 8 }
             }
             transition={
               reducedMotion
@@ -331,25 +332,28 @@ export function DockOutputsStack({
         ) : null}
       </AnimatePresence>
 
-      <button
-        type="button"
-        className="hi0-dock__item hi0-dock__item--stack"
-        data-active={open}
-        aria-label={t('dock.outputs.title')}
-        aria-expanded={open}
-        onClick={() => onOpenChange(!open)}
-      >
-        <DockOutputsSculptedIcon
-          size={34}
-          thumbUrl={topImage ? buildThumbUrl(topImage) : null}
-        />
-        {windowOpen ? <span className="hi0-dock__dot" aria-hidden="true" /> : null}
-        {unseenCount > 0 ? (
-          <span className="hi0-dock-stack-badge" aria-hidden="true">
-            <RollingNumber value={unseenCount > 99 ? '99+' : unseenCount} />
-          </span>
-        ) : null}
-      </button>
+      <Tooltip content={t('dock.outputs.title')}>
+        <button
+          type="button"
+          className="hi0-dock__item hi0-dock__item--stack"
+          data-open={windowOpen}
+          data-active={open}
+          aria-label={t('dock.outputs.title')}
+          aria-expanded={open}
+          onClick={() => onOpenChange(!open)}
+        >
+          <DockOutputsSculptedIcon
+            size={34}
+            thumbUrl={topImage ? buildThumbUrl(topImage) : null}
+          />
+          <span className="hi0-dock__dot" data-open={windowOpen} aria-hidden="true" />
+          {unseenCount > 0 ? (
+            <span className="hi0-dock-stack-badge" aria-hidden="true">
+              <RollingNumber value={unseenCount > 99 ? '99+' : unseenCount} />
+            </span>
+          ) : null}
+        </button>
+      </Tooltip>
     </div>
   );
 }

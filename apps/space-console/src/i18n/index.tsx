@@ -140,14 +140,13 @@ function adaptTextForHostOs(text: string, locale: LocaleId): string {
   if (out.includes('⌘')) {
     out = out.replace(/⌘/g, 'Ctrl+');
   }
-  if (out.includes('访达') || out.includes('訪達') || out.includes('Finder')) {
+  if (out.includes('访达') || out.includes('Finder')) {
     const explorer = WIN_EXPLORER_LABEL[locale] ?? 'File Explorer';
-    out = out.replace(/访达|訪達|Finder/g, explorer);
+    out = out.replace(/访达|Finder/g, explorer);
   }
-  if (out.includes('macOS 钥匙串') || out.includes('macOS 鑰匙圈') || out.includes('macOS Keychain')) {
+  if (out.includes('macOS 钥匙串') || out.includes('macOS Keychain')) {
     out = out
       .replace(/macOS 钥匙串/g, 'Windows 凭据保护')
-      .replace(/macOS 鑰匙圈/g, 'Windows 認證保護')
       .replace(/macOS Keychain/g, 'Windows DPAPI');
   }
   return out;
@@ -224,7 +223,7 @@ export function tp(
     lookupRaw(`${baseKey}_other`, locale) ??
     lookupRaw(baseKey, locale) ??
     baseKey;
-  return interpolate(raw, { count, ...vars });
+  return interpolate(raw, { count, ...vars }, locale);
 }
 
 export function formatDate(

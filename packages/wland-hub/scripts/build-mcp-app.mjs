@@ -136,11 +136,12 @@ const presentStudioCss = `
   .fb-metric-label { font-size: 11px; color: var(--fg-muted); }
   .fb-metric-val {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
     font-size: 15px;
     font-weight: 600;
     margin-top: 2px;
   }
-  .fb-metric-delta { font-size: 10.5px; color: var(--live); margin-top: 2px; }
+  .fb-metric-delta { font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--live); margin-top: 2px; }
   .fb-md {
     width: 100%;
     font-size: 12.5px;
@@ -190,6 +191,7 @@ const presentStudioCss = `
     transition: background-color 120ms ease, opacity 120ms ease;
   }
   .fb-ql-btn:hover:not(:disabled) { background: var(--btn-bg); }
+  .fb-ql-btn:focus-visible { outline: 2px solid #3888f0; outline-offset: 2px; }
   .fb-ql-btn:disabled { opacity: 0.55; cursor: default; }
   .fb-ql-btn--primary {
     background: var(--fg);
@@ -208,27 +210,30 @@ const html = `<!doctype html>
 <title>Hi0 Computer</title>
 <style>
   :root {
-    --bg: var(--color-background-primary, #111318);
-    --bar-bg: var(--color-background-secondary, #161922);
-    --stage-bg: #111318;
-    --fg: var(--color-text-primary, #f4f5f7);
-    --fg-muted: var(--color-text-secondary, #9ca3af);
-    --border: var(--color-border-primary, rgba(255, 255, 255, 0.1));
-    --btn-bg: rgba(255, 255, 255, 0.08);
-    --btn-bg-hover: rgba(255, 255, 255, 0.15);
-    --warn: #f59e0b;
-    --live: #22c55e;
-    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+    --bg: var(--color-background-primary, #0b0e13);
+    --bar-bg: var(--color-background-secondary, #070a0e);
+    --stage-bg: #05070a;
+    --fg: var(--color-text-primary, #eaf0f7);
+    --fg-muted: var(--color-text-secondary, #92a2b4);
+    --border: var(--color-border-primary, rgba(196, 226, 248, 0.08));
+    --btn-bg: rgba(196, 226, 248, 0.065);
+    --btn-bg-hover: rgba(196, 226, 248, 0.12);
+    --warn: #f2a63b;
+    --live: #2bc268;
+    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif);
   }
-  [data-hi0-theme="light"] {
+  [data-hi0-theme="light"],
+  [data-theme="light"] {
     --bg: var(--color-background-primary, #ffffff);
-    --bar-bg: var(--color-background-secondary, #f5f7fa);
-    --stage-bg: #f5f7fa;
-    --fg: var(--color-text-primary, #0f172a);
-    --fg-muted: var(--color-text-secondary, #64748b);
-    --border: var(--color-border-primary, rgba(15, 23, 42, 0.1));
-    --btn-bg: rgba(15, 23, 42, 0.06);
-    --btn-bg-hover: rgba(15, 23, 42, 0.12);
+    --bar-bg: var(--color-background-secondary, #f4f4f6);
+    --stage-bg: #f9f9fa;
+    --fg: var(--color-text-primary, #111318);
+    --fg-muted: var(--color-text-secondary, #525866);
+    --border: var(--color-border-primary, rgba(17, 19, 24, 0.085));
+    --btn-bg: rgba(17, 19, 24, 0.05);
+    --btn-bg-hover: rgba(17, 19, 24, 0.095);
+    --warn: #a65d08;
+    --live: #16803f;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -342,6 +347,7 @@ const html = `<!doctype html>
     white-space: nowrap;
   }
   .btn:hover { background: var(--btn-bg-hover); }
+  .btn:focus-visible { outline: 2px solid #3888f0; outline-offset: 2px; }
   .btn-icon {
     width: 26px;
     height: 26px;
@@ -361,6 +367,8 @@ const html = `<!doctype html>
   .btn-primary:hover { filter: brightness(0.92); background: var(--fg); }
   .btn-accent { background: var(--warn); color: #111827; border-color: transparent; font-weight: 600; }
   .btn-accent:hover { filter: brightness(0.95); background: var(--warn); }
+  [data-hi0-theme="light"] .btn-accent,
+  [data-theme="light"] .btn-accent { color: #ffffff; }
   .stage {
     position: relative;
     flex: 1 1 0;
@@ -397,10 +405,10 @@ const html = `<!doctype html>
     gap: 10px;
     padding: 7px 10px 7px 12px;
     border-radius: 10px;
-    background: rgba(16, 20, 30, 0.9);
-    color: #f8fafc;
-    border: 1px solid rgba(245, 158, 11, 0.45);
-    backdrop-filter: blur(12px);
+    background: var(--bg);
+    color: var(--fg);
+    border: 1px solid var(--warn);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
   }
   .handoff-reason { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
   #ime-sink { position: absolute; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
@@ -444,27 +452,27 @@ const presentHtml = `<!doctype html>
   :root {
     --bg: var(--color-background-primary, #0b0e13);
     --bar-bg: var(--color-background-secondary, #0b0e13);
-    --stage-bg: #07090d;
-    --fg: var(--color-text-primary, #f4f7fb);
+    --stage-bg: #05070a;
+    --fg: var(--color-text-primary, #eaf0f7);
     --fg-muted: var(--color-text-secondary, #92a2b4);
-    --border: var(--color-border-primary, rgba(196, 226, 248, 0.085));
+    --border: var(--color-border-primary, rgba(196, 226, 248, 0.08));
     --btn-bg: rgba(196, 226, 248, 0.065);
     --btn-bg-hover: rgba(196, 226, 248, 0.12);
     --warn: #f2a63b;
     --live: #2bc268;
-    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif);
+    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif);
   }
   [data-hi0-theme="light"],
   [data-theme="light"] {
     --bg: var(--color-background-primary, #ffffff);
     --bar-bg: var(--color-background-secondary, #ffffff);
-    --stage-bg: #f3f4f7;
+    --stage-bg: #f9f9fa;
     --fg: var(--color-text-primary, #111318);
     --fg-muted: var(--color-text-secondary, #525866);
-    --border: var(--color-border-primary, rgba(17, 19, 24, 0.08));
+    --border: var(--color-border-primary, rgba(17, 19, 24, 0.085));
     --btn-bg: rgba(17, 19, 24, 0.05);
     --btn-bg-hover: rgba(17, 19, 24, 0.095);
-    --warn: #b5660a;
+    --warn: #a65d08;
     --live: #16803f;
   }
   * { box-sizing: border-box; }
@@ -523,6 +531,7 @@ const presentHtml = `<!doctype html>
     white-space: nowrap;
   }
   .btn:hover { background: var(--btn-bg-hover); }
+  .btn:focus-visible { outline: 2px solid #3888f0; outline-offset: 2px; }
   .btn-icon {
     width: 26px;
     height: 26px;

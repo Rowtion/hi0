@@ -20,8 +20,7 @@ export function Hi0FilesApp({
   recentOutputs = [],
   onOpenInPreview,
 }: Hi0FilesAppProps) {
-  const { t, locale } = useI18n();
-  const isZh = locale.startsWith('zh');
+  const { t } = useI18n();
   const reducedMotion = useReducedMotion() ?? false;
   const hostOs = detectClientHostOs();
 
@@ -104,23 +103,13 @@ export function Hi0FilesApp({
   }, []);
 
   const openHostLabel =
-    hostOs === 'windows'
-      ? isZh
-        ? '在资源管理器打开'
-        : 'Explorer'
-      : hostOs === 'linux'
-        ? isZh
-          ? '打开本机目录'
-          : 'Open Folder'
-        : isZh
-          ? '在 Finder 打开'
-          : 'Finder';
+    hostOs === 'linux' ? t('outputs.host.openFolder') : t('outputs.host.openFinder');
 
   const sortTabs: ReadonlyArray<{ id: OutputSortMode; label: string }> = [
-    { id: 'created', label: isZh ? '创建时间' : 'Created' },
-    { id: 'modified', label: isZh ? '修改时间' : 'Modified' },
-    { id: 'user', label: isZh ? '按 User' : 'By User' },
-    { id: 'type', label: isZh ? '文件类型' : 'File Type' },
+    { id: 'created', label: t('outputs.sort.created') },
+    { id: 'modified', label: t('outputs.sort.modified') },
+    { id: 'user', label: t('outputs.sort.user') },
+    { id: 'type', label: t('outputs.sort.type') },
   ];
 
   const springThumb = reducedMotion
@@ -134,7 +123,7 @@ export function Hi0FilesApp({
             <div
               className="hi0-outboard-sorts"
               role="tablist"
-              aria-label={isZh ? '产出排序方式' : 'Sort outputs'}
+              aria-label={t('outputs.sort.aria')}
             >
               {sortTabs.map((tab) => {
                 const active = sortMode === tab.id;
@@ -192,13 +181,7 @@ export function Hi0FilesApp({
           outputs={visibleOutputs}
           sortMode={sortMode}
           emptyTitle={
-            filter.trim()
-              ? isZh
-                ? '没有匹配的产出'
-                : 'No matching outputs'
-              : isZh
-                ? '外部 Agent 声明的最终产出物会呈现在这里'
-                : 'Final deliverables declared by agents appear here'
+            filter.trim() ? t('outputs.empty.noMatch') : t('outputs.empty.declared')
           }
           onOpenOutput={handleOpenOutput}
           onRemoveOutput={(item) => void handleRemoveOutput(item)}
