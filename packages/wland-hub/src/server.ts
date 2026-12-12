@@ -1,48 +1,172 @@
 import { execFile, spawn } from 'node:child_process';
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { cpus as osCpus, homedir as osHomedir, tmpdir as osTmpdir, totalmem as osTotalmem, userInfo as osUserInfo } from 'node:os';
-import { basename, dirname, extname, join, normalize, posix, resolve } from 'node:path';
+import { cpus as osCpus, homedir as osHomedir, tmpdir as osTmpdir, totalmem as osTotalmem } from 'node:os';
+import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { pipeline, type Duplex } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import {
+  ALL_MCP_TOOL_NAMES,
+  HubClientCommandSchema,
+  type ControlState,
+  type HubServerEvent,
+  type McpToolName,
+  type ToolResponse,
+} from '@hi0/protocol';
+import { WebSocket, WebSocketServer } from 'ws';
+import {
+  resolveWorkspaceOpenTarget,
+  type ActivityEntry,
+  type ActivityStreamEvent,
+  type OutputOwnerInfo,
+  type PendingHostFolderLinkRequest,
+} from './activity.js';
+import { AppIconStore, isValidAppIconId } from './app-icons.js';
+import { MacAppUpdater } from './app-updater.js';
+import { AppleContainerInstaller } from './apple-container-installer.js';
+import { describeControlContext, InputArbiter } from './arbiter.js';
+import type { GuestCapabilityState } from './capability-packs.js';
+import { CodeModeDispatcher } from './code-mode-bridge.js';
+import { CODE_MODE_MCP_TOOL_DEFINITIONS } from './code-mode-mcp.js';
+import {
+  computeExternalAgentIdleYieldMs,
+  createControlCoordinator,
+  type ExternalAgentIdleYieldContext,
+} from './control-coordinator.js';
+import { CredentialSubstitutionProxy } from './credential-proxy.js';
+import { DeclaredOutputsStore } from './declared-outputs.js';
+import { DemoDirector, isDemoScenarioId } from './demo-director.js';
+import {
+  DevPortProxyManager,
+  parsePortlessHost,
+  resolveDevPortsConfigPath,
+} from './dev-port-proxy.js';
+import { DisplayMux } from './display-mux.js';
+import {
+  HostDockerRelayManager,
+  resolveDockerRelayConfigPath,
+} from './docker-relay.js';
+import { HostEgressProxy, type DnsLookupFn } from './egress-proxy.js';
+import {
+  installHi0Skill,
+  resolveBundledSkillSourceDir,
+  resolveStdioScriptPath,
+} from './hi0-cli.js';
+import { inspectHostAgentClient } from './host-agent-inspector.js';
+import {
+  getHostMcpOpenApps,
+  getHostMcpWinExecutables,
+  HostMcpRegistry,
+  isHostMcpClientId,
+  type HostMcpClientId,
+} from './host-mcp.js';
+import { HostFsRelayManager, type HarnessRootInput } from './hostfs-relay.js';
+import { shutdownJpegWorker } from './image-codec.js';
+import { createMcpActionRunner } from './mcp-action-runner.js';
+import {
+  buildMcpAppResourceDescriptors,
+  createMcpAppLiveController,
+  HI0_MCP_APP_RESOURCE_URI,
+  isHi0McpAppHiddenTool,
+  isHi0McpAppViewToolForHost,
+  isLiveViewerEntrypointCall,
+  McpViewerGrantStore,
+  readHi0McpAppResourceByUri,
+  type McpAppHostProfile,
+} from './mcp-app.js';
+import { McpBehaviorGovernor } from './mcp-behavior.js';
+import {
+  createMcpPresentController,
+  HI0_MCP_PRESENT_RESOURCE_URI,
+  HI0_MCP_PRESENT_RPC_TOOL_NAME,
+  HI0_MCP_PRESENT_TOOL_NAME,
+  McpPresentGrantStore,
+} from './mcp-present.js';
+import {
+  buildMcpResourcesCatalog,
+  checkMcpToolRbac,
+  getUnifiedMcpPrompt,
+  isMcpAppUiResourceUri,
+  listUnifiedMcpPrompts,
+  readUnifiedMcpResource,
+} from './mcp-protocol-core.js';
+import {
+  createMcpRuntime,
+  MCP_TOOL_DEFINITIONS,
+  type HostFolderLinkApprovalResult,
+  type McpVmController,
+} from './mcp-runtime.js';
+import {
+  NetworkEgressRefresher,
+  normalizeAllowedDomains,
+  normalizeNetworkEgressMode,
+  type NetworkEgressApplyOptions,
+  type NetworkEgressApplyStatus,
+  type NetworkEgressPolicy,
+} from './network-egress.js';
+import {
+  getDefaultBaseDataDir,
+  getDefaultGuestArch,
+  getHostPlatform,
+  isPathEqualOrInside,
+  openPathInHostFileManager,
+  type GuestArch,
+  type VmRuntimeKind,
+} from './platform.js';
+import { createCredentialProxyRouteHandler } from './routes/credential-proxy-routes.js';
+import { createMcpHttpRouteHandler } from './routes/mcp-http-routes.js';
+import { createSpaceRouteHandler, type PendingFolderLinkItem } from './routes/space-routes.js';
+import {
+  createSystemRouteHandler,
+  type OnboardingSceneId,
+  type SystemPreferences,
+} from './routes/system-routes.js';
+import {
+  APPLE_CONTAINER_RELEASES_URL,
+  type RuntimeBootstrapManager,
+  type RuntimeBootstrapSnapshot,
+} from './runtime-bootstrap.js';
+import {
+  ensureSubdirNoSymlink,
+  writeWorkspaceSubpathNoSymlink,
+} from './runtime/workspace-files-engine.js';
+import { ShadowCompositor } from './shadow-compositor.js';
+import { ShellRunRegistry } from './shell-stream.js';
+import {
+  resolveSafeSpacePath,
+  SpaceConfigManager,
+  validateLinkedHostFolder,
+  type LinkedHostFolder,
+  type SpaceState,
+} from './space-config.js';
+import { VisualTraceRecorder } from './trace-recorder.js';
+import type { UninstallerDeps } from './uninstaller.js';
+import type { checkForHi0Update } from './update-checker.js';
+import {
+  normalizeUserIdentity,
+  OsUserManager,
+  toPublicOsUser,
+  type OsUser,
+  type OsUserTrustLevel,
+} from './users.js';
+import type { GuestAppInfo } from './vm-driver.js';
+import { WslRuntimeInstaller } from './wsl-runtime-installer.js';
+
+export { computeExternalAgentIdleYieldMs, type ExternalAgentIdleYieldContext };
 
 const execFileAsync = promisify(execFile);
 
-const SPACE_MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.avif': 'image/avif',
-  '.txt': 'text/plain; charset=utf-8',
-  '.md': 'text/markdown; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.pdf': 'application/pdf',
-  '.csv': 'text/csv; charset=utf-8',
-  '.html': 'text/html; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
-  '.ts': 'text/typescript; charset=utf-8',
-  '.log': 'text/plain; charset=utf-8',
-  '.xml': 'application/xml; charset=utf-8',
-  '.yaml': 'text/yaml; charset=utf-8',
-  '.yml': 'text/yaml; charset=utf-8',
-  '.zip': 'application/zip',
-};
-
-function lookupMimeType(filePath: string): string {
-  const ext = extname(filePath).toLowerCase();
-  return SPACE_MIME_BY_EXT[ext] ?? 'application/octet-stream';
-}
-
 function seedSpaceDirectory(spaceDir: string): void {
   const root = resolve(spaceDir);
-  for (const dir of [root, join(root, 'input'), join(root, 'downloads'), join(root, 'out'), join(root, '.hi0')]) {
-    mkdirSync(dir, { recursive: true });
+  mkdirSync(root, { recursive: true });
+  for (const seg of ['input', 'downloads', 'out', '.hi0']) {
+    try {
+      ensureSubdirNoSymlink(root, [seg]);
+    } catch {
+      // Refuse symlinked internal workspace directories
+    }
   }
 }
 
@@ -55,199 +179,6 @@ interface DesktopWindowSummary {
   maximized?: boolean;
   fullscreen?: boolean;
 }
-
-interface HumanHandoffParams {
-  reason: string;
-  app?: string;
-}
-
-type AgentStreamEvent =
-  | { type: 'agent.handoff'; active: boolean; reason?: string; app?: string }
-  | { type: 'agent.window_action'; action: Record<string, unknown> };
-import {
-  ALL_MCP_TOOL_NAMES,
-  HubClientCommandSchema,
-  MCP_TOOL_NAMES,
-  type ControlState,
-  type ErrorCode,
-  type HubServerEvent,
-  type McpToolName,
-  type TakeoverKind,
-  type ToolResponse,
-} from '@hi0/protocol';
-import { WebSocket, WebSocketServer } from 'ws';
-import { describeControlContext, InputArbiter } from './index.js';
-import { CodeModeDispatcher, isAllowedCodeModeRpcMethod } from './code-mode-bridge.js';
-import { CODE_MODE_MCP_TOOL_DEFINITIONS } from './code-mode-mcp.js';
-import { searchCodeModeRecipes } from './code-mode-recipes.js';
-import { HI0_SDK_QUICK_REFERENCE } from './code-mode-sdk.js';
-import { formatCompactWindows, type CompactWindowEntry } from './compact-snapshot.js';
-import { CredentialSubstitutionProxy } from './credential-proxy.js';
-import { HostEgressProxy, type DnsLookupFn } from './egress-proxy.js';
-import {
-  NetworkEgressRefresher,
-  normalizeAllowedDomains,
-  normalizeNetworkEgressMode,
-  type NetworkEgressApplyOptions,
-  type NetworkEgressApplyStatus,
-  type NetworkEgressMode,
-  type NetworkEgressPolicy,
-} from './network-egress.js';
-import {
-  checkForHi0Update,
-  CURRENT_HI0_VERSION,
-  DEFAULT_RELEASES_PAGE_URL,
-  parseAllowedExternalHostUrl,
-} from './update-checker.js';
-import { DemoDirector, isDemoScenarioId } from './demo-director.js';
-import { redactSecretText } from './redaction.js';
-import { ShellRunRegistry } from './shell-stream.js';
-import {
-  createMcpRuntime,
-  MCP_TOOL_DEFINITIONS,
-  type HostFolderLinkApprovalResult,
-  type McpVmController,
-} from './mcp-runtime.js';
-import { ShadowCompositor } from './shadow-compositor.js';
-import { DisplayMux } from './display-mux.js';
-import {
-  getHostMcpOpenApps,
-  getHostMcpWinExecutables,
-  HostMcpRegistry,
-  isHostMcpClientId,
-  type HostMcpClientId,
-} from './host-mcp.js';
-import { installHi0Skill, resolveBundledSkillSourceDir } from './hi0-cli.js';
-import {
-  getDefaultBaseDataDir,
-  getDefaultGuestArch,
-  getHostPlatform,
-  isPathEqualOrInside,
-  isUnsafeDirectOpenTarget,
-  openExternalUrlOnHost,
-  openPathInHostFileManager,
-  type GuestArch,
-  type VmRuntimeKind,
-} from './platform.js';
-import { inspectHostAgentClient } from './host-agent-inspector.js';
-import {
-  buildStoreCatalogView,
-  collectRequiredCapabilities,
-  computeCapabilitiesInUse,
-  findStoreItem,
-  resolveStoreItemArtifact,
-  STORE_CATALOG,
-  STORE_CATEGORIES,
-} from './store-registry.js';
-import {
-  buildCapabilityPackViews,
-  CAPABILITY_PRESETS,
-  computeRecommendedQuota,
-  findCapabilityPack,
-  isCapabilityPackId,
-  resolveCapabilitySelection,
-  type CapabilityPackId,
-  type GuestCapabilityState,
-} from './capability-packs.js';
-import {
-  getMcpPrompt,
-  listMcpResources,
-  MCP_PROMPTS,
-  MCP_RESOURCE_TEMPLATES,
-  readMcpResource,
-} from './mcp-extensions.js';
-import {
-  McpBehaviorGovernor,
-  type SessionBehaviorContext,
-} from './mcp-behavior.js';
-import { createCredentialProxyRouteHandler } from './routes/credential-proxy-routes.js';
-import { createMcpHttpRouteHandler } from './routes/mcp-http-routes.js';
-import {
-  buildMcpAppResourceDescriptors,
-  createMcpAppLiveController,
-  HI0_MCP_APP_RESOURCE_URI,
-  isHi0McpAppHiddenTool,
-  isHi0McpAppViewToolForHost,
-  isLiveViewerEntrypointCall,
-  McpViewerGrantStore,
-  readHi0McpAppResourceByUri,
-  type McpAppHostProfile,
-} from './mcp-app.js';
-import {
-  createMcpPresentController,
-  HI0_MCP_PRESENT_RESOURCE_URI,
-  HI0_MCP_PRESENT_RPC_TOOL_NAME,
-  HI0_MCP_PRESENT_TOOL_NAME,
-  McpPresentGrantStore,
-} from './mcp-present.js';
-import {
-  DevPortProxyManager,
-  parsePortlessHost,
-  resolveDevPortsConfigPath,
-} from './dev-port-proxy.js';
-import { HostFsRelayManager, type HarnessRootInput } from './hostfs-relay.js';
-import {
-  HostDockerRelayManager,
-  resolveDockerRelayConfigPath,
-} from './docker-relay.js';
-import { parseTraceWorkDeclaration, VisualTraceRecorder } from './trace-recorder.js';
-import {
-  normalizeUserIdentity,
-  OsUserManager,
-  toPublicOsUser,
-  type OsUser,
-  type OsUserTrustLevel,
-} from './users.js';
-import {
-  resolveSafeSpacePath,
-  SpaceConfigManager,
-  validateAndPrepareSpaceDir,
-  validateLinkedHostFolder,
-  type LinkedHostFolder,
-  type SpaceState,
-} from './space-config.js';
-import {
-  emptySpaceTrash,
-  extractSpaceArchive,
-  isInstallableLinuxPackage,
-  listSpaceTrash,
-  moveEntryToTrash,
-  normalizeSpaceRelPath,
-  permanentlyDeleteTrashItem,
-  readSafeSpaceText,
-  renameSpaceEntry,
-  restoreSpaceTrashItem,
-} from './space-fs.js';
-import type { GuestAppInfo } from './vm-driver.js';
-import {
-  APPLE_CONTAINER_RELEASES_URL,
-  type RuntimeBootstrapManager,
-  type RuntimeBootstrapSnapshot,
-} from './runtime-bootstrap.js';
-import { AppleContainerInstaller } from './apple-container-installer.js';
-import { WslRuntimeInstaller } from './wsl-runtime-installer.js';
-import { MacAppUpdater } from './app-updater.js';
-import {
-  executeUninstall,
-  inspectUninstallPlan,
-  type UninstallerDeps,
-  type UninstallOptions,
-} from './uninstaller.js';
-import { AppIconStore, isValidAppIconId } from './app-icons.js';
-import { DeclaredOutputsStore } from './declared-outputs.js';
-import {
-  describeMcpToolCall,
-  diffWorkspaceTree,
-  formatToolInputPreview,
-  formatToolResultPreview,
-  inferActionTier,
-  resolveWorkspaceOpenTarget,
-  snapshotWorkspaceTree,
-  type ActivityEntry,
-  type ActivityStreamEvent,
-  type OutputOwnerInfo,
-  type PendingHostFolderLinkRequest,
-} from './activity.js';
 
 export type VmController = McpVmController & {
   setWorkspaceDir?: (dir: string) => Promise<{ changed: boolean; recreated: boolean } | void>;
@@ -264,8 +195,6 @@ export type VmController = McpVmController & {
   getGuestSystemStatus?: () => Promise<Record<string, unknown>>;
   setTheme?: (theme: 'light' | 'dark') => Promise<Record<string, unknown>>;
   getEnvironment?: () => Promise<Record<string, unknown>>;
-  installPythonPackages?: (packages: string[]) => Promise<Record<string, unknown>>;
-  uninstallPythonPackage?: (pkg: string) => Promise<Record<string, unknown>>;
   getCapabilities?: () => Promise<{
     ok: boolean;
     packs?: GuestCapabilityState[];
@@ -288,10 +217,12 @@ export type VmController = McpVmController & {
     error?: string;
   }>;
   setResourceQuota?: (quota: { cpus?: number; memoryGb?: number }) => void;
+  setEgressPolicy?: (policy: NetworkEgressPolicy) => void;
   applyNetworkEgressPolicy?: (
     policy: NetworkEgressPolicy,
     applyOptions?: NetworkEgressApplyOptions,
   ) => Promise<NetworkEgressApplyStatus>;
+  localMode?: boolean;
   cpus?: number;
   memory?: string;
   vmName?: string;
@@ -299,6 +230,10 @@ export type VmController = McpVmController & {
   runtime?: VmRuntimeKind;
   guestArch?: GuestArch;
   isVmRunning?: () => Promise<boolean>;
+  buildGuestPythonSpawnSpec?: (
+    pythonArgs: readonly string[],
+    options?: { cwd?: string; user?: 'root' | 'shelluser' | 'guiuser'; interactive?: boolean },
+  ) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   buildCodeModeSpawnSpec?: (runnerPyCode: string, cwd: string) => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   buildDockerRelaySpawnSpec?: () => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
   buildHostFsRelaySpawnSpec?: () => { command: string; args: string[]; env?: NodeJS.ProcessEnv };
@@ -370,104 +305,6 @@ export interface HubServerOptions {
   folderApprovalTtlMs?: number;
 }
 
-export interface ExternalAgentIdleYieldContext {
-  tool: McpToolName;
-  demoMode: boolean;
-  hasUnfinishedPlan: boolean;
-  deliveredOutputsCount: number;
-  callSucceeded: boolean;
-  turnHasOutputs?: boolean;
-}
-
-/**
- * Computes the idle grace period before external MCP `AGENT_CONTROL` smoothly yields back
- * to unlocked Idle.
- *
- * Holds control briefly after discovery/exec calls while an LLM writes its next step, and
- * settles promptly (8s) once final outputs have been delivered on the active turn.
- */
-export function computeExternalAgentIdleYieldMs(ctx: ExternalAgentIdleYieldContext): number {
-  if (!ctx.callSucceeded || ctx.hasUnfinishedPlan) {
-    return 180_000;
-  }
-  if (ctx.deliveredOutputsCount > 0 || ctx.turnHasOutputs) {
-    return 8_000;
-  }
-  if (ctx.tool === 'hi0_search' || ctx.tool === 'app_list' || ctx.tool === 'ui_observe') {
-    return 90_000;
-  }
-  return 15_000;
-}
-
-const MAX_WALLPAPER_BYTES = 35 * 1024 * 1024;
-const WALLPAPER_MIME_BY_EXT: Record<string, string> = {
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.webp': 'image/webp',
-  '.avif': 'image/avif',
-  '.heic': 'image/heic',
-  '.gif': 'image/gif',
-};
-const WALLPAPER_EXT_BY_MIME: Record<string, string> = {
-  'image/jpeg': '.jpg',
-  'image/jpg': '.jpg',
-  'image/png': '.png',
-  'image/webp': '.webp',
-  'image/avif': '.avif',
-  'image/heic': '.heic',
-  'image/gif': '.gif',
-};
-
-function findCurrentWallpaper(wallpaperDir: string | null): {
-  path: string;
-  mime: string;
-  mtimeMs: number;
-} | null {
-  if (!wallpaperDir || !existsSync(wallpaperDir)) return null;
-  for (const name of readdirSync(wallpaperDir)) {
-    if (!/^current\.(jpg|jpeg|png|webp|avif|heic|gif)$/i.test(name)) continue;
-    const ext = extname(name).toLowerCase();
-    const mime = WALLPAPER_MIME_BY_EXT[ext];
-    if (!mime) continue;
-    const full = join(wallpaperDir, name);
-    const st = statSync(full);
-    if (st.isFile()) {
-      return { path: full, mime, mtimeMs: st.mtimeMs };
-    }
-  }
-  return null;
-}
-
-function clearWallpapers(wallpaperDir: string): void {
-  if (!existsSync(wallpaperDir)) return;
-  for (const name of readdirSync(wallpaperDir)) {
-    if (/^current\.(jpg|jpeg|png|webp|avif|heic|gif)$/i.test(name)) {
-      unlinkSync(join(wallpaperDir, name));
-    }
-  }
-}
-
-class PayloadTooLargeError extends Error {
-  constructor() {
-    super('Payload exceeds maximum size');
-  }
-}
-
-async function readBinaryBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > maxBytes) {
-      throw new PayloadTooLargeError();
-    }
-    chunks.push(buf);
-  }
-  return Buffer.concat(chunks);
-}
-
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -480,56 +317,6 @@ const MIME_TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
 };
-
-// STREAM v2 CALL ops allowed even while read-only (session setup / viewport sizing / window coords / keymap)
-const SETUP_CALL_OPS = new Set([1, 2, 3, 4, 5, 16, 30, 33, 41]);
-
-/**
- * Filter upstream viewer->wlandr STREAM v2 frames.
- * Strips pointer/keyboard/clipboard/window-action CALLs when human control is not active.
- */
-export function filterViewerStreamMessage(
-  raw: Buffer,
-  allowInteractiveCalls: boolean,
-): Buffer | null {
-  if (allowInteractiveCalls || raw.length === 0) return raw;
-
-  const kept: Buffer[] = [];
-  let offset = 0;
-  while (offset < raw.length) {
-    const type = raw[offset];
-    if (type !== 0x0f) {
-      // Unknown non-CALL viewer frame: keep remainder as-is
-      kept.push(raw.subarray(offset));
-      break;
-    }
-    if (offset + 7 > raw.length) break;
-    const op = raw.readUInt16LE(offset + 1);
-    const len = raw.readUInt32LE(offset + 3);
-    const end = offset + 7 + len;
-    if (end > raw.length) break;
-    if (SETUP_CALL_OPS.has(op)) {
-      kept.push(raw.subarray(offset, end));
-    }
-    offset = end;
-  }
-
-  if (kept.length === 0) return null;
-  if (kept.length === 1 && kept[0].length === raw.length) return raw;
-  return Buffer.concat(kept);
-}
-
-function toSafeWsCloseCode(code: number): number {
-  if (
-    code === 1000 ||
-    (code >= 1001 && code <= 1003) ||
-    (code >= 1007 && code <= 1014) ||
-    (code >= 3000 && code <= 4999)
-  ) {
-    return code;
-  }
-  return 1001;
-}
 
 function parseCsvList(raw: string | undefined): string[] {
   if (!raw) return [];
@@ -653,13 +440,6 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
     'Content-Length': Buffer.byteLength(body),
   });
   res.end(body);
-}
-
-function inferTakeoverKind(reason: string): TakeoverKind {
-  if (/captcha|验证码/i.test(reason)) return 'captcha';
-  if (/2fa|otp|totp|mfa|双重/i.test(reason)) return '2fa';
-  if (/login|sign\s*in|登录|密码/i.test(reason)) return 'login';
-  return 'review';
 }
 
 export async function createHubServer(options: HubServerOptions = {}) {
@@ -804,248 +584,97 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
     activeCodeModeAborts.clear();
   };
-  let lastHumanClientId = options.initialControllerClientId ?? 'local-console';
   let mcpAppLiveRef: ReturnType<typeof createMcpAppLiveController> | null = null;
+  let shadowRef: ShadowCompositor | undefined;
   const autoYieldOnAgentTask = options.autoYieldOnAgentTask ?? false;
-  if (options.initialControlState === 'HUMAN_TAKEOVER') {
-    const initLocked = options.initialControlLocked ?? true;
-    arbiter.takeover(lastHumanClientId, {
-      locked: initLocked,
-      idleYield: Boolean(autoYieldOnAgentTask && !initLocked),
-    });
-  } else if (options.initialControlState === 'PAUSED') {
-    arbiter.pause();
-  }
-  let activeExternalAgentTools = 0;
-  let externalAgentIdleTimer: ReturnType<typeof setTimeout> | null = null;
-  let externalAgentIdleDelayMs = 180_000;
-
-  function clearExternalAgentIdleTimer(): void {
-    if (externalAgentIdleTimer) {
-      clearTimeout(externalAgentIdleTimer);
-      externalAgentIdleTimer = null;
-    }
-  }
-
-  function settleExternalAgentIdle(): boolean {
-    clearExternalAgentIdleTimer();
-    if (
-      activeExternalAgentTools === 0 &&
-      arbiter.getSnapshot().state === 'AGENT_CONTROL'
-    ) {
-      if ((mcpAppLiveRef?.activeViewerCount() ?? 0) === 0) {
-        shadow?.disconnect();
-      }
-      arbiter.takeover(lastHumanClientId, { locked: false, idleYield: true });
-      traceRecorderRef?.markTurnBoundary();
-      broadcastControlEvent(makeStateEvent());
-      return true;
-    }
-    return false;
-  }
-
-  function scheduleExternalAgentIdleYield(delayMs: number): void {
-    clearExternalAgentIdleTimer();
-    const safeDelay = Math.max(0, delayMs);
-    externalAgentIdleDelayMs = safeDelay;
-    externalAgentIdleTimer = setTimeout(() => {
-      externalAgentIdleTimer = null;
-      settleExternalAgentIdle();
-    }, safeDelay);
-    externalAgentIdleTimer.unref?.();
-  }
-
-  function touchExternalAgentIdleTimer(): void {
-    if (
-      externalAgentIdleTimer &&
-      activeExternalAgentTools === 0 &&
-      arbiter.getSnapshot().state === 'AGENT_CONTROL'
-    ) {
-      scheduleExternalAgentIdleYield(externalAgentIdleDelayMs);
-    }
-  }
-
-  interface HandbackWaitResolution {
-    handedBack: boolean;
-    cancelled?: boolean;
-    note?: string;
-    clipboardCleared: boolean;
-  }
-  const handbackWaiters = new Set<{
-    resolve: (res: HandbackWaitResolution) => void;
-    timer: ReturnType<typeof setTimeout>;
-  }>();
-
-  function hasWaitingExternalTakeover(): boolean {
-    return handbackWaiters.size > 0;
-  }
-
-  async function wipeGuestClipboard(): Promise<boolean> {
-    if (!options.vm?.setGuestClipboard) return false;
-    try {
-      await options.vm.setGuestClipboard('');
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  function resolveHandbackWaiters(res: HandbackWaitResolution): void {
-    for (const waiter of [...handbackWaiters]) {
-      handbackWaiters.delete(waiter);
-      clearTimeout(waiter.timer);
-      waiter.resolve(res);
-    }
-  }
-
-  function waitForExternalHandback(timeoutMs: number): Promise<{
-    handedBack: boolean;
-    cancelled?: boolean;
-    elapsedMs: number;
-    note?: string;
-    state: ControlState;
-    epoch: number;
-    clipboardCleared: boolean;
-  }> {
-    const startedAt = Date.now();
-    return new Promise((resolve) => {
-      const waiter = {
-        resolve: (res: HandbackWaitResolution) => {
-          const snap = arbiter.getSnapshot();
-          resolve({
-            handedBack: res.handedBack,
-            ...(res.cancelled ? { cancelled: true } : {}),
-            elapsedMs: Date.now() - startedAt,
-            ...(res.note ? { note: res.note } : {}),
-            state: snap.state,
-            epoch: snap.epoch,
-            clipboardCleared: res.clipboardCleared,
-          });
-        },
-        timer: setTimeout(() => {
-          handbackWaiters.delete(waiter);
-          const snap = arbiter.getSnapshot();
-          resolve({
-            handedBack: false,
-            elapsedMs: Date.now() - startedAt,
-            state: snap.state,
-            epoch: snap.epoch,
-            clipboardCleared: false,
-          });
-        }, timeoutMs),
-      };
-      waiter.timer.unref?.();
-      handbackWaiters.add(waiter);
-    });
-  }
-
-  function performHumanTakeover(clientId: string, locked: boolean | undefined): void {
-    clearExternalAgentIdleTimer();
-    const prevSnap = arbiter.getSnapshot();
-    const prevState = prevSnap.state;
-    const effectiveLocked = locked ?? true;
-    // If human unlocks while an external agent is actively waiting in AWAITING_HUMAN,
-    // treat unlock as a full handback (wipes guest clipboard + wakes waiting agent).
-    if (!effectiveLocked && prevState === 'AWAITING_HUMAN' && hasWaitingExternalTakeover()) {
-      void performHumanHandback(clientId, true);
-      return;
-    }
-    if (clientId.startsWith('mcp-app:')) {
-      void shadow?.ensureConnected(2500).catch(() => null);
-    } else if ((mcpAppLiveRef?.activeViewerCount() ?? 0) === 0) {
-      shadow?.disconnect();
-    }
-    lastHumanClientId = clientId;
-    if (!effectiveLocked && prevSnap.locked) {
-      void wipeGuestClipboard();
-    } else if (effectiveLocked && hasWaitingExternalTakeover()) {
-      resolveHandbackWaiters({ handedBack: false, cancelled: true, clipboardCleared: false });
-    }
-    arbiter.takeover(clientId, { locked: effectiveLocked });
-    if (effectiveLocked) {
-      abortActiveCodeModeRuns();
-      shellRuns.cancelAllRunning();
-      traceRecorderRef?.markTurnBoundary();
-    }
-    if (prevState === 'AGENT_CONTROL') {
-      const now = Date.now();
-      for (const ent of activityLog) {
-        if (ent.status === 'running') {
-          ent.status = 'blocked';
-          ent.finishedAt = now;
-          ent.elapsedMs = now - ent.startedAt;
-          ent.errorCode = 'HUMAN_IN_CONTROL';
-          broadcastActivityEvent({ type: 'activity.done', entry: { ...ent } });
-        }
-      }
-    }
-    broadcastControlEvent(makeStateEvent());
-  }
-
-  let handbackInFlight = false;
-
-  async function performHumanHandback(
-    clientId: string,
-    clearClipboard?: boolean,
-    note?: string,
-  ): Promise<{ clipboardCleared: boolean }> {
-    if (handbackInFlight) {
-      return { clipboardCleared: false };
-    }
-    handbackInFlight = true;
-    try {
-      clearExternalAgentIdleTimer();
-      const cur = arbiter.getSnapshot();
-      const shouldClear = clearClipboard !== false;
-      let clipboardCleared = false;
-      if (cur.state === 'HUMAN_TAKEOVER' || cur.state === 'AWAITING_HUMAN') {
-        const epochBeforeWipe = cur.epoch;
-        if (shouldClear) {
-          clipboardCleared = await wipeGuestClipboard().catch(() => false);
-        }
-        // Re-check Arbiter state after async clipboard wipe (prevents TOCTOU override if user locked mid-wipe)
-        const afterWipe = arbiter.getSnapshot();
-        if (
-          afterWipe.epoch !== epochBeforeWipe ||
-          (afterWipe.state !== 'HUMAN_TAKEOVER' && afterWipe.state !== 'AWAITING_HUMAN')
-        ) {
-          return { clipboardCleared };
-        }
-        arbiter.handback(clientId, { clearClipboard: shouldClear });
-        if (shadow) {
-          void shadow.ensureConnected().catch(() => null);
-        }
-      } else if (cur.state === 'PAUSED') {
-        arbiter.resume();
-        if (shadow) {
-          void shadow.ensureConnected().catch(() => null);
-        }
-      }
-      broadcastControlEvent(makeStateEvent());
-      if (hasWaitingExternalTakeover()) {
-        resolveHandbackWaiters({ handedBack: true, note, clipboardCleared });
-      }
-      return { clipboardCleared };
-    } finally {
-      handbackInFlight = false;
-    }
-  }
-
   let seq = 0;
   const controlClients = new Set<WebSocket>();
-  const agentClients = new Set<WebSocket>();
   const activityClients = new Set<WebSocket>();
   const activityLog: ActivityEntry[] = [];
+
+  function broadcastControlEvent(event: HubServerEvent): void {
+    const payload = JSON.stringify(event);
+    for (const client of controlClients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  }
+
+  function broadcastActivityEvent(event: ActivityStreamEvent): void {
+    const payload = JSON.stringify(event);
+    for (const client of activityClients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  }
+
+  function makeStateEvent(): HubServerEvent {
+    const snap = arbiter.getSnapshot();
+    seq += 1;
+    return {
+      type: 'session.state',
+      seq,
+      epoch: snap.epoch,
+      state: snap.state,
+      controllerClientId: snap.controllerClientId,
+      locked: snap.locked,
+      ...(snap.takeover ? { takeover: snap.takeover } : {}),
+    };
+  }
+
   const shellRuns = new ShellRunRegistry({
     onEvent: (ev) => {
       broadcastActivityEvent(ev);
     },
   });
   const recentMcpClients = new Map<string, number>();
+  const mcpSessionUserIds = new Map<string, string>();
   const behaviorGovernor = new McpBehaviorGovernor();
   let traceRecorderRef: VisualTraceRecorder | null = null;
-  let cachedBootApps: { at: number; apps: GuestAppInfo[] } | null = null;
-  const MAX_ACTIVITY_ENTRIES = 500;
+
+  const controlCoordinator = createControlCoordinator({
+    arbiter,
+    initialControllerClientId: options.initialControllerClientId,
+    initialControlState: options.initialControlState,
+    initialControlLocked: options.initialControlLocked,
+    autoYieldOnAgentTask,
+    getShadow: () => shadowRef,
+    getActiveMcpAppViewerCount: () => mcpAppLiveRef?.activeViewerCount() ?? 0,
+    getTraceRecorder: () => traceRecorderRef,
+    setGuestClipboard: options.vm?.setGuestClipboard
+      ? (text) => options.vm!.setGuestClipboard!(text)
+      : undefined,
+    abortActiveCodeModeRuns,
+    shellRuns,
+    activityLog,
+    nextSeq: () => {
+      seq += 1;
+      return seq;
+    },
+    makeStateEvent,
+    broadcastControlEvent,
+    broadcastActivityEvent,
+  });
+  const {
+    getLastHumanClientId,
+    setLastHumanClientId,
+    getActiveExternalAgentTools,
+    incrementActiveExternalAgentTools,
+    decrementActiveExternalAgentTools,
+    clearExternalAgentIdleTimer,
+    settleExternalAgentIdle,
+    scheduleExternalAgentIdleYield,
+    touchExternalAgentIdleTimer,
+    hasWaitingExternalTakeover,
+    wipeGuestClipboard,
+    resolveHandbackWaiters,
+    waitForExternalHandback,
+    performHumanTakeover,
+    performHumanHandback,
+    requestHumanHandoff,
+  } = controlCoordinator;
 
   const usersStorePath =
     options.usersStorePath ??
@@ -1131,22 +760,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const CANONICAL_LANGUAGES = new Set(['zh-Hans', 'en'] as const);
 
   const VALID_SCENE_IDS = new Set(['office', 'dev', 'research', 'creative3d'] as const);
-  type OnboardingSceneId = 'office' | 'dev' | 'research' | 'creative3d';
-
-  interface SystemPreferences {
-    language: string;
-    resourceQuota: {
-      cpuCores: number;
-      memoryGb: number;
-    };
-    network: {
-      mode: NetworkEgressMode;
-      allowedDomains: string[];
-      followHostProxy: boolean;
-      cnMirror: boolean;
-    };
-    scenes: OnboardingSceneId[];
-  }
 
   function normalizeLanguage(value: unknown, fallback: string): string {
     if (typeof value !== 'string') return fallback;
@@ -1233,21 +846,23 @@ export async function createHubServer(options: HubServerOptions = {}) {
     cpus: systemPreferences.resourceQuota.cpuCores,
     memoryGb: systemPreferences.resourceQuota.memoryGb,
   });
+  options.vm?.setEgressPolicy?.({
+    mode: systemPreferences.network.mode,
+    allowedDomains: systemPreferences.network.allowedDomains,
+  });
 
   function syncWorkspaceEgressPolicyFile(policy: NetworkEgressPolicy): void {
     if (!currentSpaceState.initialized) return;
     const dir = currentSpaceState.spaceDir || options.workspaceDir || '';
     if (!dir) return;
     try {
-      const hi0MetaDir = join(dir, '.hi0');
-      mkdirSync(hi0MetaDir, { recursive: true });
-      writeFileSync(
-        join(hi0MetaDir, 'egress-policy.json'),
+      writeWorkspaceSubpathNoSymlink(
+        dir,
+        ['.hi0', 'egress-policy.json'],
         `${JSON.stringify({ mode: policy.mode, allowedDomains: policy.allowedDomains, updatedAt: new Date().toISOString() }, null, 2)}\n`,
-        'utf8',
       );
     } catch {
-      // Non-fatal in read-only test workspaces
+      // Non-fatal in read-only test workspaces or when refusing planted symlinks
     }
   }
 
@@ -1279,6 +894,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     policy: NetworkEgressPolicy,
     applyOptions?: NetworkEgressApplyOptions,
   ): Promise<NetworkEgressApplyStatus> {
+    options.vm?.setEgressPolicy?.(policy);
     if (!applyOptions?.refreshIfChanged) {
       syncWorkspaceEgressPolicyFile(policy);
     }
@@ -1319,24 +935,22 @@ export async function createHubServer(options: HubServerOptions = {}) {
     const dir = currentSpaceState.spaceDir || options.workspaceDir || '';
     if (!dir) return;
     try {
-      const hi0MetaDir = join(dir, '.hi0');
-      mkdirSync(hi0MetaDir, { recursive: true });
-      writeFileSync(
-        join(hi0MetaDir, 'locale.json'),
+      writeWorkspaceSubpathNoSymlink(
+        dir,
+        ['.hi0', 'locale.json'],
         JSON.stringify({ language: lang, updatedAt: Date.now() }, null, 2),
-        'utf8',
       );
     } catch {
-      // Non-fatal in ephemeral or read-only workspaces
+      // Non-fatal in ephemeral/read-only workspaces or when refusing planted symlinks
     }
   }
 
   function syncWorkspaceLocaleFileForCanvas(): void {
     syncWorkspaceLocaleFile(systemPreferences.language);
-  syncWorkspaceEgressPolicyFile({
-    mode: systemPreferences.network.mode,
-    allowedDomains: systemPreferences.network.allowedDomains,
-  });
+    syncWorkspaceEgressPolicyFile({
+      mode: systemPreferences.network.mode,
+      allowedDomains: systemPreferences.network.allowedDomains,
+    });
   }
 
   function saveSystemPreferences(next: SystemPreferences): void {
@@ -1365,9 +979,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
   function getHostMcpRegistry(): HostMcpRegistry {
     const hubBase = `http://${host}:${actualPort ?? port}`;
-    const hereDir = dirname(fileURLToPath(import.meta.url));
-    const stdioScript =
-      process.env.HI0_MCP_STDIO_PATH?.trim() || resolve(hereDir, '../../mcp-server/dist/stdio.js');
+    const stdioScript = resolveStdioScriptPath();
     return new HostMcpRegistry({
       homeDir: options.hostHomeDir,
       hubUrl: hubBase,
@@ -1393,13 +1005,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
     return clients;
   }
 
-  let uninstallInFlight = false;
-
   function buildUninstallerDeps(): UninstallerDeps {
     const hubBase = `http://${host}:${actualPort ?? port}`;
-    const hereDir = dirname(fileURLToPath(import.meta.url));
-    const stdioScript =
-      process.env.HI0_MCP_STDIO_PATH?.trim() || resolve(hereDir, '../../mcp-server/dist/stdio.js');
+    const stdioScript = resolveStdioScriptPath();
     const currentWorkspace = currentSpaceState.spaceDir || options.workspaceDir || null;
     return {
       homeDir: options.hostHomeDir,
@@ -1411,34 +1019,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
       stdioScriptPath: stdioScript,
       ...options.uninstallerDeps,
     };
-  }
-  const MAX_OUTPUT_TAIL_CHARS = 16_000;
-
-  function broadcastControlEvent(event: HubServerEvent): void {
-    const payload = JSON.stringify(event);
-    for (const client of controlClients) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(payload);
-      }
-    }
-  }
-
-  function broadcastAgentEvent(event: AgentStreamEvent): void {
-    const payload = JSON.stringify(event);
-    for (const client of agentClients) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(payload);
-      }
-    }
-  }
-
-  function broadcastActivityEvent(event: ActivityStreamEvent): void {
-    const payload = JSON.stringify(event);
-    for (const client of activityClients) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(payload);
-      }
-    }
   }
 
   function listRecentClients(): Array<{ name: string; lastSeenAt: number }> {
@@ -1456,21 +1036,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     return clean;
   }
 
-  function makeStateEvent(): HubServerEvent {
-    const snap = arbiter.getSnapshot();
-    seq += 1;
-    return {
-      type: 'session.state',
-      seq,
-      epoch: snap.epoch,
-      state: snap.state,
-      controllerClientId: snap.controllerClientId,
-      locked: snap.locked,
-      ...(snap.takeover ? { takeover: snap.takeover } : {}),
-    };
-  }
-
-  let actionSeq = 0;
   const SHADOW_CLIENT_ID = '__hi0_shadow__';
   const shadowAuthSecret = randomBytes(24).toString('hex');
   const isValidShadowAuthToken = (raw: string | null): boolean => {
@@ -1482,9 +1047,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
   const shadow = options.vm
     ? new ShadowCompositor({
         upstreamWsUrl: upstreamDisplayWsUrl,
-        isBusy: () => activeExternalAgentTools > 0 || (mcpAppLiveRef?.activeViewerCount() ?? 0) > 0,
+        isBusy: () =>
+          getActiveExternalAgentTools() > 0 || (mcpAppLiveRef?.activeViewerCount() ?? 0) > 0,
       })
     : undefined;
+  shadowRef = shadow;
 
   const displayMux = new DisplayMux({
     upstreamWsUrl: upstreamDisplayWsUrl,
@@ -1503,17 +1070,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     log: (msg) => console.log(msg),
   });
 
-  const pendingFolderLinkRequests = new Map<
-    string,
-    {
-      request: PendingHostFolderLinkRequest;
-      waiters: Set<{
-        resolve: (res: HostFolderLinkApprovalResult) => void;
-        timer: ReturnType<typeof setTimeout>;
-      }>;
-      ttlTimer: ReturnType<typeof setTimeout>;
-    }
-  >();
+  const pendingFolderLinkRequests = new Map<string, PendingFolderLinkItem>();
   let folderApprovalTakeoverActive = false;
 
   function listPendingFolderLinkRequests(): PendingHostFolderLinkRequest[] {
@@ -1775,7 +1332,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
           folderApprovalTakeoverActive = false;
           const snap = arbiter.getSnapshot();
           if (snap.state === 'AWAITING_HUMAN') {
-            arbiter.takeover(snap.controllerClientId ?? lastHumanClientId, { locked: false });
+            arbiter.takeover(snap.controllerClientId ?? getLastHumanClientId(), { locked: false });
             broadcastControlEvent(makeStateEvent());
           }
         }
@@ -2000,14 +1557,70 @@ export async function createHubServer(options: HubServerOptions = {}) {
     });
 
   let mcpRuntime = buildMcpRuntime(currentSpaceState.spaceDir);
+  let demoDirectorRef: DemoDirector | null = null;
+
+  const { runMcpTool, recordPresentActivity } = createMcpActionRunner({
+    demoMode,
+    autoYieldOnAgentTask,
+    configuredExternalAgentIdleYieldMs,
+    workspaceDir: options.workspaceDir,
+    arbiter,
+    osUsers,
+    behaviorGovernor,
+    shellRuns,
+    declaredOutputs,
+    outputOwners,
+    activityLog,
+    activeCodeModeAborts,
+    credentialProxy,
+    egressProxy,
+    getMcpRuntime: () => mcpRuntime,
+    getShadow: () => shadow,
+    getVmStatus: options.vm ? () => options.vm!.status() : undefined,
+    getTraceRecorder: () => traceRecorderRef,
+    getHostFsRelay: () => hostFsRelayRef,
+    getDockerRelay: () => dockerRelayRef,
+    getDemoDirector: () => demoDirectorRef,
+    getCurrentSpaceState: () => currentSpaceState,
+    getEffectiveSpaceRoots,
+    getNetworkEgressPolicy: () => ({
+      mode: systemPreferences.network.mode,
+      allowedDomains: systemPreferences.network.allowedDomains,
+    }),
+    getOrCreateCodeModeDispatcher,
+    enforceSingleDemoAgent,
+    recordMcpClient,
+    listOutputsWithOwners,
+    findApprovedHostRoot,
+    requestHostFolderLinkFromMcp,
+    isFolderApprovalTakeoverActive: () => folderApprovalTakeoverActive,
+    setFolderApprovalTakeoverActive: (active) => {
+      folderApprovalTakeoverActive = active;
+    },
+    hasPendingFolderLinkRequests: () => pendingFolderLinkRequests.size > 0,
+    cancelAllPendingFolderLinkRequests: (reason) => cancelAllPendingFolderLinkRequests(reason),
+    getLastHumanClientId,
+    setLastHumanClientId,
+    clearExternalAgentIdleTimer,
+    incrementActiveExternalAgentTools,
+    decrementActiveExternalAgentTools,
+    scheduleExternalAgentIdleYield,
+    nextSeq: () => {
+      seq += 1;
+      return seq;
+    },
+    makeStateEvent,
+    broadcastControlEvent,
+    broadcastActivityEvent,
+  });
 
   const demoDirector = demoMode
     ? new DemoDirector({
         runTool: (tool, input, meta) => runMcpTool(tool, input, meta),
         getControlSnapshot: () => arbiter.getSnapshot(),
         handbackToAgent: () => {
-          const holder = arbiter.getSnapshot().controllerClientId || lastHumanClientId;
-          performHumanHandback(holder);
+          const holder = arbiter.getSnapshot().controllerClientId || getLastHumanClientId();
+          void performHumanHandback(holder);
         },
         yieldToHumanIdle: () => {
           clearExternalAgentIdleTimer();
@@ -2015,1562 +1628,255 @@ export async function createHubServer(options: HubServerOptions = {}) {
             if ((mcpAppLiveRef?.activeViewerCount() ?? 0) === 0) {
               shadow?.disconnect();
             }
-            arbiter.takeover(lastHumanClientId, { locked: false, idleYield: true });
+            arbiter.takeover(getLastHumanClientId(), { locked: false, idleYield: true });
             broadcastControlEvent(makeStateEvent());
           }
         },
       })
     : null;
-
-  async function runMcpTool(
-    tool: McpToolName,
-    input: Record<string, unknown>,
-    meta?: {
-      client?: string;
-      userId?: string;
-      token?: string;
-      sessionId?: string;
-      turnId?: string;
-      turnTitle?: string;
-      nestedCodeMode?: boolean;
-      /** True ONLY for in-process trusted callers (built-in runner / un-aliased local console REST). */
-      trustedInternalAdmin?: boolean;
-    },
-  ): Promise<ToolResponse<unknown>> {
-    actionSeq += 1;
-    const actionId = `act_${actionSeq}`;
-    const startedAt = Date.now();
-    const intentEpoch = arbiter.getSnapshot().epoch;
-
-    const rawToken = meta?.token?.trim() || '';
-    const tokenUser = rawToken ? osUsers.resolveByToken(rawToken) : null;
-    // Fail closed: if a caller explicitly supplied an invalid or revoked token, never fall back to identity headers
-    if (rawToken && !tokenUser) {
-      const snap = arbiter.getSnapshot();
-      return {
-        ok: false,
-        error: {
-          code: 'ACTION_BLOCKED',
-          message: 'Invalid or revoked Hi0 user token.',
-        },
-        epoch: intentEpoch,
-        controlState: snap.state,
-        disposition: { delivery: 'not_delivered', retry: 'safe' },
-      };
-    }
-    const rawIdentity = (meta?.userId || meta?.client || '').trim();
-    const resolvedOsUser: OsUser | null =
-      tokenUser ??
-      (meta?.trustedInternalAdmin
-        ? osUsers.get('admin')!
-        : demoMode
-          ? osUsers.resolveOrCreate(rawIdentity || 'preview-agent', 'mcp-host')
-          : osUsers.resolveExisting(rawIdentity));
-    if (!resolvedOsUser) {
-      const snap = arbiter.getSnapshot();
-      return {
-        ok: false,
-        error: {
-          code: 'ACTION_BLOCKED',
-          message: `Agent user "${rawIdentity}" is not registered in Hi0. Complete human-confirmed connection setup in Hi0 first.`,
-        },
-        epoch: intentEpoch,
-        controlState: snap.state,
-        disposition: { delivery: 'not_delivered', retry: 'safe' },
-      };
-    }
-    const osUser: OsUser = resolvedOsUser;
-    if (demoMode && osUser.role === 'agent') {
-      enforceSingleDemoAgent(osUser.id);
-    }
-
-    // Extract optional JSON work declaration (Option A: unified across all 12 MCP tools)
-    const workDeclaration = parseTraceWorkDeclaration(input.declare);
-
-    // Align default working directory to the external Agent session's /host/<project> root when FUSE is active,
-    // otherwise use Hi0's unified fixed /workspace (deliverables still mirror to bound host workspace via hi0.deliver).
-    const rootSessionKey = meta?.sessionId || `user:${osUser.id}`;
-    let sessionPrimaryRoot = hostFsRelayRef?.getSessionRoots(rootSessionKey)[0];
-    let defaultSessionCwd =
-      sessionPrimaryRoot && hostFsRelayRef?.getStatus().running
-        ? sessionPrimaryRoot.containerPath
-        : '/workspace';
-    const effectiveInput: Record<string, unknown> = { ...input };
-    delete effectiveInput.declare;
-    if (
-      tool === 'shell_exec' &&
-      (typeof effectiveInput.cwd !== 'string' || !effectiveInput.cwd.trim())
-    ) {
-      effectiveInput.cwd = defaultSessionCwd;
-    }
-    if (tool === 'workspace_files' && effectiveInput.action === 'link_host_folder') {
-      effectiveInput._client = meta?.client || osUser.displayName || '外部 Agent';
-    }
-
-    const tier = inferActionTier(tool, effectiveInput);
-    const { summary, summaryI18n } = describeMcpToolCall(tool, effectiveInput);
-    const client = recordMcpClient(
-      meta?.client === 'hi0-builtin' ? 'hi0-builtin' : meta?.client || osUser.id,
-    );
-    const sessionWorkspaceName = meta?.sessionId
-      ? hostFsRelayRef?.getSessionRoots(meta.sessionId)[0]?.name
-      : undefined;
-    const liveTracePreview = traceRecorderRef?.peekLiveMeta(
-      {
-        client,
-        userId: osUser.id,
-        userDisplayName: osUser.displayName,
-        userColor: osUser.color,
-        summary,
-        tool,
-        ...(tool === 'shell_exec' && typeof effectiveInput.command === 'string'
-          ? { command: effectiveInput.command }
-          : {}),
-      },
-      {
-        input: effectiveInput,
-        sessionId: meta?.sessionId,
-        turnId: meta?.turnId,
-        turnTitle: meta?.turnTitle,
-        workspaceName: sessionWorkspaceName,
-        now: startedAt,
-      },
-    );
-
-    const entry: ActivityEntry = {
-      actionId,
-      client,
-      userId: osUser.id,
-      userDisplayName: osUser.displayName,
-      userColor: osUser.color,
-      ...(liveTracePreview?.sessionId ?? meta?.sessionId
-        ? { sessionId: liveTracePreview?.sessionId ?? meta?.sessionId }
-        : {}),
-      ...(liveTracePreview?.traceId ? { traceId: liveTracePreview.traceId } : {}),
-      ...(liveTracePreview?.traceTitle ? { traceTitle: liveTracePreview.traceTitle } : {}),
-      ...(liveTracePreview?.turnId ? { turnId: liveTracePreview.turnId } : {}),
-      ...(liveTracePreview?.turnTitle ? { turnTitle: liveTracePreview.turnTitle } : {}),
-      ...(liveTracePreview?.traceSource ? { traceSource: liveTracePreview.traceSource } : {}),
-      ...(liveTracePreview?.phaseId ? { phaseId: liveTracePreview.phaseId } : {}),
-      ...(liveTracePreview?.phaseKind ? { phaseKind: liveTracePreview.phaseKind } : {}),
-      ...(liveTracePreview?.phaseTitle ? { phaseTitle: liveTracePreview.phaseTitle } : {}),
-      ...(typeof liveTracePreview?.phaseStepCount === 'number'
-        ? { phaseStepCount: liveTracePreview.phaseStepCount }
-        : {}),
-      ...(typeof liveTracePreview?.phaseElapsedMs === 'number'
-        ? { phaseElapsedMs: liveTracePreview.phaseElapsedMs }
-        : {}),
-      ...(typeof liveTracePreview?.planStepIndex === 'number'
-        ? { planStepIndex: liveTracePreview.planStepIndex }
-        : {}),
-      ...(typeof liveTracePreview?.planTotalSteps === 'number'
-        ? { planTotalSteps: liveTracePreview.planTotalSteps }
-        : {}),
-      tier,
-      tool,
-      summary: tool === 'shell_exec' ? redactSecretText(summary) : summary,
-      ...(summaryI18n ? { summaryI18n } : {}),
-      ...(tool === 'shell_exec' && typeof effectiveInput.command === 'string'
-        ? {
-            command: redactSecretText(effectiveInput.command),
-            cwd:
-              typeof effectiveInput.cwd === 'string' && effectiveInput.cwd.trim()
-                ? effectiveInput.cwd.trim()
-                : defaultSessionCwd,
-          }
-        : {}),
-      ...(tool === 'hi0_execute' && typeof effectiveInput.code === 'string'
-        ? {
-            language:
-              typeof effectiveInput.language === 'string' &&
-              effectiveInput.language.trim().toLowerCase() === 'javascript'
-                ? ('javascript' as const)
-                : ('python' as const),
-            code: redactSecretText(effectiveInput.code).slice(0, 8_000),
-            cwd:
-              typeof effectiveInput.cwd === 'string' && effectiveInput.cwd.trim()
-                ? effectiveInput.cwd.trim()
-                : defaultSessionCwd,
-          }
-        : {}),
-      ...(() => {
-        const rawPreview = formatToolInputPreview(tool, effectiveInput);
-        return rawPreview ? { inputPreview: redactSecretText(rawPreview) } : {};
-      })(),
-      status: 'running',
-      startedAt,
-      outputTail: '',
-    };
-    activityLog.unshift(entry);
-    if (activityLog.length > MAX_ACTIVITY_ENTRIES) {
-      activityLog.length = MAX_ACTIVITY_ENTRIES;
-    }
-
-    // Enforce OS user permissions before dispatching tool execution
-    const access = osUsers.checkToolAccess(osUser, tool, effectiveInput);
-    if (!access.allowed) {
-      const deniedResult: ToolResponse<unknown> = {
-        ok: false,
-        epoch: intentEpoch,
-        controlState: arbiter.getSnapshot().state,
-        error: { code: 'ACTION_BLOCKED', message: access.reason ?? 'Permission denied' },
-        disposition: { delivery: 'not_delivered', retry: 'safe' },
-      };
-      entry.status = 'blocked';
-      entry.finishedAt = Date.now();
-      entry.elapsedMs = entry.finishedAt - startedAt;
-      entry.errorCode = 'ACTION_BLOCKED';
-      entry.errorMessage = access.reason;
-      broadcastActivityEvent({ type: 'activity.start', entry: { ...entry } });
-      broadcastActivityEvent({ type: 'activity.done', entry: { ...entry } });
-      return deniedResult;
-    }
-
-    // Unified fixed /workspace + session-scoped /host/<project> permissions (legacy users/<id> silo retired)
-
-    osUsers.touch(osUser.id, true);
-
-    // Apply external agent JSON work declaration AFTER permission checks pass, BEFORE activity.start
-    let startLiveHierarchy = liveTracePreview?.liveHierarchy;
-    if (workDeclaration && traceRecorderRef) {
-      const declaredMeta = traceRecorderRef.applyDeclaration(workDeclaration, {
-        sessionId: meta?.sessionId,
-        client,
-        userId: osUser.id,
-        userDisplayName: osUser.displayName,
-        userColor: osUser.color,
-        workspaceName: sessionWorkspaceName,
-        now: startedAt,
-      });
-      if (declaredMeta) {
-        // Re-peek so the running L3 phase preview reflects the freshly declared Session/Turn/Plan
-        const postDeclarePreview = traceRecorderRef.peekLiveMeta(
-          {
-            client,
-            userId: osUser.id,
-            userDisplayName: osUser.displayName,
-            userColor: osUser.color,
-            summary,
-            tool,
-            ...(entry.command ? { command: entry.command } : {}),
-          },
-          {
-            input: effectiveInput,
-            sessionId: meta?.sessionId,
-            turnId: meta?.turnId,
-            turnTitle: meta?.turnTitle,
-            workspaceName: sessionWorkspaceName,
-            now: startedAt,
-          },
-        );
-        if (declaredMeta.sessionId) entry.sessionId = declaredMeta.sessionId;
-        entry.traceId = declaredMeta.traceId;
-        entry.traceTitle = declaredMeta.traceTitle;
-        entry.turnId = declaredMeta.turnId;
-        entry.turnTitle = declaredMeta.turnTitle;
-        entry.traceSource = declaredMeta.traceSource;
-        if (postDeclarePreview.phaseId) entry.phaseId = postDeclarePreview.phaseId;
-        if (postDeclarePreview.phaseKind) entry.phaseKind = postDeclarePreview.phaseKind;
-        if (postDeclarePreview.phaseTitle) entry.phaseTitle = postDeclarePreview.phaseTitle;
-        if (typeof postDeclarePreview.phaseStepCount === 'number') {
-          entry.phaseStepCount = postDeclarePreview.phaseStepCount;
-        }
-        if (typeof postDeclarePreview.phaseElapsedMs === 'number') {
-          entry.phaseElapsedMs = postDeclarePreview.phaseElapsedMs;
-        }
-        if (typeof declaredMeta.planStepIndex === 'number') {
-          entry.planStepIndex = declaredMeta.planStepIndex;
-        }
-        if (typeof declaredMeta.planTotalSteps === 'number') {
-          entry.planTotalSteps = declaredMeta.planTotalSteps;
-        }
-        startLiveHierarchy = postDeclarePreview.liveHierarchy ?? declaredMeta.liveHierarchy;
-      }
-    }
-
-    const shouldDiffWorkspace =
-      tool === 'shell_exec' ||
-      tool === 'hi0_execute' ||
-      tool === 'workspace_files' ||
-      tool === 'ui_screenshot' ||
-      tool === 'ui_act' ||
-      tool === 'app_window';
-    const wsBefore = shouldDiffWorkspace
-      ? snapshotWorkspaceTree(currentSpaceState.spaceDir || options.workspaceDir)
-      : null;
-
-    seq += 1;
-    broadcastControlEvent({
-      type: 'action.intent',
-      seq,
-      epoch: intentEpoch,
-      actionId,
-      tier,
-      tool,
-      summary,
-      ...(summaryI18n ? { summaryI18n } : {}),
-    });
-    broadcastActivityEvent({
-      type: 'activity.start',
-      entry: { ...entry },
-      ...(startLiveHierarchy ? { liveHierarchy: startLiveHierarchy } : {}),
-    });
-
-    let pendingOut = '';
-    let pendingErr = '';
-    let flushTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const flushChunks = () => {
-      flushTimer = null;
-      if (pendingOut) {
-        const chunk = pendingOut;
-        pendingOut = '';
-        broadcastActivityEvent({ type: 'activity.chunk', actionId, stream: 'stdout', chunk });
-      }
-      if (pendingErr) {
-        const chunk = pendingErr;
-        pendingErr = '';
-        broadcastActivityEvent({ type: 'activity.chunk', actionId, stream: 'stderr', chunk });
-      }
-    };
-
-    const appendOutput = (stream: 'stdout' | 'stderr', rawChunk: string) => {
-      if (!rawChunk) return;
-      const chunk = redactSecretText(rawChunk);
-      entry.outputTail = (entry.outputTail + chunk).slice(-MAX_OUTPUT_TAIL_CHARS);
-      if (fgShellRunId) {
-        shellRuns.appendChunk(fgShellRunId, stream, rawChunk);
-      }
-      if (stream === 'stdout') pendingOut += chunk;
-      else pendingErr += chunk;
-      if (!flushTimer) {
-        flushTimer = setTimeout(flushChunks, 100);
-      }
-    };
-
-    const isForegroundShellCommand =
-      tool === 'shell_exec' &&
-      typeof effectiveInput.command === 'string' &&
-      effectiveInput.command.trim().length > 0 &&
-      effectiveInput.background !== true &&
-      !effectiveInput.jobAction;
-    const fgShellController = isForegroundShellCommand ? new AbortController() : null;
-    const fgShellRunId = isForegroundShellCommand ? actionId : null;
-    if (fgShellRunId && typeof effectiveInput.command === 'string') {
-      shellRuns.startRun(
-        {
-          runId: fgShellRunId,
-          actionId,
-          client,
-          userId: osUser.id,
-          userDisplayName: osUser.displayName,
-          userColor: osUser.color,
-          command: effectiveInput.command,
-          cwd:
-            typeof effectiveInput.cwd === 'string' && effectiveInput.cwd.trim()
-              ? effectiveInput.cwd.trim()
-              : '/workspace',
-          background: false,
-        },
-        fgShellController,
-      );
-    }
-
-    const isBuiltinToolCall = meta?.client === 'hi0-builtin';
-    const isNestedCodeMode = Boolean(meta?.nestedCodeMode);
-    const isDemoDirectorCall = meta?.client === 'Hi0 Demo Agent' || meta?.userId === 'hi0-demo';
-    const sessionKey = (meta?.sessionId?.trim() || `user:${osUser.id}`).slice(0, 128);
-    const enableShaping = !isBuiltinToolCall && !isDemoDirectorCall && !isNestedCodeMode;
-    let bootApps: GuestAppInfo[] | undefined;
-    if (enableShaping && options.vm && !behaviorGovernor.getScorecard(sessionKey)) {
-      const nowMs = Date.now();
-      if (cachedBootApps && nowMs - cachedBootApps.at < 15_000) {
-        bootApps = cachedBootApps.apps;
-      } else {
-        const vmSt = await options.vm.status().catch(() => null);
-        if (vmSt?.apps) {
-          cachedBootApps = { at: nowMs, apps: vmSt.apps };
-          bootApps = vmSt.apps;
-        }
-      }
-    }
-    const behaviorCtx: SessionBehaviorContext = {
-      sessionKey,
-      client,
-      userId: osUser.id,
-      workspaceDir: currentSpaceState.spaceDir || options.workspaceDir,
-      installedApps: bootApps,
-      viewport: shadow?.getViewport() ?? { width: 1280, height: 800 },
-      enableShaping,
-    };
-
-    const preGuard = behaviorGovernor.beforeCall(behaviorCtx, tool, effectiveInput, startedAt);
-    if (preGuard.blocked) {
-      const snap = arbiter.getSnapshot();
-      const blockedResult: ToolResponse<unknown> = {
-        ok: false,
-        epoch: snap.epoch,
-        controlState: snap.state,
-        error: {
-          code: 'ACTION_BLOCKED',
-          message: preGuard.message ?? 'Action blocked by Hi0 efficiency guard.',
-          ...(preGuard.hint ? { hint: preGuard.hint } : {}),
-          ...(preGuard.antiPattern ? { details: { reasonCode: preGuard.antiPattern } } : {}),
-        },
-        disposition: { delivery: 'not_delivered', retry: 'safe' },
-      };
-      const finishedAt = Date.now();
-      behaviorGovernor.afterCall(behaviorCtx, tool, effectiveInput, blockedResult, {
-        reqAt: startedAt,
-        resAt: finishedAt,
-        hardBlocked: true,
-        blockedPattern: preGuard.antiPattern,
-      });
-      entry.status = 'blocked';
-      entry.finishedAt = finishedAt;
-      entry.elapsedMs = finishedAt - startedAt;
-      entry.errorCode = 'ACTION_BLOCKED';
-      entry.errorMessage = blockedResult.error?.message;
-      broadcastActivityEvent({ type: 'activity.done', entry: { ...entry } });
-      return blockedResult;
-    }
-
-    // Fast pre-arbiter gate: NEVER perform host folder mounts, relay startups, or counter increments
-    // while the human has explicitly locked the system, paused the session, or is in AWAITING_HUMAN
-    // (except `human_takeover` wait-continuation during AWAITING_HUMAN).
-    {
-      const preSnap = arbiter.getSnapshot();
-      const isFolderApprovalContinuation =
-        folderApprovalTakeoverActive &&
-        pendingFolderLinkRequests.size > 0 &&
-        preSnap.state === 'AWAITING_HUMAN' &&
-        (tool === 'hi0_search' ||
-          tool === 'hi0_execute' ||
-          (tool === 'workspace_files' && effectiveInput.action === 'link_host_folder'));
-      const isContinuationWait =
-        (tool === 'human_takeover' && preSnap.state === 'AWAITING_HUMAN') ||
-        isFolderApprovalContinuation;
-      if (
-        !isContinuationWait &&
-        (preSnap.state === 'PAUSED' ||
-          preSnap.state === 'AWAITING_HUMAN' ||
-          (preSnap.state === 'HUMAN_TAKEOVER' && preSnap.locked))
-      ) {
-        const blockedRes: ToolResponse<unknown> = {
-          ok: false,
-          epoch: preSnap.epoch,
-          controlState: preSnap.state,
-          error: {
-            code: 'HUMAN_IN_CONTROL',
-            message:
-              preSnap.state === 'PAUSED'
-                ? 'Session is paused by human'
-                : 'Human has locked control of Hi0; agent tool calls are blocked until unlocked.',
-          },
-          disposition: { delivery: 'not_delivered', retry: 'safe' },
-        };
-        const blockedAt = Date.now();
-        entry.status = 'blocked';
-        entry.finishedAt = blockedAt;
-        entry.elapsedMs = blockedAt - startedAt;
-        entry.errorCode = 'HUMAN_IN_CONTROL';
-        entry.errorMessage = blockedRes.error?.message;
-        broadcastActivityEvent({
-          type: 'activity.blocked',
-          actionId,
-          client,
-          userId: osUser.id,
-          userDisplayName: osUser.displayName,
-          userColor: osUser.color,
-          tool,
-          summary,
-          ...(summaryI18n ? { summaryI18n } : {}),
-          errorCode: 'HUMAN_IN_CONTROL',
-          at: blockedAt,
-        });
-        broadcastActivityEvent({ type: 'activity.done', entry: { ...entry } });
-        return blockedRes;
-      }
-    }
-
-    // If the agent dropped workspacePath after folder approval entered AWAITING_HUMAN,
-    // cancel the pending folder prompt cleanly and proceed in /workspace/out.
-    if (!isBuiltinToolCall && !isNestedCodeMode && folderApprovalTakeoverActive) {
-      const folderSnap = arbiter.getSnapshot();
-      const hasWorkspacePathArg =
-        typeof effectiveInput.workspacePath === 'string' && effectiveInput.workspacePath.trim().length > 0;
-      if (
-        folderSnap.state === 'AWAITING_HUMAN' &&
-        (tool === 'hi0_search' || tool === 'hi0_execute') &&
-        !hasWorkspacePathArg
-      ) {
-        cancelAllPendingFolderLinkRequests('Agent proceeded in /workspace/out without host folder');
-        folderApprovalTakeoverActive = false;
-        arbiter.handback(folderSnap.controllerClientId ?? lastHumanClientId, {
-          clearClipboard: false,
-          preserveEpochIfIdle: true,
-        });
-        broadcastControlEvent(makeStateEvent());
-        if (shadow) {
-          void shadow.ensureConnected().catch(() => null);
-        }
-      }
-    }
-
-    if (autoYieldOnAgentTask && !isBuiltinToolCall && !isNestedCodeMode) {
-      clearExternalAgentIdleTimer();
-      activeExternalAgentTools += 1;
-      const curSnap = arbiter.getSnapshot();
-      // Auto-yield into AGENT_CONTROL when an external Agent invokes a tool from the unlocked
-      // Idle desktop state, then gracefully return to Idle once the tool sequence finishes.
-      if (curSnap.state === 'HUMAN_TAKEOVER' && !curSnap.locked) {
-        if (curSnap.controllerClientId) {
-          lastHumanClientId = curSnap.controllerClientId;
-        }
-        arbiter.handback(curSnap.controllerClientId ?? lastHumanClientId, {
-          clearClipboard: false,
-          preserveEpochIfIdle: true,
-        });
-        broadcastControlEvent(makeStateEvent());
-        if (shadow) {
-          await shadow.ensureConnected().catch(() => null);
-        }
-      }
-    }
-
-    if (meta?.sessionId) {
-      hostFsRelayRef?.touchSession(meta.sessionId);
-    }
-
-    let mountedWorkspaceInfo: {
-      hostPath: string;
-      containerPath: string;
-      name: string;
-      syncMode: 'fuse_mount' | 'deliver_mirror';
-      note?: string;
-    } | null = null;
-    let result: ToolResponse<unknown> | undefined;
-    let codeModeDeliveredCount = 0;
-    try {
-      if (!demoMode) {
-        if (
-          (tool === 'hi0_search' || tool === 'hi0_execute') &&
-          typeof effectiveInput.workspacePath === 'string' &&
-          effectiveInput.workspacePath.trim() &&
-          hostFsRelayRef
-        ) {
-          const requestedWorkspacePath = effectiveInput.workspacePath.trim();
-          let approval = findApprovedHostRoot(requestedWorkspacePath);
-          if (!approval.approved) {
-            if (approval.error) {
-              const snap = arbiter.getSnapshot();
-              result = {
-                ok: false,
-                error: {
-                  code: 'ACTION_BLOCKED',
-                  message: `Cannot mount workspacePath "${requestedWorkspacePath}": ${approval.error}`,
-                },
-                epoch: intentEpoch,
-                controlState: snap.state,
-                disposition: { delivery: 'not_delivered', retry: 'safe' },
-              };
-            } else {
-              // First-time access to a new host directory requires explicit human approval;
-              // once approved, linkHostFolderAndSync persists it so future calls mount silently.
-              const decision = await requestHostFolderLinkFromMcp({
-                hostPath: requestedWorkspacePath,
-                client,
-                reason: `Access host workspace via ${tool}`,
-              });
-              if (decision.status === 'still_waiting') {
-                const snap = arbiter.getSnapshot();
-                result = {
-                  ok: true,
-                  epoch: snap.epoch,
-                  controlState: snap.state,
-                  data: {
-                    state: 'AWAITING_HUMAN',
-                    status: 'still_waiting',
-                    elapsedMs: decision.elapsedMs ?? 0,
-                    pendingApproval: {
-                      kind: 'host_folder',
-                      requestId: decision.requestId,
-                      hostPath: decision.hostPath ?? requestedWorkspacePath,
-                      name: decision.name,
-                    },
-                    nextAction: `Waiting for human to click Allow on the top capsule in Hi0 for host folder "${decision.name ?? requestedWorkspacePath}". Call human_takeover({ action: "wait", reason: "Approve host folder access in Hi0" }) to continue waiting in 45s chunks without timing out, OR omit workspacePath to run immediately in /workspace/out if host files are not required.`,
-                  },
-                  disposition: { delivery: 'not_delivered', retry: 'safe' },
-                };
-              } else if (!decision.approved) {
-                const snap = arbiter.getSnapshot();
-                result = {
-                  ok: false,
-                  error: {
-                    code: 'ACTION_BLOCKED',
-                    message:
-                      ('error' in decision && decision.error) ||
-                      `User denied access to host folder "${requestedWorkspacePath}". Omit workspacePath to run in /workspace/out instead.`,
-                  },
-                  epoch: intentEpoch,
-                  controlState: snap.state,
-                  disposition: { delivery: 'not_delivered', retry: 'safe' },
-                };
-              } else {
-                approval = findApprovedHostRoot(requestedWorkspacePath);
-              }
-            }
-          }
-          if (approval.approved) {
-            const mounted = hostFsRelayRef.setSessionRoots(
-              rootSessionKey,
-              [{ path: approval.hostPath, readOnly: approval.readOnly }],
-              {
-                client,
-                userId: osUser.id,
-                source: 'http_header',
-              },
-            );
-            if (mounted.length > 0) {
-              sessionPrimaryRoot = mounted[0];
-              if (!hostFsRelayRef.getStatus().running) {
-                await hostFsRelayRef.ensureStarted().catch(() => false);
-              }
-              const fuseActive = hostFsRelayRef.getStatus().running;
-              defaultSessionCwd = fuseActive ? mounted[0].containerPath : '/workspace/out';
-              mountedWorkspaceInfo = {
-                hostPath: mounted[0].hostPath,
-                containerPath: mounted[0].containerPath,
-                name: mounted[0].name,
-                syncMode: fuseActive ? 'fuse_mount' : 'deliver_mirror',
-                ...(!fuseActive
-                  ? {
-                      note: `Container FUSE is unavailable in this runtime; write files into /workspace/out/ and call hi0.deliver(path, title) — Hi0 automatically mirrors delivered files into ${mounted[0].hostPath} (and hi0.files.list/read/write works directly on ${mounted[0].containerPath}).`,
-                    }
-                  : {}),
-              };
-            }
-          }
-        }
-        if (
-          !result &&
-          (tool === 'shell_exec' || tool === 'hi0_execute' || tool === 'workspace_files' || tool === 'app_launch') &&
-          hostFsRelayRef &&
-          hostFsRelayRef.getActiveRoots().length > 0 &&
-          !hostFsRelayRef.getStatus().running
-        ) {
-          const needsHostFsSync =
-            defaultSessionCwd.startsWith('/host') ||
-            ((tool === 'shell_exec' || tool === 'hi0_execute') &&
-              typeof effectiveInput.cwd === 'string' &&
-              effectiveInput.cwd.trim().startsWith('/host')) ||
-            (tool === 'shell_exec' &&
-              typeof effectiveInput.command === 'string' &&
-              effectiveInput.command.includes('/host/')) ||
-            (tool === 'hi0_execute' &&
-              typeof effectiveInput.code === 'string' &&
-              effectiveInput.code.includes('/host/'));
-          if (needsHostFsSync) {
-            await hostFsRelayRef.ensureStarted().catch(() => false);
-          } else {
-            void hostFsRelayRef.ensureStarted().catch(() => false);
-          }
-        }
-        if (
-          (tool === 'shell_exec' || tool === 'hi0_execute') &&
-          dockerRelayRef &&
-          dockerRelayRef.isEnabled() &&
-          !dockerRelayRef.getStatus().running
-        ) {
-          const cmdText =
-            typeof effectiveInput.command === 'string'
-              ? effectiveInput.command
-              : typeof effectiveInput.code === 'string'
-                ? effectiveInput.code
-                : '';
-          if (/\bdocker\b/i.test(cmdText)) {
-            await dockerRelayRef.ensureStarted().catch(() => false);
-          } else {
-            void dockerRelayRef.ensureStarted().catch(() => false);
-          }
-        }
-      }
-
-      if (result) {
-        // Already settled by workspacePath authorization preflight
-      } else if (tool === 'hi0_search') {
-        const appListRes = await mcpRuntime.executeTool('app_list', {}, {
-          userId: osUser.id,
-          sessionId: meta?.sessionId,
-        });
-        if (!appListRes.ok && appListRes.error?.code === 'HUMAN_IN_CONTROL') {
-          result = appListRes;
-        } else {
-          const query = typeof effectiveInput.query === 'string' ? effectiveInput.query.trim() : '';
-          const includeSdk = effectiveInput.includeSdk !== false;
-          const recipes = searchCodeModeRecipes(query);
-          const appListData =
-            appListRes.data && typeof appListRes.data === 'object' && !Array.isArray(appListRes.data)
-              ? (appListRes.data as Record<string, unknown>)
-              : {};
-          // Compact verbose app metadata (~8KB -> ~1.2KB) so external LLMs reason faster on Turn 1.
-          // Normalize built-in app titles to English so bilingual models never drift into Chinese
-          // on English prompts after reading `hi0_search` results.
-          const MCP_APP_ENGLISH_TITLES: Record<string, string> = {
-            chromium: 'Chromium',
-            nautilus: 'Files',
-            foot: 'Terminal',
-            canvas: 'Canvas',
-            eog: 'Image Viewer',
-            'gnome-text-editor': 'Text Editor',
-            papers: 'Document Viewer',
-            siyuan: 'SiYuan Notes',
-          };
-          const rawApps = Array.isArray(appListData.apps) ? appListData.apps : [];
-          const compactApps = rawApps
-            .map((item) => {
-              if (!item || typeof item !== 'object') return null;
-              const obj = item as Record<string, unknown>;
-              const id = typeof obj.id === 'string' ? obj.id : '';
-              if (!id) return null;
-              const rawTitle = typeof obj.title === 'string' && obj.title !== id ? obj.title : undefined;
-              const title =
-                MCP_APP_ENGLISH_TITLES[id] ??
-                (rawTitle && !/[\u4e00-\u9fff]/.test(rawTitle) ? rawTitle : undefined);
-              const running = obj.running === true ? true : undefined;
-              return { id, ...(title ? { title } : {}), ...(running ? { running } : {}) };
-            })
-            .filter(Boolean);
-          const recentDeliverables = listOutputsWithOwners(currentSpaceState.spaceDir || options.workspaceDir)
-            .slice(0, 6)
-            .map((o) => ({ path: o.path, title: o.title || o.name }));
-          const rawWindows = Array.isArray(appListData.windows)
-            ? (appListData.windows as CompactWindowEntry[])
-            : [];
-          const windowsText = formatCompactWindows(rawWindows).text;
-          const snap = arbiter.getSnapshot();
-          result = {
-            ok: true,
-            epoch: snap.epoch,
-            controlState: snap.state,
-            data: {
-              ...appListData,
-              apps: compactApps,
-              windowsText,
-              networkEgress: {
-                mode: systemPreferences.network.mode,
-                allowedDomains: systemPreferences.network.allowedDomains,
-              },
-              vmReady: appListRes.ok,
-              ...(!appListRes.ok && appListRes.error?.message ? { vmNote: appListRes.error.message } : {}),
-              mode: 'code_mode',
-              query: query || null,
-              defaultCwd: defaultSessionCwd,
-              ...(mountedWorkspaceInfo ? { mountedWorkspace: mountedWorkspaceInfo } : {}),
-              recipes: recipes.map((r) => ({
-                id: r.id,
-                title: r.title,
-                language: r.language,
-                summary: r.summary,
-                example: r.example,
-              })),
-              ...(includeSdk ? { sdkReference: HI0_SDK_QUICK_REFERENCE } : {}),
-              ...(recentDeliverables.length > 0 ? { recentDeliverables } : {}),
-              ...(traceRecorderRef?.isEnabled()
-                ? { recentSessions: traceRecorderRef.listRecentSessions(5) }
-                : {}),
-            },
-            disposition: { delivery: 'confirmed', retry: 'safe' },
-          };
-        }
-      } else if (tool === 'hi0_screenshot') {
-        const mappedInput: Record<string, unknown> = {
-          scope: effectiveInput.target === 'window' ? 'window' : 'desktop',
-          ...(typeof effectiveInput.app === 'string' && effectiveInput.app.trim()
-            ? { app: effectiveInput.app.trim() }
-            : {}),
-          ...(Array.isArray(effectiveInput.region) ? { region: effectiveInput.region } : {}),
-        };
-        result = await mcpRuntime.executeTool('ui_screenshot', mappedInput, {
-          userId: osUser.id,
-          sessionId: meta?.sessionId,
-        });
-      } else if (tool === 'hi0_execute') {
-        const blocked = arbiter.guardMcpTool('hi0_execute');
-        if (blocked) {
-          result = blocked;
-        } else {
-          const code = typeof effectiveInput.code === 'string' ? effectiveInput.code : '';
-          const language: 'python' | 'javascript' =
-            typeof effectiveInput.language === 'string' &&
-            effectiveInput.language.trim().toLowerCase() === 'javascript'
-              ? 'javascript'
-              : 'python';
-          const execCwd =
-            typeof effectiveInput.cwd === 'string' && effectiveInput.cwd.trim()
-              ? effectiveInput.cwd.trim()
-              : defaultSessionCwd;
-          const timeoutMs =
-            typeof effectiveInput.timeoutMs === 'number' && Number.isFinite(effectiveInput.timeoutMs)
-              ? Math.max(500, Math.min(110_000, Math.round(effectiveInput.timeoutMs)))
-              : 60_000;
-          const dispatcher = getOrCreateCodeModeDispatcher();
-
-          if (!code.trim()) {
-            const snap = arbiter.getSnapshot();
-            result = {
-              ok: false,
-              epoch: snap.epoch,
-              controlState: snap.state,
-              error: { code: 'ACTION_BLOCKED', message: 'hi0_execute requires non-empty `code`.' },
-              disposition: { delivery: 'not_delivered', retry: 'safe' },
-            };
-          } else if (!dispatcher) {
-            const snap = arbiter.getSnapshot();
-            result = {
-              ok: false,
-              epoch: snap.epoch,
-              controlState: snap.state,
-              error: {
-                code: 'INTERNAL_ERROR',
-                message: 'Hi0 container runtime is not ready for Code Mode execution.',
-              },
-              disposition: { delivery: 'not_delivered', retry: 'safe' },
-            };
-          } else {
-            const abortCtrl = new AbortController();
-            activeCodeModeAborts.add(abortCtrl);
-            try {
-              const wsRootLive = currentSpaceState.spaceDir || options.workspaceDir;
-              const execRes = await dispatcher.execute({
-                language,
-                code,
-                cwd: execCwd,
-                timeoutMs,
-                signal: abortCtrl.signal,
-                extraEnv: credentialProxy ? credentialProxy.registry.getGuestEnvMap() : undefined,
-                onOutputChunk: appendOutput,
-                onRpcCall: async (rpcReq) => {
-                  if (rpcReq.method === '__hi0_net_fetch__') {
-                    if (!credentialProxy) {
-                      return {
-                        id: rpcReq.id,
-                        ok: false,
-                        error: { code: 'ACTION_BLOCKED', message: 'Host-mediated fetch unavailable in demo mode' },
-                      };
-                    }
-                    const p =
-                      rpcReq.params && typeof rpcReq.params === 'object'
-                        ? (rpcReq.params as Record<string, unknown>)
-                        : {};
-                    const rawUrl = typeof p.url === 'string' ? p.url.trim() : '';
-                    const rawMethod = typeof p.method === 'string' ? p.method : 'GET';
-                    const rawHeaders: Record<string, string> = {};
-                    if (p.headers && typeof p.headers === 'object' && !Array.isArray(p.headers)) {
-                      for (const [hk, hv] of Object.entries(p.headers as Record<string, unknown>)) {
-                        if (typeof hv === 'string') rawHeaders[hk] = hv;
-                      }
-                    }
-                    const rawBody = typeof p.body === 'string' ? p.body : null;
-                    const rawTimeout = typeof p.timeoutMs === 'number' ? p.timeoutMs : undefined;
-                    const fetchRes = await credentialProxy.executeHostFetch({
-                      url: rawUrl,
-                      method: rawMethod,
-                      headers: rawHeaders,
-                      body: rawBody,
-                      timeoutMs: rawTimeout,
-                      egressPolicy: {
-                        mode: systemPreferences.network.mode,
-                        allowedDomains: systemPreferences.network.allowedDomains,
-                      },
-                      onEgressViolation: (ev) => {
-                        egressProxy?.recordExternalViolation(ev);
-                      },
-                    });
-                    if (!fetchRes.ok && fetchRes.error) {
-                      return {
-                        id: rpcReq.id,
-                        ok: false,
-                        error: { code: 'ACTION_BLOCKED', message: fetchRes.error },
-                      };
-                    }
-                    return { id: rpcReq.id, ok: true, data: fetchRes };
-                  }
-
-                  if (rpcReq.method === '__hi0_phase__') {
-                    const phaseTitle =
-                      typeof rpcReq.params?.title === 'string' ? rpcReq.params.title.trim() : '';
-                    if (!phaseTitle) {
-                      return { id: rpcReq.id, ok: false, error: { code: 'ACTION_BLOCKED', message: 'Phase title is required' } };
-                    }
-                    const nextHierarchy = traceRecorderRef?.declareLivePhase(phaseTitle, {
-                      sessionId: meta?.sessionId,
-                      client,
-                      userId: osUser.id,
-                      userDisplayName: osUser.displayName,
-                      userColor: osUser.color,
-                      workspaceName: sessionWorkspaceName,
-                    });
-                    entry.phaseTitle = phaseTitle;
-                    if (nextHierarchy) {
-                      broadcastActivityEvent({
-                        type: 'activity.start',
-                        entry: { ...entry },
-                        liveHierarchy: nextHierarchy,
-                      });
-                    }
-                    return { id: rpcReq.id, ok: true, data: { title: phaseTitle } };
-                  }
-
-                  if (rpcReq.method === '__hi0_deliver__') {
-                    const rawPath = typeof rpcReq.params?.path === 'string' ? rpcReq.params.path.trim() : '';
-                    const rawTitle = typeof rpcReq.params?.title === 'string' ? rpcReq.params.title.trim() : '';
-                    if (!rawPath) {
-                      return {
-                        id: rpcReq.id,
-                        ok: false,
-                        error: { code: 'ACTION_BLOCKED', message: 'Deliverable path is required' },
-                      };
-                    }
-                    const normalizedPath = rawPath.startsWith('/')
-                      ? rawPath
-                      : posix.join(execCwd || '/workspace', rawPath);
-                    const declared = declaredOutputs.declareOutputs(
-                      [{ path: normalizedPath, title: rawTitle }],
-                      {
-                        owner: {
-                          userId: osUser.id,
-                          displayName: osUser.displayName,
-                          color: osUser.color,
-                        },
-                        sessionId: entry.traceId,
-                        turnId: entry.turnId,
-                        wsRoot: wsRootLive,
-                        extraRoots: getEffectiveSpaceRoots(),
-                      },
-                    );
-                    if (declared.length === 0) {
-                      return {
-                        id: rpcReq.id,
-                        ok: false,
-                        error: {
-                          code: 'ACTION_BLOCKED',
-                          message: `Deliverable file not found or outside Hi0 workspace: ${rawPath}`,
-                        },
-                      };
-                    }
-                    codeModeDeliveredCount += declared.length;
-                    // Dual-guarantee host workspace sync: if this session bound a writable host workspace
-                    // folder and the deliverable was saved in /workspace (e.g. fallback), also mirror a
-                    // copy directly into the user's host project folder so it's never empty.
-                    let hostCopyPath: string | undefined;
-                    if (
-                      sessionPrimaryRoot?.hostPath &&
-                      !sessionPrimaryRoot.readOnly &&
-                      wsRootLive
-                    ) {
-                      try {
-                        const resolvedSrc = resolveSafeSpacePath(
-                          wsRootLive,
-                          declared[0].path,
-                          getEffectiveSpaceRoots(),
-                        );
-                        if (
-                          resolvedSrc &&
-                          existsSync(resolvedSrc) &&
-                          statSync(resolvedSrc).isFile()
-                        ) {
-                          const normHostRoot = resolve(sessionPrimaryRoot.hostPath);
-                          const normSrc = resolve(resolvedSrc);
-                          const alreadyInHost =
-                            normSrc === normHostRoot || normSrc.startsWith(`${normHostRoot}/`) || normSrc.startsWith(`${normHostRoot}\\`);
-                          if (!alreadyInHost && existsSync(normHostRoot) && statSync(normHostRoot).isDirectory()) {
-                            const dest = join(normHostRoot, basename(normSrc));
-                            // Never follow a symlink planted at the destination host path
-                            let destIsSymlink = false;
-                            try {
-                              destIsSymlink = lstatSync(dest).isSymbolicLink();
-                            } catch {
-                              destIsSymlink = false;
-                            }
-                            if (!destIsSymlink) {
-                              copyFileSync(normSrc, dest);
-                              hostCopyPath = dest;
-                            }
-                          }
-                        }
-                      } catch {
-                        // Non-fatal fallback copy
-                      }
-                    }
-                    return {
-                      id: rpcReq.id,
-                      ok: true,
-                      data: {
-                        path: declared[0].path,
-                        title: declared[0].title,
-                        ...(hostCopyPath ? { hostCopyPath } : {}),
-                      },
-                    };
-                  }
-
-                  if (!isAllowedCodeModeRpcMethod(rpcReq.method)) {
-                    return {
-                      id: rpcReq.id,
-                      ok: false,
-                      error: { code: 'ACTION_BLOCKED', message: `Unsupported RPC method: ${rpcReq.method}` },
-                    };
-                  }
-
-                  const subRes = await runMcpTool(
-                    rpcReq.method as McpToolName,
-                    rpcReq.params && typeof rpcReq.params === 'object' ? rpcReq.params : {},
-                    {
-                      client,
-                      userId: osUser.id,
-                      token: meta?.token,
-                      sessionId: meta?.sessionId,
-                      turnId: meta?.turnId,
-                      turnTitle: meta?.turnTitle,
-                      nestedCodeMode: true,
-                      trustedInternalAdmin: Boolean(meta?.trustedInternalAdmin && osUser.id === 'admin'),
-                    },
-                  );
-                  if (subRes.ok) {
-                    return { id: rpcReq.id, ok: true, data: subRes.data ?? { ok: true } };
-                  }
-                  return {
-                    id: rpcReq.id,
-                    ok: false,
-                    error: {
-                      code: subRes.error?.code ?? 'INTERNAL_ERROR',
-                      message: subRes.error?.message ?? 'RPC call failed',
-                    },
-                  };
-                },
-              });
-
-              let screenshotPayload: Record<string, unknown> = {};
-              if (
-                execRes.ok &&
-                effectiveInput.includeScreenshot === true &&
-                (osUser.permissions.desktopControl || osUser.trustLevel === 'readonly')
-              ) {
-                const shotRes = await mcpRuntime
-                  .executeTool('ui_screenshot', { scope: 'desktop' }, {
-                    userId: osUser.id,
-                    sessionId: meta?.sessionId,
-                  })
-                  .catch(() => null);
-                const shotData =
-                  shotRes?.ok && shotRes.data && typeof shotRes.data === 'object'
-                    ? (shotRes.data as Record<string, unknown>)
-                    : null;
-                if (shotData && typeof shotData.dataBase64 === 'string') {
-                  screenshotPayload = {
-                    screenshotBase64: shotData.dataBase64,
-                    screenshotMimeType:
-                      typeof shotData.mimeType === 'string' ? shotData.mimeType : 'image/png',
-                    ...(typeof shotData.width === 'number' ? { screenshotWidth: shotData.width } : {}),
-                    ...(typeof shotData.height === 'number' ? { screenshotHeight: shotData.height } : {}),
-                  };
-                }
-              }
-
-              const snap = arbiter.getSnapshot();
-              const mapErrCode = (raw?: string): ErrorCode => {
-                if (raw === 'TIMEOUT' || raw === 'HUMAN_IN_CONTROL' || raw === 'ACTION_BLOCKED') {
-                  return raw;
-                }
-                return 'INTERNAL_ERROR';
-              };
-
-              const liveShadowWins = shadow?.windows() ?? [];
-              const liveWindowsText =
-                liveShadowWins.length > 0
-                  ? formatCompactWindows(liveShadowWins as unknown as CompactWindowEntry[]).text
-                  : undefined;
-
-              result = {
-                ok: execRes.ok,
-                epoch: snap.epoch,
-                controlState: snap.state,
-                data: {
-                  language,
-                  exitCode: execRes.exitCode,
-                  timedOut: execRes.timedOut,
-                  aborted: execRes.aborted,
-                  ...(execRes.result !== undefined ? { result: execRes.result } : {}),
-                  stdoutTail: redactSecretText(execRes.stdoutTail),
-                  stderrTail: redactSecretText(execRes.stderrTail),
-                  elapsedMs: execRes.elapsedMs,
-                  rpcCount: execRes.rpcCount,
-                  deliveredOutputs: execRes.deliveredOutputs,
-                  ...(liveWindowsText ? { windowsText: liveWindowsText } : {}),
-                  ...screenshotPayload,
-                },
-                ...(execRes.ok
-                  ? {}
-                  : {
-                      error: {
-                        code: mapErrCode(execRes.error?.code),
-                        message: execRes.error?.message ?? 'Code Mode execution failed',
-                      },
-                    }),
-                disposition: {
-                  delivery: execRes.ok ? 'confirmed' : 'dispatched',
-                  retry: 'safe',
-                },
-              };
-            } finally {
-              activeCodeModeAborts.delete(abortCtrl);
-            }
-          }
-        }
-      } else {
-        result = await mcpRuntime.executeTool(tool, effectiveInput, {
-          userId: osUser.id,
-          sessionId: meta?.sessionId,
-          onShellChunk: appendOutput,
-          ...(fgShellController ? { shellSignal: fgShellController.signal } : {}),
-          onShellBackgroundStart: (info) => {
-            shellRuns.startRun(
-              {
-                runId: info.jobId,
-                actionId,
-                jobId: info.jobId,
-                client,
-                userId: osUser.id,
-                userDisplayName: osUser.displayName,
-                userColor: osUser.color,
-                command: info.command,
-                cwd: info.cwd,
-                background: true,
-                logPath: info.logPath,
-              },
-              info.controller,
-            );
-          },
-          onShellBackgroundChunk: (jobId, stream, chunk) => {
-            shellRuns.appendChunk(jobId, stream, chunk);
-          },
-          onShellBackgroundDone: (jobId, info) => {
-            shellRuns.finishRun(jobId, info);
-          },
-          onHighlight: (rect) => {
-            const hl = { ...rect, space: 'viewport_logical' as const };
-            entry.highlight = hl;
-            seq += 1;
-            broadcastControlEvent({
-              type: 'action.intent',
-              seq,
-              epoch: arbiter.getSnapshot().epoch,
-              actionId,
-              tier,
-              tool,
-              summary,
-              ...(summaryI18n ? { summaryI18n } : {}),
-              highlight: hl,
-            });
-            broadcastActivityEvent({
-              type: 'activity.highlight',
-              actionId,
-              userId: osUser.id,
-              userDisplayName: osUser.displayName,
-              userColor: osUser.color,
-              tier,
-              tool,
-              summary,
-              ...(summaryI18n ? { summaryI18n } : {}),
-              highlight: hl,
-            });
-          },
-        });
-      }
-    } finally {
-      if (autoYieldOnAgentTask && !isBuiltinToolCall && !isNestedCodeMode) {
-        activeExternalAgentTools = Math.max(0, activeExternalAgentTools - 1);
-        const demoDirectorActive = demoDirector?.getSnapshot().status === 'running';
-        if (
-          activeExternalAgentTools === 0 &&
-          !demoDirectorActive &&
-          arbiter.getSnapshot().state === 'AGENT_CONTROL'
-        ) {
-          const liveHierarchies = traceRecorderRef?.getLiveHierarchies() ?? [];
-          const hasUnfinishedPlan = liveHierarchies.some(
-            (h) =>
-              h.turnStatus === 'running' &&
-              h.plan &&
-              h.plan.steps.some((s) => s.status === 'active' || s.status === 'pending'),
-          );
-          const turnHasOutputs = Boolean(
-            liveHierarchies[0]?.phases.some((p) => p.outputs.length > 0),
-          );
-          const deliveredOutputsCount =
-            codeModeDeliveredCount +
-            (Array.isArray(workDeclaration?.outputs) ? workDeclaration.outputs.length : 0);
-          const defaultDelayMs = computeExternalAgentIdleYieldMs({
-            tool,
-            demoMode,
-            hasUnfinishedPlan,
-            deliveredOutputsCount,
-            callSucceeded: Boolean(result?.ok),
-            turnHasOutputs,
-          });
-          const idleDelayMs =
-            configuredExternalAgentIdleYieldMs !== undefined
-              ? Boolean(result?.ok) && (deliveredOutputsCount > 0 || turnHasOutputs) && !hasUnfinishedPlan
-                ? Math.min(configuredExternalAgentIdleYieldMs, 8_000)
-                : configuredExternalAgentIdleYieldMs
-              : defaultDelayMs;
-          scheduleExternalAgentIdleYield(idleDelayMs);
-        }
-      }
-    }
-
-    if (flushTimer) {
-      clearTimeout(flushTimer);
-      flushChunks();
-    }
-
-    const resAt = Date.now();
-    result = behaviorGovernor.afterCall(behaviorCtx, tool, effectiveInput, result, {
-      reqAt: startedAt,
-      resAt,
-    });
-
-    const elapsedMs = resAt - startedAt;
-    const wsRoot = currentSpaceState.spaceDir || options.workspaceDir;
-    const workspaceDiff = wsBefore
-      ? diffWorkspaceTree(wsBefore, snapshotWorkspaceTree(wsRoot))
-      : [];
-
-    entry.finishedAt = Date.now();
-    entry.elapsedMs = elapsedMs;
-    const ownerInfo: OutputOwnerInfo = {
-      userId: osUser.id,
-      displayName: osUser.displayName,
-      color: osUser.color,
-    };
-    if (result.ok) {
-      entry.status = 'ok';
-      if (result.data && typeof result.data === 'object') {
-        const rd = result.data as Record<string, unknown>;
-        if (typeof rd.savedPath === 'string' && rd.savedPath) {
-          entry.savedPath = rd.savedPath;
-          outputOwners.set(rd.savedPath, ownerInfo);
-        }
-        if (typeof rd.strokeCount === 'number') {
-          entry.strokeCount = rd.strokeCount;
-        }
-      }
-      if (tool === 'hi0_execute' && result.data && typeof result.data === 'object') {
-        const cm = result.data as {
-          exitCode?: unknown;
-          stdoutTail?: unknown;
-          stderrTail?: unknown;
-          rpcCount?: unknown;
-          deliveredOutputs?: unknown;
-        };
-        if (typeof cm.exitCode === 'number') {
-          entry.exitCode = cm.exitCode;
-        }
-        if (typeof cm.rpcCount === 'number') {
-          entry.rpcCount = cm.rpcCount;
-        }
-        if (Array.isArray(cm.deliveredOutputs) && cm.deliveredOutputs.length > 0) {
-          const validDeliverables = cm.deliveredOutputs
-            .filter(
-              (d): d is { path: string; title: string } =>
-                Boolean(d) &&
-                typeof d === 'object' &&
-                typeof (d as { path?: unknown }).path === 'string',
-            )
-            .map((d) => ({
-              path: d.path,
-              title: typeof d.title === 'string' ? d.title : '',
-            }));
-          if (validDeliverables.length > 0) {
-            entry.deliveredOutputs = validDeliverables;
-          }
-        }
-        const combined = [
-          typeof cm.stdoutTail === 'string' ? cm.stdoutTail : '',
-          typeof cm.stderrTail === 'string' ? cm.stderrTail : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
-        if (!entry.outputTail && combined) {
-          entry.outputTail = redactSecretText(combined).slice(-MAX_OUTPUT_TAIL_CHARS);
-        }
-        const rawResPreview = formatToolResultPreview(tool, result.data);
-        if (rawResPreview) {
-          entry.resultPreview = redactSecretText(rawResPreview);
-        }
-      } else if (tool === 'shell_exec' && result.data && typeof result.data === 'object') {
-        const sh = result.data as { exitCode?: unknown; stdout?: unknown; stderr?: unknown };
-        if (typeof sh.exitCode === 'number') {
-          entry.exitCode = sh.exitCode;
-          if (sh.exitCode !== 0) entry.status = 'error';
-        }
-        const combined = [
-          typeof sh.stdout === 'string' ? sh.stdout : '',
-          typeof sh.stderr === 'string' ? sh.stderr : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
-        if (!entry.outputTail && combined) {
-          entry.outputTail = redactSecretText(combined).slice(-MAX_OUTPUT_TAIL_CHARS);
-        }
-        if (fgShellRunId) {
-          const exitCode = typeof sh.exitCode === 'number' ? sh.exitCode : 0;
-          const status = fgShellController?.signal.aborted
-            ? 'cancelled'
-            : exitCode === 0
-              ? 'completed'
-              : 'failed';
-          shellRuns.finishRun(fgShellRunId, {
-            status,
-            exitCode,
-            ...(combined ? { outputFallback: combined } : {}),
-          });
-        }
-      } else if (result.data !== undefined) {
-        const rawResPreview = formatToolResultPreview(tool, result.data);
-        if (rawResPreview) {
-          entry.resultPreview = redactSecretText(rawResPreview);
-        }
-      }
-    } else {
-      entry.errorCode = result.error?.code;
-      entry.errorMessage = result.error?.message;
-      entry.status = result.error?.code === 'HUMAN_IN_CONTROL' ? 'blocked' : 'error';
-      if (tool === 'hi0_execute' && result.data && typeof result.data === 'object') {
-        const cm = result.data as {
-          exitCode?: unknown;
-          stdoutTail?: unknown;
-          stderrTail?: unknown;
-          rpcCount?: unknown;
-        };
-        if (typeof cm.exitCode === 'number') {
-          entry.exitCode = cm.exitCode;
-        }
-        if (typeof cm.rpcCount === 'number') {
-          entry.rpcCount = cm.rpcCount;
-        }
-        const combined = [
-          typeof cm.stdoutTail === 'string' ? cm.stdoutTail : '',
-          typeof cm.stderrTail === 'string' ? cm.stderrTail : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
-        if (!entry.outputTail && combined) {
-          entry.outputTail = redactSecretText(combined).slice(-MAX_OUTPUT_TAIL_CHARS);
-        }
-      }
-      if (fgShellRunId) {
-        shellRuns.finishRun(fgShellRunId, {
-          status: fgShellController?.signal.aborted ? 'cancelled' : 'failed',
-          exitCode: fgShellController?.signal.aborted ? 130 : 1,
-          ...(result.error?.message ? { outputFallback: result.error.message } : {}),
-        });
-      }
-    }
-    if (workspaceDiff.length > 0) {
-      entry.workspaceDiff = workspaceDiff;
-      for (const p of workspaceDiff) {
-        outputOwners.set(p, ownerInfo);
-      }
-    }
-
-    seq += 1;
-    broadcastControlEvent({
-      type: 'action.result',
-      seq,
-      epoch: result.epoch,
-      actionId,
-      ok: result.ok,
-      elapsedMs,
-      disposition: result.disposition,
-      ...(result.error ? { errorCode: result.error.code } : {}),
-      ...(workspaceDiff.length > 0 ? { workspaceDiff } : {}),
-    });
-
-    if (result.error?.code === 'HUMAN_IN_CONTROL') {
-      broadcastActivityEvent({
-        type: 'activity.blocked',
-        actionId,
-        client,
-        userId: osUser.id,
-        userDisplayName: osUser.displayName,
-        userColor: osUser.color,
-        tool,
-        summary,
-        ...(summaryI18n ? { summaryI18n } : {}),
-        errorCode: 'HUMAN_IN_CONTROL',
-        at: Date.now(),
-      });
-    }
-
-    const recordedMeta = traceRecorderRef?.recordCompletedActivity(entry, {
-      input: effectiveInput,
-      sessionId: meta?.sessionId,
-      turnId: meta?.turnId,
-      turnTitle: meta?.turnTitle,
-      workspaceName: sessionWorkspaceName,
-      resultTitle: result.delta?.titleChanged,
-      resultUrl: result.delta?.urlChanged,
-      scorecard: behaviorGovernor.getScorecard(behaviorCtx.sessionKey),
-    });
-    if (recordedMeta) {
-      if (recordedMeta.sessionId) entry.sessionId = recordedMeta.sessionId;
-      entry.traceId = recordedMeta.traceId;
-      entry.traceTitle = recordedMeta.traceTitle;
-      entry.turnId = recordedMeta.turnId;
-      entry.turnTitle = recordedMeta.turnTitle;
-      entry.traceSource = recordedMeta.traceSource;
-      if (recordedMeta.phaseId) entry.phaseId = recordedMeta.phaseId;
-      if (recordedMeta.phaseKind) entry.phaseKind = recordedMeta.phaseKind;
-      if (recordedMeta.phaseTitle) entry.phaseTitle = recordedMeta.phaseTitle;
-      if (typeof recordedMeta.phaseStepCount === 'number') {
-        entry.phaseStepCount = recordedMeta.phaseStepCount;
-      }
-      if (typeof recordedMeta.phaseElapsedMs === 'number') {
-        entry.phaseElapsedMs = recordedMeta.phaseElapsedMs;
-      }
-      if (typeof recordedMeta.planStepIndex === 'number') {
-        entry.planStepIndex = recordedMeta.planStepIndex;
-      }
-      if (typeof recordedMeta.planTotalSteps === 'number') {
-        entry.planTotalSteps = recordedMeta.planTotalSteps;
-      }
-    }
-
-    // Strategy A: publish ONLY deliverables explicitly declared via `declare.outputs`
-    const declaredDeliverables =
-      workDeclaration?.outputs && workDeclaration.outputs.length > 0 && result.ok
-        ? declaredOutputs.declareOutputs(workDeclaration.outputs, {
-            owner: { userId: osUser.id, displayName: osUser.displayName, color: osUser.color },
-            sessionId: recordedMeta?.traceId ?? entry.traceId,
-            turnId: recordedMeta?.turnId ?? entry.turnId,
-            wsRoot,
-            extraRoots: getEffectiveSpaceRoots(),
-          })
-        : [];
-
-    // Attach confirmed traceSession, declaredOutputs, app_list recentSessions, and one-time declaration reminder
-    if (
-      result.ok &&
-      result.data &&
-      typeof result.data === 'object' &&
-      !Array.isArray(result.data) &&
-      (traceRecorderRef?.isEnabled() || declaredDeliverables.length > 0)
-    ) {
-      const extras: Record<string, unknown> = {};
-      if (declaredDeliverables.length > 0) {
-        extras.declaredOutputs = declaredDeliverables.map((d) => ({
-          path: d.path,
-          title: d.title,
-        }));
-      }
-      if (traceRecorderRef?.isEnabled()) {
-        if (recordedMeta && (workDeclaration || tool === 'app_list')) {
-          extras.traceSession = {
-            sessionId: recordedMeta.traceId,
-            sessionTitle: recordedMeta.traceTitle,
-            turnId: recordedMeta.turnId,
-            turnTitle: recordedMeta.turnTitle,
-            source: recordedMeta.traceSource,
-            ...(recordedMeta.phaseId ? { phaseId: recordedMeta.phaseId } : {}),
-            ...(recordedMeta.phaseTitle ? { phaseTitle: recordedMeta.phaseTitle } : {}),
-            ...(typeof recordedMeta.planStepIndex === 'number'
-              ? { planStepIndex: recordedMeta.planStepIndex, planTotalSteps: recordedMeta.planTotalSteps }
-              : {}),
-          };
-        }
-        if (tool === 'app_list') {
-          extras.recentSessions = traceRecorderRef.listRecentSessions(5);
-        }
-        if (
-          enableShaping &&
-          !workDeclaration &&
-          traceRecorderRef.consumeDeclarationReminder({
-            sessionId: meta?.sessionId,
-            client,
-            userId: osUser.id,
-          })
-        ) {
-          extras._hi0TraceHint =
-            'No active Hi0 Session/Turn declared yet. Include declare={"action":"new_session","sessionTitle":"<topic in user language>","turnTitle":"<user goal>","plan":["<step 1>",...]} (or "new_turn"/"continue_turn" with sessionId from app_list recentSessions) once on your next call so Hi0 shows clear session/turn titles.';
-        }
-      }
-      if (Object.keys(extras).length > 0) {
-        result = {
-          ...result,
-          data: {
-            ...(result.data as Record<string, unknown>),
-            ...extras,
-          },
-        };
-      }
-    }
-
-    broadcastActivityEvent({
-      type: 'activity.done',
-      entry: { ...entry },
-      ...(recordedMeta?.liveHierarchy ? { liveHierarchy: recordedMeta.liveHierarchy } : {}),
-      ...(declaredDeliverables.length > 0 || codeModeDeliveredCount > 0 || workspaceDiff.length > 0
-        ? { recentOutputs: listOutputsWithOwners(wsRoot) }
-        : {}),
-    });
-
-    return result;
-  }
-
-  async function requestHumanHandoff(params: HumanHandoffParams): Promise<void> {
-    const targetApp = params.app?.trim() || 'chromium';
-    const kind = inferTakeoverKind(params.reason);
-
-    if (shadow) {
-      if (!shadow.isConnected()) {
-        await shadow.ensureConnected(1500).catch(() => null);
-      }
-      if (shadow.isConnected()) {
-        await shadow.windowAction({ app: targetApp }, 'focus').catch(() => null);
-      }
-      shadow.disconnect();
-    }
-
-    const snap = arbiter.getSnapshot();
-    if (snap.state === 'HUMAN_TAKEOVER') {
-      arbiter.handback(snap.controllerClientId ?? lastHumanClientId, {
-        clearClipboard: false,
-      });
-    }
-    if (arbiter.getSnapshot().state === 'AGENT_CONTROL') {
-      arbiter.requestHumanTakeover({
-        windowId: targetApp,
-        kind,
-        reason: params.reason,
-      });
-    }
-
-    seq += 1;
-    broadcastControlEvent({
-      type: 'takeover.requested',
-      seq,
-      epoch: arbiter.getSnapshot().epoch,
-      windowId: targetApp,
-      kind,
-      reason: params.reason,
-    });
-    broadcastControlEvent(makeStateEvent());
-  }
+  demoDirectorRef = demoDirector;
 
   let liveWindows: DesktopWindowSummary[] = [];
   let actualPort: number | null = null;
 
+  const GUEST_HTTP_PROBE_STDIN_PY = [
+    'import json, sys, urllib.error, urllib.request',
+    'meta_raw = sys.stdin.buffer.readline()',
+    'cfg = json.loads(meta_raw.decode("utf-8"))',
+    'body = sys.stdin.buffer.read() if cfg.get("hasBody") else None',
+    'url = f"http://127.0.0.1:{cfg[\'port\']}{cfg[\'path\']}"',
+    'hdrs = dict(cfg.get("headers") or {})',
+    'req = urllib.request.Request(url, data=body, headers=hdrs, method=cfg["method"])',
+    'lim = int(cfg["maxBytes"])',
+    'def emit(hdr, payload=b""):',
+    '    sys.stdout.buffer.write(json.dumps(hdr).encode("utf-8") + b"\\n")',
+    '    if payload:',
+    '        sys.stdout.buffer.write(payload)',
+    '    sys.stdout.buffer.flush()',
+    'try:',
+    '    with urllib.request.urlopen(req, timeout=float(cfg["timeoutSec"])) as r:',
+    '        raw = r.read(lim + 1) if cfg["method"] != "HEAD" else b""',
+    '        ct = r.headers.get("Content-Type") or "application/octet-stream"',
+    '        too_large = len(raw) > lim',
+    '        emit({"status": r.status, "ct": ct, "tooLarge": too_large}, b"" if too_large else raw[:lim])',
+    'except urllib.error.HTTPError as e:',
+    '    raw = e.read(lim) if cfg["method"] != "HEAD" else b""',
+    '    ct = (e.headers.get("Content-Type") if e.headers else None) or "text/plain; charset=utf-8"',
+    '    emit({"status": e.code, "ct": ct}, raw[:lim])',
+    'except Exception as e:',
+    '    emit({"status": 502, "ct": "text/plain; charset=utf-8", "error": str(e)})',
+  ].join('\n');
+
   const execGuestShell = options.vm?.execShell?.bind(options.vm);
+
+  async function runGuestHttpProbeOverStdin(params: {
+    guestPort: number;
+    method: string;
+    path: string;
+    headers?: Record<string, string>;
+    body?: Buffer | null;
+    timeoutMs: number;
+    maxResponseBytes: number;
+  }): Promise<{
+    ok: boolean;
+    status: number;
+    contentType: string;
+    body: Buffer;
+    error?: string;
+  }> {
+    const hasBody = Boolean(
+      params.body &&
+        params.body.length > 0 &&
+        params.method !== 'GET' &&
+        params.method !== 'HEAD',
+    );
+    const metaBuf = Buffer.from(
+      `${JSON.stringify({
+        port: params.guestPort,
+        method: params.method,
+        path: params.path,
+        headers: params.headers ?? {},
+        hasBody,
+        timeoutSec: Math.max(0.5, Math.min(30, params.timeoutMs / 1000)),
+        maxBytes: params.maxResponseBytes,
+      })}\n`,
+      'utf8',
+    );
+    const stdinPayload = hasBody && params.body ? Buffer.concat([metaBuf, params.body]) : metaBuf;
+    const hardTimeoutMs = Math.max(1_000, params.timeoutMs + 3_000);
+    const maxCaptureBytes = params.maxResponseBytes + 65_536;
+
+    const parseRawProbeOutput = (
+      rawOut: Buffer,
+      fallbackErr: string,
+    ): {
+      ok: boolean;
+      status: number;
+      contentType: string;
+      body: Buffer;
+      error?: string;
+    } => {
+      const nlIdx = rawOut.indexOf(0x0a);
+      if (nlIdx === -1) {
+        const msg = rawOut.toString('utf8').trim() || fallbackErr;
+        return {
+          ok: false,
+          status: 502,
+          contentType: 'text/plain; charset=utf-8',
+          body: Buffer.from(msg),
+          error: msg,
+        };
+      }
+      try {
+        const hdr = JSON.parse(rawOut.subarray(0, nlIdx).toString('utf8')) as {
+          status?: number;
+          ct?: string;
+          tooLarge?: boolean;
+          error?: string;
+        };
+        if (hdr.tooLarge) {
+          const msg = 'Guest backend response exceeded size limit';
+          return {
+            ok: false,
+            status: 502,
+            contentType: 'text/plain; charset=utf-8',
+            body: Buffer.from(msg),
+            error: msg,
+          };
+        }
+        if (hdr.error) {
+          return {
+            ok: false,
+            status: hdr.status ?? 502,
+            contentType: hdr.ct || 'text/plain; charset=utf-8',
+            body: Buffer.from(hdr.error),
+            error: hdr.error,
+          };
+        }
+        const status = typeof hdr.status === 'number' ? hdr.status : 502;
+        const bodyBuf = rawOut.subarray(nlIdx + 1, nlIdx + 1 + params.maxResponseBytes);
+        return {
+          ok: status >= 200 && status < 400,
+          status,
+          contentType: hdr.ct || 'application/octet-stream',
+          body: bodyBuf,
+        };
+      } catch (parseErr) {
+        const msg = `Failed to parse guest HTTP fallback response: ${(parseErr as Error).message}`;
+        return {
+          ok: false,
+          status: 502,
+          contentType: 'text/plain; charset=utf-8',
+          body: Buffer.from(msg),
+          error: msg,
+        };
+      }
+    };
+
+    if (options.vm?.localMode || typeof options.vm?.buildGuestPythonSpawnSpec === 'function') {
+      const spec = options.vm.localMode
+        ? {
+            command: 'python3',
+            args: ['-u', '-c', GUEST_HTTP_PROBE_STDIN_PY],
+            env: process.env,
+          }
+        : options.vm.buildGuestPythonSpawnSpec!(['-u', '-c', GUEST_HTTP_PROBE_STDIN_PY], {
+            cwd: '/workspace',
+            user: 'shelluser',
+            interactive: true,
+          });
+      return await new Promise((resolveProbe) => {
+        const child = spawn(spec.command, spec.args, {
+          env: spec.env ?? process.env,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        const outChunks: Buffer[] = [];
+        const errChunks: Buffer[] = [];
+        let outLen = 0;
+        let errLen = 0;
+        let settled = false;
+
+        const finish = (rawOut: Buffer, errText: string) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolveProbe(
+            parseRawProbeOutput(
+              rawOut,
+              errText.trim() || 'Guest HTTP fallback returned no output',
+            ),
+          );
+        };
+
+        const timer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Ignore
+          }
+          finish(Buffer.alloc(0), `Guest HTTP fallback timed out after ${hardTimeoutMs}ms`);
+        }, hardTimeoutMs);
+        timer.unref?.();
+
+        child.stdin?.on('error', () => {});
+        child.stdin?.end(stdinPayload);
+
+        child.stdout?.on('data', (chunk: Buffer) => {
+          if (outLen < maxCaptureBytes) {
+            const slice = chunk.subarray(0, maxCaptureBytes - outLen);
+            outChunks.push(slice);
+            outLen += slice.length;
+          }
+        });
+        child.stderr?.on('data', (chunk: Buffer) => {
+          if (errLen < 16_384) {
+            const slice = chunk.subarray(0, 16_384 - errLen);
+            errChunks.push(slice);
+            errLen += slice.length;
+          }
+        });
+        child.on('error', (err) => {
+          finish(Buffer.alloc(0), err.message);
+        });
+        child.on('close', () => {
+          finish(Buffer.concat(outChunks), Buffer.concat(errChunks).toString('utf8'));
+        });
+      });
+    }
+
+    if (execGuestShell) {
+      const execRes = await (
+        execGuestShell as (
+          cmd: string,
+          opts?: { timeoutMs?: number; stdin?: Buffer; maxBytes?: number },
+        ) => Promise<{ stdout: string; stderr: string }>
+      )(`python3 -u -c ${JSON.stringify(GUEST_HTTP_PROBE_STDIN_PY)}`, {
+        timeoutMs: hardTimeoutMs,
+        stdin: stdinPayload,
+        maxBytes: maxCaptureBytes,
+      });
+      return parseRawProbeOutput(
+        Buffer.from(execRes.stdout || '', 'utf8'),
+        execRes.stderr || 'Guest shell HTTP fallback returned no output',
+      );
+    }
+
+    const msg = 'Guest VM driver unavailable';
+    return {
+      ok: false,
+      status: 502,
+      contentType: 'text/plain; charset=utf-8',
+      body: Buffer.from(msg),
+      error: msg,
+    };
+  }
+
+  const hasGuestFallback = Boolean(
+    execGuestShell ||
+      options.vm?.localMode ||
+      typeof options.vm?.buildGuestPythonSpawnSpec === 'function',
+  );
   const devPortProxy =
     options.devPortProxy ??
     new DevPortProxyManager({
@@ -3582,186 +1888,55 @@ export async function createHubServer(options: HubServerOptions = {}) {
       configFilePath: options.baseDataDir
         ? resolveDevPortsConfigPath(options.baseDataDir)
         : undefined,
-      requestGuestJsonFallback: execGuestShell
+      requestGuestJsonFallback: hasGuestFallback
         ? async (guestPort, reqOpts) => {
-            const specB64 = Buffer.from(
-              JSON.stringify({
-                port: guestPort,
-                method: reqOpts.method,
-                path: reqOpts.path,
-                body: reqOpts.body,
-                timeoutSec: Math.max(0.5, Math.min(30, reqOpts.timeoutMs / 1000)),
-                maxBytes: reqOpts.maxResponseBytes,
-              }),
-              'utf8',
-            ).toString('base64');
-            const pyScript = [
-              'import base64, json, sys, urllib.error, urllib.request',
-              'cfg = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))',
-              'url = f"http://127.0.0.1:{cfg[\'port\']}{cfg[\'path\']}"',
-              'data = json.dumps(cfg["body"]).encode("utf-8") if cfg["method"] == "POST" and cfg.get("body") is not None else None',
-              'hdrs = {"Accept": "application/json"}',
-              'if data is not None:',
-              '    hdrs["Content-Type"] = "application/json; charset=utf-8"',
-              'req = urllib.request.Request(url, data=data, headers=hdrs, method=cfg["method"])',
-              'lim = int(cfg["maxBytes"])',
-              'try:',
-              '    with urllib.request.urlopen(req, timeout=float(cfg["timeoutSec"])) as r:',
-              '        raw = r.read(lim + 1)',
-              '        print(json.dumps({"status": r.status, "tooLarge": len(raw) > lim, "bodyB64": base64.b64encode(raw[:lim]).decode("ascii")}))',
-              'except urllib.error.HTTPError as e:',
-              '    raw = e.read(lim)',
-              '    print(json.dumps({"status": e.code, "bodyB64": base64.b64encode(raw).decode("ascii")}))',
-              'except Exception as e:',
-              '    print(json.dumps({"status": 502, "error": str(e)}))',
-            ].join('\n');
-            const scriptB64 = Buffer.from(pyScript, 'utf8').toString('base64');
-            const execRes = await execGuestShell(
-              `python3 -c 'import base64;exec(base64.b64decode("${scriptB64}"))' '${specB64}'`,
-              { timeoutMs: reqOpts.timeoutMs + 2_000 },
-            );
-            const rawOut = (execRes.stdout || '').trim();
-            if (!rawOut) {
-              return {
-                ok: false,
-                status: 502,
-                error: (execRes.stderr || 'Guest shell fallback returned no output').trim(),
-              };
+            const bodyBuf =
+              reqOpts.method === 'POST' && reqOpts.body !== undefined && reqOpts.body !== null
+                ? Buffer.from(JSON.stringify(reqOpts.body), 'utf8')
+                : null;
+            const headers: Record<string, string> = { Accept: 'application/json' };
+            if (bodyBuf) {
+              headers['Content-Type'] = 'application/json; charset=utf-8';
             }
-            try {
-              const env = JSON.parse(rawOut) as {
-                status?: number;
-                tooLarge?: boolean;
-                bodyB64?: string;
-                error?: string;
-              };
-              if (env.tooLarge) {
-                return { ok: false, status: 502, error: 'Guest backend response exceeded size limit' };
-              }
-              if (env.error) {
-                return { ok: false, status: env.status ?? 502, error: env.error };
-              }
-              const status = typeof env.status === 'number' ? env.status : 502;
-              const text = env.bodyB64
-                ? Buffer.from(env.bodyB64, 'base64').toString('utf8')
-                : '';
-              let parsed: unknown;
-              if (text.trim()) {
-                try {
-                  parsed = JSON.parse(text);
-                } catch {
-                  parsed = undefined;
-                }
-              }
-              return {
-                ok: status >= 200 && status < 300,
-                status,
-                ...(parsed !== undefined ? { data: parsed } : { text }),
-              };
-            } catch (parseErr) {
-              return {
-                ok: false,
-                status: 502,
-                error: `Failed to parse guest fallback response: ${(parseErr as Error).message}`,
-              };
+            const res = await runGuestHttpProbeOverStdin({
+              guestPort,
+              method: reqOpts.method,
+              path: reqOpts.path,
+              headers,
+              body: bodyBuf,
+              timeoutMs: reqOpts.timeoutMs,
+              maxResponseBytes: reqOpts.maxResponseBytes,
+            });
+            if (res.error) {
+              return { ok: false, status: res.status, error: res.error };
             }
+            const text = res.body.toString('utf8');
+            let parsed: unknown;
+            if (text.trim()) {
+              try {
+                parsed = JSON.parse(text);
+              } catch {
+                parsed = undefined;
+              }
+            }
+            return {
+              ok: res.status >= 200 && res.status < 300,
+              status: res.status,
+              ...(parsed !== undefined ? { data: parsed } : { text }),
+            };
           }
         : undefined,
-      requestGuestHttpFallback: execGuestShell
-        ? async (guestPort, reqOpts) => {
-            const specB64 = Buffer.from(
-              JSON.stringify({
-                port: guestPort,
-                method: reqOpts.method,
-                path: reqOpts.path,
-                headers: reqOpts.headers ?? {},
-                bodyB64: reqOpts.body && reqOpts.body.length > 0 ? reqOpts.body.toString('base64') : null,
-                timeoutSec: Math.max(0.5, Math.min(30, reqOpts.timeoutMs / 1000)),
-                maxBytes: reqOpts.maxResponseBytes,
-              }),
-              'utf8',
-            ).toString('base64');
-            const pyScript = [
-              'import base64, json, sys, urllib.error, urllib.request',
-              'cfg = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))',
-              'url = f"http://127.0.0.1:{cfg[\'port\']}{cfg[\'path\']}"',
-              'data = base64.b64decode(cfg["bodyB64"]) if cfg.get("bodyB64") and cfg["method"] not in ("GET", "HEAD") else None',
-              'hdrs = dict(cfg.get("headers") or {})',
-              'req = urllib.request.Request(url, data=data, headers=hdrs, method=cfg["method"])',
-              'lim = int(cfg["maxBytes"])',
-              'try:',
-              '    with urllib.request.urlopen(req, timeout=float(cfg["timeoutSec"])) as r:',
-              '        raw = r.read(lim + 1) if cfg["method"] != "HEAD" else b""',
-              '        ct = r.headers.get("Content-Type") or "application/octet-stream"',
-              '        print(json.dumps({"status": r.status, "ct": ct, "tooLarge": len(raw) > lim, "bodyB64": base64.b64encode(raw[:lim]).decode("ascii")}))',
-              'except urllib.error.HTTPError as e:',
-              '    raw = e.read(lim) if cfg["method"] != "HEAD" else b""',
-              '    ct = (e.headers.get("Content-Type") if e.headers else None) or "text/plain; charset=utf-8"',
-              '    print(json.dumps({"status": e.code, "ct": ct, "bodyB64": base64.b64encode(raw).decode("ascii")}))',
-              'except Exception as e:',
-              '    print(json.dumps({"status": 502, "ct": "text/plain; charset=utf-8", "error": str(e)}))',
-            ].join('\n');
-            const scriptB64 = Buffer.from(pyScript, 'utf8').toString('base64');
-            const execRes = await execGuestShell(
-              `python3 -c 'import base64;exec(base64.b64decode("${scriptB64}"))' '${specB64}'`,
-              { timeoutMs: reqOpts.timeoutMs + 2_000 },
-            );
-            const rawOut = (execRes.stdout || '').trim();
-            if (!rawOut) {
-              const errMsg = (execRes.stderr || 'Guest shell HTTP fallback returned no output').trim();
-              return {
-                ok: false,
-                status: 502,
-                contentType: 'text/plain; charset=utf-8',
-                body: Buffer.from(errMsg),
-                error: errMsg,
-              };
-            }
-            try {
-              const env = JSON.parse(rawOut) as {
-                status?: number;
-                ct?: string;
-                tooLarge?: boolean;
-                bodyB64?: string;
-                error?: string;
-              };
-              if (env.tooLarge) {
-                return {
-                  ok: false,
-                  status: 502,
-                  contentType: 'text/plain; charset=utf-8',
-                  body: Buffer.from('Guest backend response exceeded size limit'),
-                  error: 'Guest backend response exceeded size limit',
-                };
-              }
-              if (env.error) {
-                return {
-                  ok: false,
-                  status: env.status ?? 502,
-                  contentType: env.ct || 'text/plain; charset=utf-8',
-                  body: Buffer.from(env.error),
-                  error: env.error,
-                };
-              }
-              const status = typeof env.status === 'number' ? env.status : 502;
-              const bodyBuf = env.bodyB64 ? Buffer.from(env.bodyB64, 'base64') : Buffer.alloc(0);
-              return {
-                ok: status >= 200 && status < 400,
-                status,
-                contentType: env.ct || 'application/octet-stream',
-                body: bodyBuf,
-              };
-            } catch (parseErr) {
-              const msg = `Failed to parse guest HTTP fallback response: ${(parseErr as Error).message}`;
-              return {
-                ok: false,
-                status: 502,
-                contentType: 'text/plain; charset=utf-8',
-                body: Buffer.from(msg),
-                error: msg,
-              };
-            }
-          }
+      requestGuestHttpFallback: hasGuestFallback
+        ? async (guestPort, reqOpts) =>
+            runGuestHttpProbeOverStdin({
+              guestPort,
+              method: reqOpts.method,
+              path: reqOpts.path,
+              headers: reqOpts.headers ?? {},
+              body: reqOpts.body ?? null,
+              timeoutMs: reqOpts.timeoutMs,
+              maxResponseBytes: reqOpts.maxResponseBytes,
+            })
         : undefined,
     });
   devPortProxyRef = devPortProxy;
@@ -3945,75 +2120,10 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return running?.phaseTitle || running?.summary || running?.tool || null;
     },
     performHumanTakeover,
-    performHumanHandback: (clientId, clearClipboard) => {
-      const snap = arbiter.getSnapshot();
-      return performHumanHandback(snap.controllerClientId ?? clientId, clearClipboard);
-    },
+    performHumanHandback: (clientId, clearClipboard) =>
+      performHumanHandback(clientId, clearClipboard),
   });
   mcpAppLiveRef = mcpAppLive;
-
-  const recordPresentActivity = (meta: {
-    client: string;
-    userId: string;
-    sessionId?: string;
-    args: Record<string, unknown>;
-    ok: boolean;
-    elapsedMs: number;
-    errorMessage?: string;
-    resultPreview?: string;
-  }): void => {
-    const finishedAt = Date.now();
-    const startedAt = Math.max(0, finishedAt - Math.max(0, meta.elapsedMs));
-    const osUser = osUsers.get(meta.userId);
-    const title =
-      typeof meta.args.title === 'string' && meta.args.title.trim()
-        ? meta.args.title.trim().slice(0, 100)
-        : 'Hi0 Studio';
-    const actionId = `act_${++actionSeq}`;
-    const entry: ActivityEntry = {
-      actionId,
-      client: meta.client,
-      userId: osUser?.id ?? meta.userId,
-      userDisplayName: osUser?.displayName ?? meta.client,
-      userColor: osUser?.color,
-      ...(meta.sessionId ? { sessionId: meta.sessionId } : {}),
-      tier: 'T0',
-      tool: 'hi0_present',
-      summary: `Present · ${title}`,
-      ...(meta.resultPreview ? { resultPreview: meta.resultPreview } : {}),
-      status: meta.ok ? 'ok' : 'error',
-      startedAt,
-      finishedAt,
-      elapsedMs: Math.max(0, meta.elapsedMs),
-      outputTail: '',
-      ...(meta.errorMessage ? { errorMessage: meta.errorMessage } : {}),
-    };
-    activityLog.unshift(entry);
-    if (activityLog.length > MAX_ACTIVITY_ENTRIES) {
-      activityLog.length = MAX_ACTIVITY_ENTRIES;
-    }
-    const recordedMeta = traceRecorderRef?.recordCompletedActivity(entry, {
-      input: meta.args,
-      sessionId: meta.sessionId,
-      workspaceName: currentSpaceState.spaceDir ? basename(currentSpaceState.spaceDir) : undefined,
-    });
-    if (recordedMeta) {
-      if (recordedMeta.sessionId) entry.sessionId = recordedMeta.sessionId;
-      entry.traceId = recordedMeta.traceId;
-      entry.traceTitle = recordedMeta.traceTitle;
-      entry.turnId = recordedMeta.turnId;
-      entry.turnTitle = recordedMeta.turnTitle;
-      entry.traceSource = recordedMeta.traceSource;
-      if (recordedMeta.phaseId) entry.phaseId = recordedMeta.phaseId;
-      if (recordedMeta.phaseKind) entry.phaseKind = recordedMeta.phaseKind;
-      if (recordedMeta.phaseTitle) entry.phaseTitle = recordedMeta.phaseTitle;
-    }
-    broadcastActivityEvent({
-      type: 'activity.done',
-      entry: { ...entry },
-      ...(recordedMeta?.liveHierarchy ? { liveHierarchy: recordedMeta.liveHierarchy } : {}),
-    });
-  };
 
   const mcpHttpRoutes = createMcpHttpRouteHandler({
     demoMode,
@@ -4057,6 +2167,94 @@ export async function createHubServer(options: HubServerOptions = {}) {
     demoMode,
     proxy: credentialProxy,
     readJsonBody,
+    sendJson,
+    sendDemoModeLocked,
+  });
+
+  const handleSpaceRoutes = createSpaceRouteHandler({
+    demoMode,
+    baseDataDir: options.baseDataDir,
+    workspaceDir: options.workspaceDir,
+    frameAncestorsHeader,
+    spaceConfig,
+    arbiter,
+    osUsers,
+    bootstrap: options.bootstrap,
+    vm: options.vm,
+    pendingFolderLinkRequests,
+    getCurrentSpaceState: () => currentSpaceState,
+    setCurrentSpaceState: (next) => {
+      currentSpaceState = next;
+    },
+    getEffectiveSpaceRoots,
+    listPendingFolderLinkRequests,
+    linkHostFolderAndSync,
+    unlinkHostFolderAndSync,
+    isFolderApprovalTakeoverActive: () => folderApprovalTakeoverActive,
+    setFolderApprovalTakeoverActive: (active) => {
+      folderApprovalTakeoverActive = active;
+    },
+    hasWaitingExternalTakeover,
+    resolveHandbackWaiters,
+    performHumanHandback,
+    getLastHumanClientId,
+    onSpaceSelected: (spaceDir) => {
+      seedSpaceDirectory(spaceDir);
+      syncWorkspaceLocaleFile(systemPreferences.language);
+      syncWorkspaceEgressPolicyFile({
+        mode: systemPreferences.network.mode,
+        allowedDomains: systemPreferences.network.allowedDomains,
+      });
+      mcpRuntime.close();
+      mcpRuntime = buildMcpRuntime(spaceDir);
+    },
+    openInFinder,
+    makeStateEvent,
+    broadcastControlEvent,
+    broadcastActivityEvent,
+    readJsonBody: (req) => readJsonBody(req),
+    sendJson,
+    sendDemoModeLocked,
+  });
+
+  const handleSystemRoutes = createSystemRouteHandler({
+    demoMode,
+    wallpaperDir,
+    preferencesStorePath,
+    hostCpuCores,
+    hostMemoryGb,
+    iconStore,
+    appUpdater,
+    checkForUpdate: options.checkForUpdate,
+    egressProxy,
+    egressRefresher,
+    spaceConfig,
+    bootstrap: options.bootstrap,
+    shadow,
+    dockerRelay,
+    hostFsRelay,
+    devPortProxy,
+    recentMcpClients,
+    vm: options.vm,
+    getSystemPreferences: () => systemPreferences,
+    saveSystemPreferences,
+    normalizeLanguage,
+    normalizeNetworkPrefs,
+    normalizeScenes,
+    getAppliedQuota: () => appliedQuota,
+    getLastEgressStatus: () => lastEgressStatus,
+    isQuotaRestartRequired,
+    applyAndRecordEgressPolicy: (policy) => applyAndRecordEgressPolicy(policy),
+    invalidateAppsCache: () => {
+      cachedAppsSnapshot = null;
+    },
+    extractEnvPythonPackages,
+    buildUninstallerDeps,
+    abortActiveCodeModeRuns,
+    setCurrentSpaceState: (next) => {
+      currentSpaceState = next;
+    },
+    readJsonBody: (req) => readJsonBody(req),
     sendJson,
     sendDemoModeLocked,
   });
@@ -4370,21 +2568,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/vm/start') {
-      if (!options.vm) {
-        sendJson(res, 501, { ok: false, error: 'VM driver not configured' });
-        return;
-      }
-      try {
-        const vm = await options.vm.ensureRunning();
-        sendJson(res, 200, { ok: true, vm });
-      } catch (err) {
-        sendJson(res, 500, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-
     const iconMatch =
       req.method === 'GET' ? url.pathname.match(/^\/api\/apps\/([^/]+)\/icon$/) : null;
     if (iconMatch) {
@@ -4610,102 +2793,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
-
-    if (req.method === 'GET' && url.pathname === '/api/wallpaper') {
-      const current = findCurrentWallpaper(wallpaperDir);
-      const updatedAt = current ? Math.round(current.mtimeMs) : null;
-      sendJson(res, 200, {
-        ok: true,
-        hasCustom: Boolean(current),
-        url: updatedAt !== null ? `/api/wallpaper/current?v=${updatedAt}` : null,
-        updatedAt,
-      });
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/wallpaper/current') {
-      const current = findCurrentWallpaper(wallpaperDir);
-      if (!current) {
-        sendJson(res, 404, { ok: false, error: 'No custom wallpaper' });
-        return;
-      }
-      res.writeHead(200, {
-        'Content-Type': current.mime,
-        'Cache-Control': 'no-store',
-      });
-      createReadStream(current.path).pipe(res);
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/wallpaper') {
-      if (!wallpaperDir) {
-        sendJson(res, 501, { ok: false, error: 'Wallpaper storage not configured' });
-        return;
-      }
-      const rawMime = String(req.headers['content-type'] ?? '')
-        .split(';')[0]
-        .trim()
-        .toLowerCase();
-      const ext = WALLPAPER_EXT_BY_MIME[rawMime];
-      if (!ext) {
-        sendJson(res, 400, { ok: false, error: 'Unsupported image format' });
-        return;
-      }
-      try {
-        const body = await readBinaryBody(req, MAX_WALLPAPER_BYTES);
-        if (body.length === 0) {
-          sendJson(res, 400, { ok: false, error: 'Empty image payload' });
-          return;
-        }
-        mkdirSync(wallpaperDir, { recursive: true });
-        clearWallpapers(wallpaperDir);
-        let finalDest = join(wallpaperDir, `current${ext}`);
-        writeFileSync(finalDest, body);
-
-        if (ext === '.heic') {
-          const jpgDest = join(wallpaperDir, 'current.jpg');
-          try {
-            await execFileAsync(
-              'sips',
-              ['-s', 'format', 'jpeg', '-s', 'formatOptions', '90', '-Z', '3200', finalDest, '--out', jpgDest],
-              { timeout: 15_000 },
-            );
-            if (existsSync(jpgDest)) {
-              unlinkSync(finalDest);
-              finalDest = jpgDest;
-            }
-          } catch {
-            // Fall back to keeping original HEIC if sips is unavailable
-          }
-        }
-
-        const updatedAt = Math.round(statSync(finalDest).mtimeMs);
-        sendJson(res, 200, {
-          ok: true,
-          hasCustom: true,
-          url: `/api/wallpaper/current?v=${updatedAt}`,
-          updatedAt,
-        });
-      } catch (err) {
-        if (err instanceof PayloadTooLargeError) {
-          sendJson(res, 413, { ok: false, error: 'Wallpaper exceeds 35 MB limit' });
-          return;
-        }
-        sendJson(res, 500, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'DELETE' && url.pathname === '/api/wallpaper') {
-      if (!wallpaperDir) {
-        sendJson(res, 501, { ok: false, error: 'Wallpaper storage not configured' });
-        return;
-      }
-      clearWallpapers(wallpaperDir);
-      sendJson(res, 200, { ok: true, hasCustom: false, url: null, updatedAt: null });
-      return;
-    }
-
     if (req.method === 'GET' && url.pathname === '/api/mcp/tools') {
       sendJson(res, 200, { ok: true, mode: mcpToolMode, tools: activeMcpToolDefinitions });
       return;
@@ -4713,13 +2800,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     if (req.method === 'GET' && url.pathname === '/api/mcp/resources') {
       const vmSt = options.vm ? await options.vm.status().catch(() => null) : null;
+      const catalog = buildMcpResourcesCatalog({
+        apps: vmSt?.apps ?? [],
+        appResourceDescriptors: buildMcpAppResourceDescriptors(getMcpAppHttpOrigin()),
+      });
       sendJson(res, 200, {
         ok: true,
-        resources: [
-          ...listMcpResources(vmSt?.apps ?? []),
-          ...buildMcpAppResourceDescriptors(getMcpAppHttpOrigin()),
-        ],
-        resourceTemplates: MCP_RESOURCE_TEMPLATES,
+        resources: catalog.resources,
+        resourceTemplates: catalog.resourceTemplates,
       });
       return;
     }
@@ -4727,7 +2815,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     if (req.method === 'POST' && url.pathname === '/api/mcp/resources/read') {
       const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
       const uri = typeof body.uri === 'string' ? body.uri.trim() : '';
-      if (uri === HI0_MCP_APP_RESOURCE_URI || uri === HI0_MCP_PRESENT_RESOURCE_URI) {
+      if (isMcpAppUiResourceUri(uri)) {
         const appRes = readHi0McpAppResourceByUri(uri, getMcpAppHttpOrigin());
         const caller =
           typeof req.headers['x-hi0-user'] === 'string' ? req.headers['x-hi0-user'].trim() : 'stdio';
@@ -4749,7 +2837,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       ]);
       const resolvedUser = userId ? osUsers.get(userId) : null;
       const snap = arbiter.getSnapshot();
-      const result = readMcpResource(uri, {
+      const result = readUnifiedMcpResource(uri, {
         controlState: snap.state,
         controlLocked: snap.locked,
         epoch: snap.epoch,
@@ -4772,7 +2860,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/mcp/prompts') {
-      sendJson(res, 200, { ok: true, prompts: MCP_PROMPTS });
+      sendJson(res, 200, { ok: true, prompts: listUnifiedMcpPrompts() });
       return;
     }
 
@@ -4783,7 +2871,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
           ? (body.arguments as Record<string, unknown>)
           : {};
-      const result = getMcpPrompt(promptName, promptArgs);
+      const result = getUnifiedMcpPrompt(promptName, promptArgs);
       if (!result) {
         sendJson(res, 404, { ok: false, error: `Prompt not found: ${promptName}` });
         return;
@@ -4950,6 +3038,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
         body.source === 'explicit'
           ? body.source
           : 'mcp_roots';
+      if (mcpSessionUserIds.size >= 500 && !mcpSessionUserIds.has(sessionId)) {
+        const oldest = mcpSessionUserIds.keys().next().value;
+        if (oldest !== undefined) mcpSessionUserIds.delete(oldest);
+      }
+      mcpSessionUserIds.set(sessionId, callerUser.id);
       const active = hostFsRelay.setSessionRoots(sessionId, approvedRoots, {
         client: typeof body.client === 'string' ? body.client : callerUser.id,
         userId: callerUser.id,
@@ -4972,6 +3065,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         (typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : '');
       const cleared = sessionId ? hostFsRelay.clearSessionRoots(sessionId) : false;
       if (sessionId) {
+        mcpSessionUserIds.delete(sessionId);
         traceRecorder.endSessionBucket(sessionId);
         mcpViewerGrants.revokeSession(sessionId);
         mcpPresentGrants.revokeSession(sessionId);
@@ -5048,9 +3142,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
     if (req.method === 'GET' && url.pathname === '/api/mcp/connect-info') {
       const hubBase = `http://${host}:${actualPort ?? port}`;
-      const hereDir = dirname(fileURLToPath(import.meta.url));
-      const stdioScript = resolve(hereDir, '../../mcp-server/dist/stdio.js');
+      const stdioScript = resolveStdioScriptPath();
       const vmSt = options.vm ? await options.vm.status().catch(() => null) : null;
+      const resourceCatalog = buildMcpResourcesCatalog({ apps: vmSt?.apps ?? [] });
       sendJson(res, 200, {
         ok: true,
         hubUrl: hubBase,
@@ -5059,8 +3153,8 @@ export async function createHubServer(options: HubServerOptions = {}) {
         stdioArgs: [stdioScript],
         toolCount: activeMcpToolDefinitions.length,
         mcpToolMode,
-        resourceCount: listMcpResources(vmSt?.apps ?? []).length,
-        promptCount: MCP_PROMPTS.length,
+        resourceCount: resourceCatalog.resources.length,
+        promptCount: listUnifiedMcpPrompts().length,
         controlState: arbiter.getSnapshot().state,
         recentClients: listRecentClients(),
       });
@@ -5249,7 +3343,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     if (req.method === 'POST' && url.pathname === '/api/control/handback') {
       const snap = arbiter.getSnapshot();
       const { clipboardCleared } = await performHumanHandback(
-        snap.controllerClientId ?? lastHumanClientId,
+        snap.controllerClientId ?? getLastHumanClientId(),
         true,
       );
       sendJson(res, 200, { ok: true, clipboardCleared, control: arbiter.getSnapshot() });
@@ -5259,7 +3353,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
     if (req.method === 'POST' && url.pathname === '/api/control/takeover') {
       const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
       const locked = typeof body.locked === 'boolean' ? body.locked : true;
-      performHumanTakeover(lastHumanClientId, locked);
+      const clientId =
+        typeof body.clientId === 'string' && body.clientId.trim()
+          ? body.clientId.trim()
+          : getLastHumanClientId();
+      performHumanTakeover(clientId, locked);
       sendJson(res, 200, { ok: true, control: arbiter.getSnapshot() });
       return;
     }
@@ -5290,7 +3388,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         sendJson(res, 200, { ok: true, control: arbiter.getSnapshot() });
       } else if (snap.state === 'AWAITING_HUMAN' || snap.state === 'HUMAN_TAKEOVER') {
         const { clipboardCleared } = await performHumanHandback(
-          snap.controllerClientId ?? lastHumanClientId,
+          snap.controllerClientId ?? getLastHumanClientId(),
           true,
         );
         sendJson(res, 200, { ok: true, clipboardCleared, control: arbiter.getSnapshot() });
@@ -5508,7 +3606,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       const rawLimit = Number(url.searchParams.get('limit'));
       const entries =
         Number.isFinite(rawLimit) && rawLimit > 0
-          ? activityLog.slice(0, Math.min(Math.floor(rawLimit), MAX_ACTIVITY_ENTRIES))
+          ? activityLog.slice(0, Math.min(Math.floor(rawLimit), 500))
           : activityLog;
       sendJson(res, 200, {
         ok: true,
@@ -5650,40 +3748,96 @@ export async function createHubServer(options: HubServerOptions = {}) {
               ? body.sessionId.trim()
               : undefined;
 
-        const resolveMcpCallAuthorizedUser = (): { user?: OsUser; errorMessage?: string } => {
+        const resolveMcpCallAuthorizedUser = (): {
+          user?: OsUser;
+          trustedInternalAdmin?: boolean;
+          errorMessage?: string;
+        } => {
           const rawToken = bearerToken?.trim() || '';
-          const tokenUser = rawToken ? osUsers.resolveByToken(rawToken) : null;
-          if (rawToken && !tokenUser) {
-            return { errorMessage: 'Invalid or revoked Hi0 user token.' };
+          if (rawToken) {
+            const tokenUser = osUsers.resolveByToken(rawToken);
+            if (!tokenUser) {
+              return { errorMessage: 'Invalid or revoked Hi0 user token.' };
+            }
+            if (!tokenUser.enabled) {
+              return { errorMessage: `Agent user "${tokenUser.displayName}" is disabled in Hi0.` };
+            }
+            return { user: tokenUser };
           }
-          const isAnonymousLocalOwner = !rawToken && !userHeader && !clientHeader;
+
           const rawIdentity = (userHeader || clientHeader || '').trim();
-          const resolved =
-            tokenUser ??
-            (isAnonymousLocalOwner
-              ? osUsers.get('admin')!
-              : demoMode
-                ? osUsers.resolveOrCreate(rawIdentity || 'preview-agent', 'mcp-host')
-                : osUsers.resolveExisting(rawIdentity));
-          if (!resolved || !resolved.enabled) {
-            return {
-              errorMessage: resolved
-                ? `Agent user "${resolved.displayName}" is disabled in Hi0.`
-                : `Agent user "${rawIdentity}" is not registered in Hi0. Complete human-confirmed connection setup in Hi0 first.`,
-            };
+          if (rawIdentity) {
+            const resolved = demoMode
+              ? osUsers.resolveOrCreate(rawIdentity, 'mcp-host')
+              : osUsers.resolveExisting(rawIdentity);
+            if (!resolved || !resolved.enabled) {
+              return {
+                errorMessage: resolved
+                  ? `Agent user "${resolved.displayName}" is disabled in Hi0.`
+                  : `Agent user "${rawIdentity}" is not registered in Hi0. Complete human-confirmed connection setup in Hi0 first.`,
+              };
+            }
+            return { user: resolved };
           }
-          return { user: resolved };
+
+          if (sessionHeader) {
+            const mappedUserId =
+              mcpSessionUserIds.get(sessionHeader) ??
+              hostFsRelay.listSessions().find((s) => s.sessionId === sessionHeader)?.userId;
+            if (mappedUserId) {
+              const sessionUser = osUsers.get(mappedUserId);
+              if (sessionUser && sessionUser.enabled) {
+                return { user: sessionUser };
+              }
+              return { errorMessage: 'Session user is disabled or no longer registered in Hi0.' };
+            }
+          }
+
+          if (demoMode) {
+            const demoUser = osUsers.resolveOrCreate('preview-agent', 'mcp-host');
+            if (demoUser && demoUser.enabled) {
+              return { user: demoUser };
+            }
+            return { errorMessage: 'Unauthorized Hi0 MCP caller.' };
+          }
+
+          const hasConfiguredAgents = osUsers.list().some((u) => u.role === 'agent');
+          if (!hasConfiguredAgents) {
+            const adminUser = osUsers.get('admin');
+            if (adminUser && adminUser.enabled) {
+              return { user: adminUser, trustedInternalAdmin: true };
+            }
+          }
+
+          return {
+            errorMessage:
+              'Explicit agent authentication (Bearer token or registered X-Hi0-User / X-Hi0-Client) is required once agent users are configured.',
+          };
         };
 
-        if (isHi0McpAppHiddenTool(toolName)) {
-          const effectiveUser = userHeader || clientHeader || 'mcp-stdio';
-          const hiddenRes = await mcpAppLive.handleHiddenToolCall(toolName, input, {
-            sessionKey: sessionHeader || effectiveUser,
-            userId: effectiveUser,
+        const sendMcpCallForbidden = (message: string) => {
+          const snap = arbiter.getSnapshot();
+          const errObj = { ok: false, error: { code: 'ACTION_BLOCKED' as const, message } };
+          sendJson(res, 403, {
+            ok: false,
+            epoch: snap.epoch,
+            controlState: snap.state,
+            error: errObj.error,
+            disposition: { delivery: 'not_delivered' as const, retry: 'safe' as const },
+            mcpAppResult: {
+              isError: true,
+              content: [{ type: 'text', text: JSON.stringify(errObj) }],
+              structuredContent: { ok: false, error: message },
+            },
           });
-          sendJson(res, 200, { ok: !hiddenRes.isError, mcpAppResult: hiddenRes });
+        };
+
+        const auth = resolveMcpCallAuthorizedUser();
+        if (!auth.user) {
+          sendMcpCallForbidden(auth.errorMessage ?? 'Unauthorized Hi0 MCP caller.');
           return;
         }
+        const authorizedUser = auth.user;
 
         const rawMcpAppsHeader =
           typeof req.headers['x-hi0-mcp-apps'] === 'string'
@@ -5696,25 +3850,35 @@ export async function createHubServer(options: HubServerOptions = {}) {
               ? 'inline'
               : 'none';
 
-        if (toolName === HI0_MCP_PRESENT_TOOL_NAME) {
-          const auth = resolveMcpCallAuthorizedUser();
-          if (!auth.user) {
-            const err = { ok: false, error: auth.errorMessage ?? 'Unauthorized Hi0 MCP caller.' };
-            sendJson(res, 403, {
-              ok: false,
-              mcpAppResult: {
-                isError: true,
-                content: [{ type: 'text', text: JSON.stringify(err) }],
-                structuredContent: err,
-              },
-            });
+        const isSpecialMcpAppOrPresentCall =
+          isHi0McpAppHiddenTool(toolName) ||
+          toolName === HI0_MCP_PRESENT_TOOL_NAME ||
+          toolName === HI0_MCP_PRESENT_RPC_TOOL_NAME ||
+          (mcpAppHostProfile === 'antigravity' && isLiveViewerEntrypointCall(toolName, input));
+
+        if (isSpecialMcpAppOrPresentCall) {
+          const rbac = checkMcpToolRbac(osUsers, authorizedUser, toolName, input);
+          if (!rbac.allowed) {
+            sendMcpCallForbidden(rbac.reason ?? 'Permission denied');
             return;
           }
+        }
+
+        if (isHi0McpAppHiddenTool(toolName)) {
+          const hiddenRes = await mcpAppLive.handleHiddenToolCall(toolName, input, {
+            sessionKey: sessionHeader || authorizedUser.id,
+            userId: authorizedUser.id,
+          });
+          sendJson(res, 200, { ok: !hiddenRes.isError, mcpAppResult: hiddenRes });
+          return;
+        }
+
+        if (toolName === HI0_MCP_PRESENT_TOOL_NAME) {
           const startedAt = Date.now();
-          const sessionKey = sessionHeader || auth.user.id;
+          const sessionKey = sessionHeader || authorizedUser.id;
           const presentRes = await mcpPresent.handlePresentToolCall(input, {
             sessionKey,
-            userId: auth.user.id,
+            userId: authorizedUser.id,
             resourceUri: HI0_MCP_PRESENT_RESOURCE_URI,
           });
           const elapsedMs = Date.now() - startedAt;
@@ -5724,13 +3888,13 @@ export async function createHubServer(options: HubServerOptions = {}) {
             hasApp?: boolean;
             error?: string;
           };
-          const callerName = clientHeader || auth.user.displayName || auth.user.id;
+          const callerName = clientHeader || authorizedUser.displayName || authorizedUser.id;
           console.log(
-            `[hi0-mcp] hi0_present client=${callerName} user=${auth.user.id} profile=${mcpAppHostProfile} ok=${!presentRes.isError} kind=${sc?.kind ?? 'unknown'} hasApp=${Boolean(sc?.hasApp)} elapsedMs=${elapsedMs}`,
+            `[hi0-mcp] hi0_present client=${callerName} user=${authorizedUser.id} profile=${mcpAppHostProfile} ok=${!presentRes.isError} kind=${sc?.kind ?? 'unknown'} hasApp=${Boolean(sc?.hasApp)} elapsedMs=${elapsedMs}`,
           );
           recordPresentActivity({
             client: callerName,
-            userId: auth.user.id,
+            userId: authorizedUser.id,
             sessionId: sessionHeader,
             args: input,
             ok: !presentRes.isError,
@@ -5751,22 +3915,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
 
         if (mcpAppHostProfile === 'antigravity' && isLiveViewerEntrypointCall(toolName, input)) {
-          const auth = resolveMcpCallAuthorizedUser();
-          if (!auth.user) {
-            const err = { ok: false, error: auth.errorMessage ?? 'Unauthorized Hi0 MCP caller.' };
-            sendJson(res, 403, {
-              ok: false,
-              mcpAppResult: {
-                isError: true,
-                content: [{ type: 'text', text: JSON.stringify(err) }],
-                structuredContent: err,
-              },
-            });
-            return;
-          }
           const launchRes = await mcpAppLive.handleEntrypointLaunch({
-            sessionKey: sessionHeader || auth.user.id,
-            userId: auth.user.id,
+            sessionKey: sessionHeader || authorizedUser.id,
+            userId: authorizedUser.id,
           });
           sendJson(res, 200, { ok: !launchRes.isError, mcpAppResult: launchRes });
           return;
@@ -5784,24 +3935,22 @@ export async function createHubServer(options: HubServerOptions = {}) {
           return;
         }
         const tool = toolName as McpToolName;
-        const isAnonymousLocalOwnerCall = !bearerToken && !userHeader && !clientHeader;
         const result = await runMcpTool(tool, input, {
-          client: clientHeader,
-          userId: userHeader,
+          client: clientHeader || authorizedUser.id,
+          userId: authorizedUser.id,
           token: bearerToken,
           sessionId: sessionHeader,
-          trustedInternalAdmin: isAnonymousLocalOwnerCall,
+          trustedInternalAdmin: Boolean(auth.trustedInternalAdmin),
         });
         if (isHi0McpAppViewToolForHost(toolName, mcpAppHostProfile)) {
-          const effectiveUser = userHeader || clientHeader || 'mcp-stdio';
           sendJson(res, 200, {
             ...result,
             _meta: {
               ui: { resourceUri: HI0_MCP_APP_RESOURCE_URI },
               'ui/resourceUri': HI0_MCP_APP_RESOURCE_URI,
               'hi0/viewer': mcpAppLive.buildViewerMeta(
-                sessionHeader || effectiveUser,
-                effectiveUser,
+                sessionHeader || authorizedUser.id,
+                authorizedUser.id,
               ),
             },
           });
@@ -5814,1864 +3963,20 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/system/open-external') {
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      try {
-        const body = await readJsonBody(req);
-        const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
-        const parsed = parseAllowedExternalHostUrl(rawUrl);
-        if (!parsed) {
-          sendJson(res, 400, { ok: false, error: 'Unsupported external URL' });
-          return;
-        }
-        await openExternalUrlOnHost(parsed.toString());
-        sendJson(res, 200, { ok: true });
-      } catch (err) {
-        sendJson(res, 400, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/space') {
-      sendJson(res, 200, {
-        ok: true,
-        initialized: currentSpaceState.initialized,
-        spaceDir: currentSpaceState.spaceDir,
-        defaultSpaceDir: currentSpaceState.defaultSpaceDir,
-        linkedFolders: currentSpaceState.linkedFolders,
-        pendingFolderLinkRequests: listPendingFolderLinkRequests(),
-      });
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/space/linked-folders') {
-      sendJson(res, 200, {
-        ok: true,
-        spaceDir: currentSpaceState.spaceDir,
-        linkedFolders: currentSpaceState.linkedFolders,
-        pendingRequests: listPendingFolderLinkRequests(),
-      });
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/space/linked-folders') {
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      try {
-        const body = await readJsonBody(req);
-        const hostPath = typeof body.hostPath === 'string' ? body.hostPath : '';
-        const name = typeof body.name === 'string' ? body.name : undefined;
-        const readOnly = body.readOnly === true;
-        const linked = await linkHostFolderAndSync(hostPath, {
-          name,
-          readOnly,
-          addedBy: 'user',
-        });
-        sendJson(res, 200, {
-          ok: true,
-          ...linked,
-        });
-      } catch (err) {
-        sendJson(res, 400, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (
-      req.method === 'DELETE' &&
-      (url.pathname === '/api/space/linked-folders' ||
-        url.pathname.startsWith('/api/space/linked-folders/'))
-    ) {
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      try {
-        const rawId = url.pathname.startsWith('/api/space/linked-folders/')
-          ? decodeURIComponent(url.pathname.slice('/api/space/linked-folders/'.length))
-          : (url.searchParams.get('id') ?? '');
-        if (!rawId.trim()) {
-          sendJson(res, 400, { ok: false, error: 'Linked folder id is required' });
-          return;
-        }
-        const removed = await unlinkHostFolderAndSync(rawId);
-        if (!removed.removed) {
-          sendJson(res, 404, { ok: false, error: 'Linked folder not found' });
-          return;
-        }
-        sendJson(res, 200, {
-          ok: true,
-          ...removed,
-        });
-      } catch (err) {
-        sendJson(res, 400, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (
-      req.method === 'POST' &&
-      url.pathname.startsWith('/api/space/linked-folders/requests/') &&
-      url.pathname.endsWith('/resolve')
-    ) {
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      const reqId = decodeURIComponent(
-        url.pathname.slice(
-          '/api/space/linked-folders/requests/'.length,
-          -'/resolve'.length,
-        ),
-      );
-      const pending = pendingFolderLinkRequests.get(reqId);
-      if (!pending) {
-        sendJson(res, 404, { ok: false, error: 'Folder link request not found or already resolved' });
-        return;
-      }
-      const resolveAllWaiters = (payload: HostFolderLinkApprovalResult) => {
-        for (const waiter of [...pending.waiters]) {
-          pending.waiters.delete(waiter);
-          clearTimeout(waiter.timer);
-          waiter.resolve(payload);
-        }
-      };
-      try {
-        const body = await readJsonBody(req);
-        const decision = body.decision === 'allow' ? 'allow' : 'deny';
-        pendingFolderLinkRequests.delete(reqId);
-        clearTimeout(pending.ttlTimer);
-        for (const waiter of pending.waiters) {
-          clearTimeout(waiter.timer);
-        }
-
-        const hadFolderWaiters = pending.waiters.size > 0;
-        const hadHandbackWaiters = hasWaitingExternalTakeover();
-        const hadActiveWaiters = hadFolderWaiters || hadHandbackWaiters;
-
-        if (decision === 'deny') {
-          broadcastActivityEvent({
-            type: 'space.folder_link.resolved',
-            id: reqId,
-            decision: 'deny',
-          });
-          resolveAllWaiters({
-            status: 'denied',
-            approved: false,
-            error: `User denied sharing host folder "${pending.request.name}". Omit workspacePath to run in /workspace/out instead.`,
-          });
-          if (pendingFolderLinkRequests.size === 0 && folderApprovalTakeoverActive) {
-            folderApprovalTakeoverActive = false;
-            const snap = arbiter.getSnapshot();
-            const clientId = snap.controllerClientId ?? lastHumanClientId;
-            if (snap.state === 'AWAITING_HUMAN') {
-              if (hadFolderWaiters && !hadHandbackWaiters) {
-                arbiter.handback(clientId, { clearClipboard: false });
-              } else {
-                arbiter.takeover(clientId, { locked: false });
-              }
-              broadcastControlEvent(makeStateEvent());
-            }
-            if (hadHandbackWaiters) {
-              resolveHandbackWaiters({
-                handedBack: false,
-                cancelled: true,
-                clipboardCleared: false,
-                note: `User denied host folder "${pending.request.name}"; omit workspacePath to run in /workspace/out.`,
-              });
-            }
-          }
-          sendJson(res, 200, {
-            ok: true,
-            id: reqId,
-            decision: 'deny',
-            mode: hadActiveWaiters ? 'external_resumed' : 'external_ready',
-          });
-          return;
-        }
-
-        const linked = await linkHostFolderAndSync(pending.request.hostPath, {
-          name: pending.request.name,
-          addedBy: pending.request.client,
-        });
-        broadcastActivityEvent({
-          type: 'space.folder_link.resolved',
-          id: reqId,
-          decision: 'allow',
-          containerPath: linked.containerPath,
-        });
-        if (pendingFolderLinkRequests.size === 0 && folderApprovalTakeoverActive) {
-          folderApprovalTakeoverActive = false;
-          const snap = arbiter.getSnapshot();
-          const clientId = snap.controllerClientId ?? lastHumanClientId;
-          if (hadActiveWaiters) {
-            await performHumanHandback(
-              clientId,
-              false,
-              `Host folder "${pending.request.name}" approved and mounted.`,
-            );
-          } else if (snap.state === 'AWAITING_HUMAN') {
-            arbiter.takeover(clientId, { locked: false });
-            broadcastControlEvent(makeStateEvent());
-          }
-        }
-        resolveAllWaiters({
-          status: 'approved',
-          approved: true,
-          alreadyInSpace: linked.alreadyInSpace,
-          alreadyLinked: linked.alreadyLinked,
-          reloaded: linked.reloaded,
-          hostPath: linked.hostPath,
-          containerPath: linked.containerPath,
-          spaceRelPath: linked.spaceRelPath,
-          folder: linked.folder,
-        });
-        sendJson(res, 200, {
-          ok: true,
-          id: reqId,
-          decision: 'allow',
-          mode: hadActiveWaiters ? 'external_resumed' : 'external_ready',
-          ...linked,
-        });
-      } catch (err) {
-        resolveAllWaiters({ status: 'denied', approved: false, error: (err as Error).message });
-        sendJson(res, 400, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/space/select') {
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      try {
-        const body = await readJsonBody(req);
-        const requestedDir = typeof body.spaceDir === 'string' ? body.spaceDir : '';
-        const prevSpaceDir = currentSpaceState.spaceDir;
-
-        if (spaceConfig) {
-          const selected = spaceConfig.selectSpace(requestedDir);
-          currentSpaceState = {
-            initialized: selected.initialized,
-            spaceDir: selected.spaceDir,
-            defaultSpaceDir: selected.defaultSpaceDir,
-            linkedFolders: selected.linkedFolders ?? [],
-          };
-        } else {
-          const resolved = validateAndPrepareSpaceDir(requestedDir);
-          currentSpaceState = {
-            initialized: true,
-            spaceDir: resolved,
-            defaultSpaceDir: currentSpaceState.defaultSpaceDir || resolved,
-            linkedFolders: currentSpaceState.linkedFolders ?? [],
-          };
-        }
-
-        seedSpaceDirectory(currentSpaceState.spaceDir);
-        syncWorkspaceLocaleFile(systemPreferences.language);
-  syncWorkspaceEgressPolicyFile({
-    mode: systemPreferences.network.mode,
-    allowedDomains: systemPreferences.network.allowedDomains,
-  });
-        osUsers.setWorkspaceDir(currentSpaceState.spaceDir);
-        mcpRuntime = buildMcpRuntime(currentSpaceState.spaceDir);
-
-        if (options.vm?.setWorkspaceDir && prevSpaceDir !== currentSpaceState.spaceDir) {
-          options.bootstrap?.setVmReconfiguring?.(true);
-          try {
-            await options.vm.setWorkspaceDir(currentSpaceState.spaceDir);
-          } finally {
-            options.bootstrap?.setVmReconfiguring?.(false);
-          }
-          const latestVm = await options.vm.status().catch(() => null);
-          if (latestVm) {
-            options.bootstrap?.reconcileVmStatus?.(latestVm);
-          }
-        }
-
-        sendJson(res, 200, {
-          ok: true,
-          initialized: true,
-          spaceDir: currentSpaceState.spaceDir,
-        });
-      } catch (err) {
-        sendJson(res, 400, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/space/open-finder') {
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      if (!currentSpaceState.spaceDir) {
-        sendJson(res, 400, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      try {
-        const body = await readJsonBody(req);
-        const rel = typeof body.path === 'string' ? body.path.trim() : '';
-        const target = resolveSafeSpacePath(
-          currentSpaceState.spaceDir,
-          rel,
-          getEffectiveSpaceRoots(),
-        );
-        if (!existsSync(target)) {
-          sendJson(res, 404, { ok: false, error: 'Path does not exist in Space' });
-          return;
-        }
-        const mode = body.mode === 'open' ? 'open' : 'reveal';
-        const isFile = statSync(target).isFile();
-        const isUnsafeDirectOpen = isUnsafeDirectOpenTarget(target, isFile);
-        const shouldReveal = isUnsafeDirectOpen || (isFile && mode === 'reveal');
-        const openArgs = shouldReveal ? ['-R', target] : [target];
-        await openInFinder(openArgs);
-        sendJson(res, 200, { ok: true, path: target, mode: openArgs[0] === '-R' ? 'reveal' : 'open' });
-      } catch (err) {
-        const msg = (err as Error).message;
-        sendJson(res, msg.includes('escapes') ? 403 : 400, { ok: false, error: msg });
-      }
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/store/catalog') {
-      const [vmStatus, envInfo] = await Promise.all([
-        options.vm ? options.vm.status().catch(() => null) : Promise.resolve(null),
-        options.vm?.getEnvironment ? options.vm.getEnvironment().catch(() => null) : Promise.resolve(null),
-      ]);
-      const apps = vmStatus?.apps ?? [];
-      const installedPythonPackages = extractEnvPythonPackages(envInfo).map((p) => p.name);
-      const items = buildStoreCatalogView({
-        apps,
-        installedPythonPackages,
-      });
-      sendJson(res, 200, {
-        ok: true,
-        categories: STORE_CATEGORIES,
-        items,
-      });
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/store/install') {
-      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
-      const itemId = typeof body.itemId === 'string' ? body.itemId.trim() : '';
-      const item = findStoreItem(itemId);
-      if (!item) {
-        sendJson(res, 404, { ok: false, error: `Unknown store item: ${itemId || '(empty)'}` });
-        return;
-      }
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      const errors: string[] = [];
-      let clientAborted = false;
-      const onReqClose = () => {
-        if (!res.writableEnded) {
-          clientAborted = true;
-        }
-      };
-      req.once('close', onReqClose);
-      const installedCapabilities: CapabilityPackId[] = [];
-      const requiredCaps = collectRequiredCapabilities(item);
-      if (requiredCaps.length > 0 && options.vm?.getCapabilities) {
-        const capState = await options.vm.getCapabilities().catch(() => ({ ok: false, packs: [] as GuestCapabilityState[] }));
-        const installedCapSet = new Set(
-          (capState.packs ?? []).filter((p) => p.installed).map((p) => p.id),
-        );
-        const missingCaps = requiredCaps.filter((cid) => !installedCapSet.has(cid));
-        if (missingCaps.length > 0) {
-          if (body.autoInstallCapabilities === false) {
-            sendJson(res, 409, {
-              ok: false,
-              code: 'CAPABILITIES_REQUIRED',
-              error: `需要启用能力扩展包：${missingCaps.map((cid) => findCapabilityPack(cid)?.title ?? cid).join('、')}`,
-              missingCapabilities: missingCaps.map((cid) => findCapabilityPack(cid)).filter(Boolean),
-            });
-            return;
-          }
-          if (options.vm.installCapabilities) {
-            const capRes = await options.vm.installCapabilities(missingCaps);
-            if (!capRes.ok) {
-              sendJson(res, 500, {
-                ok: false,
-                error: capRes.error ?? `Failed to install required capabilities: ${missingCaps.join(', ')}`,
-              });
-              return;
-            }
-            installedCapabilities.push(...missingCaps);
-          }
-        }
-      }
-
-      if (
-        item.kind === 'apt' ||
-        item.kind === 'deb-url' ||
-        item.kind === 'tarball' ||
-        item.kind === 'local-service'
-      ) {
-        if (!options.vm || !item.appId) {
-          sendJson(res, 501, { ok: false, error: 'App installer unavailable' });
-          return;
-        }
-        const artifact = resolveStoreItemArtifact(item, options.vm.guestArch ?? getDefaultGuestArch());
-        const instRes = await options.vm.installApp(item.appId, item.pkg, {
-          extraPackages: item.extraPackages,
-          kind: item.kind,
-          artifactUrl: artifact.artifactUrl,
-          artifactSha256: artifact.artifactSha256,
-        });
-        if (!instRes.ok) {
-          sendJson(res, 500, { ok: false, error: instRes.error ?? 'Failed to install Linux app' });
-          return;
-        }
-      } else if (item.kind === 'builtin') {
-        // Built-in apps are already preinstalled in the base runtime image
-      } else if (item.kind === 'bundle') {
-        if (item.bundleAppIds?.length) {
-          for (const subId of item.bundleAppIds) {
-            if (clientAborted) break;
-            const subItem = findStoreItem(subId);
-            if (!subItem) continue;
-            if (
-              (subItem.kind === 'apt' ||
-                subItem.kind === 'deb-url' ||
-                subItem.kind === 'tarball' ||
-                subItem.kind === 'local-service') &&
-              subItem.appId &&
-              options.vm
-            ) {
-              const subArtifact = resolveStoreItemArtifact(
-                subItem,
-                options.vm.guestArch ?? getDefaultGuestArch(),
-              );
-              const r = await options.vm.installApp(subItem.appId, subItem.pkg, {
-                extraPackages: subItem.extraPackages,
-                kind: subItem.kind,
-                artifactUrl: subArtifact.artifactUrl,
-                artifactSha256: subArtifact.artifactSha256,
-              });
-              if (!r.ok) errors.push(`${subItem.title}: ${r.error ?? 'failed'}`);
-            }
-          }
-        }
-        if (!clientAborted && item.aptPackages?.length && options.vm) {
-          for (const pkg of item.aptPackages) {
-            if (clientAborted) break;
-            const r = await options.vm.installApp(pkg, pkg);
-            if (!r.ok) errors.push(`${pkg}: ${r.error ?? 'failed'}`);
-          }
-        }
-        if (!clientAborted && item.pythonPackages?.length && options.vm?.installPythonPackages) {
-          const pyRes = await options.vm.installPythonPackages(item.pythonPackages);
-          if (pyRes.ok === false) {
-            errors.push(`python: ${pyRes.error ?? 'install failed'}`);
-          }
-        }
-      }
-
-      req.off('close', onReqClose);
-      if (clientAborted || res.writableEnded) {
-        return;
-      }
-
-      if (errors.length > 0) {
-        sendJson(res, 500, { ok: false, error: errors.join('; ') });
-        return;
-      }
-
-      cachedAppsSnapshot = null;
-      const [vmStatus, envInfo] = await Promise.all([
-        options.vm ? options.vm.status().catch(() => null) : Promise.resolve(null),
-        options.vm?.getEnvironment ? options.vm.getEnvironment().catch(() => null) : Promise.resolve(null),
-      ]);
-      const apps = vmStatus?.apps ?? [];
-      const items = buildStoreCatalogView({
-        apps,
-        installedPythonPackages: extractEnvPythonPackages(envInfo).map((p) => p.name),
-      });
-
-      sendJson(res, 200, {
-        ok: true,
-        itemId: item.id,
-        appId: item.appId ?? null,
-        installedCapabilities,
-        apps,
-        categories: STORE_CATEGORIES,
-        items,
-      });
-      return;
-    }
-
-    if (
-      (req.method === 'DELETE' && url.pathname === '/api/store/app') ||
-      (req.method === 'POST' && url.pathname === '/api/store/uninstall')
-    ) {
-      if (!options.vm) {
-        sendJson(res, 501, { ok: false, error: 'VM driver not configured' });
-        return;
-      }
-      let targetId = url.searchParams.get('id')?.trim() ?? '';
-      if (!targetId) {
-        const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
-        targetId = typeof body.appId === 'string'
-          ? body.appId.trim()
-          : typeof body.itemId === 'string'
-            ? body.itemId.trim()
-            : typeof body.id === 'string'
-              ? body.id.trim()
-              : '';
-      }
-      const item = findStoreItem(targetId);
-      const appId = item?.appId ?? targetId;
-      if (!appId) {
-        sendJson(res, 400, { ok: false, error: 'Missing app id' });
-        return;
-      }
-      const resUninstall = options.vm.uninstallApp
-        ? await options.vm.uninstallApp(appId)
-        : { ok: false, error: 'App uninstall unavailable' };
-      if (!resUninstall.ok) {
-        sendJson(res, 400, { ok: false, error: resUninstall.error ?? 'Failed to uninstall app' });
-        return;
-      }
-      cachedAppsSnapshot = null;
-      iconStore.invalidate(appId);
-      const [vmStatus, envInfo] = await Promise.all([
-        options.vm.status().catch(() => null),
-        options.vm.getEnvironment ? options.vm.getEnvironment().catch(() => null) : Promise.resolve(null),
-      ]);
-      const apps = vmStatus?.apps ?? resUninstall.apps ?? [];
-      const items = buildStoreCatalogView({
-        apps,
-        installedPythonPackages: extractEnvPythonPackages(envInfo).map((p) => p.name),
-      });
-      sendJson(res, 200, { ok: true, appId, apps, categories: STORE_CATEGORIES, items });
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/store/export') {
-      const [vmStatus, envInfo] = await Promise.all([
-        options.vm ? options.vm.status().catch(() => null) : Promise.resolve(null),
-        options.vm?.getEnvironment ? options.vm.getEnvironment().catch(() => null) : Promise.resolve(null),
-      ]);
-      const apps = vmStatus?.apps ?? [];
-      const manifest = {
-        schema: 'hi0.space-manifest.v1',
-        exportedAt: new Date().toISOString(),
-        resources: appliedQuota,
-        linuxApps: apps
-          .filter((a) => (a.kind === 'catalog' || a.kind === 'desktop') && a.installed)
-          .map((a) => ({ id: a.id, title: a.title })),
-        pythonPackages: extractEnvPythonPackages(envInfo).map((p) =>
-          p.version ? `${p.name}==${p.version}` : p.name,
-        ),
-      };
-      sendJson(res, 200, { ok: true, manifest });
-      return;
-    }
-
     if (await credentialProxyRoutes.handleRequest(req, res, url)) {
       return;
     }
 
-    if (req.method === 'GET' && url.pathname === '/api/system/egress/proxy') {
-      sendJson(res, 200, {
-        ok: true,
-        proxy: egressProxy
-          ? egressProxy.getStatus()
-          : { running: false, port: null, url: null, violationCount: 0, totalViolations: 0 },
-      });
+    if (await handleSystemRoutes(req, res, url)) {
       return;
     }
 
-    if (req.method === 'GET' && url.pathname === '/api/system/egress/violations') {
-      const rawLimit = Number(url.searchParams.get('limit'));
-      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : undefined;
-      sendJson(res, 200, {
-        ok: true,
-        violations: egressProxy ? egressProxy.getViolations(limit) : [],
-        totalViolations: egressProxy ? egressProxy.getStatus().totalViolations : 0,
-      });
-      return;
-    }
-
-    if (req.method === 'DELETE' && url.pathname === '/api/system/egress/violations') {
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      egressProxy?.clearViolations();
-      sendJson(res, 200, { ok: true });
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/system/theme') {
-      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
-      const theme = body.theme === 'light' ? 'light' : 'dark';
-      if (options.vm?.setTheme) {
-        const result = await options.vm.setTheme(theme);
-        sendJson(res, 200, { ok: true, ...result, theme });
-      } else {
-        sendJson(res, 200, { ok: true, theme, synced: false });
-      }
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/system/env') {
-      if (!options.vm?.getEnvironment) {
-        sendJson(res, 200, {
-          ok: true,
-          python: { executable: 'python3', version: '', pipAvailable: false, uvAvailable: false, venvs: [], packages: [] },
-          cliTools: [],
-          services: [],
-          systemPackageCount: 0,
-        });
-        return;
-      }
-      const env = await options.vm.getEnvironment();
-      sendJson(res, env.ok === false ? 502 : 200, env);
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/system/env/python/install') {
-      if (!options.vm?.installPythonPackages) {
-        sendJson(res, 501, { ok: false, error: 'Container environment manager unavailable' });
-        return;
-      }
-      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
-      const raw = body.packages;
-      const packages = Array.isArray(raw)
-        ? raw.map((v) => String(v).trim()).filter(Boolean)
-        : typeof raw === 'string'
-          ? raw.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
-          : [];
-      if (packages.length === 0) {
-        sendJson(res, 400, { ok: false, error: 'Provide at least one Python package name' });
-        return;
-      }
-      const result = await options.vm.installPythonPackages(packages);
-      sendJson(res, result.ok === false ? 400 : 200, result);
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/system/env/python/uninstall') {
-      if (!options.vm?.uninstallPythonPackage) {
-        sendJson(res, 501, { ok: false, error: 'Container environment manager unavailable' });
-        return;
-      }
-      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
-      const pkg = typeof body.package === 'string' ? body.package.trim() : '';
-      if (!pkg) {
-        sendJson(res, 400, { ok: false, error: 'Missing package name' });
-        return;
-      }
-      const result = await options.vm.uninstallPythonPackage(pkg);
-      sendJson(res, result.ok === false ? 400 : 200, result);
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/system/update-check') {
-      const force = url.searchParams.get('force') === '1';
-      const skipOutboundCheck =
-        !force &&
-        (process.env.HI0_DISABLE_UPDATE_CHECK === '1' ||
-          process.env.CI === 'true' ||
-          process.env.GITHUB_ACTIONS === 'true');
-      if (demoMode || skipOutboundCheck) {
-        sendJson(res, 200, {
-          ok: true,
-          demoMode: demoMode || undefined,
-          currentVersion: CURRENT_HI0_VERSION,
-          latestVersion: CURRENT_HI0_VERSION,
-          updateAvailable: false,
-          canSelfUpdate: demoMode ? false : appUpdater.canSelfUpdate(),
-          prerelease: false,
-          releaseName: null,
-          releaseUrl: DEFAULT_RELEASES_PAGE_URL,
-          downloadUrl: DEFAULT_RELEASES_PAGE_URL,
-          sha256: null,
-          sizeBytes: null,
-          publishedAt: null,
-          notes: null,
-          checkedAt: Date.now(),
-        });
-        return;
-      }
-      const result = await checkForHi0Update({ force });
-      sendJson(res, 200, {
-        ...result,
-        canSelfUpdate: appUpdater.canSelfUpdate(),
-      });
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/system/update-status') {
-      sendJson(res, 200, {
-        ok: true,
-        canSelfUpdate: demoMode ? false : appUpdater.canSelfUpdate(),
-        updater: appUpdater.getSnapshot(),
-      });
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/system/update-download') {
-      if (demoMode || !appUpdater.canSelfUpdate()) {
-        sendJson(res, 400, {
-          ok: false,
-          error: 'In-app self-update is only supported in an installed Hi0 Computer app',
-        });
-        return;
-      }
-      // Consume body if present (enforces JSON Content-Type CSRF guard), but NEVER trust caller-supplied URL or SHA-256.
-      await readJsonBody(req);
-      const checkFn = options.checkForUpdate ?? checkForHi0Update;
-      let latest = await checkFn({ force: false });
-      if (!latest.ok || !latest.updateAvailable || !latest.latestVersion || !latest.downloadUrl) {
-        latest = await checkFn({ force: true });
-      }
-      if (!latest.ok || !latest.updateAvailable || !latest.latestVersion || !latest.downloadUrl) {
-        sendJson(res, 400, {
-          ok: false,
-          error: latest.error || 'No newer version available',
-        });
-        return;
-      }
-
-      const updater = appUpdater.startDownload({
-        version: latest.latestVersion,
-        url: latest.downloadUrl,
-        sha256: latest.sha256 ?? null,
-        sizeBytes: latest.sizeBytes ?? null,
-      });
-      sendJson(res, 200, { ok: true, updater });
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/system/update-apply') {
-      if (demoMode || !appUpdater.canSelfUpdate()) {
-        sendJson(res, 400, {
-          ok: false,
-          error: 'In-app self-update is only supported in an installed Hi0 Computer app',
-        });
-        return;
-      }
-      try {
-        const updater = appUpdater.applyUpdateAndRestart();
-        sendJson(res, 200, { ok: true, updater });
-      } catch (err) {
-        sendJson(res, 400, {
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/system/uninstall-plan') {
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      try {
-        const plan = await inspectUninstallPlan(buildUninstallerDeps());
-        sendJson(res, 200, { ok: true, plan });
-      } catch (err) {
-        sendJson(res, 500, {
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/system/uninstall') {
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      if (uninstallInFlight) {
-        sendJson(res, 409, { ok: false, error: 'Uninstall is already in progress' });
-        return;
-      }
-      const body = await readJsonBody(req);
-      if (body.confirm !== true) {
-        sendJson(res, 400, {
-          ok: false,
-          error: 'Explicit confirm: true is required to uninstall Hi0 Computer',
-        });
-        return;
-      }
-      const uninstallOpts: UninstallOptions = {
-        removeRuntime: typeof body.removeRuntime === 'boolean' ? body.removeRuntime : true,
-        removeMcpAndSkills:
-          typeof body.removeMcpAndSkills === 'boolean' ? body.removeMcpAndSkills : true,
-        removeAppData: typeof body.removeAppData === 'boolean' ? body.removeAppData : true,
-        removeWorkspace: body.removeWorkspace === true,
-        stopContainerEngine: body.stopContainerEngine === true,
-        removeAppBundle: body.removeAppBundle === true,
-        dryRun: body.dryRun === true,
-      };
-      uninstallInFlight = true;
-      let willQuit = false;
-      try {
-        if (!uninstallOpts.dryRun) {
-          options.bootstrap?.setVmReconfiguring?.(true);
-          abortActiveCodeModeRuns();
-          if (uninstallOpts.removeRuntime) {
-            egressRefresher.sync({ mode: 'all', allowedDomains: [] });
-            shadow?.disconnect();
-            await Promise.allSettled([
-              dockerRelay.stop(),
-              hostFsRelay.stop(),
-              devPortProxy.close(),
-            ]);
-          }
-        }
-        const result = await executeUninstall(uninstallOpts, buildUninstallerDeps());
-        willQuit = result.willQuit;
-        if (!uninstallOpts.dryRun) {
-          if (uninstallOpts.removeRuntime) {
-            options.bootstrap?.resetToIdle?.({ imagePresent: false });
-          }
-          if (uninstallOpts.removeMcpAndSkills) {
-            recentMcpClients.clear();
-          }
-          if (uninstallOpts.removeAppData && spaceConfig) {
-            currentSpaceState = spaceConfig.getState();
-          }
-        }
-        sendJson(res, result.ok ? 200 : 500, {
-          ok: result.ok,
-          result,
-          ...(result.errors.length > 0 ? { error: result.errors.join('; ') } : {}),
-        });
-      } catch (err) {
-        sendJson(res, 500, {
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      } finally {
-        uninstallInFlight = false;
-        if (!willQuit && !uninstallOpts.dryRun) {
-          options.bootstrap?.setVmReconfiguring?.(false);
-        }
-      }
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/system/preferences') {
-      sendJson(res, 200, {
-        ok: true,
-        demoMode,
-        persisted: Boolean(preferencesStorePath && existsSync(preferencesStorePath)),
-        preferences: systemPreferences,
-        appliedQuota,
-        egressStatus: lastEgressStatus,
-        restartRequired: isQuotaRestartRequired(),
-        limits: {
-          maxCpuCores: hostCpuCores,
-          maxMemoryGb: Math.max(4, Math.floor(hostMemoryGb * 0.75)),
-          hostCpuCores,
-          hostMemoryGb,
-        },
-      });
-      return;
-    }
-
-    if (req.method === 'PUT' && url.pathname === '/api/system/preferences') {
-      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
-      const nextLang = normalizeLanguage(body.language, systemPreferences.language);
-      const quotaIn = (body.resourceQuota && typeof body.resourceQuota === 'object'
-        ? body.resourceQuota
-        : {}) as Record<string, unknown>;
-      const maxMem = Math.max(4, Math.floor(hostMemoryGb * 0.75));
-      const nextCpu =
-        typeof quotaIn.cpuCores === 'number' && Number.isFinite(quotaIn.cpuCores)
-          ? Math.max(1, Math.min(hostCpuCores, Math.round(quotaIn.cpuCores)))
-          : systemPreferences.resourceQuota.cpuCores;
-      const nextMem =
-        typeof quotaIn.memoryGb === 'number' && Number.isFinite(quotaIn.memoryGb)
-          ? Math.max(2, Math.min(maxMem, Math.round(quotaIn.memoryGb)))
-          : systemPreferences.resourceQuota.memoryGb;
-
-      const nextNetwork = normalizeNetworkPrefs(body.network, systemPreferences.network);
-      const networkChanged =
-        nextNetwork.mode !== systemPreferences.network.mode ||
-        nextNetwork.allowedDomains.join(',') !== systemPreferences.network.allowedDomains.join(',');
-
-      if (
-        demoMode &&
-        (nextCpu !== systemPreferences.resourceQuota.cpuCores ||
-          nextMem !== systemPreferences.resourceQuota.memoryGb ||
-          networkChanged)
-      ) {
-        sendDemoModeLocked(res);
-        return;
-      }
-
-      const nextScenes = normalizeScenes(body.scenes, systemPreferences.scenes);
-
-      saveSystemPreferences({
-        language: nextLang,
-        resourceQuota: { cpuCores: nextCpu, memoryGb: nextMem },
-        network: nextNetwork,
-        scenes: nextScenes,
-      });
-
-      const egressStatus = networkChanged
-        ? await applyAndRecordEgressPolicy({
-            mode: nextNetwork.mode,
-            allowedDomains: nextNetwork.allowedDomains,
-          })
-        : lastEgressStatus;
-
-      sendJson(res, 200, {
-        ok: true,
-        preferences: systemPreferences,
-        appliedQuota,
-        egressStatus,
-        restartRequired: isQuotaRestartRequired(),
-        limits: {
-          maxCpuCores: hostCpuCores,
-          maxMemoryGb: maxMem,
-          hostCpuCores,
-          hostMemoryGb,
-        },
-      });
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/capabilities') {
-      const [guestCaps, vmStatus] = await Promise.all([
-        options.vm?.getCapabilities
-          ? options.vm.getCapabilities().catch(() => ({ ok: false, packs: [] as GuestCapabilityState[] }))
-          : Promise.resolve({ ok: false, packs: [] as GuestCapabilityState[] }),
-        options.vm ? options.vm.status().catch(() => null) : Promise.resolve(null),
-      ]);
-      const inUse = computeCapabilitiesInUse(vmStatus?.apps ?? []);
-      const packs = buildCapabilityPackViews(guestCaps.packs ?? [], inUse);
-      const enabledIds = packs.filter((p) => p.installed).map((p) => p.id);
-      const maxMem = Math.max(4, Math.floor(hostMemoryGb * 0.75));
-      const recommendedQuota = computeRecommendedQuota(enabledIds, [], {
-        maxCpuCores: hostCpuCores,
-        maxMemoryGb: maxMem,
-      });
-      sendJson(res, 200, {
-        ok: true,
-        packs,
-        presets: CAPABILITY_PRESETS,
-        enabledIds,
-        recommendedQuota,
-        currentQuota: systemPreferences.resourceQuota,
-        appliedQuota,
-        restartRequired: isQuotaRestartRequired(),
-        limits: {
-          maxCpuCores: hostCpuCores,
-          maxMemoryGb: maxMem,
-          hostCpuCores,
-          hostMemoryGb,
-        },
-      });
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/capabilities/install') {
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      if (!options.vm?.installCapabilities) {
-        sendJson(res, 501, { ok: false, error: 'Capability pack manager unavailable' });
-        return;
-      }
-      const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
-      const rawIds: string[] = [];
-      if (typeof body.id === 'string' && body.id.trim()) rawIds.push(body.id.trim());
-      if (Array.isArray(body.ids)) {
-        for (const v of body.ids) {
-          if (typeof v === 'string' && v.trim()) rawIds.push(v.trim());
-        }
-      }
-      const rawPresetIds: string[] = [];
-      if (typeof body.presetId === 'string' && body.presetId.trim()) rawPresetIds.push(body.presetId.trim());
-      if (Array.isArray(body.presetIds)) {
-        for (const v of body.presetIds) {
-          if (typeof v === 'string' && v.trim()) rawPresetIds.push(v.trim());
-        }
-      }
-      const resolved = resolveCapabilitySelection({ ids: rawIds, presetIds: rawPresetIds });
-      if (resolved.unknown.length > 0) {
-        sendJson(res, 400, {
-          ok: false,
-          error: `Unknown capability pack or preset: ${resolved.unknown.join(', ')}`,
-        });
-        return;
-      }
-      if (resolved.ids.length === 0) {
-        sendJson(res, 400, { ok: false, error: 'Provide at least one capability id or presetId' });
-        return;
-      }
-
-      const instRes = await options.vm.installCapabilities(resolved.ids);
-      const maxMem = Math.max(4, Math.floor(hostMemoryGb * 0.75));
-      const recommendedQuota = computeRecommendedQuota(resolved.ids, rawPresetIds, {
-        maxCpuCores: hostCpuCores,
-        maxMemoryGb: maxMem,
-      });
-
-      if (instRes.ok && body.applyRecommendedQuota === true && recommendedQuota) {
-        const nextCpu = Math.max(systemPreferences.resourceQuota.cpuCores, recommendedQuota.cpuCores);
-        const nextMem = Math.max(systemPreferences.resourceQuota.memoryGb, recommendedQuota.memoryGb);
-        if (
-          nextCpu !== systemPreferences.resourceQuota.cpuCores ||
-          nextMem !== systemPreferences.resourceQuota.memoryGb
-        ) {
-          saveSystemPreferences({
-            ...systemPreferences,
-            resourceQuota: { cpuCores: nextCpu, memoryGb: nextMem },
-          });
-        }
-      }
-
-      const vmStatus = options.vm ? await options.vm.status().catch(() => null) : null;
-      const inUse = computeCapabilitiesInUse(vmStatus?.apps ?? []);
-      const packs = buildCapabilityPackViews(instRes.packs ?? [], inUse);
-      const enabledIds = packs.filter((p) => p.installed).map((p) => p.id);
-
-      sendJson(res, instRes.ok ? 200 : 500, {
-        ok: instRes.ok,
-        ...(instRes.error ? { error: instRes.error } : {}),
-        ...(instRes.failedId ? { failedId: instRes.failedId } : {}),
-        installed: instRes.installed ?? [],
-        packs,
-        presets: CAPABILITY_PRESETS,
-        enabledIds,
-        recommendedQuota,
-        currentQuota: systemPreferences.resourceQuota,
-        appliedQuota,
-        restartRequired: isQuotaRestartRequired(),
-      });
-      return;
-    }
-
-    if (
-      (req.method === 'POST' && url.pathname === '/api/capabilities/uninstall') ||
-      (req.method === 'DELETE' && url.pathname === '/api/capabilities')
-    ) {
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      if (!options.vm?.uninstallCapability) {
-        sendJson(res, 501, { ok: false, error: 'Capability pack manager unavailable' });
-        return;
-      }
-      const body =
-        req.method === 'POST'
-          ? ((await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>)
-          : ({} as Record<string, unknown>);
-      const packId = (
-        (typeof body.id === 'string' ? body.id : '') ||
-        url.searchParams.get('id') ||
-        ''
-      ).trim();
-      const force = body.force === true || url.searchParams.get('force') === 'true';
-      if (!packId || !isCapabilityPackId(packId)) {
-        sendJson(res, 400, { ok: false, error: `Unknown capability pack: ${packId || '(empty)'}` });
-        return;
-      }
-      const vmStatus = options.vm ? await options.vm.status().catch(() => null) : null;
-      const inUse = computeCapabilitiesInUse(vmStatus?.apps ?? []);
-      const dependents = inUse[packId] ?? [];
-      if (dependents.length > 0 && !force) {
-        sendJson(res, 409, {
-          ok: false,
-          code: 'CAPABILITY_IN_USE',
-          error: `以下已安装应用依赖该能力包：${dependents.join('、')}`,
-          inUseBy: dependents,
-        });
-        return;
-      }
-      const rmRes = await options.vm.uninstallCapability(packId);
-      const packs = buildCapabilityPackViews(rmRes.packs ?? [], inUse);
-      const enabledIds = packs.filter((p) => p.installed).map((p) => p.id);
-      sendJson(res, rmRes.ok ? 200 : 500, {
-        ok: rmRes.ok,
-        ...(rmRes.error ? { error: rmRes.error } : {}),
-        removed: rmRes.removed ?? null,
-        packs,
-        presets: CAPABILITY_PRESETS,
-        enabledIds,
-        currentQuota: systemPreferences.resourceQuota,
-        appliedQuota,
-        restartRequired: isQuotaRestartRequired(),
-      });
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/space/ls') {
-      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
-      if (!spaceRoot) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      const rel = (url.searchParams.get('path') ?? '').replace(/^\/workspace\/?/, '').replace(/^\/+/, '');
-      try {
-        const target = resolveSafeSpacePath(spaceRoot, rel, getEffectiveSpaceRoots());
-        if (!existsSync(target) || !statSync(target).isDirectory()) {
-          sendJson(res, 404, { ok: false, error: 'Directory not found' });
-          return;
-        }
-        const rawEntries = readdirSync(target, { withFileTypes: true });
-        const entries = rawEntries
-          .filter((d) => !d.name.startsWith('.DS_Store'))
-          .map((d) => {
-            const full = join(target, d.name);
-            let size = 0;
-            let mtimeMs = 0;
-            try {
-              const st = statSync(full);
-              size = st.size;
-              mtimeMs = st.mtimeMs;
-            } catch {
-              // Ignore dangling symlinks
-            }
-            const relPath = rel ? `${rel.replace(/\/+$/, '')}/${d.name}` : d.name;
-            return {
-              name: d.name,
-              path: relPath,
-              isDirectory: d.isDirectory(),
-              size,
-              mtimeMs,
-              ext: d.isDirectory() ? '' : extname(d.name).toLowerCase(),
-            };
-          })
-          .sort((a, b) => {
-            if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
-            return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-          });
-        sendJson(res, 200, { ok: true, path: rel, entries });
-      } catch (err) {
-        sendJson(res, 403, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/space/text') {
-      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
-      if (!spaceRoot) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      const rel = normalizeSpaceRelPath(url.searchParams.get('path') ?? '');
-      if (!rel) {
-        sendJson(res, 400, { ok: false, error: 'path query parameter is required' });
-        return;
-      }
-      const result = readSafeSpaceText(spaceRoot, rel, getEffectiveSpaceRoots());
-      if (!result.ok) {
-        sendJson(res, result.status, {
-          ok: false,
-          code: result.code,
-          size: result.size,
-          limitBytes: result.limitBytes,
-          error: result.error,
-        });
-        return;
-      }
-      sendJson(res, 200, result);
-      return;
-    }
-
-    if (req.method === 'PUT' && url.pathname === '/api/space/text') {
-      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
-      if (!spaceRoot) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      try {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const rel = String(body.path ?? '').replace(/^\/workspace\/?/, '').replace(/^\/+/, '').trim();
-        const content = typeof body.content === 'string' ? body.content : '';
-        if (!rel) {
-          sendJson(res, 400, { ok: false, error: 'path is required' });
-          return;
-        }
-        if (Buffer.byteLength(content, 'utf8') > 2 * 1024 * 1024) {
-          sendJson(res, 413, { ok: false, error: 'Content exceeds 2 MB limit' });
-          return;
-        }
-        const target = resolveSafeSpacePath(spaceRoot, rel, getEffectiveSpaceRoots());
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, content, 'utf8');
-        const st = statSync(target);
-        sendJson(res, 200, { ok: true, path: rel, size: st.size, mtimeMs: st.mtimeMs });
-      } catch (err) {
-        const msg = (err as Error).message;
-        sendJson(res, msg.includes('escapes') ? 403 : 400, { ok: false, error: msg });
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/space/mkdir') {
-      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
-      if (!spaceRoot) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      try {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const rel = String(body.path ?? '').replace(/^\/workspace\/?/, '').replace(/^\/+/, '').trim();
-        if (!rel) {
-          sendJson(res, 400, { ok: false, error: 'path is required' });
-          return;
-        }
-        const target = resolveSafeSpacePath(spaceRoot, rel, getEffectiveSpaceRoots());
-        mkdirSync(target, { recursive: true });
-        sendJson(res, 200, { ok: true, path: rel });
-      } catch (err) {
-        const msg = (err as Error).message;
-        sendJson(res, msg.includes('escapes') ? 403 : 400, { ok: false, error: msg });
-      }
-      return;
-    }
-
-    if (req.method === 'DELETE' && url.pathname === '/api/space/entry') {
-      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
-      if (!spaceRoot) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      const rel = normalizeSpaceRelPath(url.searchParams.get('path') ?? '');
-      if (!rel) {
-        sendJson(res, 400, { ok: false, error: 'Cannot delete workspace root' });
-        return;
-      }
-      try {
-        const item = moveEntryToTrash(spaceRoot, rel, currentSpaceState.linkedFolders);
-        sendJson(res, 200, { ok: true, path: rel, trashed: true, item });
-      } catch (err) {
-        const status = typeof (err as { status?: unknown }).status === 'number'
-          ? ((err as { status: number }).status)
-          : 403;
-        sendJson(res, status, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/space/trash') {
-      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
-      if (!spaceRoot) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      sendJson(res, 200, { ok: true, items: listSpaceTrash(spaceRoot) });
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/space/trash/restore') {
-      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
-      if (!spaceRoot) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      try {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const id = typeof body.id === 'string' ? body.id.trim() : '';
-        const restored = restoreSpaceTrashItem(spaceRoot, id);
-        sendJson(res, 200, { ok: true, ...restored });
-      } catch (err) {
-        const status = typeof (err as { status?: unknown }).status === 'number'
-          ? ((err as { status: number }).status)
-          : 400;
-        sendJson(res, status, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'DELETE' && url.pathname === '/api/space/trash') {
-      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
-      if (!spaceRoot) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      try {
-        const emptyAll = url.searchParams.get('all') === '1' || url.searchParams.get('all') === 'true';
-        if (emptyAll) {
-          const result = emptySpaceTrash(spaceRoot);
-          sendJson(res, 200, { ok: true, ...result });
-          return;
-        }
-        const id = (url.searchParams.get('id') ?? '').trim();
-        const removed = permanentlyDeleteTrashItem(spaceRoot, id);
-        sendJson(res, 200, { ok: true, item: removed });
-      } catch (err) {
-        const status = typeof (err as { status?: unknown }).status === 'number'
-          ? ((err as { status: number }).status)
-          : 400;
-        sendJson(res, status, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/space/rename') {
-      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
-      if (!spaceRoot) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      try {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const from = typeof body.from === 'string' ? body.from : '';
-        const to = typeof body.to === 'string' ? body.to : '';
-        const result = renameSpaceEntry(spaceRoot, from, to, currentSpaceState.linkedFolders);
-        sendJson(res, 200, { ok: true, ...result });
-      } catch (err) {
-        const status = typeof (err as { status?: unknown }).status === 'number'
-          ? ((err as { status: number }).status)
-          : 400;
-        sendJson(res, status, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/space/extract') {
-      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
-      if (!spaceRoot) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      try {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const rel = typeof body.path === 'string' ? body.path : '';
-        const result = await extractSpaceArchive(spaceRoot, rel);
-        sendJson(res, 200, { ok: true, ...result });
-      } catch (err) {
-        const status = typeof (err as { status?: unknown }).status === 'number'
-          ? ((err as { status: number }).status)
-          : 400;
-        sendJson(res, status, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/space/install-file') {
-      const spaceRoot = currentSpaceState.spaceDir || options.workspaceDir || '';
-      if (!spaceRoot) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      if (!options.vm) {
-        sendJson(res, 501, { ok: false, error: '容器运行环境尚未就绪' });
-        return;
-      }
-      try {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const clean = normalizeSpaceRelPath(typeof body.path === 'string' ? body.path : '');
-        if (!clean || !isInstallableLinuxPackage(clean)) {
-          sendJson(res, 400, { ok: false, error: '该文件不是受支持的 Linux 安装包或归档' });
-          return;
-        }
-        const abs = resolveSafeSpacePath(spaceRoot, clean);
-        if (!existsSync(abs) || !statSync(abs).isFile()) {
-          sendJson(res, 404, { ok: false, error: '安装包文件不存在' });
-          return;
-        }
-        const launched = await options.vm.launchApp('foot', [
-          '--title',
-          'Hi0 App Installer',
-          '/usr/local/bin/hi0-app',
-          'install',
-          '--interactive',
-          '--launch',
-          `/workspace/${clean}`,
-        ]);
-        sendJson(res, launched.ok ? 200 : 400, launched);
-      } catch (err) {
-        sendJson(res, 403, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/space/shell') {
-      if (demoMode) {
-        sendDemoModeLocked(res);
-        return;
-      }
-      if (arbiter.getSnapshot().state === 'PAUSED') {
-        sendJson(res, 403, { ok: false, error: 'Session is paused' });
-        return;
-      }
-      if (!options.vm?.execShell) {
-        sendJson(res, 501, { ok: false, error: 'Container shell unavailable' });
-        return;
-      }
-      try {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const command = typeof body.command === 'string' ? body.command : '';
-        const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : '/workspace';
-        if (!command.trim()) {
-          sendJson(res, 400, { ok: false, error: 'command is required' });
-          return;
-        }
-        const result = await options.vm.execShell(command, {
-          cwd,
-          timeoutMs: 30_000,
-        });
-        sendJson(res, 200, { ok: true, ...result });
-      } catch (err) {
-        const e = err as Error & { statusCode?: number };
-        const status = typeof e?.statusCode === 'number' ? e.statusCode : 500;
-        sendJson(res, status, { ok: false, error: e instanceof Error ? e.message : String(err) });
-      }
-      return;
-    }
-
-    // Human User Profile (Identity) & Space Memory APIs for Settings -> User
-    interface HumanUserProfile {
-      displayName: string;
-      role: string;
-      avatarColor: string;
-      avatarDataUrl?: string;
-      bio: string;
-      preferences: string;
-      updatedAt: string;
-    }
-
-    const sanitizeAvatarDataUrl = (raw: unknown): string | undefined => {
-      if (raw === '') return '';
-      if (typeof raw !== 'string') return undefined;
-      const trimmed = raw.trim();
-      if (!trimmed) return '';
-      if (
-        trimmed.length <= 512 * 1024 &&
-        /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
-      ) {
-        return trimmed;
-      }
-      return undefined;
-    };
-
-    const resolveUserProfilePath = (): string => {
-      if (currentSpaceState.spaceDir) {
-        return join(currentSpaceState.spaceDir, '.hi0', 'user-profile.json');
-      }
-      if (options.baseDataDir) {
-        return join(resolve(options.baseDataDir), 'user-profile.json');
-      }
-      return join(osTmpdir(), 'hi0-user-profile.json');
-    };
-
-    const resolveUserMemoryPath = (): string => {
-      if (currentSpaceState.spaceDir) {
-        return join(currentSpaceState.spaceDir, '.hi0', 'user-memory.md');
-      }
-      if (options.baseDataDir) {
-        return join(resolve(options.baseDataDir), 'user-memory.md');
-      }
-      return join(osTmpdir(), 'hi0-user-memory.md');
-    };
-
-    const readUserProfile = (): HumanUserProfile => {
-      const defaultName = (() => {
-        try {
-          return osUserInfo().username || 'User';
-        } catch {
-          return 'User';
-        }
-      })();
-      const fallback: HumanUserProfile = {
-        displayName: defaultName,
-        role: '工作空间所有者',
-        avatarColor: '#3888f0',
-        bio: '',
-        preferences: '',
-        updatedAt: new Date(0).toISOString(),
-      };
-      const file = resolveUserProfilePath();
-      if (!existsSync(file)) return fallback;
-      try {
-        const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<HumanUserProfile>;
-        return {
-          displayName:
-            typeof parsed.displayName === 'string' && parsed.displayName.trim()
-              ? parsed.displayName.trim().slice(0, 48)
-              : fallback.displayName,
-          role:
-            typeof parsed.role === 'string' && parsed.role.trim()
-              ? parsed.role.trim().slice(0, 48)
-              : fallback.role,
-          avatarColor:
-            typeof parsed.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.avatarColor)
-              ? parsed.avatarColor
-              : fallback.avatarColor,
-          ...(sanitizeAvatarDataUrl(parsed.avatarDataUrl)
-            ? { avatarDataUrl: sanitizeAvatarDataUrl(parsed.avatarDataUrl) }
-            : {}),
-          bio: typeof parsed.bio === 'string' ? parsed.bio.slice(0, 600) : '',
-          preferences: typeof parsed.preferences === 'string' ? parsed.preferences.slice(0, 1200) : '',
-          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : fallback.updatedAt,
-        };
-      } catch {
-        return fallback;
-      }
-    };
-
-    if (req.method === 'GET' && url.pathname === '/api/user/profile') {
-      const profile = readUserProfile();
-      const memPath = resolveUserMemoryPath();
-      let memory = '';
-      if (existsSync(memPath)) {
-        try {
-          memory = readFileSync(memPath, 'utf8');
-        } catch {
-          memory = '';
-        }
-      }
-      sendJson(res, 200, { ok: true, profile, memory });
-      return;
-    }
-
-    if (req.method === 'PUT' && url.pathname === '/api/user/profile') {
-      try {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const current = readUserProfile();
-        const next: HumanUserProfile = {
-          displayName:
-            typeof body.displayName === 'string' && body.displayName.trim()
-              ? body.displayName.trim().slice(0, 48)
-              : current.displayName,
-          role:
-            typeof body.role === 'string' && body.role.trim()
-              ? body.role.trim().slice(0, 48)
-              : current.role,
-          avatarColor:
-            typeof body.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.avatarColor)
-              ? body.avatarColor
-              : current.avatarColor,
-          ...(() => {
-            const nextAvatar = sanitizeAvatarDataUrl(body.avatarDataUrl);
-            if (nextAvatar === undefined) {
-              return current.avatarDataUrl ? { avatarDataUrl: current.avatarDataUrl } : {};
-            }
-            return nextAvatar ? { avatarDataUrl: nextAvatar } : {};
-          })(),
-          bio: typeof body.bio === 'string' ? body.bio.slice(0, 600) : current.bio,
-          preferences:
-            typeof body.preferences === 'string'
-              ? body.preferences.slice(0, 1200)
-              : current.preferences,
-          updatedAt: new Date().toISOString(),
-        };
-        const file = resolveUserProfilePath();
-        mkdirSync(dirname(file), { recursive: true });
-        writeFileSync(file, JSON.stringify(next, null, 2), 'utf8');
-        sendJson(res, 200, { ok: true, profile: next });
-      } catch (err) {
-        sendJson(res, 400, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'PUT' && url.pathname === '/api/user/memory') {
-      try {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const memory = typeof body.memory === 'string' ? body.memory.slice(0, 24_000) : '';
-        const memPath = resolveUserMemoryPath();
-        mkdirSync(dirname(memPath), { recursive: true });
-        writeFileSync(memPath, memory, 'utf8');
-        sendJson(res, 200, { ok: true, memory });
-      } catch (err) {
-        sendJson(res, 400, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/space/thumb') {
-      if (!currentSpaceState.spaceDir) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      const rel = url.searchParams.get('path') ?? '';
-      if (!rel.trim()) {
-        sendJson(res, 400, { ok: false, error: 'path query parameter is required' });
-        return;
-      }
-      const rawW = Number(url.searchParams.get('w') ?? 360);
-      const maxDim = Number.isFinite(rawW) ? Math.max(120, Math.min(720, Math.round(rawW))) : 360;
-      try {
-        const target = resolveSafeSpacePath(
-          currentSpaceState.spaceDir,
-          rel,
-          getEffectiveSpaceRoots(),
-        );
-        if (!existsSync(target) || !statSync(target).isFile()) {
-          sendJson(res, 404, { ok: false, error: 'File not found' });
-          return;
-        }
-        const st = statSync(target);
-        const etag = `"thumb-${Math.round(st.mtimeMs)}-${st.size}-${maxDim}"`;
-        if (req.headers['if-none-match'] === etag) {
-          res.writeHead(304, { ETag: etag, 'Cache-Control': 'public, max-age=31536000, immutable' });
-          res.end();
-          return;
-        }
-        const ext = extname(target).toLowerCase();
-        const SAFE_THUMB_EXTS = new Set([
-          '.png',
-          '.jpg',
-          '.jpeg',
-          '.webp',
-          '.gif',
-          '.bmp',
-          '.tiff',
-          '.tif',
-          '.avif',
-          '.ico',
-        ]);
-        if (!SAFE_THUMB_EXTS.has(ext)) {
-          sendJson(res, 415, { ok: false, error: 'Unsupported thumbnail file type' });
-          return;
-        }
-        const thumbCapable =
-          process.platform === 'darwin' &&
-          st.size > 48 * 1024 &&
-          ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tiff', '.tif'].includes(ext);
-
-        let servePath = target;
-        let serveMime = lookupMimeType(target);
-        if (thumbCapable) {
-          const thumbDir = options.baseDataDir
-            ? join(resolve(options.baseDataDir), 'thumb-cache')
-            : join(osTmpdir(), 'hi0-thumb-cache');
-          mkdirSync(thumbDir, { recursive: true });
-          const hash = createHash('sha1')
-            .update(`${target}:${Math.round(st.mtimeMs)}:${st.size}:${maxDim}`)
-            .digest('hex');
-          const outExt = ext === '.jpg' || ext === '.jpeg' ? 'jpg' : 'png';
-          const cachedPath = join(thumbDir, `${hash}.${outExt}`);
-          if (!existsSync(cachedPath)) {
-            try {
-              await execFileAsync('sips', ['-Z', String(maxDim), target, '--out', cachedPath], {
-                timeout: 4_000,
-              });
-            } catch {
-              // Fall back to original file
-            }
-          }
-          if (existsSync(cachedPath)) {
-            servePath = cachedPath;
-            serveMime = outExt === 'jpg' ? 'image/jpeg' : 'image/png';
-          }
-        }
-        const outStat = statSync(servePath);
-        res.writeHead(200, {
-          'Content-Type': serveMime,
-          'Content-Length': outStat.size,
-          'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': "default-src 'none'; sandbox",
-          ETag: etag,
-          'Cache-Control': url.searchParams.has('t')
-            ? 'public, max-age=31536000, immutable'
-            : 'private, max-age=60',
-        });
-        createReadStream(servePath).pipe(res);
-      } catch (err) {
-        sendJson(res, 403, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/space/file') {
-      if (!currentSpaceState.spaceDir) {
-        sendJson(res, 404, { ok: false, error: 'Space directory is not configured' });
-        return;
-      }
-      const rel = url.searchParams.get('path') ?? '';
-      if (!rel.trim()) {
-        sendJson(res, 400, { ok: false, error: 'path query parameter is required' });
-        return;
-      }
-      try {
-        const target = resolveSafeSpacePath(
-          currentSpaceState.spaceDir,
-          rel,
-          getEffectiveSpaceRoots(),
-        );
-        if (!existsSync(target) || !statSync(target).isFile()) {
-          sendJson(res, 404, { ok: false, error: 'File not found' });
-          return;
-        }
-        const st = statSync(target);
-        const wantDownload = url.searchParams.get('download') === '1';
-        const etag = `"file-${Math.round(st.mtimeMs)}-${st.size}"`;
-        if (!wantDownload && req.headers['if-none-match'] === etag) {
-          res.writeHead(304, { ETag: etag, 'Cache-Control': 'private, max-age=30' });
-          res.end();
-          return;
-        }
-        const contentType = lookupMimeType(target);
-        const fileExt = extname(target).toLowerCase();
-        const isInteractiveHtml =
-          fileExt === '.html' ||
-          fileExt === '.htm' ||
-          fileExt === '.xhtml' ||
-          fileExt === '.mhtml' ||
-          fileExt === '.mht' ||
-          contentType.startsWith('text/html') ||
-          contentType.startsWith('application/xhtml+xml');
-        const isStaticMarkup =
-          fileExt === '.svg' ||
-          fileExt === '.svgz' ||
-          fileExt === '.xml' ||
-          fileExt === '.xsl' ||
-          fileExt === '.xslt' ||
-          contentType.startsWith('image/svg+xml') ||
-          contentType.startsWith('application/xml') ||
-          contentType.startsWith('text/xml');
-        const isPdf = fileExt === '.pdf' || contentType.startsWith('application/pdf');
-        const pdfFrameAncestors = frameAncestorsHeader ?? "frame-ancestors 'self'";
-        const cspHeader = wantDownload
-          ? undefined
-          : isInteractiveHtml
-            ? 'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox'
-            : isStaticMarkup
-              ? "default-src 'none'; sandbox"
-              : isPdf
-                ? `default-src 'none'; object-src 'self'; script-src 'none'; base-uri 'none'; form-action 'none'; ${pdfFrameAncestors}`
-                : undefined;
-        const safeDownloadName = basename(target).replace(/[\r\n"\\]/g, '_') || 'download';
-        const asciiDownloadName = safeDownloadName.replace(/[^\x20-\x7e]/g, '_') || 'download';
-        res.writeHead(200, {
-          'Content-Type': contentType,
-          'Content-Length': st.size,
-          'X-Content-Type-Options': 'nosniff',
-          ...(wantDownload
-            ? {
-                'Content-Disposition': `attachment; filename="${asciiDownloadName}"; filename*=UTF-8''${encodeURIComponent(safeDownloadName)}`,
-              }
-            : {}),
-          ...(cspHeader ? { 'Content-Security-Policy': cspHeader } : {}),
-          ETag: etag,
-          'Cache-Control':
-            !wantDownload && url.searchParams.has('t')
-              ? 'private, max-age=300'
-              : 'no-store',
-        });
-        createReadStream(target).pipe(res);
-      } catch (err) {
-        sendJson(res, 403, { ok: false, error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname.startsWith('/api/space/preview/')) {
-      const rawPreviewPath = url.pathname.slice('/api/space/preview/'.length);
-      let rel = '';
-      try {
-        rel = rawPreviewPath
-          .split('/')
-          .map((seg) => decodeURIComponent(seg))
-          .join('/');
-      } catch {
-        sendJson(res, 400, { ok: false, error: 'Malformed preview path' });
-        return;
-      }
-      if (!rel.trim()) {
-        sendJson(res, 400, { ok: false, error: 'Preview path is required' });
-        return;
-      }
-      try {
-        const target = resolveSafeSpacePath(
-          currentSpaceState.spaceDir,
-          rel,
-          getEffectiveSpaceRoots(),
-        );
-        if (!existsSync(target) || !statSync(target).isFile()) {
-          sendJson(res, 404, { ok: false, error: 'File not found' });
-          return;
-        }
-        const st = statSync(target);
-        const contentType = lookupMimeType(target);
-        const fileExt = extname(target).toLowerCase();
-        const isInteractiveHtml =
-          fileExt === '.html' ||
-          fileExt === '.htm' ||
-          fileExt === '.xhtml' ||
-          fileExt === '.mhtml' ||
-          fileExt === '.mht' ||
-          contentType.startsWith('text/html') ||
-          contentType.startsWith('application/xhtml+xml');
-        const isStaticMarkup =
-          fileExt === '.svg' ||
-          fileExt === '.svgz' ||
-          fileExt === '.xml' ||
-          fileExt === '.xsl' ||
-          fileExt === '.xslt' ||
-          contentType.startsWith('image/svg+xml') ||
-          contentType.startsWith('application/xml') ||
-          contentType.startsWith('text/xml');
-        const isPdf = fileExt === '.pdf' || contentType.startsWith('application/pdf');
-        const pdfFrameAncestors = frameAncestorsHeader ?? "frame-ancestors 'self'";
-        const cspHeader = isInteractiveHtml
-          ? 'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox'
-          : isStaticMarkup
-            ? "default-src 'none'; sandbox"
-            : isPdf
-              ? `default-src 'none'; object-src 'self'; script-src 'none'; base-uri 'none'; form-action 'none'; ${pdfFrameAncestors}`
-              : undefined;
-        const canInjectLinkHelper =
-          (fileExt === '.html' || fileExt === '.htm' || contentType.startsWith('text/html')) &&
-          st.size <= 15 * 1024 * 1024;
-        if (canInjectLinkHelper) {
-          const linkScript =
-            "<script>(function(){if(window.__hi0PreviewLinks)return;window.__hi0PreviewLinks=true;document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;var raw=(a.getAttribute('href')||'').trim();if(!raw||raw.charAt(0)==='#')return;try{var base=new URL(window.location.href);var u=new URL(raw,base);if((u.protocol==='http:'||u.protocol==='https:')&&u.host!==base.host){e.preventDefault();window.open(u.href,'_blank','noopener,noreferrer');}}catch(_){}},true);})();</script>";
-          let html = readFileSync(target, 'utf8');
-          if (/<\/body>/i.test(html)) {
-            html = html.replace(/<\/body>/i, `${linkScript}</body>`);
-          } else if (/<head[^>]*>/i.test(html)) {
-            html = html.replace(/<head[^>]*>/i, (m) => `${m}${linkScript}`);
-          } else {
-            html = `${linkScript}${html}`;
-          }
-          const body = Buffer.from(html, 'utf8');
-          res.writeHead(200, {
-            'Content-Type': contentType,
-            'Content-Length': body.length,
-            'X-Content-Type-Options': 'nosniff',
-            ...(cspHeader ? { 'Content-Security-Policy': cspHeader } : {}),
-            'Cache-Control': 'no-store',
-          });
-          res.end(body);
-          return;
-        }
-        res.writeHead(200, {
-          'Content-Type': contentType,
-          'Content-Length': st.size,
-          'X-Content-Type-Options': 'nosniff',
-          ...(cspHeader ? { 'Content-Security-Policy': cspHeader } : {}),
-          'Cache-Control': 'no-store',
-        });
-        createReadStream(target).pipe(res);
-      } catch (err) {
-        sendJson(res, 403, { ok: false, error: (err as Error).message });
-      }
+    if (await handleSpaceRoutes(req, res, url)) {
       return;
     }
 
     if (
       url.pathname.startsWith('/api/agent/') &&
-      url.pathname !== '/api/agent/preview.png' &&
-      url.pathname !== '/api/agent/screenshot.png' &&
       url.pathname !== '/api/agent/stage' &&
       url.pathname !== '/api/agent/stage/focus' &&
       url.pathname !== '/api/agent/window-preview.png' &&
@@ -7700,13 +4005,9 @@ export async function createHubServer(options: HubServerOptions = {}) {
         const requestedMode = body.mode === 'external_ready' ? 'external_ready' : 'builtin_resumed';
         const snap = arbiter.getSnapshot();
         if (requestedMode === 'external_ready') {
-          const clientId = snap.controllerClientId ?? lastHumanClientId;
+          const clientId = snap.controllerClientId ?? getLastHumanClientId();
           if (hasWaitingExternalTakeover()) {
-            // An external MCP agent (e.g. Grok Build / Claude Code / Codex / Cursor) is
-            // actively awaiting human_takeover: wipe guest clipboard first, return control,
-            // and immediately wake the blocked tool call so it resumes seamlessly.
             const { clipboardCleared } = await performHumanHandback(clientId, true, note);
-            broadcastAgentEvent({ type: 'agent.handoff', active: false });
             sendJson(res, 200, {
               ok: true,
               mode: 'external_resumed',
@@ -7714,14 +4015,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
               control: arbiter.getSnapshot(),
             });
           } else {
-            // Non-blocking external takeover (agent already ended its turn): wipe guest
-            // clipboard and unlock desktop so its next MCP call seamlessly acquires control.
             const clipboardCleared = await wipeGuestClipboard();
             if (snap.state === 'AWAITING_HUMAN' || (snap.state === 'HUMAN_TAKEOVER' && snap.locked)) {
               arbiter.takeover(clientId, { locked: false });
               broadcastControlEvent(makeStateEvent());
             }
-            broadcastAgentEvent({ type: 'agent.handoff', active: false });
             sendJson(res, 200, {
               ok: true,
               mode: 'external_ready',
@@ -7732,7 +4030,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
         } else {
           const clipboardCleared = await wipeGuestClipboard();
           if (snap.state === 'HUMAN_TAKEOVER' || snap.state === 'AWAITING_HUMAN') {
-            const clientId = snap.controllerClientId ?? lastHumanClientId;
+            const clientId = snap.controllerClientId ?? getLastHumanClientId();
             arbiter.handback(clientId, { clearClipboard: true });
             if (shadow) {
               void shadow.ensureConnected().catch(() => null);
@@ -7742,7 +4040,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
           if (hasWaitingExternalTakeover()) {
             resolveHandbackWaiters({ handedBack: true, note, clipboardCleared });
           }
-          broadcastAgentEvent({ type: 'agent.handoff', active: false });
           sendJson(res, 200, {
             ok: true,
             mode: 'builtin_resumed',
@@ -7881,57 +4178,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
-    if (req.method === 'GET' && url.pathname === '/api/agent/screenshot.png') {
-      if (!shadow) {
-        sendJson(res, 404, { ok: false, error: '当前没有运行中的桌面画面可截取' });
-        return;
-      }
-      try {
-        await shadow.ensureConnected(3000);
-        const png = await shadow.getPreviewPng();
-        if (!png || png.length === 0) {
-          sendJson(res, 404, { ok: false, error: '当前桌面没有打开的应用窗口可截取' });
-          return;
-        }
-        res.writeHead(200, {
-          'Content-Type': 'image/png',
-          'Content-Length': png.length,
-          'Cache-Control': 'no-store',
-        });
-        res.end(png);
-      } catch {
-        sendJson(res, 503, { ok: false, error: '暂时无法获取桌面截图，请稍后重试' });
-      }
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/agent/preview.png') {
-      if (!shadow || arbiter.getSnapshot().state !== 'AGENT_CONTROL') {
-        res.writeHead(204);
-        res.end();
-        return;
-      }
-      try {
-        await shadow.ensureConnected();
-        const png = await shadow.getPreviewPng();
-        if (!png) {
-          res.writeHead(204);
-          res.end();
-          return;
-        }
-        res.writeHead(200, {
-          'Content-Type': 'image/png',
-          'Content-Length': png.length,
-          'Cache-Control': 'no-store',
-        });
-        res.end(png);
-      } catch {
-        res.writeHead(204);
-        res.end();
-      }
-      return;
-    }
-
     if (staticDir && req.method === 'GET') {
       const reqPath = url.pathname === '/' ? '/index.html' : url.pathname;
       const safeRel = normalize(reqPath).replace(/^(\.\.(\/|\\|$))+/, '');
@@ -7962,7 +4208,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
                 }
             : {}),
         });
-        createReadStream(filePath).pipe(res);
+        pipeline(createReadStream(filePath), res, () => {});
         return;
       }
     }
@@ -7989,7 +4235,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
 
   const controlWss = new WebSocketServer({ noServer: true });
   const displayWss = new WebSocketServer({ noServer: true });
-  const agentWss = new WebSocketServer({ noServer: true });
   const activityWss = new WebSocketServer({ noServer: true });
   const mcpViewerWss = new WebSocketServer({ noServer: true });
 
@@ -8012,16 +4257,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
     );
     ws.on('close', () => {
       activityClients.delete(ws);
-    });
-  });
-
-  agentWss.on('connection', (ws) => {
-    ws.on('error', () => {
-      agentClients.delete(ws);
-    });
-    agentClients.add(ws);
-    ws.on('close', () => {
-      agentClients.delete(ws);
     });
   });
 
@@ -8155,6 +4390,26 @@ export async function createHubServer(options: HubServerOptions = {}) {
       return;
     }
 
+    if (url.pathname.startsWith('/api/mcp-app-proxy/frame/')) {
+      const handlePresentUpgrade = (
+        mcpPresent as unknown as {
+          handleWsUpgrade?: (
+            req: IncomingMessage,
+            socket: Duplex,
+            head: Buffer,
+            url: URL,
+          ) => boolean | Promise<boolean>;
+        }
+      ).handleWsUpgrade;
+      if (typeof handlePresentUpgrade === 'function') {
+        void handlePresentUpgrade.call(mcpPresent, req, socket, head, url);
+        return;
+      }
+      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
     if (!isAllowedOrigin(req.headers.origin, actualPort ?? port, extraAllowedOrigins)) {
       console.error(
         `[hi0-hub] WS upgrade rejected 403 host=${String(req.headers.host)} origin=${String(req.headers.origin)}`,
@@ -8174,13 +4429,6 @@ export async function createHubServer(options: HubServerOptions = {}) {
       console.log(`[hi0-hub] WS upgrade /ws/display origin=${String(req.headers.origin)}`);
       displayWss.handleUpgrade(req, socket, head, (ws) => {
         displayWss.emit('connection', ws, req);
-      });
-      return;
-    }
-    if (url.pathname === '/ws/agent') {
-      console.log(`[hi0-hub] WS upgrade /ws/agent origin=${String(req.headers.origin)}`);
-      agentWss.handleUpgrade(req, socket, head, (ws) => {
-        agentWss.emit('connection', ws, req);
       });
       return;
     }
@@ -8209,7 +4457,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
     );
   }
 
-  if (!demoMode && (options.vm || options.hostHomeDir)) {
+  if (!demoMode && (options.hostHomeDir || (port !== 0 && options.vm))) {
     try {
       syncOsUsersWithHostMcpClients();
     } catch {
@@ -8245,8 +4493,7 @@ export async function createHubServer(options: HubServerOptions = {}) {
       demoDirector?.stop();
       abortActiveCodeModeRuns();
       codeModeDispatcher?.close();
-      clearExternalAgentIdleTimer();
-      resolveHandbackWaiters({ handedBack: false, cancelled: true, clipboardCleared: false });
+      controlCoordinator.dispose();
       cancelAllPendingFolderLinkRequests('Hub server closing', false);
       shellRuns.dispose();
       mcpPresent.dispose();
@@ -8256,12 +4503,11 @@ export async function createHubServer(options: HubServerOptions = {}) {
       await hostFsRelay.stop();
       await traceRecorder.flush();
       shadow?.disconnect();
+      shutdownJpegWorker();
       displayMux.close();
       mcpAppLive.closeAll();
-      for (const client of agentClients) client.close();
       for (const client of controlClients) client.close();
       for (const client of activityClients) client.close();
-      agentWss.close();
       controlWss.close();
       displayWss.close();
       activityWss.close();

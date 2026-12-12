@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ControlState } from '@hi0/protocol';
 import type { WebSocket } from 'ws';
-import type { InputArbiter } from './index.js';
+import type { InputArbiter } from './arbiter.js';
 import {
   HI0_MCP_PRESENT_RESOURCE_URI,
   HI0_PRESENT_RPC_TOOL_DEFINITION,
@@ -91,6 +91,7 @@ const APP_ONLY_TOOL_DEFINITIONS: readonly McpAppToolListItem[] = [
         quality: { type: 'number' },
         theme: { type: 'string', enum: ['dark', 'light'] },
         windowId: { type: 'string' },
+        viewerToken: { type: 'string' },
       },
       additionalProperties: false,
     },
@@ -544,9 +545,60 @@ export interface McpAppStateSnapshot {
 
 export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
   const activeSockets = new Set<WebSocket>();
+  const VM_STATUS_CACHE_TTL_MS = 3_000;
+  let cachedVmStatus: {
+    at: number;
+    status: VmStatus | null;
+    state: ControlState;
+    epoch: number;
+    locked: boolean;
+  } | null = null;
+  let vmStatusInFlight: Promise<VmStatus | null> | null = null;
 
-  const buildViewerMeta = (sessionKey: string, userId: string): McpViewerMeta => {
-    const grant = deps.grantStore.issue(sessionKey, userId);
+  const invalidateVmStatusCache = (): void => {
+    cachedVmStatus = null;
+  };
+
+  const getCachedVmStatus = async (snap: {
+    state: ControlState;
+    epoch: number;
+    locked: boolean;
+  }): Promise<VmStatus | null> => {
+    if (!deps.vm) return null;
+    const now = Date.now();
+    if (
+      cachedVmStatus &&
+      now - cachedVmStatus.at < VM_STATUS_CACHE_TTL_MS &&
+      cachedVmStatus.state === snap.state &&
+      cachedVmStatus.epoch === snap.epoch &&
+      cachedVmStatus.locked === snap.locked
+    ) {
+      return cachedVmStatus.status;
+    }
+    if (vmStatusInFlight) {
+      return vmStatusInFlight;
+    }
+    const reqSnap = { state: snap.state, epoch: snap.epoch, locked: snap.locked };
+    vmStatusInFlight = deps.vm
+      .status()
+      .catch(() => null)
+      .then((st) => {
+        cachedVmStatus = {
+          at: Date.now(),
+          status: st,
+          state: reqSnap.state,
+          epoch: reqSnap.epoch,
+          locked: reqSnap.locked,
+        };
+        return st;
+      })
+      .finally(() => {
+        vmStatusInFlight = null;
+      });
+    return vmStatusInFlight;
+  };
+
+  const toViewerMeta = (grant: McpViewerGrant): McpViewerMeta => {
     const { httpOrigin, wsOrigin } = resolveMcpAppCspDomains(deps.getHttpOrigin());
     const snap = deps.arbiter.getSnapshot();
     return {
@@ -559,9 +611,33 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     };
   };
 
+  const buildViewerMeta = (sessionKey: string, userId: string): McpViewerMeta => {
+    const grant = deps.grantStore.issue(sessionKey, userId);
+    return toViewerMeta(grant);
+  };
+
+  const captureShadowFrame = async (opts: {
+    windowKey: string | null;
+    quality: number;
+    matteTheme: 'dark' | 'light';
+  }) => {
+    if (!deps.shadow) return null;
+    const maybeAsync = (
+      deps.shadow as ShadowCompositor & {
+        captureActiveWindowJpegAsync?: (
+          options: typeof opts,
+        ) => Promise<ReturnType<ShadowCompositor['captureActiveWindowJpeg']>>;
+      }
+    ).captureActiveWindowJpegAsync;
+    if (typeof maybeAsync === 'function') {
+      return await maybeAsync.call(deps.shadow, opts);
+    }
+    return deps.shadow.captureActiveWindowJpeg(opts);
+  };
+
   const buildStateSnapshot = async (): Promise<McpAppStateSnapshot> => {
     const snap = deps.arbiter.getSnapshot();
-    const vmSt = deps.vm ? await deps.vm.status().catch(() => null) : null;
+    const vmSt = await getCachedVmStatus(snap);
     const viewport = deps.shadow?.getViewport() ?? { width: 1280, height: 800 };
     const stageSnap = deps.shadow?.getStageSnapshot();
     const windows: ViewerWindowBadge[] = (stageSnap?.windows ?? [])
@@ -595,6 +671,14 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     };
   };
 
+  const canViewerAccessLiveStage = (clientId: string): boolean => {
+    const snap = deps.arbiter.getSnapshot();
+    if (snap.state === 'PAUSED') return false;
+    if (snap.state === 'AGENT_CONTROL') return true;
+    if (snap.state === 'HUMAN_TAKEOVER' && snap.idleYielded) return true;
+    return snap.controllerClientId === null || snap.controllerClientId === clientId;
+  };
+
   const dispatchTakeoverGatedInput = async (
     input: Record<string, unknown>,
     clientId: string,
@@ -605,15 +689,17 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     if (!isLockedTakeover && !isAwaitingHuman) {
       return { ok: false, error: 'TAKEOVER_REQUIRED: Click Take Over before sending input.' };
     }
-    if (
-      snap.controllerClientId === null ||
-      (snap.controllerClientId !== clientId && snap.controllerClientId.startsWith('mcp-app:'))
-    ) {
+    if (snap.controllerClientId === null) {
       try {
         deps.arbiter.attachHumanController(clientId);
       } catch {
-        // Ignore if state transitioned concurrently
+        return { ok: false, error: 'TAKEOVER_REQUIRED: Unable to attach human controller.' };
       }
+    } else if (snap.controllerClientId !== clientId) {
+      return {
+        ok: false,
+        error: 'CONTROL_NOT_OWNED: Another human controller holds active takeover.',
+      };
     }
     if (!deps.shadow) {
       return { ok: false, error: 'Display compositor is not connected.' };
@@ -663,11 +749,55 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     clientId: string,
     windowId?: string,
   ): Promise<{ ok: boolean; state: McpAppStateSnapshot; error?: string }> => {
+    const snap = deps.arbiter.getSnapshot();
     if (action === 'takeover') {
+      if (
+        snap.state === 'HUMAN_TAKEOVER' &&
+        snap.locked &&
+        snap.controllerClientId !== null &&
+        snap.controllerClientId !== clientId
+      ) {
+        return {
+          ok: false,
+          state: await buildStateSnapshot(),
+          error: 'CONTROL_NOT_OWNED: Another human controller holds active takeover.',
+        };
+      }
+      invalidateVmStatusCache();
       deps.performHumanTakeover(clientId, true);
     } else if (action === 'handback') {
-      await deps.performHumanHandback(clientId, true);
+      if (snap.state !== 'HUMAN_TAKEOVER' && snap.state !== 'AWAITING_HUMAN') {
+        return {
+          ok: false,
+          state: await buildStateSnapshot(),
+          error: `INVALID_CONTROL_STATE: Cannot hand back from ${snap.state}.`,
+        };
+      }
+      if (snap.controllerClientId !== null && snap.controllerClientId !== clientId) {
+        return {
+          ok: false,
+          state: await buildStateSnapshot(),
+          error: 'CONTROL_NOT_OWNED: Viewer does not hold active human takeover.',
+        };
+      }
+      invalidateVmStatusCache();
+      try {
+        await deps.performHumanHandback(clientId, true);
+      } catch (err) {
+        return {
+          ok: false,
+          state: await buildStateSnapshot(),
+          error: `CONTROL_NOT_OWNED: ${(err as Error).message}`,
+        };
+      }
     } else if (action === 'focus_window') {
+      if (!canViewerAccessLiveStage(clientId)) {
+        return {
+          ok: false,
+          state: await buildStateSnapshot(),
+          error: 'HUMAN_IN_CONTROL: Another human controller holds active takeover.',
+        };
+      }
       if (deps.shadow && windowId) {
         await deps.shadow.windowAction({ windowId }, 'focus').catch(() => undefined);
       }
@@ -691,10 +821,40 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     structuredContent: Record<string, unknown>;
     _meta: Record<string, unknown>;
   }> => {
-    const viewerMeta = buildViewerMeta(ctx.sessionKey, ctx.userId);
-    const clientId = `mcp-app:${ctx.userId}`;
+    const rawToken = typeof args.viewerToken === 'string' ? args.viewerToken.trim() : '';
+    const grant = deps.grantStore.validate(rawToken);
+    if (!grant || (ctx.userId && grant.userId !== ctx.userId)) {
+      const errPayload = {
+        ok: false,
+        error: 'INVALID_VIEWER_TOKEN: Scoped MCP App viewer token required.',
+      };
+      return {
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify(errPayload) }],
+        structuredContent: errPayload,
+        _meta: {},
+      };
+    }
+
+    const viewerMeta = toViewerMeta(grant);
+    const clientId = `mcp-app:${grant.userId}`;
 
     if (toolName === 'hi0_app_frame') {
+      if (!canViewerAccessLiveStage(clientId)) {
+        const state = await buildStateSnapshot();
+        const errPayload = {
+          ok: false,
+          error: 'HUMAN_IN_CONTROL: Live desktop frame capture blocked while another human controller holds takeover.',
+          state,
+        };
+        return {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify(errPayload) }],
+          structuredContent: errPayload,
+          _meta: { 'hi0/viewer': viewerMeta },
+        };
+      }
+
       const sinceSeq = typeof args.sinceSeq === 'number' && Number.isFinite(args.sinceSeq) ? args.sinceSeq : -1;
       const quality = typeof args.quality === 'number' && Number.isFinite(args.quality) ? args.quality : 72;
 
@@ -722,12 +882,11 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
 
       const theme = args.theme === 'light' ? 'light' : 'dark';
       const requestedWindowId = typeof args.windowId === 'string' && args.windowId ? args.windowId : null;
-      const frame =
-        deps.shadow?.captureActiveWindowJpeg({
-          windowKey: requestedWindowId,
-          quality,
-          matteTheme: theme,
-        }) ?? null;
+      const frame = await captureShadowFrame({
+        windowKey: requestedWindowId,
+        quality,
+        matteTheme: theme,
+      });
       const payload = {
         ok: true,
         unchanged: false,
@@ -750,23 +909,10 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     }
 
     if (toolName === 'hi0_app_control') {
-      const viewerToken = typeof args.viewerToken === 'string' ? args.viewerToken : undefined;
-      if (!deps.grantStore.validate(viewerToken)) {
-        const errPayload = {
-          ok: false,
-          error: 'INVALID_VIEWER_TOKEN: Scoped MCP App viewer token required.',
-        };
-        return {
-          isError: true,
-          content: [{ type: 'text', text: JSON.stringify(errPayload) }],
-          structuredContent: errPayload,
-          _meta: {},
-        };
-      }
       const action = typeof args.action === 'string' ? args.action : '';
       const windowId = typeof args.windowId === 'string' ? args.windowId : undefined;
       const res = await applyControlAction(action, clientId, windowId);
-      const nextViewerMeta = buildViewerMeta(ctx.sessionKey, ctx.userId);
+      const nextViewerMeta = toViewerMeta(grant);
       return {
         isError: !res.ok,
         content: [{ type: 'text', text: JSON.stringify(res) }],
@@ -776,19 +922,6 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     }
 
     // hi0_app_input
-    const viewerToken = typeof args.viewerToken === 'string' ? args.viewerToken : undefined;
-    if (!deps.grantStore.validate(viewerToken)) {
-      const errPayload = {
-        ok: false,
-        error: 'INVALID_VIEWER_TOKEN: Scoped MCP App viewer token required.',
-      };
-      return {
-        isError: true,
-        content: [{ type: 'text', text: JSON.stringify(errPayload) }],
-        structuredContent: errPayload,
-        _meta: {},
-      };
-    }
     const res = await dispatchTakeoverGatedInput(args, clientId);
     return {
       isError: !res.ok,
@@ -892,8 +1025,8 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
           .map((w) => `${w.id}@${w.x},${w.y},${w.width}x${w.height}:${w.focused ? 1 : 0}`)
           .join('|');
         const frameSig = `${seq}:${targetWindowId ?? ''}:${winKey}:${matteTheme}`;
-        if ((forceFrame || frameSig !== lastFrameSig) && ws.bufferedAmount < 512 * 1024) {
-          const captured = deps.shadow.captureActiveWindowJpeg({
+        if ((forceFrame || frameSig !== lastFrameSig) && ws.bufferedAmount < 512 * 1024 && canViewerAccessLiveStage(clientId)) {
+          const captured = await captureShadowFrame({
             windowKey: targetWindowId,
             quality: 78,
             matteTheme,
@@ -1001,6 +1134,7 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     structuredContent: Record<string, unknown>;
     _meta: Record<string, unknown>;
   }> => {
+    invalidateVmStatusCache();
     const state = await buildStateSnapshot();
     const viewerMeta = buildViewerMeta(ctx.sessionKey, ctx.userId);
     const payload = { ok: true, mode: 'live_viewer', state };
@@ -1015,6 +1149,7 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
   return {
     buildViewerMeta,
     buildStateSnapshot,
+    invalidateVmStatusCache,
     handleEntrypointLaunch,
     handleHiddenToolCall,
     attachWebSocket,

@@ -176,41 +176,30 @@ test('HTTP Space FS routes support Trash, binary rejection, and Linux installer 
     const textBody = (await textRes.json()) as { ok: boolean; code: string };
     assert.equal(textBody.code, 'BINARY_FILE');
 
-    // Installing Linux archive invokes foot with hi0-app install
+    // Retired legacy /api/space/{install-file,entry,trash,trash/restore} endpoints return 404
     const instRes = await fetch(`${hub.url}/api/space/install-file`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: 'downloads/antigravity.tar.gz' }),
     });
-    assert.equal(instRes.status, 200);
-    assert.equal(launchedCalls.length, 1);
-    assert.equal(launchedCalls[0].app, 'foot');
-    assert.ok(launchedCalls[0].args?.includes('/usr/local/bin/hi0-app'));
-    assert.ok(launchedCalls[0].args?.includes('/workspace/downloads/antigravity.tar.gz'));
+    assert.equal(instRes.status, 404);
+    assert.equal(launchedCalls.length, 0);
 
-    // DELETE moves to Trash instead of permanent rmSync
     const delRes = await fetch(`${hub.url}/api/space/entry?path=downloads/antigravity.tar.gz`, {
       method: 'DELETE',
     });
-    assert.equal(delRes.status, 200);
-    const delBody = (await delRes.json()) as { ok: boolean; trashed: boolean; item: { id: string } };
-    assert.equal(delBody.trashed, true);
-    assert.equal(existsSync(join(root, 'downloads', 'antigravity.tar.gz')), false);
+    assert.equal(delRes.status, 404);
+    assert.equal(existsSync(join(root, 'downloads', 'antigravity.tar.gz')), true);
 
-    // GET /api/space/trash lists it
     const trashRes = await fetch(`${hub.url}/api/space/trash`);
-    const trashBody = (await trashRes.json()) as { ok: boolean; items: Array<{ id: string }> };
-    assert.equal(trashBody.items.length, 1);
-    assert.equal(trashBody.items[0].id, delBody.item.id);
+    assert.equal(trashRes.status, 404);
 
-    // POST /api/space/trash/restore puts it right back
     const restoreRes = await fetch(`${hub.url}/api/space/trash/restore`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: delBody.item.id }),
+      body: JSON.stringify({ id: 'retired' }),
     });
-    assert.equal(restoreRes.status, 200);
-    assert.equal(existsSync(join(root, 'downloads', 'antigravity.tar.gz')), true);
+    assert.equal(restoreRes.status, 404);
 
     // MCP overview exposes universal bash shell, batch package installer, and control permissions
     const ovRes = await fetch(`${hub.url}/api/mcp/resources/read`, {

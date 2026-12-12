@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
@@ -227,8 +228,40 @@ export interface ShellExecResult {
   exitCode: number;
   stdout: string;
   stderr: string;
+  stdoutTruncated?: boolean;
+  stderrTruncated?: boolean;
   cwd: string;
   user: 'shelluser';
+}
+
+export function trimIncompleteUtf8Tail(buf: Buffer): Buffer {
+  if (buf.length === 0) return buf;
+  let idx = buf.length - 1;
+  let contBytes = 0;
+  while (idx >= 0 && contBytes < 3 && (buf[idx]! & 0xc0) === 0x80) {
+    contBytes += 1;
+    idx -= 1;
+  }
+  if (idx < 0) {
+    return buf.subarray(0, buf.length - contBytes);
+  }
+  const lead = buf[idx]!;
+  let expectedLen = 1;
+  if (lead < 0x80) {
+    expectedLen = 1;
+  } else if ((lead & 0xe0) === 0xc0) {
+    expectedLen = 2;
+  } else if ((lead & 0xf0) === 0xe0) {
+    expectedLen = 3;
+  } else if ((lead & 0xf8) === 0xf0) {
+    expectedLen = 4;
+  } else {
+    return buf.subarray(0, idx);
+  }
+  if (expectedLen > 1 && contBytes + 1 < expectedLen) {
+    return buf.subarray(0, idx);
+  }
+  return buf;
 }
 
 export interface AtspiAppInfo {
@@ -407,6 +440,7 @@ export interface VmDriverOptions {
   baseDataDir?: string;
   workspaceDir?: string;
   linkedFolders?: LinkedHostFolder[];
+  egressPolicy?: NetworkEgressPolicy;
   /**
    * When true, Hub runs directly inside the Linux guest container alongside
    * `wlandr` (:48080) and `guest_launcher.py` (:48081), skipping container CLI.
@@ -609,6 +643,7 @@ export abstract class BaseHttpGuestVmDriver {
   readonly baseDataDir: string;
   workspaceDir: string;
   linkedFolders: LinkedHostFolder[];
+  egressPolicy: NetworkEgressPolicy | null;
   readonly profileDir: string;
   readonly appsDir: string;
   readonly localMode: boolean;
@@ -630,6 +665,9 @@ export abstract class BaseHttpGuestVmDriver {
       ? resolve(options.workspaceDir)
       : join(this.baseDataDir, 'workspace');
     this.linkedFolders = Array.isArray(options.linkedFolders) ? [...options.linkedFolders] : [];
+    this.egressPolicy = options.egressPolicy
+      ? normalizeNetworkEgressPolicy(options.egressPolicy)
+      : null;
     this.profileDir = join(this.baseDataDir, 'browser-profile');
     this.appsDir = join(this.baseDataDir, 'apps');
     this.localMode = Boolean(options.localMode);
@@ -1160,13 +1198,25 @@ export abstract class BaseHttpGuestVmDriver {
     options: {
       cwd?: string;
       timeoutMs?: number;
+      maxBytes?: number;
+      stdin?: string | Buffer;
       signal?: AbortSignal;
       onChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
     } = {},
   ): Promise<ShellExecResult> {
     const resolvedCwd = resolveAllowedShellCwd(options.cwd);
     const timeoutMs = Math.max(500, Math.min(options.timeoutMs ?? 60_000, 3_600_000));
-    const maxBytes = 4 * 1024 * 1024;
+    const maxBytes =
+      typeof options.maxBytes === 'number' && Number.isFinite(options.maxBytes) && options.maxBytes > 0
+        ? Math.min(32 * 1024 * 1024, Math.floor(options.maxBytes))
+        : 4 * 1024 * 1024;
+    const hasStdin = options.stdin !== undefined;
+    const stdioMode: ['pipe' | 'ignore', 'pipe', 'pipe'] = [
+      hasStdin ? 'pipe' : 'ignore',
+      'pipe',
+      'pipe',
+    ];
+    const usePosixProcessGroup = this.localMode && process.platform !== 'win32';
 
     return new Promise<ShellExecResult>((resolveResult) => {
       const child = this.localMode
@@ -1189,32 +1239,57 @@ export abstract class BaseHttpGuestVmDriver {
               return spawn(runuserBin, ['-u', 'shelluser', '--', '/bin/bash', '-lc', command], {
                 cwd: safeCwd,
                 env: localEnv,
-                stdio: ['ignore', 'pipe', 'pipe'],
+                stdio: stdioMode,
+                detached: usePosixProcessGroup,
               });
             }
             const suBin = existsSync('/usr/bin/su') ? '/usr/bin/su' : '/bin/su';
             return spawn(suBin, ['-s', '/bin/bash', 'shelluser', '-c', command], {
               cwd: safeCwd,
               env: localEnv,
-              stdio: ['ignore', 'pipe', 'pipe'],
+              stdio: stdioMode,
+              detached: usePosixProcessGroup,
             });
           })()
         : (() => {
             const spec = this.buildShellExecSpec(command, resolvedCwd);
             return spawn(spec.command, spec.args, {
               env: spec.env ?? this.env(),
-              stdio: ['ignore', 'pipe', 'pipe'],
+              stdio: stdioMode,
               windowsHide: true,
             });
           })();
 
-      let stdout = '';
-      let stderr = '';
+      const outChunks: Buffer[] = [];
+      const errChunks: Buffer[] = [];
+      let outBytes = 0;
+      let errBytes = 0;
+      let stdoutTruncated = false;
+      let stderrTruncated = false;
+      const outDecoder = options.onChunk ? new StringDecoder('utf8') : null;
+      const errDecoder = options.onChunk ? new StringDecoder('utf8') : null;
       let timedOut = false;
       let cancelled = false;
       let settled = false;
 
       const killChild = () => {
+        if (usePosixProcessGroup && child.pid) {
+          const pgid = -child.pid;
+          try {
+            process.kill(pgid, 'SIGTERM');
+          } catch {
+            // Fall through to tree kill
+          }
+          setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) {
+              try {
+                process.kill(pgid, 'SIGKILL');
+              } catch {
+                // Ignore already exited group
+              }
+            }
+          }, 400).unref();
+        }
         killProcessTree(child);
       };
 
@@ -1242,30 +1317,89 @@ export abstract class BaseHttpGuestVmDriver {
         }
       };
 
-      child.stdout?.setEncoding('utf8');
-      child.stdout?.on('data', (chunk: string) => {
-        if (stdout.length < maxBytes) {
-          stdout += chunk.slice(0, maxBytes - stdout.length);
+      if (hasStdin && child.stdin) {
+        child.stdin.on('error', () => {
+          // Ignore async EPIPE if child exits before reading all stdin
+        });
+        if (Buffer.isBuffer(options.stdin)) {
+          child.stdin.end(options.stdin);
+        } else {
+          child.stdin.end(String(options.stdin), 'utf8');
         }
-        options.onChunk?.('stdout', chunk);
+      }
+
+      child.stdout?.on('data', (chunk: Buffer | string) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+        if (outBytes < maxBytes) {
+          const remaining = maxBytes - outBytes;
+          if (buf.length > remaining) {
+            outChunks.push(buf.subarray(0, remaining));
+            outBytes = maxBytes;
+            stdoutTruncated = true;
+          } else {
+            outChunks.push(buf);
+            outBytes += buf.length;
+          }
+        } else if (buf.length > 0) {
+          stdoutTruncated = true;
+        }
+        if (outDecoder) {
+          const text = outDecoder.write(buf);
+          if (text) options.onChunk?.('stdout', text);
+        }
       });
 
-      child.stderr?.setEncoding('utf8');
-      child.stderr?.on('data', (chunk: string) => {
-        if (stderr.length < maxBytes) {
-          stderr += chunk.slice(0, maxBytes - stderr.length);
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+        if (errBytes < maxBytes) {
+          const remaining = maxBytes - errBytes;
+          if (buf.length > remaining) {
+            errChunks.push(buf.subarray(0, remaining));
+            errBytes = maxBytes;
+            stderrTruncated = true;
+          } else {
+            errChunks.push(buf);
+            errBytes += buf.length;
+          }
+        } else if (buf.length > 0) {
+          stderrTruncated = true;
         }
-        options.onChunk?.('stderr', chunk);
+        if (errDecoder) {
+          const text = errDecoder.write(buf);
+          if (text) options.onChunk?.('stderr', text);
+        }
       });
+
+      const decodeCollected = () => {
+        if (outDecoder) {
+          const rem = outDecoder.end();
+          if (rem) options.onChunk?.('stdout', rem);
+        }
+        if (errDecoder) {
+          const rem = errDecoder.end();
+          if (rem) options.onChunk?.('stderr', rem);
+        }
+        const rawOut = Buffer.concat(outChunks);
+        const rawErr = Buffer.concat(errChunks);
+        const safeOut = stdoutTruncated ? trimIncompleteUtf8Tail(rawOut) : rawOut;
+        const safeErr = stderrTruncated ? trimIncompleteUtf8Tail(rawErr) : rawErr;
+        return {
+          stdout: safeOut.toString('utf8'),
+          stderr: safeErr.toString('utf8'),
+        };
+      };
 
       child.on('error', (err) => {
         if (settled) return;
         settled = true;
         cleanup();
+        const { stdout, stderr } = decodeCollected();
         resolveResult({
           exitCode: 1,
           stdout,
           stderr: stderr || err.message || String(err),
+          ...(stdoutTruncated ? { stdoutTruncated: true } : {}),
+          ...(stderrTruncated ? { stderrTruncated: true } : {}),
           cwd: resolvedCwd,
           user: 'shelluser',
         });
@@ -1275,6 +1409,7 @@ export abstract class BaseHttpGuestVmDriver {
         if (settled) return;
         settled = true;
         cleanup();
+        const { stdout, stderr } = decodeCollected();
         resolveResult({
           exitCode: cancelled ? 130 : timedOut ? 124 : typeof code === 'number' ? code : 1,
           stdout,
@@ -1283,6 +1418,8 @@ export abstract class BaseHttpGuestVmDriver {
             : timedOut
               ? `${stderr}${stderr ? '\n' : ''}Command timed out after ${timeoutMs}ms`
               : stderr,
+          ...(stdoutTruncated ? { stdoutTruncated: true } : {}),
+          ...(stderrTruncated ? { stderrTruncated: true } : {}),
           cwd: resolvedCwd,
           user: 'shelluser',
         });
@@ -1408,11 +1545,16 @@ export abstract class BaseHttpGuestVmDriver {
     }
   }
 
+  setEgressPolicy(policy: NetworkEgressPolicy): void {
+    this.egressPolicy = normalizeNetworkEgressPolicy(policy);
+  }
+
   async applyNetworkEgressPolicy(
     policy: NetworkEgressPolicy,
     applyOptions?: NetworkEgressApplyOptions,
   ): Promise<NetworkEgressApplyStatus> {
     const normalized = normalizeNetworkEgressPolicy(policy);
+    this.egressPolicy = normalized;
     if (this.localMode) {
       return {
         ok: true,
@@ -1526,48 +1668,6 @@ export abstract class BaseHttpGuestVmDriver {
     try {
       const res = await fetch(`http://127.0.0.1:${this.launcherPort}/env`, {
         signal: AbortSignal.timeout(8000),
-      });
-      const data = (await res.json()) as Record<string, unknown>;
-      if (data.resources && typeof data.resources === 'object') {
-        const r = data.resources as Record<string, unknown>;
-        if (typeof r.cpuCores === 'number' && r.cpuCores > 0) {
-          r.cpuCores = Math.min(r.cpuCores, this.cpus);
-        }
-      }
-      return data;
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
-    }
-  }
-
-  async installPythonPackages(packages: string[]): Promise<Record<string, unknown>> {
-    try {
-      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/env/python/install`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ packages }),
-        signal: AbortSignal.timeout(185_000),
-      });
-      const data = (await res.json()) as Record<string, unknown>;
-      if (data.resources && typeof data.resources === 'object') {
-        const r = data.resources as Record<string, unknown>;
-        if (typeof r.cpuCores === 'number' && r.cpuCores > 0) {
-          r.cpuCores = Math.min(r.cpuCores, this.cpus);
-        }
-      }
-      return data;
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
-    }
-  }
-
-  async uninstallPythonPackage(pkg: string): Promise<Record<string, unknown>> {
-    try {
-      const res = await fetch(`http://127.0.0.1:${this.launcherPort}/env/python/uninstall`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ package: pkg }),
-        signal: AbortSignal.timeout(60_000),
       });
       const data = (await res.json()) as Record<string, unknown>;
       if (data.resources && typeof data.resources === 'object') {
@@ -1791,6 +1891,14 @@ export class AppleContainerVmDriver extends BaseHttpGuestVmDriver {
       `HI0_HOST_GID=${hostGid}`,
       '-e',
       `HI0_CHROMIUM_LODPI=${(process.env.HI0_CHROMIUM_LODPI || '1').trim() || '1'}`,
+      ...(this.egressPolicy
+        ? [
+            '-e',
+            `HI0_EGRESS_MODE=${this.egressPolicy.mode}`,
+            '-e',
+            `HI0_EGRESS_ALLOWED_DOMAINS=${this.egressPolicy.allowedDomains.join(',')}`,
+          ]
+        : []),
       '--mount',
       `type=virtiofs,source=${this.workspaceDir},target=/workspace`,
       '--mount',

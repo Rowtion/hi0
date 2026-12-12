@@ -399,15 +399,23 @@ test(
       assert.equal(mcpOut.data?.reloaded, true);
       assert.equal(vmLinkedUpdates, 1);
 
-      // Now both /api/space/ls and MCP workspace_files can read the exact host file
-      const lsRes = await fetch(`${hub.url}/api/space/ls?path=projects/wgcna`);
-      assert.equal(lsRes.status, 200);
-      const lsBody = (await lsRes.json()) as {
+      // Now MCP workspace_files (list & read) and GET /api/space/text can read the exact host file
+      const listRes = await fetch(`${hub.url}/api/mcp/call`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tool: 'workspace_files',
+          client: 'cursor',
+          input: { action: 'list', path: '/projects/wgcna' },
+        }),
+      });
+      const listOut = (await listRes.json()) as {
         ok: boolean;
-        entries: Array<{ name: string; path: string }>;
+        data?: { entries?: Array<{ name: string }> };
       };
+      assert.equal(listOut.ok, true);
       assert.deepEqual(
-        lsBody.entries.map((e) => e.name),
+        listOut.data?.entries?.map((e) => e.name),
         ['expr.csv'],
       );
 
@@ -416,6 +424,7 @@ test(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           tool: 'workspace_files',
+          client: 'cursor',
           input: { action: 'read', path: '/projects/wgcna/expr.csv' },
         }),
       });

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { WebSocket } from 'ws';
-import { createHubServer, filterViewerStreamMessage } from '../src/server.ts';
+import { createHubServer } from '../src/server.ts';
 import { computeCenteredStripLayout, ShadowCompositor } from '../src/shadow-compositor.ts';
 import {
   describeMcpToolCall,
@@ -12,30 +12,6 @@ import {
   formatToolResultPreview,
   summarizeMcpToolCall,
 } from '../src/activity.ts';
-
-function encodeCall(op: number, payload: Buffer = Buffer.alloc(0)): Buffer {
-  const frame = Buffer.alloc(7 + payload.length);
-  frame[0] = 0x0f;
-  frame.writeUInt16LE(op, 1);
-  frame.writeUInt32LE(payload.length, 3);
-  payload.copy(frame, 7);
-  return frame;
-}
-
-test('filterViewerStreamMessage keeps setup CALLs and strips input CALLs in read-only mode', () => {
-  const initFrame = encodeCall(1, Buffer.alloc(12));
-  const clickFrame = encodeCall(11, Buffer.alloc(16));
-  const packed = Buffer.concat([initFrame, clickFrame]);
-
-  const readOnlyOut = filterViewerStreamMessage(packed, false);
-  assert.ok(readOnlyOut);
-  assert.equal(readOnlyOut.length, initFrame.length);
-  assert.equal(readOnlyOut.readUInt16LE(1), 1);
-
-  const interactiveOut = filterViewerStreamMessage(packed, true);
-  assert.ok(interactiveOut);
-  assert.equal(interactiveOut.length, packed.length);
-});
 
 test('hub /api/status and /ws/control enforce state transitions and epoch bump', async () => {
   const hub = await createHubServer({ port: 0 });

@@ -1,0 +1,499 @@
+export const OBSERVE_EXPRESSION = `(snapId, maxNodes, rawQuery) => {
+  const limit = Math.max(1, Math.min(Number(maxNodes) || 60, 120));
+  const queryNeedle = typeof rawQuery === 'string' ? rawQuery.trim().toLowerCase() : '';
+  const selector = 'a[href],button,input,textarea,select,option,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="option"],[role="tab"],[role="menuitem"],[role="menubar"],[role="treeitem"],[role="row"],[role="listitem"],[role="combobox"],[role="switch"],[role="gridcell"],[role="status"],[role="alert"],[role="heading"],[role="dialog"],[aria-live],h1,h2,h3,canvas,svg';
+  const els = Array.from(document.querySelectorAll(selector));
+  if (queryNeedle) {
+    const seenEls = new Set(els);
+    let extraMatches = 0;
+    for (const candidate of document.querySelectorAll('p,span,div,li,td,th,label,h4,h5,h6')) {
+      if (extraMatches >= 12) break;
+      if (seenEls.has(candidate) || candidate.children.length > 2) continue;
+      const txt = String(candidate.innerText || candidate.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (!txt || txt.length > 180) continue;
+      if (txt.toLowerCase().includes(queryNeedle)) {
+        els.push(candidate);
+        seenEls.add(candidate);
+        extraMatches += 1;
+      }
+    }
+  }
+  const reg = (window.__hi0Refs = window.__hi0Refs || {});
+  // Keep only the latest snapshot map so stale refs cannot resolve to old DOM handles
+  for (const k of Object.keys(reg)) {
+    delete reg[k];
+  }
+  const snapMap = (reg[snapId] = {});
+  const vw = window.innerWidth || 0;
+  const vh = window.innerHeight || 0;
+
+  const cleanText = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+  const resolveAccessibleName = (el, tag) => {
+    const labelledBy = el.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      const parts = labelledBy.split(/\\s+/).map((id) => {
+        const ref = document.getElementById(id);
+        return ref ? cleanText(ref.innerText || ref.textContent) : '';
+      }).filter(Boolean);
+      if (parts.length > 0) return parts.join(' ').slice(0, 120);
+    }
+    const ariaLabel = cleanText(el.getAttribute('aria-label'));
+    if (ariaLabel) return ariaLabel.slice(0, 120);
+    if ('labels' in el && el.labels && el.labels.length > 0) {
+      const lbl = Array.from(el.labels).map((l) => cleanText(l.innerText || l.textContent)).filter(Boolean).join(' ');
+      if (lbl) return lbl.slice(0, 120);
+    }
+    const wrappingLabel = el.closest && el.closest('label');
+    if (wrappingLabel) {
+      const lbl = cleanText(wrappingLabel.innerText || wrappingLabel.textContent);
+      if (lbl) return lbl.slice(0, 120);
+    }
+    const placeholder = cleanText(el.getAttribute('placeholder'));
+    if (placeholder) return placeholder.slice(0, 120);
+    const title = cleanText(el.getAttribute('title'));
+    if (title) return title.slice(0, 120);
+    const alt = cleanText(el.getAttribute('alt'));
+    if (alt) return alt.slice(0, 120);
+    if (tag === 'input') {
+      const t = (el.getAttribute('type') || 'text').toLowerCase();
+      if ((t === 'submit' || t === 'button' || t === 'reset') && el.value) {
+        return cleanText(el.value).slice(0, 120);
+      }
+    }
+    const inner = cleanText(el.innerText || el.textContent);
+    if (inner) return inner.slice(0, 120);
+    const attrName = cleanText(el.getAttribute('name'));
+    if (attrName) return attrName.slice(0, 120);
+    const id = cleanText(el.id);
+    if (id) return id.slice(0, 120);
+    if (tag === 'canvas' || tag === 'svg') {
+      const container = el.closest && el.closest('.chart, .section, section, figure, [class*="chart"], [id*="chart"], div');
+      if (container) {
+        const heading =
+          container.querySelector('h1,h2,h3,h4,figcaption,legend,.chart-title') ||
+          (container.previousElementSibling && /^(H[1-6]|P|DIV|SPAN|LABEL)$/.test(container.previousElementSibling.tagName)
+            ? container.previousElementSibling
+            : null);
+        const hText = heading ? cleanText(heading.innerText || heading.textContent) : '';
+        if (hText) return (hText.slice(0, 90) + ' ' + tag).trim();
+        const cid = cleanText(container.id || container.getAttribute('class'));
+        if (cid) return (cid.slice(0, 90) + ' ' + tag).trim();
+      }
+      const cls = cleanText(el.getAttribute('class'));
+      if (cls) return (cls.slice(0, 90) + ' ' + tag).trim();
+    }
+    return '';
+  };
+
+  const nodes = [];
+  const chartRectIndexByKey = new Map();
+  for (const el of els) {
+    if (nodes.length >= limit) break;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'option') continue;
+    let rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    if (
+      (tag === 'canvas' || tag === 'svg') &&
+      (rect.width < 80 || rect.height < 50 || rect.right <= -500 || rect.bottom <= -500 || rect.left < -2000 || rect.top < -2000)
+    ) {
+      continue;
+    }
+    const style = window.getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none') continue;
+    const inputType = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : undefined;
+    if (tag === 'input' && (inputType === 'radio' || inputType === 'checkbox')) {
+      const lbl =
+        (typeof el.closest === 'function' && el.closest('label')) ||
+        (el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null);
+      if (lbl) {
+        const lr = lbl.getBoundingClientRect();
+        const rawCx = Math.round(rect.left + rect.width / 2);
+        const rawCy = Math.round(rect.top + rect.height / 2);
+        const hit =
+          rawCx >= 0 && rawCy >= 0 && rawCx <= vw && rawCy <= vh
+            ? document.elementFromPoint(rawCx, rawCy)
+            : null;
+        const occluded = Boolean(hit && hit !== el && !el.contains(hit) && !lbl.contains(hit));
+        const hiddenOrCustom =
+          parseFloat(style.opacity || '1') === 0 || rect.width <= 2 || rect.height <= 2 || occluded;
+        if (hiddenOrCustom && lr.width > 4 && lr.height > 4) {
+          rect = lr;
+        }
+      }
+    }
+    const chartKey =
+      tag === 'canvas' || tag === 'svg'
+        ? tag + ':' + Math.round(rect.left / 4) + ':' + Math.round(rect.top / 4) + ':' + Math.round(rect.width / 4) + ':' + Math.round(rect.height / 4)
+        : null;
+    const existingChartIdx = chartKey ? chartRectIndexByKey.get(chartKey) : undefined;
+    const nodeId = existingChartIdx !== undefined ? 'n' + (existingChartIdx + 1) : 'n' + (nodes.length + 1);
+    snapMap[nodeId] = el;
+    const role =
+      el.getAttribute('role') ||
+      (tag === 'a'
+        ? 'link'
+        : tag === 'button'
+          ? 'button'
+          : tag === 'input' && (inputType === 'checkbox' || inputType === 'radio')
+            ? inputType
+            : tag === 'input' && (inputType === 'submit' || inputType === 'button' || inputType === 'reset')
+              ? 'button'
+              : tag === 'canvas' || tag === 'svg'
+                ? 'chart'
+                : tag.startsWith('h')
+                  ? 'heading'
+                  : tag);
+    const cx = Math.round(rect.left + rect.width / 2);
+    const cy = Math.round(rect.top + rect.height / 2);
+    const inViewport = cx >= 0 && cy >= 0 && cx <= vw && cy <= vh;
+    const ariaChecked = el.getAttribute('aria-checked');
+    const checked =
+      tag === 'input' && (inputType === 'checkbox' || inputType === 'radio')
+        ? Boolean(el.checked)
+        : ariaChecked === 'true'
+          ? true
+          : ariaChecked === 'false'
+            ? false
+            : undefined;
+    const ariaSelected = el.getAttribute('aria-selected');
+    const selected =
+      ariaSelected === 'true' ? true : ariaSelected === 'false' ? false : undefined;
+    const disabled =
+      Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true' ? true : undefined;
+    const attrName = el.getAttribute('name') || undefined;
+    const accessibleName = resolveAccessibleName(el, tag);
+    const acVal = (el.getAttribute('autocomplete') || '').toLowerCase();
+    const acList = acVal ? acVal.split(/\\s+/) : [];
+    const dataSecret =
+      el.hasAttribute('data-hi0-secret') ||
+      (el.getAttribute('data-secret') || '').toLowerCase() === 'true';
+    const sensitiveNameRe =
+      /(^|[\\s_\\-./:])(pass(word|wd|code|phrase)?|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|cvv|cvc|otp|totp|pin)($|[\\s_\\-./:])/i;
+    const isEditableField =
+      (tag === 'input' &&
+        inputType !== 'button' &&
+        inputType !== 'submit' &&
+        inputType !== 'reset' &&
+        inputType !== 'checkbox' &&
+        inputType !== 'radio' &&
+        inputType !== 'file' &&
+        inputType !== 'hidden') ||
+      tag === 'textarea' ||
+      role === 'textbox' ||
+      role === 'searchbox';
+    const isSensitive =
+      dataSecret ||
+      inputType === 'password' ||
+      acList.some((tok) =>
+        tok === 'current-password' ||
+        tok === 'new-password' ||
+        tok === 'one-time-code' ||
+        tok === 'cc-number' ||
+        tok === 'cc-csc'
+      ) ||
+      (isEditableField &&
+        [attrName, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder'), accessibleName]
+          .filter(Boolean)
+          .some((s) => sensitiveNameRe.test(String(s))));
+    const rawValue = 'value' in el && typeof el.value === 'string' ? el.value : undefined;
+    const node = {
+      tag,
+      role,
+      name: accessibleName,
+      text: isSensitive || tag === 'canvas' || tag === 'svg' ? '' : cleanText(el.innerText || el.textContent).slice(0, 120),
+      href: el instanceof HTMLAnchorElement ? el.href : undefined,
+      value: isSensitive
+        ? rawValue && rawValue.length > 0
+          ? '[redacted]'
+          : inputType === 'password'
+            ? '[redacted]'
+            : undefined
+        : rawValue !== undefined
+          ? rawValue.slice(0, 120)
+          : undefined,
+      ...(isSensitive ? { redacted: true } : {}),
+      ...(inputType ? { inputType } : {}),
+      ...(attrName ? { attrName } : {}),
+      ...(checked !== undefined ? { checked } : {}),
+      ...(selected !== undefined ? { selected } : {}),
+      ...(disabled ? { disabled } : {}),
+      inViewport,
+      x: cx,
+      y: cy,
+      ...(tag === 'canvas' || tag === 'svg' ? { left: Math.round(rect.left), top: Math.round(rect.top) } : {}),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    };
+    if (queryNeedle) {
+      const hay = [node.role, node.name, node.text, node.value, node.attrName, node.href]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(queryNeedle)) {
+        delete snapMap[nodeId];
+        continue;
+      }
+    }
+    if (existingChartIdx !== undefined) {
+      nodes[existingChartIdx] = node;
+    } else {
+      if (chartKey) chartRectIndexByKey.set(chartKey, nodes.length);
+      nodes.push(node);
+    }
+  }
+
+  const rawBodyText = (document.body && (document.body.innerText || document.body.textContent)) ||
+    (document.documentElement && document.documentElement.textContent) || '';
+  const textSample = rawBodyText.trim().slice(0, 4000);
+  if (nodes.length === 0 && textSample) {
+    const contentEl = document.querySelector('pre, main, article') || document.body || document.documentElement;
+    if (contentEl) {
+      const r = contentEl.getBoundingClientRect();
+      snapMap['n1'] = contentEl;
+      nodes.push({
+        tag: contentEl.tagName ? contentEl.tagName.toLowerCase() : 'body',
+        role: 'document',
+        name: document.title || location.pathname || 'document',
+        text: textSample.slice(0, 400),
+        inViewport: true,
+        x: Math.max(0, Math.round(r.left + Math.min(r.width, vw) / 2)),
+        y: Math.max(0, Math.round(r.top + Math.min(r.height, vh) / 2)),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      });
+    }
+  }
+
+  return {
+    url: location.href,
+    title: document.title || '',
+    textSample,
+    viewport: { width: vw, height: vh },
+    nodes,
+  };
+}`;
+
+export const SCROLL_REF_INTO_VIEW_EXPRESSION = `async (snapId, nodeId) => {
+  const el = window.__hi0Refs && window.__hi0Refs[snapId] && window.__hi0Refs[snapId][nodeId];
+  if (!el || !el.isConnected) return null;
+  let target = el;
+  const tag = (el.tagName || '').toLowerCase();
+  if (tag === 'input' && (el.type === 'radio' || el.type === 'checkbox')) {
+    const st = window.getComputedStyle(el);
+    const er = el.getBoundingClientRect();
+    const lbl =
+      (typeof el.closest === 'function' && el.closest('label')) ||
+      (el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null);
+    if (lbl) {
+      const lr = lbl.getBoundingClientRect();
+      const rawCx = Math.round(er.left + er.width / 2);
+      const rawCy = Math.round(er.top + er.height / 2);
+      const rawHit =
+        rawCx >= 0 && rawCy >= 0 && rawCx <= (window.innerWidth || 0) && rawCy <= (window.innerHeight || 0)
+          ? document.elementFromPoint(rawCx, rawCy)
+          : null;
+      const occluded = Boolean(rawHit && rawHit !== el && !el.contains(rawHit) && !lbl.contains(rawHit));
+      if (
+        (parseFloat(st.opacity || '1') === 0 || er.width <= 2 || er.height <= 2 || st.pointerEvents === 'none' || occluded) &&
+        lr.width > 4 &&
+        lr.height > 4
+      ) {
+        target = lbl;
+      }
+    }
+  }
+  const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  if (typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  }
+  await waitFrame();
+  let r = target.getBoundingClientRect();
+  let vw = window.innerWidth || 0;
+  let vh = window.innerHeight || 0;
+  let cx = Math.round(r.left + r.width / 2);
+  let cy = Math.round(r.top + r.height / 2);
+  if (cy < 0 || cy > vh || cx < 0 || cx > vw) {
+    window.scrollBy({ left: cx - vw / 2, top: cy - vh / 2, behavior: 'instant' });
+    await waitFrame();
+    r = target.getBoundingClientRect();
+    cx = Math.round(r.left + r.width / 2);
+    cy = Math.round(r.top + r.height / 2);
+  }
+  const inViewport = r.width > 0 && r.height > 0 && cx >= 0 && cy >= 0 && cx <= vw && cy <= vh;
+  const hit = inViewport ? document.elementFromPoint(cx, cy) : null;
+  const hitMatches = !hit || hit === target || target.contains(hit) || hit.contains(target) || hit === el;
+  return { x: cx, y: cy, inViewport, hitMatches, viewport: { width: vw, height: vh } };
+}`;
+
+export const PAGE_SUMMARY_EXPRESSION = `() => ({
+  url: location.href,
+  title: document.title,
+  width: window.innerWidth,
+  height: window.innerHeight,
+})`;
+
+export const CDP_POST_ACTION_SETTLE_EXPRESSION = `(isComboboxFill) => new Promise((resolve) => {
+  const maxMs = isComboboxFill ? 180 : 60;
+  let frames = 0;
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    resolve({
+      url: location.href,
+      title: document.title || '',
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+  };
+  const timer = setTimeout(finish, maxMs);
+  const check = () => {
+    if (done) return;
+    frames += 1;
+    if (frames >= 2) {
+      if (!isComboboxFill) {
+        clearTimeout(timer);
+        finish();
+        return;
+      }
+      const active = document.activeElement;
+      const ids = ((active && (active.getAttribute('aria-controls') || active.getAttribute('aria-owns'))) || '')
+        .split(/\\s+/)
+        .filter(Boolean);
+      const roots = ids.length ? ids.map((id) => document.getElementById(id)).filter(Boolean) : [document];
+      const hasOption = roots.some((root) =>
+        Array.from(root.querySelectorAll('[role="option"]')).some((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
+        }),
+      );
+      if (hasOption) {
+        clearTimeout(timer);
+        finish();
+        return;
+      }
+    }
+    requestAnimationFrame(check);
+  };
+  requestAnimationFrame(check);
+})`;
+
+export const CDP_NAVIGATE_SETTLE_EXPRESSION = `(maxMs) => new Promise((resolve) => {
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    resolve({
+      url: location.href,
+      title: document.title || '',
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+  };
+  const timer = setTimeout(finish, Math.max(40, Math.min(400, Number(maxMs) || 250)));
+  const onReady = () => {
+    requestAnimationFrame(() => {
+      clearTimeout(timer);
+      finish();
+    });
+  };
+  if (document.readyState !== 'loading') {
+    onReady();
+  } else {
+    document.addEventListener('DOMContentLoaded', onReady, { once: true });
+    window.addEventListener('load', onReady, { once: true });
+  }
+})`;
+
+export const CDP_WAIT_CONDITION_EXPRESSION = `(needleText, selector, urlContains, maxMs) => new Promise((resolve) => {
+  const budget = Math.max(40, Math.min(4000, Number(maxMs) || 1000));
+  let done = false;
+  let observer = null;
+  let pollTimer = null;
+  let deadlineTimer = null;
+  const check = () => {
+    const url = location.href || '';
+    const title = document.title || '';
+    const urlOk = !urlContains || url.includes(urlContains);
+    const hasSelector = !selector || Boolean(document.querySelector(selector));
+    const textOk = !needleText || ((document.body && document.body.innerText) || '').includes(needleText);
+    if (urlOk && hasSelector && textOk) {
+      return { matched: true, url, title, hasSelector };
+    }
+    return null;
+  };
+  const finish = (hit) => {
+    if (done) return;
+    done = true;
+    if (observer) { try { observer.disconnect(); } catch {} }
+    if (pollTimer !== null) clearInterval(pollTimer);
+    if (deadlineTimer !== null) clearTimeout(deadlineTimer);
+    window.removeEventListener('popstate', onChange);
+    window.removeEventListener('hashchange', onChange);
+    resolve(hit || { matched: false, url: location.href || '', title: document.title || '' });
+  };
+  const onChange = () => {
+    const hit = check();
+    if (hit) finish(hit);
+  };
+  const immediate = check();
+  if (immediate) {
+    finish(immediate);
+    return;
+  }
+  window.addEventListener('popstate', onChange);
+  window.addEventListener('hashchange', onChange);
+  try {
+    const root = document.documentElement || document.body;
+    if (root && typeof MutationObserver === 'function') {
+      observer = new MutationObserver(onChange);
+      observer.observe(root, { childList: true, subtree: true, characterData: true, attributes: true });
+    }
+  } catch {}
+  if (urlContains) {
+    pollTimer = setInterval(onChange, 60);
+  }
+  deadlineTimer = setTimeout(() => finish(check()), budget);
+})`;
+
+export function buildSensitiveRectsProbeExpression(fullPage: boolean): string {
+  return `(() => {
+    const dpr = window.devicePixelRatio || 1;
+    const re = /(^|[\\s_\\-./:])(pass(word|wd|code|phrase)?|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|cvv|cvc|otp|totp|pin)($|[\\s_\\-./:])/i;
+    const acSet = new Set(['current-password','new-password','one-time-code','cc-number','cc-csc']);
+    const rects = [];
+    const fullPage = ${Boolean(fullPage)};
+    const sx = fullPage ? (window.scrollX || 0) : 0;
+    const sy = fullPage ? (window.scrollY || 0) : 0;
+    for (const el of document.querySelectorAll('input,textarea,[data-hi0-secret],[data-secret="true"]')) {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      const tag = el.tagName.toLowerCase();
+      const t = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+      if (tag === 'input' && (t === 'button' || t === 'submit' || t === 'reset' || t === 'checkbox' || t === 'radio' || t === 'file' || t === 'hidden')) continue;
+      const ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
+      const dataSecret = el.hasAttribute('data-hi0-secret') || (el.getAttribute('data-secret') || '').toLowerCase() === 'true';
+      const hit = dataSecret || t === 'password' || ac.some((x) => acSet.has(x)) || [el.getAttribute('name'), el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder')].filter(Boolean).some((s) => re.test(String(s)));
+      if (hit) {
+        rects.push({ x: (r.left + sx) * dpr, y: (r.top + sy) * dpr, width: r.width * dpr, height: r.height * dpr });
+      }
+    }
+    return { width: window.innerWidth || 0, height: window.innerHeight || 0, dpr, sensitiveRects: rects };
+  })()`;
+}
+
+export const KEY_CODE_MAP: Record<string, { code: string; key: string; keyCode: number }> = {
+  Enter: { code: 'Enter', key: 'Enter', keyCode: 13 },
+  Return: { code: 'Enter', key: 'Enter', keyCode: 13 },
+  Tab: { code: 'Tab', key: 'Tab', keyCode: 9 },
+  Escape: { code: 'Escape', key: 'Escape', keyCode: 27 },
+  Backspace: { code: 'Backspace', key: 'Backspace', keyCode: 8 },
+  Space: { code: 'Space', key: ' ', keyCode: 32 },
+  ArrowUp: { code: 'ArrowUp', key: 'ArrowUp', keyCode: 38 },
+  ArrowDown: { code: 'ArrowDown', key: 'ArrowDown', keyCode: 40 },
+  ArrowLeft: { code: 'ArrowLeft', key: 'ArrowLeft', keyCode: 37 },
+  ArrowRight: { code: 'ArrowRight', key: 'ArrowRight', keyCode: 39 },
+};

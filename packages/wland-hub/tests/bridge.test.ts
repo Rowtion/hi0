@@ -248,69 +248,11 @@ test('MCP runtime keeps 12 frozen V1 tools and relaxes app_launch to dynamic app
 });
 
 test(
-  'Hub serves app install, MCP config/test, Approval policy/resolve, Vault zero-secret, and Handoff resume routes + /ws/agent events',
+  'Hub serves app install, Vault zero-secret, Handoff resume routes + /ws/control events while retiring /ws/agent',
   withTempDir(async (dir) => {
     const baseDataDir = join(dir, 'app-support');
     const agentDir = join(baseDataDir, 'agent');
     const spaceDir = join(dir, 'space');
-
-    // Mock HTTP MCP server for /api/agent/mcp/test
-    const mcpServer = createHttpServer(async (req, res) => {
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      }
-      const msg = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-        id?: number;
-        method?: string;
-      };
-      if (msg.method === 'notifications/initialized') {
-        res.writeHead(202);
-        res.end();
-        return;
-      }
-      if (msg.method === 'initialize') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: msg.id,
-            result: {
-              protocolVersion: '2024-11-05',
-              capabilities: {},
-              serverInfo: { name: 'mock-mcp', version: '1.0.0' },
-            },
-          }),
-        );
-        return;
-      }
-      if (msg.method === 'tools/list') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: msg.id,
-            result: {
-              tools: [
-                {
-                  name: 'echo',
-                  description: 'Echo text',
-                  inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
-                },
-              ],
-            },
-          }),
-        );
-        return;
-      }
-      res.writeHead(404);
-      res.end();
-    });
-    await new Promise<void>((resolveListen) => {
-      mcpServer.listen(0, '127.0.0.1', resolveListen);
-    });
-    const mcpAddr = mcpServer.address();
-    const mcpPort = typeof mcpAddr === 'object' && mcpAddr ? mcpAddr.port : 0;
 
     const appsList: GuestAppInfo[] = [];
     const installCalls: Array<{ app: string; pkg?: string }> = [];
@@ -347,8 +289,17 @@ test(
       },
     });
 
+    const controlStates: string[] = [];
+    const controlWs = new WebSocket(`${hub.url.replace('http', 'ws')}/ws/control`);
+    const initialControlMsg = new Promise<void>((resolveWs) => {
+      controlWs.once('message', () => resolveWs());
+    });
+    controlWs.on('message', (data) => {
+      const ev = JSON.parse(data.toString('utf8')) as { state?: string };
+      if (ev.state) controlStates.push(ev.state);
+    });
     try {
-      // 1. Legacy /api/apps/webapp routes are removed; install pkg forwarding works
+      await initialControlMsg;
       const removedWebApp = await fetch(`${hub.url}/api/apps/webapp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -364,20 +315,21 @@ test(
       assert.equal(installPkgRes.status, 200);
       assert.deepEqual(installCalls, [{ app: 'mousepad', pkg: 'mousepad' }]);
 
-      // 2. Removed built-in agent routes return 404 cleanly
       const removedStateRes = await fetch(`${hub.url}/api/agent/state`);
       assert.equal(removedStateRes.status, 404);
 
-      const wsEvents: Array<{ type: string; [key: string]: unknown }> = [];
-      const agentWs = new WebSocket(`${hub.url.replace('http', 'ws')}/ws/agent`);
-      await new Promise<void>((resolveWs) => {
-        agentWs.once('open', () => resolveWs());
+      // Retired /ws/agent must not upgrade
+      const retiredWsRejected = await new Promise<boolean>((resolveWs) => {
+        const retiredWs = new WebSocket(`${hub.url.replace('http', 'ws')}/ws/agent`);
+        retiredWs.once('open', () => {
+          retiredWs.close();
+          resolveWs(false);
+        });
+        retiredWs.once('error', () => resolveWs(true));
+        retiredWs.once('close', () => resolveWs(true));
       });
-      agentWs.on('message', (data) => {
-        wsEvents.push(JSON.parse(data.toString('utf8')) as { type: string });
-      });
+      assert.equal(retiredWsRejected, true);
 
-      // 3. Vault endpoints are permanently removed (410 Gone) — Hi0 never stores or custodies passwords
       const vaultAddRes = await fetch(`${hub.url}/api/agent/vault`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -393,7 +345,6 @@ test(
       const vaultListRes = await fetch(`${hub.url}/api/agent/vault`);
       assert.equal(vaultListRes.status, 410);
 
-      // 5. Handoff resume route transitions AWAITING_HUMAN -> AGENT_CONTROL and emits agent.handoff(active: false)
       hub.arbiter.requestHumanTakeover({
         windowId: 'chromium',
         kind: 'login',
@@ -411,7 +362,6 @@ test(
       assert.equal(resumeBody.ok, true);
       assert.equal(hub.arbiter.getSnapshot().state, 'AGENT_CONTROL');
 
-      // 5b. External MCP handoff resume unlocks desktop (HUMAN_TAKEOVER, locked=false) without blanking into idle AGENT_CONTROL
       hub.arbiter.requestHumanTakeover({
         windowId: 'chromium',
         kind: 'review',
@@ -429,22 +379,10 @@ test(
       assert.equal(extResumeBody.mode, 'external_ready');
       assert.equal(hub.arbiter.getSnapshot().state, 'HUMAN_TAKEOVER');
       assert.equal(hub.arbiter.getSnapshot().locked, false);
-
-      await new Promise<void>((resolveWait) => {
-        const timer = setInterval(() => {
-          if (wsEvents.some((ev) => ev.type === 'agent.handoff' && ev.active === false)) {
-            clearInterval(timer);
-            resolveWait();
-          }
-        }, 10);
-      });
-
-      agentWs.close();
+      assert.ok(controlStates.includes('AGENT_CONTROL'));
     } finally {
+      controlWs.close();
       await hub.close();
-      await new Promise<void>((resolveClose, rejectClose) => {
-        mcpServer.close((err) => (err ? rejectClose(err) : resolveClose()));
-      });
     }
   }),
 );

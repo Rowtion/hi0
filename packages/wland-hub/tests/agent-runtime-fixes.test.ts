@@ -493,17 +493,23 @@ test('Batch 1 (#0 + #6): unlocked temporary takeover allows non-GUI tools while 
   assert.equal(arbiter.getSnapshot().state, 'AGENT_CONTROL');
   assert.equal(arbiter.getSnapshot().locked, false);
 
-  // Temporary takeover (locked=false): non-GUI & read-only tools continue working; GUI-mutating tools are blocked
+  // Temporary takeover (locked=false, !idleYielded): non-GUI tools continue working; GUI observation & mutating tools are blocked (runtime-v1.md §1)
   arbiter.takeover('local-console', { locked: false });
   assert.equal(arbiter.getSnapshot().state, 'HUMAN_TAKEOVER');
   assert.equal(arbiter.getSnapshot().locked, false);
   assert.equal(arbiter.guardMcpTool('shell_exec'), null);
   assert.equal(arbiter.guardMcpTool('app_list'), null);
-  assert.equal(arbiter.guardMcpTool('ui_observe'), null);
   assert.equal(arbiter.guardMcpTool('workspace_files'), null);
+  assert.equal(arbiter.guardMcpTool('ui_observe')?.error?.code, 'HUMAN_IN_CONTROL');
+  assert.equal(arbiter.guardMcpTool('ui_screenshot')?.error?.code, 'HUMAN_IN_CONTROL');
+  assert.equal(arbiter.guardMcpTool('hi0_screenshot')?.error?.code, 'HUMAN_IN_CONTROL');
   const guiBlocked = arbiter.guardMcpTool('ui_act');
   assert.ok(guiBlocked);
   assert.equal(guiBlocked.error?.code, 'HUMAN_IN_CONTROL');
+
+  // Auto-yielded idle desktop (idleYield=true): GUI observation remains permitted
+  arbiter.takeover('local-console', { locked: false, idleYield: true });
+  assert.equal(arbiter.guardMcpTool('ui_observe'), null);
 
   // Strict lock (locked=true): blocks ALL tools including shell_exec
   arbiter.takeover('local-console', { locked: true });
@@ -656,25 +662,10 @@ test('Batch 2: hub serves system preferences, theme sync, env inspector, and san
     assert.equal(pRevertJson.ok, true);
     assert.equal(pRevertJson.restartRequired, false);
 
-    // Workspace native app FS routes: mkdir -> write -> ls -> read -> traversal blocked -> delete
-    const mk = await fetch(`${base}/api/space/mkdir`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: 'notes' }),
-    });
-    assert.equal(mk.status, 200);
-
-    const put = await fetch(`${base}/api/space/text`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: 'notes/hello.md', content: '# Hi0 Batch 2' }),
-    });
-    assert.equal(put.status, 200);
-
-    const ls = await fetch(`${base}/api/space/ls?path=notes`);
-    const lsJson = (await ls.json()) as { ok: boolean; entries: Array<{ name: string }> };
-    assert.equal(lsJson.ok, true);
-    assert.equal(lsJson.entries[0].name, 'hello.md');
+    // Live GET /api/space/text reads workspace text & blocks path escape, while retired FS mutation routes 404
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    mkdirSync(join(wsDir, 'notes'), { recursive: true });
+    writeFileSync(join(wsDir, 'notes', 'hello.md'), '# Hi0 Batch 2', 'utf8');
 
     const rd = await fetch(`${base}/api/space/text?path=notes/hello.md`);
     const rdJson = (await rd.json()) as { ok: boolean; content: string };
@@ -684,8 +675,25 @@ test('Batch 2: hub serves system preferences, theme sync, env inspector, and san
     const esc = await fetch(`${base}/api/space/text?path=../../etc/passwd`);
     assert.equal(esc.status, 403);
 
-    const del = await fetch(`${base}/api/space/entry?path=notes/hello.md`, { method: 'DELETE' });
-    assert.equal(del.status, 200);
+    const retiredMk = await fetch(`${base}/api/space/mkdir`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'notes' }),
+    });
+    assert.equal(retiredMk.status, 404);
+
+    const retiredPut = await fetch(`${base}/api/space/text`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'notes/hello.md', content: '# Hi0 Batch 2' }),
+    });
+    assert.equal(retiredPut.status, 404);
+
+    const retiredLs = await fetch(`${base}/api/space/ls?path=notes`);
+    assert.equal(retiredLs.status, 404);
+
+    const retiredDel = await fetch(`${base}/api/space/entry?path=notes/hello.md`, { method: 'DELETE' });
+    assert.equal(retiredDel.status, 404);
   } finally {
     await hub.close();
     rmSync(tmp, { recursive: true, force: true });

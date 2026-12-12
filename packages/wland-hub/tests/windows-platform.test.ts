@@ -656,7 +656,10 @@ test('MacAppUpdater supports Windows in-app self-update with SHA-256, HI0SFX01 v
       );
       assert.equal(checkOut.trim(), '');
     }
-    rmSync(spawnedScriptPath!, { force: true });
+    rmSync(join(spawnedScriptPath!, '..'), { recursive: true, force: true });
+    if (readySnap.stagedAppPath) {
+      rmSync(join(readySnap.stagedAppPath, '..'), { recursive: true, force: true });
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

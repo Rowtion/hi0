@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -8,7 +9,24 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createHubServer } from '@hi0/wland-hub/server';
 
-test('MCP stdio server speaks initialize, tools/list (12 tools), and tools/call against hub', async () => {
+interface PendingRpcEntry {
+  resolve: (msg: Record<string, unknown>) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+async function terminateChildProcess(child: ChildProcessWithoutNullStreams): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exitPromise = once(child, 'exit').catch(() => undefined);
+  try {
+    child.stdin.end();
+  } catch {
+    // Ignore already closed stdin
+  }
+  child.kill('SIGTERM');
+  await exitPromise;
+}
+
+test('MCP stdio server speaks initialize, tools/list (4 Code Mode tools), and tools/call against hub', async () => {
   const wsDir = mkdtempSync(join(tmpdir(), 'hi0-mcp-ws-'));
   mkdirSync(join(wsDir, 'out'), { recursive: true });
   writeFileSync(join(wsDir, 'out', 'probe.txt'), 'stdio-verified', 'utf8');
@@ -30,25 +48,26 @@ test('MCP stdio server speaks initialize, tools/list (12 tools), and tools/call 
   );
 
   const rl = createInterface({ input: child.stdout });
-  const pending = new Map<number, (msg: Record<string, unknown>) => void>();
+  const pending = new Map<number, PendingRpcEntry>();
   rl.on('line', (line) => {
     const msg = JSON.parse(line) as { id?: number };
     if (typeof msg.id === 'number') {
-      const resolveWaiter = pending.get(msg.id);
-      if (resolveWaiter) {
+      const entry = pending.get(msg.id);
+      if (entry) {
+        clearTimeout(entry.timer);
         pending.delete(msg.id);
-        resolveWaiter(msg as Record<string, unknown>);
+        entry.resolve(msg as Record<string, unknown>);
       }
     }
   });
 
   const rpc = (id: number, method: string, params?: Record<string, unknown>) =>
     new Promise<Record<string, unknown>>((resolveMsg, rejectMsg) => {
-      pending.set(id, resolveMsg);
-      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (pending.delete(id)) rejectMsg(new Error(`Timeout waiting for ${method}`));
       }, 5000);
+      pending.set(id, { resolve: resolveMsg, timer });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
     });
 
   try {
@@ -116,8 +135,10 @@ test('MCP stdio server speaks initialize, tools/list (12 tools), and tools/call 
     })) as { result?: { messages?: Array<{ content: { text: string } }> } };
     assert.match(promptGetRes.result?.messages?.[0]?.content?.text ?? '', /4-tier|Tiered GUI/i);
   } finally {
+    for (const entry of pending.values()) clearTimeout(entry.timer);
+    pending.clear();
     rl.close();
-    child.kill();
+    await terminateChildProcess(child);
     await hub.close();
     rmSync(wsDir, { recursive: true, force: true });
   }
@@ -153,7 +174,7 @@ test('MCP stdio server queries client roots/list, syncs to Hub /host, and follow
   let rootsListRequests = 0;
 
   const rl = createInterface({ input: child.stdout });
-  const pending = new Map<number, (msg: Record<string, unknown>) => void>();
+  const pending = new Map<number, PendingRpcEntry>();
   rl.on('line', (line) => {
     const msg = JSON.parse(line) as { id?: number | string; method?: string };
     // Answer server-initiated roots/list request like Cursor / Claude Code / VS Code
@@ -165,28 +186,29 @@ test('MCP stdio server queries client roots/list, syncs to Hub /host, and follow
       return;
     }
     if (typeof msg.id === 'number') {
-      const resolveWaiter = pending.get(msg.id);
-      if (resolveWaiter) {
+      const entry = pending.get(msg.id);
+      if (entry) {
+        clearTimeout(entry.timer);
         pending.delete(msg.id);
-        resolveWaiter(msg as Record<string, unknown>);
+        entry.resolve(msg as Record<string, unknown>);
       }
     }
   });
 
   const rpc = (id: number, method: string, params?: Record<string, unknown>) =>
     new Promise<Record<string, unknown>>((resolveMsg, rejectMsg) => {
-      pending.set(id, resolveMsg);
-      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (pending.delete(id)) rejectMsg(new Error(`Timeout waiting for ${method}`));
       }, 5000);
+      pending.set(id, { resolve: resolveMsg, timer });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
     });
 
   const waitUntil = async (fn: () => Promise<boolean>, timeoutMs = 3000) => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (await fn()) return;
-      await new Promise((r) => setTimeout(r, 40));
+      await new Promise((r) => setTimeout(r, 25));
     }
     throw new Error('Condition timed out');
   };
@@ -263,8 +285,10 @@ test('MCP stdio server queries client roots/list, syncs to Hub /host, and follow
     assert.equal(readB.result?.isError, false);
     assert.match(readB.result?.content[0]?.text ?? '', /from-beta/);
   } finally {
+    for (const entry of pending.values()) clearTimeout(entry.timer);
+    pending.clear();
     rl.close();
-    child.kill();
+    await terminateChildProcess(child);
     await hub.close();
     rmSync(baseTmp, { recursive: true, force: true });
   }
@@ -294,25 +318,26 @@ test('MCP stdio server negotiates SEP-1865 MCP Apps, reads ui://hi0/live-desktop
   );
 
   const rl = createInterface({ input: child.stdout });
-  const pending = new Map<number, (msg: Record<string, unknown>) => void>();
+  const pending = new Map<number, PendingRpcEntry>();
   rl.on('line', (line) => {
     const msg = JSON.parse(line) as { id?: number };
     if (typeof msg.id === 'number') {
-      const resolveWaiter = pending.get(msg.id);
-      if (resolveWaiter) {
+      const entry = pending.get(msg.id);
+      if (entry) {
+        clearTimeout(entry.timer);
         pending.delete(msg.id);
-        resolveWaiter(msg as Record<string, unknown>);
+        entry.resolve(msg as Record<string, unknown>);
       }
     }
   });
 
   const rpc = (id: number, method: string, params?: Record<string, unknown>) =>
     new Promise<Record<string, unknown>>((resolveMsg, rejectMsg) => {
-      pending.set(id, resolveMsg);
-      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (pending.delete(id)) rejectMsg(new Error(`Timeout waiting for ${method}`));
       }, 5000);
+      pending.set(id, { resolve: resolveMsg, timer });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
     });
 
   try {
@@ -395,6 +420,18 @@ test('MCP stdio server negotiates SEP-1865 MCP Apps, reads ui://hi0/live-desktop
       false,
     );
 
+    const unmintedFrameRes = (await rpc(39, 'tools/call', {
+      name: 'hi0_app_frame',
+      arguments: { sinceSeq: -1 },
+    })) as {
+      result?: {
+        isError: boolean;
+        content: Array<{ text?: string }>;
+      };
+    };
+    assert.equal(unmintedFrameRes.result?.isError, true);
+    assert.match(unmintedFrameRes.result?.content?.[0]?.text ?? '', /INVALID_VIEWER_TOKEN/);
+
     const execLaunchRes = (await rpc(4, 'tools/call', {
       name: 'hi0_execute',
       arguments: {},
@@ -418,7 +455,7 @@ test('MCP stdio server negotiates SEP-1865 MCP Apps, reads ui://hi0/live-desktop
 
     const frameRes = (await rpc(5, 'tools/call', {
       name: 'hi0_app_frame',
-      arguments: { sinceSeq: -1 },
+      arguments: { sinceSeq: -1, viewerToken: token },
     })) as {
       result?: {
         isError: boolean;
@@ -428,8 +465,10 @@ test('MCP stdio server negotiates SEP-1865 MCP Apps, reads ui://hi0/live-desktop
     assert.equal(frameRes.result?.isError, false);
     assert.equal(frameRes.result?.structuredContent?.state?.controlState, 'AGENT_CONTROL');
   } finally {
+    for (const entry of pending.values()) clearTimeout(entry.timer);
+    pending.clear();
     rl.close();
-    child.kill();
+    await terminateChildProcess(child);
     await hub.close();
     rmSync(wsDir, { recursive: true, force: true });
   }

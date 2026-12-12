@@ -43,7 +43,7 @@ function createMockDirector(options?: { triggerTakeoverOnPrompt?: boolean }) {
       if (
         options?.triggerTakeoverOnPrompt &&
         !takeoverTriggered &&
-        snap.status === 'takeover_prompt'
+        (snap.status === 'takeover_prompt' || (snap.status === 'running' && snap.stepIndex >= 2))
       ) {
         takeoverTriggered = true;
         control = {
@@ -163,6 +163,17 @@ test('DemoDirector executes all 4 flagship scenarios cleanly and yields control 
   assert.ok(calls.some((c) => c.tool === 'app_launch' && c.input.app === 'libreoffice-calc'));
   assert.ok(calls.some((c) => c.tool === 'app_launch' && c.input.app === 'vscode'));
   assert.ok(calls.some((c) => c.tool === 'app_launch' && String(c.input.app).includes('hi0-demo-app/index.html')));
+});
+
+test('DemoDirector handles mid-scenario human takeover and resumes seamlessly after handback', async () => {
+  const { director, seenStatuses, getYielded } = createMockDirector({
+    triggerTakeoverOnPrompt: true,
+  });
+  await director.start('vscode-takeover');
+  const done = await waitForCompletion(director, 5000);
+  assert.equal(done.status, 'completed', done.error ?? '');
+  assert.ok(seenStatuses.has('human_takeover'));
+  assert.ok(getYielded() >= 1);
 });
 
 test('DemoDirector.stop() cancels an in-flight tool immediately and never resumes', async () => {

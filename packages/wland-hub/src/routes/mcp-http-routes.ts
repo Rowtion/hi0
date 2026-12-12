@@ -8,7 +8,7 @@ import {
 import { HI0_CODE_MODE_INSTRUCTIONS } from '../code-mode-mcp.js';
 import type { HostDockerRelayManager } from '../docker-relay.js';
 import type { HarnessRootInput, HostFsRelayManager } from '../hostfs-relay.js';
-import type { InputArbiter } from '../index.js';
+import type { InputArbiter } from '../arbiter.js';
 import {
   buildToolListForClient,
   detectMcpAppHostProfile,
@@ -29,18 +29,24 @@ import {
 } from '../mcp-present.js';
 import { HI0_BEHAVIOR_CHARTER } from '../mcp-behavior.js';
 import {
-  getMcpPrompt,
   HI0_AGENT_PROACTIVE_GUIDE,
   HI0_PURE_WAYLAND_POLICY_NOTE,
-  listMcpResources,
-  MCP_PROMPTS,
-  MCP_RESOURCE_TEMPLATES,
-  readMcpResource,
 } from '../mcp-extensions.js';
+import {
+  buildMcpResourcesCatalog,
+  checkMcpToolRbac,
+  formatToolCallJsonRpcResult,
+  getUnifiedMcpPrompt,
+  isMcpAppUiResourceUri,
+  listUnifiedMcpPrompts,
+  MCP_DEFAULT_PROTOCOL_VERSION,
+  MCP_SERVER_INFO,
+  readUnifiedMcpResource,
+} from '../mcp-protocol-core.js';
 import type { McpToolSchemaDescriptor } from '../mcp-runtime.js';
 import type { LinkedHostFolder } from '../space-config.js';
 import type { VisualTraceRecorder } from '../trace-recorder.js';
-import type { OsUserManager } from '../users.js';
+import type { OsUser, OsUserManager } from '../users.js';
 import type { VmStatus } from '../vm-driver.js';
 
 interface HttpMcpSessionMeta {
@@ -105,7 +111,12 @@ export interface McpHttpRouteDeps {
     }>;
     revokeSession: (sessionKey: string) => void;
   };
-  osUsers: Pick<OsUserManager, 'resolveByToken' | 'resolveOrCreate' | 'resolveExisting' | 'touch' | 'get' | 'containerHomePath'>;
+  osUsers: Pick<
+    OsUserManager,
+    'resolveByToken' | 'resolveOrCreate' | 'resolveExisting' | 'touch' | 'get' | 'containerHomePath'
+  > & {
+    checkToolAccess?: OsUserManager['checkToolAccess'];
+  };
   hostFsRelay: Pick<HostFsRelayManager, 'clearSessionRoots' | 'setSessionRoots' | 'getSessionRoots'>;
   traceRecorder: Pick<VisualTraceRecorder, 'endSessionBucket'>;
   dockerRelay: Pick<HostDockerRelayManager, 'getStatus'>;
@@ -172,62 +183,6 @@ function collectDeclaredHttpRoots(
     }
   }
   return declaredHttpRoots;
-}
-
-function formatToolCallJsonRpcResult(
-  toolName: string,
-  toolResult: ToolResponse<unknown>,
-): { isError: boolean; content: Array<Record<string, unknown>> } {
-  const dataObj =
-    toolResult.data && typeof toolResult.data === 'object'
-      ? (toolResult.data as Record<string, unknown>)
-      : null;
-
-  if (
-    toolResult.ok &&
-    toolName === 'hi0_execute' &&
-    typeof dataObj?.screenshotBase64 === 'string'
-  ) {
-    const imageBase64 = dataObj.screenshotBase64;
-    const mimeType =
-      typeof dataObj.screenshotMimeType === 'string' ? dataObj.screenshotMimeType : 'image/png';
-    const sanitized = { ...dataObj };
-    delete sanitized.screenshotBase64;
-    delete sanitized.screenshotMimeType;
-    return {
-      isError: false,
-      content: [
-        { type: 'image', data: imageBase64, mimeType },
-        { type: 'text', text: JSON.stringify({ ...toolResult, data: sanitized }) },
-      ],
-    };
-  }
-
-  if (
-    toolResult.ok &&
-    typeof dataObj?.dataBase64 === 'string' &&
-    (toolName === 'ui_screenshot' ||
-      toolName === 'hi0_screenshot' ||
-      (toolName === 'workspace_files' && dataObj?.kind === 'image') ||
-      (typeof dataObj?.mimeType === 'string' && dataObj.mimeType.startsWith('image/')))
-  ) {
-    const imageBase64 = dataObj.dataBase64;
-    const mimeType = typeof dataObj.mimeType === 'string' ? dataObj.mimeType : 'image/png';
-    const sanitized = { ...dataObj };
-    delete sanitized.dataBase64;
-    return {
-      isError: false,
-      content: [
-        { type: 'image', data: imageBase64, mimeType },
-        { type: 'text', text: JSON.stringify({ ...toolResult, data: sanitized }) },
-      ],
-    };
-  }
-
-  return {
-    isError: !toolResult.ok,
-    content: [{ type: 'text', text: JSON.stringify(toolResult) }],
-  };
 }
 
 /**
@@ -311,7 +266,9 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
 
       if (method === 'initialize') {
         const clientVersion =
-          typeof params.protocolVersion === 'string' ? params.protocolVersion : '2024-11-05';
+          typeof params.protocolVersion === 'string'
+            ? params.protocolVersion
+            : MCP_DEFAULT_PROTOCOL_VERSION;
         const info = params.clientInfo as { name?: unknown } | undefined;
         const bearerToken = deps.extractBearerToken(req, url);
         const tokenUser = bearerToken ? deps.osUsers.resolveByToken(bearerToken) : null;
@@ -434,7 +391,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
                 ? { extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } }
                 : {}),
             },
-            serverInfo: { name: 'hi0-computer', version: '0.2.2' },
+            serverInfo: MCP_SERVER_INFO,
             instructions:
               deps.mcpToolMode === 'legacy'
                 ? `Connected to Hi0 as user "${resolvedUser.id}" (${resolvedUser.displayName}). Private home: ${deps.osUsers.containerHomePath(resolvedUser)}; shared dir: /workspace/global.${resourceSummary}${devEnvNote} ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec. Resources: hi0://space/overview, hi0://store/catalog, hi0://apps/<appId>/guide. For login/2FA, call human_takeover (Hi0 never stores passwords). ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}${demoContextNote}`
@@ -456,6 +413,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
       }
 
       // Strict human-confirmed registration check for all external MCP methods
+      let authenticatedUser: OsUser;
       {
         const bearerToken = deps.extractBearerToken(req, url);
         const tokenUser = bearerToken ? deps.osUsers.resolveByToken(bearerToken) : null;
@@ -497,6 +455,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           deps.enforceSingleDemoAgent(callerUser.id);
         }
         deps.osUsers.touch(callerUser.id, false);
+        authenticatedUser = callerUser;
       }
 
       if (method === 'tools/list') {
@@ -517,26 +476,27 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
 
       if (method === 'resources/list') {
         const vmSt = deps.vm ? await deps.vm.status().catch(() => null) : null;
-        const baseResources = listMcpResources(vmSt?.apps ?? []);
-        const resources = deps.mcpApp
-          ? [...baseResources, ...deps.mcpApp.buildResourceDescriptors()]
-          : baseResources;
+        const catalog = buildMcpResourcesCatalog({
+          apps: vmSt?.apps ?? [],
+          appResourceDescriptors: deps.mcpApp?.buildResourceDescriptors(),
+        });
         deps.sendJson(res, 200, {
           jsonrpc: '2.0',
           id,
           result: {
-            resources,
+            resources: catalog.resources,
           },
         });
         return true;
       }
 
       if (method === 'resources/templates/list') {
+        const catalog = buildMcpResourcesCatalog({ apps: [] });
         deps.sendJson(res, 200, {
           jsonrpc: '2.0',
           id,
           result: {
-            resourceTemplates: MCP_RESOURCE_TEMPLATES,
+            resourceTemplates: catalog.resourceTemplates,
           },
         });
         return true;
@@ -545,10 +505,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
       if (method === 'resources/read') {
         deps.touchExternalAgentIdleTimer();
         const uri = typeof params.uri === 'string' ? params.uri.trim() : '';
-        if (
-          (uri === HI0_MCP_APP_RESOURCE_URI || uri === HI0_MCP_PRESENT_RESOURCE_URI) &&
-          deps.mcpApp
-        ) {
+        if (isMcpAppUiResourceUri(uri) && deps.mcpApp) {
           const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
           const appResource = deps.mcpApp.readAppResource(uri);
           console.log(
@@ -565,10 +522,8 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           deps.sendJson(res, 200, { jsonrpc: '2.0', id, result: appResource });
           return true;
         }
-        const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
-        const resolvedUserId =
-          queryUser || headerUser || sessionMeta?.userId || explicitClient || 'mcp-http';
-        const resolvedUser = deps.osUsers.get(resolvedUserId);
+        const resolvedUserId = authenticatedUser.id;
+        const resolvedUser = deps.osUsers.get(resolvedUserId) ?? authenticatedUser;
         const [vmSt, envInfo] = await Promise.all([
           deps.vm ? deps.vm.status().catch(() => null) : Promise.resolve(null),
           uri === 'hi0://store/catalog' && deps.vm?.getEnvironment
@@ -577,7 +532,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
         ]);
         const snap = deps.arbiter.getSnapshot();
         const currentSpaceState = deps.getCurrentSpaceState();
-        const result = readMcpResource(uri, {
+        const result = readUnifiedMcpResource(uri, {
           controlState: snap.state,
           controlLocked: snap.locked,
           epoch: snap.epoch,
@@ -588,8 +543,8 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           installedPythonPackages: deps.extractEnvPythonPackages(envInfo).map((p) => p.name),
           spaceDir: currentSpaceState.spaceDir || deps.workspaceDir || undefined,
           linkedFolders: currentSpaceState.linkedFolders,
-          userId: resolvedUser?.id ?? resolvedUserId,
-          userHome: resolvedUser ? deps.osUsers.containerHomePath(resolvedUser) : undefined,
+          userId: resolvedUser.id,
+          userHome: deps.osUsers.containerHomePath(resolvedUser),
         });
         if (!result) {
           deps.sendJson(res, 200, {
@@ -608,7 +563,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           jsonrpc: '2.0',
           id,
           result: {
-            prompts: MCP_PROMPTS,
+            prompts: listUnifiedMcpPrompts(),
           },
         });
         return true;
@@ -622,7 +577,7 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
           !Array.isArray(params.arguments)
             ? (params.arguments as Record<string, unknown>)
             : {};
-        const result = getMcpPrompt(promptName, promptArgs);
+        const result = getUnifiedMcpPrompt(promptName, promptArgs);
         if (!result) {
           deps.sendJson(res, 200, {
             jsonrpc: '2.0',
@@ -644,9 +599,30 @@ export function createMcpHttpRouteHandler(deps: McpHttpRouteDeps) {
             ? (params.arguments as Record<string, unknown>)
             : {};
         const sessionMeta = sessionId ? httpMcpSessions.get(sessionId) : undefined;
-        const resolvedUserId =
-          queryUser || headerUser || sessionMeta?.userId || explicitClient || 'mcp-http';
+        const resolvedUserId = authenticatedUser.id;
         const clientName = sessionMeta?.clientName || explicitClient || resolvedUserId;
+
+        // Enforce RBAC BEFORE hidden MCP App tools, hi0_present, hi0_present_rpc, or entrypoint launches!
+        const rbac = checkMcpToolRbac(deps.osUsers, authenticatedUser, toolName, args);
+        if (!rbac.allowed) {
+          const errPayload = {
+            ok: false,
+            error: {
+              code: 'ACTION_BLOCKED',
+              message: rbac.reason ?? 'Permission denied',
+            },
+          };
+          deps.sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: JSON.stringify(errPayload) }],
+              structuredContent: errPayload,
+            },
+          });
+          return true;
+        }
 
         if (isHi0McpAppHiddenTool(toolName) && deps.mcpApp) {
           const hiddenRes = await deps.mcpApp.handleHiddenToolCall(toolName, args, {

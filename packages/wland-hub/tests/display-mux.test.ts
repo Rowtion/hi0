@@ -88,6 +88,16 @@ function encodeAck(conn: number, serial: number): Buffer {
   return b;
 }
 
+async function waitForCondition(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out after ${timeoutMs}ms waiting for DisplayMux condition`);
+    }
+    await new Promise<void>((r) => setImmediate(r));
+  }
+}
+
 test('DisplayProtocolLedger replays active state and drops closed connections', () => {
   const ledger = new DisplayProtocolLedger();
   const titlePayload = Buffer.alloc(12 + 5);
@@ -117,10 +127,9 @@ test('DisplayProtocolLedger replays active state and drops closed connections', 
   assert.equal(snap[5][0], FRAME_EVENT);
   assert.equal(snap[5].readUInt16LE(1), 13);
 
-  // Closing conn 1 drops its surfaces, events, and buffers
   ledger.ingest(encodeConnClose(1));
   const afterClose = ledger.buildSnapshotFrames();
-  assert.equal(afterClose.length, 2); // FEATURE + SYNCED
+  assert.equal(afterClose.length, 2);
 });
 
 test('DisplayMux serves two concurrent viewers over one upstream without takenOver or duplicate init', async () => {
@@ -140,7 +149,6 @@ test('DisplayMux serves two concurrent viewers over one upstream without takenOv
       upstreamReceived.push(buf);
       for (const f of splitStreamV2Frames(buf)) {
         if (f[0] === FRAME_CALL && f.readUInt16LE(1) === 1) {
-          // Respond to initial wland_init with full scene + synced
           ws.send(
             Buffer.concat([
               encodeFeature(4),
@@ -166,67 +174,69 @@ test('DisplayMux serves two concurrent viewers over one upstream without takenOv
   const frontPort = (frontWss.address() as { port: number }).port;
   frontWss.on('connection', (ws) => mux.attachViewer(ws, 'local-console'));
 
-  const v1 = new WebSocket(`ws://127.0.0.1:${frontPort}`);
-  const v1Frames: Buffer[] = [];
-  await new Promise<void>((resolve) => {
-    v1.on('open', () => v1.send(encodeCall(1, Buffer.alloc(12)), { binary: true }));
-    v1.on('message', (d) => {
-      const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
-      v1Frames.push(b);
-      if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) {
-        resolve();
-      }
+  let v1: WebSocket | null = null;
+  let v2: WebSocket | null = null;
+  try {
+    v1 = new WebSocket(`ws://127.0.0.1:${frontPort}`);
+    await new Promise<void>((resolve) => {
+      v1!.on('open', () => v1!.send(encodeCall(1, Buffer.alloc(12)), { binary: true }));
+      v1!.on('message', (d) => {
+        const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
+        if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) {
+          resolve();
+        }
+      });
     });
-  });
 
-  // Connect 2nd viewer simultaneously — must NOT open a 2nd upstream or kick v1!
-  const v2 = new WebSocket(`ws://127.0.0.1:${frontPort}`);
-  let v1Closed = false;
-  v1.on('close', () => {
-    v1Closed = true;
-  });
-
-  const v2Frames: Buffer[] = [];
-  await new Promise<void>((resolve) => {
-    v2.on('open', () => v2.send(encodeCall(1, Buffer.alloc(12)), { binary: true }));
-    v2.on('message', (d) => {
-      const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
-      v2Frames.push(b);
-      if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) {
-        resolve();
-      }
+    v2 = new WebSocket(`ws://127.0.0.1:${frontPort}`);
+    let v1Closed = false;
+    v1.on('close', () => {
+      v1Closed = true;
     });
-  });
 
-  // Both viewers send identical ACK -> upstream should receive only 1 ACK
-  v1.send(encodeAck(7, 42), { binary: true });
-  v2.send(encodeAck(7, 42), { binary: true });
+    await new Promise<void>((resolve) => {
+      v2!.on('open', () => v2!.send(encodeCall(1, Buffer.alloc(12)), { binary: true }));
+      v2!.on('message', (d) => {
+        const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
+        if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) {
+          resolve();
+        }
+      });
+    });
 
-  // Upstream pushes a live incremental frame -> BOTH viewers receive it
-  const liveEvent = encodeEvent(5, Buffer.alloc(8));
-  const gotV1 = new Promise<void>((r) => v1.once('message', () => r()));
-  const gotV2 = new Promise<void>((r) => v2.once('message', () => r()));
-  upstreamSocket!.send(liveEvent, { binary: true });
-  await Promise.all([gotV1, gotV2]);
+    // Both viewers send identical ACK + a sentinel CALL so we deterministically observe arrival at upstream
+    v1.send(encodeAck(7, 42), { binary: true });
+    v2.send(Buffer.concat([encodeAck(7, 42), encodeCall(33, Buffer.alloc(4))]), { binary: true });
 
-  await new Promise((r) => setTimeout(r, 40));
+    const liveEvent = encodeEvent(5, Buffer.alloc(8));
+    const gotV1 = new Promise<void>((r) => v1!.once('message', () => r()));
+    const gotV2 = new Promise<void>((r) => v2!.once('message', () => r()));
+    upstreamSocket!.send(liveEvent, { binary: true });
+    await Promise.all([gotV1, gotV2]);
 
-  assert.equal(upstreamConnections, 1, 'Must reuse single upstream connection');
-  assert.equal(v1Closed, false, 'Viewer 1 must never be kicked by Viewer 2');
-  const initCallsUpstream = upstreamReceived
-    .flatMap((b) => splitStreamV2Frames(b))
-    .filter((f) => f[0] === FRAME_CALL && f.readUInt16LE(1) === 1);
-  assert.equal(initCallsUpstream.length, 1, 'Duplicate wland_init must be intercepted');
-  const ackCallsUpstream = upstreamReceived
-    .flatMap((b) => splitStreamV2Frames(b))
-    .filter((f) => f[0] === FRAME_ACK);
-  assert.equal(ackCallsUpstream.length, 1, 'Duplicate FRAME_ACK must be deduplicated');
+    await waitForCondition(() =>
+      upstreamReceived
+        .flatMap((b) => splitStreamV2Frames(b))
+        .some((f) => f[0] === FRAME_CALL && f.readUInt16LE(1) === 33),
+    );
 
-  v1.close();
-  v2.close();
-  mux.close();
-  await new Promise<void>((r) => frontWss.close(() => r()));
-  await new Promise<void>((r) => mockUpstream.close(() => r()));
+    assert.equal(upstreamConnections, 1, 'Must reuse single upstream connection');
+    assert.equal(v1Closed, false, 'Viewer 1 must never be kicked by Viewer 2');
+    const initCallsUpstream = upstreamReceived
+      .flatMap((b) => splitStreamV2Frames(b))
+      .filter((f) => f[0] === FRAME_CALL && f.readUInt16LE(1) === 1);
+    assert.equal(initCallsUpstream.length, 1, 'Duplicate wland_init must be intercepted');
+    const ackCallsUpstream = upstreamReceived
+      .flatMap((b) => splitStreamV2Frames(b))
+      .filter((f) => f[0] === FRAME_ACK);
+    assert.equal(ackCallsUpstream.length, 1, 'Duplicate FRAME_ACK must be deduplicated');
+  } finally {
+    v1?.close();
+    v2?.close();
+    mux.close();
+    await new Promise<void>((r) => frontWss.close(() => r()));
+    await new Promise<void>((r) => mockUpstream.close(() => r()));
+  }
 });
 
 test('DisplayMux isolates per-viewer bounds and replays active viewer bounds before maximize', async () => {
@@ -290,76 +300,76 @@ test('DisplayMux isolates per-viewer bounds and replays active viewer bounds bef
     return encodeCall(19, p);
   };
 
-  // Viewer 1 (Hi0.app: 1360 wide)
-  const v1 = new WebSocket(`ws://127.0.0.1:${frontPort}`);
-  await new Promise<void>((resolve) => {
-    v1.on('open', () => {
-      v1.send(
-        Buffer.concat([
-          encodeCall(1, Buffer.alloc(12)),
-          encodeDesktopSize(1360, 852),
-          encodeBounds(1336, 710, 1336, 676),
-        ]),
-        { binary: true },
-      );
+  let v1: WebSocket | null = null;
+  let v2: WebSocket | null = null;
+  try {
+    v1 = new WebSocket(`ws://127.0.0.1:${frontPort}`);
+    await new Promise<void>((resolve) => {
+      v1!.on('open', () => {
+        v1!.send(
+          Buffer.concat([
+            encodeCall(1, Buffer.alloc(12)),
+            encodeDesktopSize(1360, 852),
+            encodeBounds(1336, 710, 1336, 676),
+          ]),
+          { binary: true },
+        );
+      });
+      v1!.on('message', (d) => {
+        const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
+        if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) resolve();
+      });
     });
-    v1.on('message', (d) => {
-      const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
-      if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) resolve();
+
+    v2 = new WebSocket(`ws://127.0.0.1:${frontPort}`);
+    await new Promise<void>((resolve) => {
+      v2!.on('open', () => {
+        v2!.send(
+          Buffer.concat([
+            encodeCall(1, Buffer.alloc(12)),
+            encodeDesktopSize(519, 798),
+            encodeBounds(495, 656, 495, 622),
+            encodeCall(33, Buffer.alloc(4)),
+          ]),
+          { binary: true },
+        );
+      });
+      v2!.on('message', (d) => {
+        const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
+        if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) resolve();
+      });
     });
-  });
 
-  // Viewer 2 (narrow side-pane tab: 519 wide) connects and reports narrow bounds
-  const v2 = new WebSocket(`ws://127.0.0.1:${frontPort}`);
-  await new Promise<void>((resolve) => {
-    v2.on('open', () => {
-      v2.send(
-        Buffer.concat([
-          encodeCall(1, Buffer.alloc(12)),
-          encodeDesktopSize(519, 798),
-          encodeBounds(495, 656, 495, 622),
-        ]),
-        { binary: true },
-      );
-    });
-    v2.on('message', (d) => {
-      const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
-      if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) resolve();
-    });
-  });
+    await waitForCondition(() => upstreamCalls.some((c) => c.op === 33));
 
-  await new Promise((r) => setTimeout(r, 40));
+    assert.equal(
+      upstreamCalls.some((c) => c.op === 30 && c.dw === 495),
+      false,
+      'Narrow secondary viewer must not clobber primary viewer bounds',
+    );
 
-  // Secondary narrow viewer MUST NOT have overwritten upstream bounds!
-  assert.equal(
-    upstreamCalls.some((c) => c.op === 30 && c.dw === 495),
-    false,
-    'Narrow secondary viewer must not clobber primary viewer bounds',
-  );
+    v2.send(encodeMaximize(), { binary: true });
+    await waitForCondition(() => upstreamCalls.some((c) => c.op === 19));
 
-  // When Viewer 2 actually maximizes, Mux replays Viewer 2 bounds right BEFORE op=19
-  v2.send(encodeMaximize(), { binary: true });
-  await new Promise((r) => setTimeout(r, 40));
+    const firstMaxIdx = upstreamCalls.findIndex((c) => c.op === 19);
+    assert.ok(firstMaxIdx > 0, 'Maximize op=19 must reach upstream');
+    assert.equal(upstreamCalls[firstMaxIdx - 1].op, 30);
+    assert.equal(upstreamCalls[firstMaxIdx - 1].dw, 495);
 
-  const firstMaxIdx = upstreamCalls.findIndex((c) => c.op === 19);
-  assert.ok(firstMaxIdx > 0, 'Maximize op=19 must reach upstream');
-  assert.equal(upstreamCalls[firstMaxIdx - 1].op, 30);
-  assert.equal(upstreamCalls[firstMaxIdx - 1].dw, 495);
+    v1.send(encodeMaximize(), { binary: true });
+    await waitForCondition(() => upstreamCalls.filter((c) => c.op === 19).length >= 2);
 
-  // When Viewer 1 (Hi0.app) subsequently maximizes, Mux replays Viewer 1 bounds (1336) right BEFORE op=19
-  v1.send(encodeMaximize(), { binary: true });
-  await new Promise((r) => setTimeout(r, 40));
-
-  const secondMaxIdx = upstreamCalls.map((c) => c.op).lastIndexOf(19);
-  assert.ok(secondMaxIdx > firstMaxIdx, 'Second maximize op=19 must reach upstream');
-  assert.equal(upstreamCalls[secondMaxIdx - 1].op, 30);
-  assert.equal(upstreamCalls[secondMaxIdx - 1].dw, 1336);
-
-  v1.close();
-  v2.close();
-  mux.close();
-  await new Promise<void>((r) => frontWss.close(() => r()));
-  await new Promise<void>((r) => mockUpstream.close(() => r()));
+    const secondMaxIdx = upstreamCalls.map((c) => c.op).lastIndexOf(19);
+    assert.ok(secondMaxIdx > firstMaxIdx, 'Second maximize op=19 must reach upstream');
+    assert.equal(upstreamCalls[secondMaxIdx - 1].op, 30);
+    assert.equal(upstreamCalls[secondMaxIdx - 1].dw, 1336);
+  } finally {
+    v1?.close();
+    v2?.close();
+    mux.close();
+    await new Promise<void>((r) => frontWss.close(() => r()));
+    await new Promise<void>((r) => mockUpstream.close(() => r()));
+  }
 });
 
 test('DisplayMux promotes interactive human viewer over passive shadow viewer without 4000 takeover', async () => {
@@ -408,64 +418,66 @@ test('DisplayMux promotes interactive human viewer over passive shadow viewer wi
     return encodeCall(4, p);
   };
 
-  // Shadow connects first while passive (HUMAN_TAKEOVER)
-  const shadowWs = new WebSocket(`ws://127.0.0.1:${frontPort}/ws/display?clientId=__hi0_shadow__`);
-  await new Promise<void>((resolve) => {
-    shadowWs.on('open', () => {
-      shadowWs.send(Buffer.concat([encodeCall(1, Buffer.alloc(12)), encodeDesktopSize(1280, 800)]), {
-        binary: true,
+  let shadowWs: WebSocket | null = null;
+  let humanWs: WebSocket | null = null;
+  try {
+    shadowWs = new WebSocket(`ws://127.0.0.1:${frontPort}/ws/display?clientId=__hi0_shadow__`);
+    await new Promise<void>((resolve) => {
+      shadowWs!.on('open', () => {
+        shadowWs!.send(Buffer.concat([encodeCall(1, Buffer.alloc(12)), encodeDesktopSize(1280, 800)]), {
+          binary: true,
+        });
+      });
+      shadowWs!.on('message', (d) => {
+        const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
+        if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) resolve();
       });
     });
-    shadowWs.on('message', (d) => {
-      const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
-      if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) resolve();
+
+    let shadowClosed = false;
+    shadowWs.on('close', () => {
+      shadowClosed = true;
     });
-  });
 
-  // Human viewer connects next and immediately promotes active viewport without kicking shadow
-  let shadowClosed = false;
-  shadowWs.on('close', () => {
-    shadowClosed = true;
-  });
-
-  const humanWs = new WebSocket(`ws://127.0.0.1:${frontPort}/ws/display?clientId=local-console`);
-  await new Promise<void>((resolve) => {
-    humanWs.on('open', () => {
-      humanWs.send(Buffer.concat([encodeCall(1, Buffer.alloc(12)), encodeDesktopSize(1440, 900)]), {
-        binary: true,
+    humanWs = new WebSocket(`ws://127.0.0.1:${frontPort}/ws/display?clientId=local-console`);
+    await new Promise<void>((resolve) => {
+      humanWs!.on('open', () => {
+        humanWs!.send(Buffer.concat([encodeCall(1, Buffer.alloc(12)), encodeDesktopSize(1440, 900)]), {
+          binary: true,
+        });
+      });
+      humanWs!.on('message', (d) => {
+        const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
+        if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) resolve();
       });
     });
-    humanWs.on('message', (d) => {
-      const b = Buffer.isBuffer(d) ? d : Buffer.from(d as ArrayBuffer);
-      if (splitStreamV2Frames(b).some((f) => f[0] === FRAME_EVENT && f.readUInt16LE(1) === 13)) resolve();
-    });
-  });
 
-  await new Promise((r) => setTimeout(r, 40));
+    await waitForCondition(() => upstreamDesktopWidths.includes(1440));
 
-  assert.equal(upstreamConnections, 1, 'Shadow and human viewer must share exactly one upstream connection');
-  assert.equal(shadowClosed, false, 'Shadow must stay connected without 4000 takeover');
-  assert.equal(
-    upstreamDesktopWidths[upstreamDesktopWidths.length - 1],
-    1440,
-    'Active human viewer desktop width must promote over passive shadow viewer',
-  );
+    assert.equal(upstreamConnections, 1, 'Shadow and human viewer must share exactly one upstream connection');
+    assert.equal(shadowClosed, false, 'Shadow must stay connected without 4000 takeover');
+    assert.equal(
+      upstreamDesktopWidths[upstreamDesktopWidths.length - 1],
+      1440,
+      'Active human viewer desktop width must promote over passive shadow viewer',
+    );
 
-  // Switch to AGENT_CONTROL so shadow becomes active without closing human viewer
-  controlMode = 'AGENT_CONTROL';
-  shadowWs.send(encodeDesktopSize(1280, 800), { binary: true });
-  await new Promise((r) => setTimeout(r, 40));
-  assert.equal(upstreamDesktopWidths[upstreamDesktopWidths.length - 1], 1280);
-
-  humanWs.close();
-  shadowWs.close();
-  mux.close();
-  await new Promise<void>((r) => frontWss.close(() => r()));
-  await new Promise<void>((r) => mockUpstream.close(() => r()));
+    controlMode = 'AGENT_CONTROL';
+    shadowWs.send(encodeDesktopSize(1280, 800), { binary: true });
+    await waitForCondition(() => upstreamDesktopWidths[upstreamDesktopWidths.length - 1] === 1280);
+    assert.equal(upstreamDesktopWidths[upstreamDesktopWidths.length - 1], 1280);
+  } finally {
+    humanWs?.close();
+    shadowWs?.close();
+    mux.close();
+    await new Promise<void>((r) => frontWss.close(() => r()));
+    await new Promise<void>((r) => mockUpstream.close(() => r()));
+  }
 });
 
 test('DisplayMux paces FRAME_ACK off real UI viewers so shadow viewer cannot flood upstream, and flushes on disconnect', async () => {
   const upstreamAcks: Array<{ conn: number; serial: number }> = [];
+  let sentinelCalls = 0;
 
   const mockUpstream = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await new Promise<void>((r) => mockUpstream.once('listening', r));
@@ -480,6 +492,8 @@ test('DisplayMux paces FRAME_ACK off real UI viewers so shadow viewer cannot flo
             Buffer.concat([encodeFeature(4), encodeConnOpen(7), encodeSurface(7, 1), encodeEvent(13)]),
             { binary: true },
           );
+        } else if (f[0] === FRAME_CALL && f.readUInt16LE(1) === 33) {
+          sentinelCalls += 1;
         } else if (f[0] === FRAME_ACK && f.length >= 9) {
           upstreamAcks.push({ conn: f.readUInt32LE(1), serial: f.readUInt32LE(5) });
         }
@@ -512,51 +526,101 @@ test('DisplayMux paces FRAME_ACK off real UI viewers so shadow viewer cannot flo
       });
     });
 
-  const humanWs = await connectAndSync('local-console');
-  const shadowWs = await connectAndSync('__hi0_shadow__');
+  let humanWs: WebSocket | null = null;
+  let shadowWs: WebSocket | null = null;
+  try {
+    humanWs = await connectAndSync('local-console');
+    shadowWs = await connectAndSync('__hi0_shadow__');
 
-  // Shadow ACK must NOT short-circuit while real viewer is attached
-  shadowWs.send(encodeAck(7, 100), { binary: true });
-  await new Promise((r) => setTimeout(r, 40));
-  assert.equal(upstreamAcks.length, 0, 'Shadow ACK must be deferred while a real UI viewer is attached');
+    // Shadow ACK followed by sentinel CALL 33 proves mux processed the shadow message without forwarding ACK
+    shadowWs.send(Buffer.concat([encodeAck(7, 100), encodeCall(33, Buffer.alloc(4))]), { binary: true });
+    await waitForCondition(() => sentinelCalls === 1);
+    assert.equal(upstreamAcks.length, 0, 'Shadow ACK must be deferred while a real UI viewer is attached');
 
-  // Real viewer ACK forwards immediately (once)
-  humanWs.send(encodeAck(7, 100), { binary: true });
-  await new Promise((r) => setTimeout(r, 40));
-  assert.deepEqual(upstreamAcks, [{ conn: 7, serial: 100 }]);
+    // Real viewer ACK forwards immediately (once)
+    humanWs.send(encodeAck(7, 100), { binary: true });
+    await waitForCondition(() => upstreamAcks.length === 1);
+    assert.deepEqual(upstreamAcks, [{ conn: 7, serial: 100 }]);
 
-  // Deferred shadow ACK for next serial flushes cleanly when the real viewer disconnects
-  shadowWs.send(encodeAck(7, 101), { binary: true });
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(upstreamAcks.length, 1);
+    // Deferred shadow ACK for next serial flushes cleanly when the real viewer disconnects
+    shadowWs.send(Buffer.concat([encodeAck(7, 101), encodeCall(33, Buffer.alloc(4))]), { binary: true });
+    await waitForCondition(() => sentinelCalls === 2);
+    assert.equal(upstreamAcks.length, 1);
 
-  humanWs.close();
-  await new Promise((r) => setTimeout(r, 60));
-  assert.deepEqual(upstreamAcks, [
-    { conn: 7, serial: 100 },
-    { conn: 7, serial: 101 },
-  ]);
-
-  shadowWs.close();
-  mux.close();
-  await new Promise<void>((r) => frontWss.close(() => r()));
-  await new Promise<void>((r) => mockUpstream.close(() => r()));
+    humanWs.close();
+    await waitForCondition(() => upstreamAcks.length === 2);
+    assert.deepEqual(upstreamAcks, [
+      { conn: 7, serial: 100 },
+      { conn: 7, serial: 101 },
+    ]);
+  } finally {
+    humanWs?.close();
+    shadowWs?.close();
+    mux.close();
+    await new Promise<void>((r) => frontWss.close(() => r()));
+    await new Promise<void>((r) => mockUpstream.close(() => r()));
+  }
 });
 
-test('filterViewerStreamMessage allows wland v0.1.0-261208 CALL 41 (set_keymap) in read-only mode while blocking touch/DnD', async () => {
-  const { filterViewerStreamMessage } = await import('../src/server.js');
-  const setKeymap = encodeCall(41, Buffer.from([0, 0, 0, 0, 0, 0, 0, 0]));
-  const dragBegin = encodeCall(39, Buffer.from([0, 0, 0, 0]));
-  const touchDown = encodeCall(35, Buffer.from([0, 0, 0, 0]));
-  const combined = Buffer.concat([setKeymap, dragBegin, touchDown]);
+test('DisplayMux allows wland CALL 41 (set_keymap) in read-only mode while stripping interactive touch/DnD/click CALLs', async () => {
+  const receivedOps: number[] = [];
+  let allowInput = false;
 
-  const filtered = filterViewerStreamMessage(combined, false);
-  assert.ok(filtered, 'CALL 41 set_keymap must be preserved in read-only mode');
-  const kept = splitStreamV2Frames(filtered);
-  assert.equal(kept.length, 1);
-  assert.equal(kept[0]?.readUInt16LE(1), 41);
+  const mockUpstream = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise<void>((r) => mockUpstream.once('listening', r));
+  const upPort = (mockUpstream.address() as { port: number }).port;
 
-  const interactive = filterViewerStreamMessage(combined, true);
-  assert.ok(interactive);
-  assert.equal(splitStreamV2Frames(interactive).length, 3);
+  mockUpstream.on('connection', (ws) => {
+    ws.on('message', (data) => {
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      for (const f of splitStreamV2Frames(buf)) {
+        if (f[0] === FRAME_CALL && f.length >= 7) {
+          const op = f.readUInt16LE(1);
+          receivedOps.push(op);
+          if (op === 1) {
+            ws.send(encodeEvent(13), { binary: true });
+          }
+        }
+      }
+    });
+  });
+
+  const mux = new DisplayMux({
+    upstreamWsUrl: `ws://127.0.0.1:${upPort}/ws`,
+    canForwardInput: () => allowInput,
+  });
+
+  const frontWss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise<void>((r) => frontWss.once('listening', r));
+  const frontPort = (frontWss.address() as { port: number }).port;
+  frontWss.on('connection', (ws) => mux.attachViewer(ws, 'local-console'));
+
+  const viewer = new WebSocket(`ws://127.0.0.1:${frontPort}`);
+  try {
+    await new Promise<void>((resolve) => {
+      viewer.on('open', () => viewer.send(encodeCall(1, Buffer.alloc(12)), { binary: true }));
+      viewer.on('message', () => resolve());
+    });
+
+    const setKeymap = encodeCall(41, Buffer.alloc(8));
+    const dragBegin = encodeCall(39, Buffer.alloc(4));
+    const touchDown = encodeCall(35, Buffer.alloc(4));
+    const click = encodeCall(11, Buffer.alloc(16));
+    const sentinel = encodeCall(33, Buffer.alloc(4));
+
+    viewer.send(Buffer.concat([dragBegin, touchDown, click, setKeymap, sentinel]), { binary: true });
+    await waitForCondition(() => receivedOps.includes(33));
+    assert.deepEqual(receivedOps, [1, 41, 33], 'Read-only mode must forward CALL 41 while stripping 39, 35, 11');
+
+    allowInput = true;
+    receivedOps.length = 0;
+    viewer.send(Buffer.concat([setKeymap, dragBegin, touchDown]), { binary: true });
+    await waitForCondition(() => receivedOps.length === 3);
+    assert.deepEqual(receivedOps, [41, 39, 35], 'Interactive mode must forward all viewer CALL opcodes');
+  } finally {
+    viewer.close();
+    mux.close();
+    await new Promise<void>((r) => frontWss.close(() => r()));
+    await new Promise<void>((r) => mockUpstream.close(() => r()));
+  }
 });

@@ -68,11 +68,7 @@ function defaultExecWsl(
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // Ignore kill error
-      }
+      killProcessTree(child);
       rejectPromise(new Error(`wsl.exe timed out after ${timeoutMs}ms (${args.join(' ')})`));
     }, timeoutMs);
 
@@ -129,11 +125,7 @@ function queryWindowsRegistryKeyExists(keyPath: string, timeoutMs = 4_000): Prom
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // Ignore
-      }
+      killProcessTree(child);
       resolvePromise(false);
     }, timeoutMs);
     child.on('error', () => {
@@ -1088,6 +1080,12 @@ export class WslVmDriver extends BaseHttpGuestVmDriver {
       `HI0_DISPLAY_PORT=${this.displayPort}`,
       `HI0_LAUNCHER_PORT=${this.launcherPort}`,
       `HI0_SHM_SIZE=${this.shmSize}`,
+      ...(this.egressPolicy
+        ? [
+            `HI0_EGRESS_MODE=${this.egressPolicy.mode}`,
+            `HI0_EGRESS_ALLOWED_DOMAINS=${this.egressPolicy.allowedDomains.join(',')}`,
+          ]
+        : []),
       `HI0_MOUNT_WORKSPACE_WIN=${workspaceWin}`,
       `HI0_MOUNT_WORKSPACE_B64=${workspaceB64}`,
       `HI0_MOUNT_PROJECTS_B64=${projectsB64}`,

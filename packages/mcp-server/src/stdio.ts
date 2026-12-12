@@ -5,13 +5,18 @@ import {
   buildToolListForClient,
   CODE_MODE_MCP_TOOL_DEFINITIONS,
   detectMcpAppHostProfile,
+  formatToolCallJsonRpcResult,
   HI0_AGENT_PROACTIVE_GUIDE,
   HI0_BEHAVIOR_CHARTER,
   HI0_CODE_MODE_INSTRUCTIONS,
   HI0_PURE_WAYLAND_POLICY_NOTE,
+  isConcurrentReadOnlyMcpRequest,
   MCP_APP_EXTENSION_ID,
   MCP_APP_MIME_TYPE,
+  MCP_DEFAULT_PROTOCOL_VERSION,
+  MCP_SERVER_INFO,
   type McpAppHostProfile,
+  type McpFormattedToolCallResult,
 } from '@hi0/wland-hub';
 import { MCP_TOOL_CATALOG } from './index.js';
 
@@ -23,12 +28,6 @@ interface JsonRpcRequest {
   result?: unknown;
   error?: unknown;
 }
-
-const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
-const SERVER_INFO = {
-  name: 'hi0-computer',
-  version: '0.2.2',
-};
 
 function sendMessage(payload: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(payload)}\n`);
@@ -49,12 +48,7 @@ async function handleToolCall(
   userId?: string,
   sessionId?: string,
   mcpAppHostProfile: McpAppHostProfile = 'none',
-): Promise<{
-  content: Array<Record<string, unknown>>;
-  isError: boolean;
-  structuredContent?: Record<string, unknown>;
-  _meta?: Record<string, unknown>;
-}> {
+): Promise<McpFormattedToolCallResult> {
   const name = typeof params?.name === 'string' ? params.name : '';
   const args =
     params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
@@ -97,85 +91,8 @@ async function handleToolCall(
       signal: AbortSignal.timeout(fetchTimeoutMs),
     });
 
-    const body = (await res.json()) as {
-      ok?: boolean;
-      data?: Record<string, unknown>;
-      _meta?: Record<string, unknown>;
-      mcpAppResult?: {
-        isError: boolean;
-        content: Array<Record<string, unknown>>;
-        structuredContent?: Record<string, unknown>;
-        _meta?: Record<string, unknown>;
-      };
-      [key: string]: unknown;
-    };
-
-    if (body.mcpAppResult && typeof body.mcpAppResult === 'object') {
-      return body.mcpAppResult;
-    }
-
-    const resultMeta =
-      body._meta && typeof body._meta === 'object' && !Array.isArray(body._meta)
-        ? body._meta
-        : undefined;
-    const cleanBody: Record<string, unknown> = { ...body };
-    delete cleanBody._meta;
-
-    if (
-      body.ok &&
-      name === 'hi0_execute' &&
-      body.data &&
-      typeof body.data.screenshotBase64 === 'string'
-    ) {
-      const imageBase64 = body.data.screenshotBase64;
-      const mimeType =
-        typeof body.data.screenshotMimeType === 'string'
-          ? body.data.screenshotMimeType
-          : 'image/png';
-      const sanitizedData = { ...body.data };
-      delete sanitizedData.screenshotBase64;
-      delete sanitizedData.screenshotMimeType;
-      const summary = { ...cleanBody, data: sanitizedData };
-      return {
-        isError: false,
-        content: [
-          { type: 'image', data: imageBase64, mimeType },
-          { type: 'text', text: JSON.stringify(summary) },
-        ],
-        ...(resultMeta ? { _meta: resultMeta } : {}),
-      };
-    }
-
-    const isImagePayload =
-      body.ok &&
-      body.data &&
-      typeof body.data.dataBase64 === 'string' &&
-      (name === 'ui_screenshot' ||
-        name === 'hi0_screenshot' ||
-        (name === 'workspace_files' && body.data?.kind === 'image') ||
-        (typeof body.data.mimeType === 'string' && body.data.mimeType.startsWith('image/')));
-
-    if (isImagePayload && body.data && typeof body.data.dataBase64 === 'string') {
-      const imageBase64 = body.data.dataBase64;
-      const mimeType = typeof body.data.mimeType === 'string' ? body.data.mimeType : 'image/png';
-      const sanitizedData = { ...body.data };
-      delete sanitizedData.dataBase64;
-      const summary = { ...cleanBody, data: sanitizedData };
-      return {
-        isError: false,
-        content: [
-          { type: 'image', data: imageBase64, mimeType },
-          { type: 'text', text: JSON.stringify(summary) },
-        ],
-        ...(resultMeta ? { _meta: resultMeta } : {}),
-      };
-    }
-
-    return {
-      isError: !body.ok,
-      content: [{ type: 'text', text: JSON.stringify(cleanBody) }],
-      ...(resultMeta ? { _meta: resultMeta } : {}),
-    };
+    const body = (await res.json()) as Record<string, unknown>;
+    return formatToolCallJsonRpcResult(name, body);
   } catch (err) {
     return {
       isError: true,
@@ -193,53 +110,6 @@ async function handleToolCall(
       ],
     };
   }
-}
-
-function isConcurrentReadOnlyRequest(msg: JsonRpcRequest): boolean {
-  const method = msg.method ?? '';
-  if (
-    method === 'ping' ||
-    method === 'tools/list' ||
-    method === 'resources/list' ||
-    method === 'resources/templates/list' ||
-    method === 'resources/read' ||
-    method === 'prompts/list' ||
-    method === 'prompts/get'
-  ) {
-    return true;
-  }
-  if (method === 'tools/call') {
-    const toolName = typeof msg.params?.name === 'string' ? msg.params.name : '';
-    if (
-      toolName === 'app_list' ||
-      toolName === 'hi0_search' ||
-      toolName === 'ui_observe' ||
-      toolName === 'ui_screenshot' ||
-      toolName === 'hi0_screenshot' ||
-      toolName === 'hi0_app_frame' ||
-      toolName === 'hi0_present_rpc'
-    ) {
-      return true;
-    }
-    if (toolName === 'hi0_execute') {
-      const args =
-        msg.params?.arguments && typeof msg.params.arguments === 'object'
-          ? (msg.params.arguments as Record<string, unknown>)
-          : {};
-      if (args.code === undefined || (typeof args.code === 'string' && !args.code.trim())) {
-        return true;
-      }
-    }
-    if (toolName === 'workspace_files') {
-      const args =
-        msg.params?.arguments && typeof msg.params.arguments === 'object'
-          ? (msg.params.arguments as Record<string, unknown>)
-          : {};
-      const act = typeof args.action === 'string' ? args.action : 'list';
-      return act === 'list' || act === 'read' || act === 'stat' || act === 'resolve_host_path';
-    }
-  }
-  return false;
 }
 
 export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://127.0.0.1:17700'): void {
@@ -393,7 +263,7 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
         const clientVersion =
           typeof msg.params?.protocolVersion === 'string'
             ? msg.params.protocolVersion
-            : DEFAULT_PROTOCOL_VERSION;
+            : MCP_DEFAULT_PROTOCOL_VERSION;
         const info = msg.params?.clientInfo as { name?: unknown } | undefined;
         if (typeof info?.name === 'string' && info.name.trim()) {
           clientName = info.name.trim().slice(0, 64);
@@ -413,7 +283,7 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
               ? { extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } }
               : {}),
           },
-          serverInfo: SERVER_INFO,
+          serverInfo: MCP_SERVER_INFO,
           instructions: legacyMode
             ? `Connected to Hi0 (isolated Linux ARM64 desktop). ${HI0_BEHAVIOR_CHARTER} Use app_launch for GUI apps/URLs/scripts, and hi0-app install/register/open in shell_exec for Linux or self-built apps. Read MCP resources hi0://space/overview, hi0://store/catalog, and hi0://apps/<appId>/guide. For login/2FA, call human_takeover (Hi0 never stores passwords). ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}`
             : `Connected to Hi0 (isolated Linux desktop — Hi0 Code Mode). ${HI0_CODE_MODE_INSTRUCTIONS} ${HI0_PURE_WAYLAND_POLICY_NOTE} ${HI0_AGENT_PROACTIVE_GUIDE}`,
@@ -587,7 +457,7 @@ export function startMcpStdioServer(hubUrl = process.env.HI0_HUB_URL ?? 'http://
 
     // Run concurrent-safe read-only requests in parallel once prior mutating writes settle;
     // keep mutating / GUI-driving calls strictly serialized in order.
-    if (isConcurrentReadOnlyRequest(msg)) {
+    if (isConcurrentReadOnlyMcpRequest(msg)) {
       const barrier = writeChain;
       void barrier.then(() => dispatchMessage(msg));
     } else {

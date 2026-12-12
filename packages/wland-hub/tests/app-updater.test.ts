@@ -354,12 +354,20 @@ test('Hub HTTP endpoints expose update-status, update-download, and update-apply
     });
     assert.equal(dlRes.status, 200);
 
-    const staged = await updater.downloadAndStage({
-      version: '0.1.3',
-      url: 'https://dl.hi0.app/Hi0-0.1.3.dmg',
-      sha256: sha256Hex(dmgBytes),
-    });
-    assert.equal(staged.phase, 'ready_to_restart');
+    let stagedAppPath: string | null = null;
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const pollRes = await fetch(`${base}/api/system/update-status`);
+      const pollJson = (await pollRes.json()) as {
+        updater: { phase: string; stagedAppPath?: string | null };
+      };
+      if (pollJson.updater.phase === 'ready_to_restart') {
+        stagedAppPath = pollJson.updater.stagedAppPath ?? null;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(updater.getSnapshot().phase, 'ready_to_restart');
 
     const applyRes = await fetch(`${base}/api/system/update-apply`, { method: 'POST' });
     assert.equal(applyRes.status, 200);
@@ -369,8 +377,8 @@ test('Hub HTTP endpoints expose update-status, update-download, and update-apply
     assert.equal(spawned.length, 1);
 
     rmSync(join(spawned[0]!, '..'), { recursive: true, force: true });
-    if (staged.stagedAppPath) {
-      rmSync(join(staged.stagedAppPath, '..'), { recursive: true, force: true });
+    if (stagedAppPath) {
+      rmSync(join(stagedAppPath, '..'), { recursive: true, force: true });
     }
   } finally {
     await hub.close();

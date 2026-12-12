@@ -485,11 +485,28 @@ export class DisplayMux {
 
   private replayLedgerTo(viewer: ViewerRecord): void {
     if (viewer.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.checkViewerBufferLimit(viewer)) return;
     const frames = this.ledger.buildSnapshotFrames();
     if (frames.length > 0) {
       viewer.ws.send(Buffer.concat(frames), { binary: true });
     }
     viewer.syncedSent = true;
+  }
+
+  private checkViewerBufferLimit(viewer: ViewerRecord): boolean {
+    if (
+      !this.isShadowViewer(viewer.clientId) &&
+      viewer.ws.bufferedAmount > 32 * 1024 * 1024
+    ) {
+      this.removeViewer(viewer.id, 'stalled (>32MiB buffered)');
+      try {
+        viewer.ws.close(1008, 'Viewer bufferedAmount exceeded 32 MiB limit');
+      } catch {
+        // Ignore close errors
+      }
+      return false;
+    }
+    return true;
   }
 
   private openUpstream(): void {
@@ -521,8 +538,9 @@ export class DisplayMux {
       this.ledger.ingest(buf);
       const nowSynced = this.ledger.isSynced();
 
-      for (const viewer of this.viewers.values()) {
+      for (const viewer of Array.from(this.viewers.values())) {
         if (viewer.ws.readyState !== WebSocket.OPEN) continue;
+        if (!this.checkViewerBufferLimit(viewer)) continue;
         if (viewer.syncedSent) {
           viewer.ws.send(buf, { binary: true });
         } else if (viewer.receivesInitialStream) {

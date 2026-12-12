@@ -1,14 +1,5 @@
-import {
-  appendFileSync,
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, extname, join, posix, resolve, sep } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, posix } from 'node:path';
 import {
   formatNodeRef,
   parseNodeRef,
@@ -22,6 +13,16 @@ import {
   type ToolDelta,
   type ToolResponse,
 } from '@hi0/protocol';
+import type { Button } from 'wland/headless';
+import { describeControlContext, type InputArbiter } from './arbiter.js';
+import {
+  formatCompactObserveSnapshot,
+  formatCompactWindows,
+  resolveCompactWindowRef,
+} from './compact-snapshot.js';
+import type { HarnessRootEntry } from './hostfs-relay.js';
+import type { CropRegion } from './image-codec.js';
+import { MCP_TOOL_DEFINITIONS, type McpToolSchemaDescriptor } from './mcp-tool-schemas.js';
 import {
   isSensitiveFieldMeta,
   REDACTED_VALUE,
@@ -30,10 +31,44 @@ import {
   type RedactRect,
 } from './redaction.js';
 import {
-  formatCompactObserveSnapshot,
-  formatCompactWindows,
-  resolveCompactWindowRef,
-} from './compact-snapshot.js';
+  buildSensitiveRectsProbeExpression,
+  CDP_NAVIGATE_SETTLE_EXPRESSION,
+  CDP_POST_ACTION_SETTLE_EXPRESSION,
+  CDP_WAIT_CONDITION_EXPRESSION,
+  KEY_CODE_MAP,
+  OBSERVE_EXPRESSION,
+  PAGE_SUMMARY_EXPRESSION,
+  SCROLL_REF_INTO_VIEW_EXPRESSION,
+} from './runtime/cdp-dom-engine.js';
+import {
+  createGuiSnapshotStore,
+  type ObservedNodeRecord,
+  type SnapshotRecord,
+} from './runtime/gui-snapshot-store.js';
+import { createGuestShellJobManager } from './runtime/guest-shell-jobs.js';
+import {
+  executeWorkspaceFilesTool,
+  resolveSafeWorkspacePath,
+} from './runtime/workspace-files-engine.js';
+import type { ShadowCompositor } from './shadow-compositor.js';
+import type { LinkedHostFolder } from './space-config.js';
+import { STORE_CATALOG, type StoreAppSpecV2 } from './store-registry.js';
+import type {
+  AtspiActResult,
+  AtspiAppInfo,
+  AtspiObserveResult,
+  CdpBatchCommand,
+  CdpBatchResult,
+  CdpCommandResult,
+  CdpTarget,
+  GuestAppInfo,
+  LaunchAppResult,
+  LaunchCompatibilityIssue,
+  ShellExecResult,
+  VmStatus,
+} from './vm-driver.js';
+
+export { MCP_TOOL_DEFINITIONS, type McpToolSchemaDescriptor };
 
 export interface RuntimeHighlightPayload {
   x: number;
@@ -67,611 +102,6 @@ function sampleStrokeHighlightPoints(
   }
   return sampled;
 }
-import type { Button } from 'wland/headless';
-import {
-  applyTargetedFileEdits,
-  validateEditedFileSyntax,
-  type FileEditOperation,
-} from './file-edit.js';
-import {
-  mapHostPathToHarnessRoot,
-  resolveHarnessHostPath,
-  type HarnessRootEntry,
-} from './hostfs-relay.js';
-import type { CropRegion } from './image-codec.js';
-import { describeControlContext, type InputArbiter } from './index.js';
-import type { ShadowCompositor } from './shadow-compositor.js';
-import { STORE_CATALOG, type StoreAppSpecV2 } from './store-registry.js';
-import {
-  resolveHostPathMapping,
-  resolveSafeSpacePath,
-  type LinkedHostFolder,
-} from './space-config.js';
-import type {
-  AtspiActResult,
-  AtspiAppInfo,
-  AtspiObserveResult,
-  CdpBatchCommand,
-  CdpBatchResult,
-  CdpCommandResult,
-  CdpTarget,
-  GuestAppInfo,
-  LaunchAppResult,
-  LaunchCompatibilityIssue,
-  ShellExecResult,
-  VmStatus,
-} from './vm-driver.js';
-
-export interface McpToolSchemaDescriptor {
-  name: McpToolName;
-  description: string;
-  inputSchema: Record<string, unknown>;
-}
-
-const TRACE_DECLARE_SCHEMA_PRIMARY = {
-  type: 'object',
-  description:
-    'Optional JSON work declaration sent once at the start of a new chat/turn (or when advancing a multi-step plan phase) to pin Hi0 Session, Turn, Plan, and Phase titles in the user language (subsequent tool calls inherit the pin automatically).',
-  properties: {
-    action: {
-      type: 'string',
-      enum: ['new_session', 'new_turn', 'continue_turn'],
-      description: 'Start a new Session, start a new Turn in sessionId, or continue/advance an existing Turn.',
-    },
-    sessionId: {
-      type: 'string',
-      description: 'Existing Hi0 sessionId (tr_...) returned by Hi0 or app_list recentSessions.',
-    },
-    sessionTitle: {
-      type: 'string',
-      description: 'Short human-readable Session topic in the user language (used on new_session).',
-    },
-    turnId: {
-      type: 'string',
-      description: 'Optional existing turnId (e.g. turn_2) when action="continue_turn".',
-    },
-    turnTitle: {
-      type: 'string',
-      description: 'Short human-readable goal for this user turn in the user language.',
-    },
-    plan: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Optional ordered checklist of 2-8 short high-level milestone titles for this turn (renders segmented progress in Hi0 Dynamic Island).',
-    },
-    stepIndex: {
-      type: 'number',
-      description: 'Optional 1-based current step index into plan (or totalSteps) when advancing to the next milestone.',
-    },
-    totalSteps: {
-      type: 'number',
-      description: 'Optional total planned steps (1-12) if plan[] was not supplied upfront.',
-    },
-    phaseTitle: {
-      type: 'string',
-      description: 'Optional short human-readable label for the current milestone phase (e.g. "Updating 5 test files").',
-    },
-    outputs: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          path: {
-            type: 'string',
-            description: 'File path of the final user-facing deliverable (e.g. "/workspace/out/solar/index.html" or "/host/<project>/report.pdf").',
-          },
-          title: {
-            type: 'string',
-            description: 'Short human-readable title in the user language (e.g. "Interactive Solar System" or "Q3 Competitive Report", NEVER raw technical filenames).',
-          },
-        },
-        required: ['path', 'title'],
-      },
-      description:
-        'ONLY final user-facing deliverables to publish to Hi0 Outputs Library (finished HTML pages, final images, reports, exported PDFs/tables). NEVER declare intermediate screenshots, CSS/JS/source modules, build artifacts, or scratch files.',
-    },
-  },
-} as const;
-
-const TRACE_DECLARE_SCHEMA_COMPACT = {
-  type: 'object',
-  description:
-    'Optional JSON work & deliverable declaration { action?: "new_session"|"new_turn"|"continue_turn", sessionId?, sessionTitle?, turnId?, turnTitle?, plan?, stepIndex?, totalSteps?, phaseTitle?, outputs?: [{ path, title }] }. Use outputs ONLY for final user-facing deliverables with clear titles in the user language.',
-  properties: {
-    action: { type: 'string', enum: ['new_session', 'new_turn', 'continue_turn'] },
-    sessionId: { type: 'string' },
-    sessionTitle: { type: 'string' },
-    turnId: { type: 'string' },
-    turnTitle: { type: 'string' },
-    plan: { type: 'array', items: { type: 'string' } },
-    stepIndex: { type: 'number' },
-    totalSteps: { type: 'number' },
-    phaseTitle: { type: 'string' },
-    outputs: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          path: { type: 'string' },
-          title: { type: 'string' },
-        },
-        required: ['path', 'title'],
-      },
-    },
-  },
-} as const;
-
-const RAW_MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = [
-  {
-    name: 'app_list',
-    description:
-      'List live container apps, compositor Wayland window geometry (windowId, bounds, focused), CDP targets, AT-SPI apps, recent Hi0 Sessions (recentSessions), and current human/agent control state. Pass optional declare={...} on check-in to pin Session & Turn context.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        declare: TRACE_DECLARE_SCHEMA_PRIMARY,
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'app_launch',
-    description:
-      'Launch any pure-Wayland GUI app, http(s):// URL, /workspace/*.html, or script. Pass layout ("maximize"|"left"|"right"|"center") or bounds ({x,y,width,height}) to position the window in the same turn, and includeScreenshot/includeObserve to avoid follow-up wait/list/screenshot turns. Pure Wayland only (no XWayland): X11-only GUI apps fail with WAYLAND_INCOMPATIBLE.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        app: {
-          type: 'string',
-          description:
-            'Registered app id, http(s):// URL, /workspace/*.html, or executable/script path under /workspace or /opt/hi0-apps/user',
-        },
-        args: { type: 'array', items: { type: 'string' } },
-        installIfMissing: { type: 'boolean' },
-        layout: {
-          type: 'string',
-          enum: ['maximize', 'left', 'right', 'center'],
-          description: 'Optional: arrange the launched window in one turn ("maximize", "left", "right", or "center").',
-        },
-        bounds: {
-          type: 'object',
-          description: 'Optional: exact window geometry { x, y, width, height } applied once mapped.',
-          properties: {
-            x: { type: 'number' },
-            y: { type: 'number' },
-            width: { type: 'number' },
-            height: { type: 'number' },
-          },
-        },
-        includeScreenshot: {
-          type: 'string',
-          enum: ['desktop', 'window'],
-          description: 'Optional: attach a post-launch screenshot in this same response.',
-        },
-        includeObserve: {
-          type: 'boolean',
-          description: 'Optional: attach a compact semantic ui_observe snapshot of the launched window.',
-        },
-      },
-      required: ['app'],
-    },
-  },
-  {
-    name: 'app_window',
-    description:
-      'Focus, layout, move, resize, maximize, minimize, restore, close, or navigate any Wayland window or Chromium CDP target. Use action="bounds" with layout ("maximize"|"left"|"right"|"center") or x/y/width/height to set geometry in a single turn instead of separate move+resize calls; action="resize" also honors optional x/y.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: {
-          type: 'string',
-          enum: [
-            'list',
-            'focus',
-            'move',
-            'resize',
-            'maximize',
-            'minimize',
-            'restore',
-            'close',
-            'navigate',
-            'bounds',
-          ],
-        },
-        windowId: { type: 'string' },
-        targetId: { type: 'string' },
-        cdpPort: { type: 'number' },
-        app: { type: 'string' },
-        url: { type: 'string' },
-        layout: {
-          type: 'string',
-          enum: ['maximize', 'left', 'right', 'center'],
-          description: 'One-turn preset layout applied with action="bounds".',
-        },
-        x: { type: 'number' },
-        y: { type: 'number' },
-        width: { type: 'number' },
-        height: { type: 'number' },
-        maximized: { type: 'boolean' },
-        includeScreenshot: {
-          type: 'string',
-          enum: ['desktop', 'window'],
-          description: 'Optional: attach a post-action screenshot in this same response.',
-        },
-      },
-      required: ['action'],
-    },
-  },
-  {
-    name: 'ui_observe',
-    description:
-      'Auto-route semantic observation: Chromium CDP (T1) or Linux native AT-SPI2 (T2) with epoch-scoped @e<epoch> refs, optional substring query filtering, and fused desktop coordinates.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        app: { type: 'string' },
-        windowId: { type: 'string' },
-        targetId: { type: 'string' },
-        cdpPort: { type: 'number' },
-        channel: { type: 'string', enum: ['auto', 'cdp', 'atspi'] },
-        maxNodes: { type: 'number' },
-        query: {
-          type: 'string',
-          description: 'Optional case-insensitive substring filter over node role/name/text/value.',
-        },
-        includeOffscreen: {
-          type: 'boolean',
-          description: 'When false, omits nodes outside the visible viewport.',
-        },
-        format: {
-          type: 'string',
-          enum: ['json', 'compact'],
-          description:
-            'Output encoding: "json" returns structured nodes[] (default); "compact" returns a dense line-oriented @e text snapshot that cuts token usage by ~60%.',
-        },
-      },
-    },
-  },
-  {
-    name: 'ui_act',
-    description:
-      'Execute semantic @e<epoch> ref, direct semantic query (query="Export" without a prior ui_observe turn), Tier-2.5 coordinate actions, or atomic multi-step batch (action="batch" with steps[] including click/fill/type/press/wait/window). ALWAYS batch predictable multi-step flows (e.g. click -> fill -> wait -> press Enter) into one call. For login, passwords, or 2FA, NEVER ask for or store passwords — call human_takeover instead so the human enters secrets directly. When a click opens a new dialog/window, Hi0 automatically attaches autoObserve nodes of the new dialog to save a follow-up ui_observe turn. Pass includeScreenshot="desktop"|"window" to inspect visuals in the same turn.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: {
-          type: 'string',
-          enum: ['click', 'dblclick', 'fill', 'type', 'press', 'navigate', 'scroll', 'hover', 'batch'],
-        },
-        ref: { type: 'string' },
-        query: {
-          type: 'string',
-          description:
-            'Optional: directly locate and act on the best-matching semantic control (AT-SPI2 or CDP) by role/name/text substring without a separate ui_observe turn.',
-        },
-        channel: { type: 'string', enum: ['auto', 'cdp', 'atspi', 'compositor'] },
-        coordinateSpace: {
-          type: 'string',
-          enum: ['desktop', 'window'],
-          description: 'Coordinate space for x/y on compositor actions (default "desktop"; pass "window" with windowId for window-screenshot coordinates).',
-        },
-        windowId: { type: 'string' },
-        app: { type: 'string' },
-        targetId: { type: 'string' },
-        cdpPort: { type: 'number' },
-        x: { type: 'number' },
-        y: { type: 'number' },
-        text: { type: 'string' },
-        key: { type: 'string' },
-        url: { type: 'string' },
-        deltaX: { type: 'number', description: 'Horizontal scroll delta in pixels (120 ≈ 1 wheel notch).' },
-        deltaY: { type: 'number', description: 'Vertical scroll delta in pixels (120 ≈ 1 wheel notch, default 240).' },
-        submit: { type: 'boolean' },
-        returnDelta: { type: 'boolean' },
-        steps: {
-          type: 'array',
-          description:
-            'Ordered list of up to 12 step objects executed sequentially when action="batch". Supports all ui_act actions plus { action: "wait", ms|text|window|settled } and { action: "window", windowAction: "focus"|"bounds"|"maximize"|"restore", ... }.',
-          items: { type: 'object' },
-        },
-        stepDelayMs: {
-          type: 'number',
-          description: 'Optional settle delay between batch steps in ms (0-1000, default 120).',
-        },
-        stopOnWindowChange: {
-          type: 'boolean',
-          description: 'When true in action="batch", stop remaining steps immediately if an unexpected new dialog/window opens and return its autoObserve nodes.',
-        },
-        includeObserve: {
-          type: 'boolean',
-          description: 'Optional: attach compact post-action ui_observe nodes (automatically enabled when a new dialog/window opens; pass false to suppress).',
-        },
-        includeScreenshot: {
-          type: 'string',
-          enum: ['desktop', 'window'],
-          description: 'Optional: attach a compact post-action screenshot ("desktop" or "window") in this tool response to save a separate ui_screenshot turn.',
-        },
-      },
-      required: ['action'],
-    },
-  },
-  {
-    name: 'ui_pointer',
-    description:
-      'Inject Tier 3 compositor pointer, drag, smooth multi-point stroke (for canvases/whiteboards/design apps), wheel, or key combo globally across any desktop window (or CDP when targetId/channel=cdp is specified). Default coordinates are desktop pixels (1280x800); when using coordinates measured on ui_screenshot(scope="window"), pass coordinateSpace="window" with windowId so Hi0 automatically adds the window origin. Wheel deltaX/deltaY are in pixels (120 ≈ 1 wheel notch, default 240).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: {
-          type: 'string',
-          enum: ['move', 'click', 'dblclick', 'down', 'up', 'wheel', 'drag', 'stroke', 'key'],
-        },
-        channel: { type: 'string', enum: ['auto', 'compositor', 'cdp'] },
-        coordinateSpace: {
-          type: 'string',
-          enum: ['desktop', 'window'],
-          description: 'Coordinate space for x/y/endX/endY/points/strokes (default "desktop"; pass "window" with windowId for window-screenshot coordinates).',
-        },
-        app: { type: 'string' },
-        windowId: { type: 'string' },
-        targetId: { type: 'string' },
-        cdpPort: { type: 'number' },
-        x: { type: 'number' },
-        y: { type: 'number' },
-        endX: { type: 'number' },
-        endY: { type: 'number' },
-        points: {
-          type: 'array',
-          description: 'Polyline of {x, y} coordinates for a single continuous stroke.',
-          items: {
-            type: 'object',
-            properties: {
-              x: { type: 'number' },
-              y: { type: 'number' },
-            },
-            required: ['x', 'y'],
-          },
-        },
-        strokes: {
-          type: 'array',
-          description: 'Batch of polylines (Array<Array<{x, y}>>) for multi-stroke drawing in one call.',
-          items: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                x: { type: 'number' },
-                y: { type: 'number' },
-              },
-              required: ['x', 'y'],
-            },
-          },
-        },
-        stepDelayMs: {
-          type: 'number',
-          description: 'Optional per-interpolation-step delay in ms (0-60, default 6).',
-        },
-        button: { type: 'string', enum: ['left', 'right', 'middle'] },
-        deltaX: { type: 'number', description: 'Horizontal scroll delta in pixels (120 ≈ 1 wheel notch).' },
-        deltaY: { type: 'number', description: 'Vertical scroll delta in pixels (120 ≈ 1 wheel notch, default 240).' },
-        key: { type: 'string' },
-        includeScreenshot: {
-          type: 'string',
-          enum: ['desktop', 'window'],
-          description: 'Optional: attach a post-action PNG screenshot ("desktop" or "window") in this tool response.',
-        },
-      },
-      required: ['action'],
-    },
-  },
-  {
-    name: 'ui_type',
-    description:
-      'Type Unicode/CJK text into any focused desktop window (via text_input_commit or race-free wl-copy paste fallback) or Chromium CDP target. Pass clear=true to select-all and clear existing text first.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        text: { type: 'string' },
-        app: { type: 'string' },
-        windowId: { type: 'string' },
-        targetId: { type: 'string' },
-        cdpPort: { type: 'number' },
-        channel: { type: 'string', enum: ['auto', 'compositor', 'cdp'] },
-        clear: { type: 'boolean', description: 'Select all and clear existing input before typing.' },
-        pressEnter: { type: 'boolean' },
-        includeScreenshot: {
-          type: 'string',
-          enum: ['desktop', 'window'],
-          description: 'Optional: attach a post-action PNG screenshot ("desktop" or "window") in this tool response.',
-        },
-      },
-      required: ['text'],
-    },
-  },
-  {
-    name: 'ui_screenshot',
-    description:
-      'Capture a compact screenshot (default JPEG q=82 at native 1280x800 logical coordinates, or lossless PNG when format="png" or saveAs ends in .png) from Shadow compositor or Chromium CDP. Pass region=[x,y,width,height] to inspect dense toolbars/icons at 1:1 native detail with minimal image tokens.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        scope: { type: 'string', enum: ['desktop', 'window', 'cdp'] },
-        windowId: { type: 'string' },
-        app: { type: 'string' },
-        targetId: { type: 'string' },
-        cdpPort: { type: 'number' },
-        fullPage: { type: 'boolean' },
-        format: {
-          type: 'string',
-          enum: ['jpeg', 'png'],
-          description: 'Image format (default "jpeg" for fast LLM inspection; automatically "png" when saveAs ends with .png).',
-        },
-        quality: {
-          type: 'number',
-          description: 'JPEG quality 40-95 (default 82).',
-        },
-        region: {
-          description: 'Optional exact-pixel crop [x, y, width, height] or { x, y, width, height } for inspecting small UI controls.',
-        },
-        saveAs: { type: 'string' },
-      },
-    },
-  },
-  {
-    name: 'ui_wait',
-    description:
-      'Wait for a UI condition (window map, page/AT-SPI text, URL substring, CSS selector, or settled compositor damage). NEVER call ui_wait with only { ms } just to pause for animations — embed { action: "wait", ms } inside ui_act(action="batch") instead.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        app: { type: 'string' },
-        window: { type: 'string' },
-        targetId: { type: 'string' },
-        cdpPort: { type: 'number' },
-        text: { type: 'string' },
-        urlContains: { type: 'string' },
-        selector: { type: 'string' },
-        settled: { type: 'boolean' },
-        ms: { type: 'number' },
-        timeoutMs: { type: 'number' },
-        force: { type: 'boolean', description: 'Escape hatch to bypass consecutive bare-sleep protection when strictly required.' },
-      },
-    },
-  },
-  {
-    name: 'shell_exec',
-    description:
-      'Run an isolated /bin/bash -lc command as shelluser inside /workspace or linked host folders (/projects/<name>) (physically isolated from guiuser GUI/CDP). Supports long-running background jobs via background=true and jobAction=status|log|cancel|list. Use `hi0-app install <pkg1> [pkg2 ...]` to batch-install APT packages without sudo password (or pass a .deb/.tar.gz/.zip/.AppImage), and `hi0-app register` to add apps to Hi0 Launcher. Pure Wayland ARM64 policy (no XWayland): do NOT install X11-only GUI apps (e.g. Blender GUI, ONLYOFFICE Desktop, WeChat/DingTalk native, Krita, VLC 3, JetBrains Swing, WPS, Bruno, RStudio, Xmind) — prefer Chromium browser tabs, verified Store apps (hi0://store/catalog), Wayland-native GUI apps, or headless CLI.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        command: { type: 'string' },
-        cwd: {
-          type: 'string',
-          description: 'Working directory inside /workspace, auto-mounted harness root /host/<name>, or linked folder /projects/<name>.',
-        },
-        timeoutMs: { type: 'number' },
-        background: {
-          type: 'boolean',
-          description: 'Run asynchronously in background and immediately return jobId for polling.',
-        },
-        jobAction: {
-          type: 'string',
-          enum: ['status', 'log', 'cancel', 'list'],
-          description: 'Inspect, tail logs of, cancel, or list background shell jobs.',
-        },
-        jobId: { type: 'string' },
-        tailBytes: { type: 'number' },
-      },
-    },
-  },
-  {
-    name: 'workspace_files',
-    description:
-      'List, read, stat, write, targeted edit (action="edit"), mkdir, or copy files inside /workspace or linked host folders (/projects/<name>). To modify an existing file, ALWAYS use action="edit" with oldText/newText or edits[] instead of rewriting the whole file with action="write" (overwriting existing >=8KB files is guarded unless forceOverwrite=true). Example: {"action":"edit","path":"/workspace/app.py","edits":[{"oldText":"x = 1","newText":"x = 2"}]}.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: {
-          type: 'string',
-          enum: [
-            'list',
-            'read',
-            'stat',
-            'write',
-            'edit',
-            'mkdir',
-            'copy',
-            'resolve_host_path',
-            'link_host_folder',
-          ],
-        },
-        path: { type: 'string' },
-        destPath: { type: 'string' },
-        name: { type: 'string' },
-        reason: { type: 'string' },
-        content: { type: 'string' },
-        oldText: { type: 'string', description: 'Exact text to replace when using action="edit" (single edit shorthand).' },
-        newText: { type: 'string', description: 'Replacement text when using action="edit".' },
-        replaceAll: { type: 'boolean', description: 'Replace every occurrence of oldText when using action="edit".' },
-        edits: {
-          type: 'array',
-          description: 'Atomic list of { oldText, newText, replaceAll? } edits for action="edit".',
-          items: {
-            type: 'object',
-            properties: {
-              oldText: { type: 'string' },
-              newText: { type: 'string' },
-              replaceAll: { type: 'boolean' },
-            },
-            required: ['oldText', 'newText'],
-          },
-        },
-        forceOverwrite: {
-          type: 'boolean',
-          description: 'Explicitly allow action="write" to overwrite an existing >=8KB file in full.',
-        },
-        append: { type: 'boolean' },
-        maxBytes: { type: 'number' },
-      },
-    },
-  },
-  {
-    name: 'human_takeover',
-    description:
-      'Pause agent actions and request human takeover for login, 2FA, captcha, or manual review. By default blocks up to timeoutSeconds (default 45s) waiting for the human to finish and hand control back in Hi0, automatically wipes the guest clipboard on handback, and returns status="handed_back" so you can immediately continue. If status="still_waiting" is returned, call human_takeover({ action: "wait", reason }) to keep waiting.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        windowId: { type: 'string' },
-        kind: { type: 'string', enum: ['login', '2fa', 'captcha', 'review'] },
-        reason: { type: 'string' },
-        action: {
-          type: 'string',
-          enum: ['request', 'wait'],
-          description:
-            'Use "request" (default) to start human takeover, or "wait" to continue waiting after a still_waiting response.',
-        },
-        waitForHandback: {
-          type: 'boolean',
-          description:
-            'When true (default), wait up to timeoutSeconds for the human to hand control back before returning.',
-        },
-        timeoutSeconds: {
-          type: 'number',
-          description:
-            'Maximum seconds to block per call while waiting for handback (default 45, range 1..120).',
-        },
-      },
-      required: ['reason'],
-    },
-  },
-] as const;
-
-/**
- * Frozen V1 12-tool definitions with optional `declare` work-context support on every tool
- * so external agents can pin Session & Turn boundaries in 0 extra LLM round-trips.
- */
-export const MCP_TOOL_DEFINITIONS: readonly McpToolSchemaDescriptor[] = RAW_MCP_TOOL_DEFINITIONS.map(
-  (def) => {
-    if (def.name === 'app_list') return def;
-    const schema = def.inputSchema;
-    const props =
-      schema.properties && typeof schema.properties === 'object'
-        ? (schema.properties as Record<string, unknown>)
-        : {};
-    return {
-      ...def,
-      inputSchema: {
-        ...schema,
-        properties: {
-          ...props,
-          declare: TRACE_DECLARE_SCHEMA_COMPACT,
-        },
-      },
-    };
-  },
-);
 
 export interface McpVmController {
   status(): Promise<VmStatus>;
@@ -724,571 +154,6 @@ export interface McpVmController {
     text?: string;
   }): Promise<AtspiActResult>;
   setGuestClipboard?(text: string): Promise<void>;
-}
-
-interface ObservedNodeRecord {
-  ref: string;
-  channel: 'cdp' | 'atspi';
-  role: string;
-  tag?: string;
-  name: string;
-  text: string;
-  href?: string;
-  value?: string;
-  inputType?: string;
-  attrName?: string;
-  checked?: boolean;
-  selected?: boolean;
-  disabled?: boolean;
-  inViewport?: boolean;
-  redacted?: boolean;
-  actions?: string[];
-  atspiPath?: number[];
-  windowKey?: string;
-  x?: number;
-  y?: number;
-  left?: number;
-  top?: number;
-  width?: number;
-  height?: number;
-}
-
-interface SnapshotRecord {
-  epoch: number;
-  channel: 'cdp' | 'atspi';
-  scopeKey: string;
-  targetId?: string;
-  cdpPort?: number;
-  windowKey?: string;
-  appName?: string;
-  nodes: Map<string, ObservedNodeRecord>;
-}
-
-const OBSERVE_EXPRESSION = `(snapId, maxNodes, rawQuery) => {
-  const limit = Math.max(1, Math.min(Number(maxNodes) || 60, 120));
-  const queryNeedle = typeof rawQuery === 'string' ? rawQuery.trim().toLowerCase() : '';
-  const selector = 'a[href],button,input,textarea,select,option,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="option"],[role="tab"],[role="menuitem"],[role="menubar"],[role="treeitem"],[role="row"],[role="listitem"],[role="combobox"],[role="switch"],[role="gridcell"],[role="status"],[role="alert"],[role="heading"],[role="dialog"],[aria-live],h1,h2,h3,canvas,svg';
-  const els = Array.from(document.querySelectorAll(selector));
-  if (queryNeedle) {
-    const seenEls = new Set(els);
-    let extraMatches = 0;
-    for (const candidate of document.querySelectorAll('p,span,div,li,td,th,label,h4,h5,h6')) {
-      if (extraMatches >= 12) break;
-      if (seenEls.has(candidate) || candidate.children.length > 2) continue;
-      const txt = String(candidate.innerText || candidate.textContent || '').replace(/\\s+/g, ' ').trim();
-      if (!txt || txt.length > 180) continue;
-      if (txt.toLowerCase().includes(queryNeedle)) {
-        els.push(candidate);
-        seenEls.add(candidate);
-        extraMatches += 1;
-      }
-    }
-  }
-  const reg = (window.__hi0Refs = window.__hi0Refs || {});
-  // Keep only the latest snapshot map so stale refs cannot resolve to old DOM handles
-  for (const k of Object.keys(reg)) {
-    delete reg[k];
-  }
-  const snapMap = (reg[snapId] = {});
-  const vw = window.innerWidth || 0;
-  const vh = window.innerHeight || 0;
-
-  const cleanText = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
-  const resolveAccessibleName = (el, tag) => {
-    const labelledBy = el.getAttribute('aria-labelledby');
-    if (labelledBy) {
-      const parts = labelledBy.split(/\\s+/).map((id) => {
-        const ref = document.getElementById(id);
-        return ref ? cleanText(ref.innerText || ref.textContent) : '';
-      }).filter(Boolean);
-      if (parts.length > 0) return parts.join(' ').slice(0, 120);
-    }
-    const ariaLabel = cleanText(el.getAttribute('aria-label'));
-    if (ariaLabel) return ariaLabel.slice(0, 120);
-    if ('labels' in el && el.labels && el.labels.length > 0) {
-      const lbl = Array.from(el.labels).map((l) => cleanText(l.innerText || l.textContent)).filter(Boolean).join(' ');
-      if (lbl) return lbl.slice(0, 120);
-    }
-    const wrappingLabel = el.closest && el.closest('label');
-    if (wrappingLabel) {
-      const lbl = cleanText(wrappingLabel.innerText || wrappingLabel.textContent);
-      if (lbl) return lbl.slice(0, 120);
-    }
-    const placeholder = cleanText(el.getAttribute('placeholder'));
-    if (placeholder) return placeholder.slice(0, 120);
-    const title = cleanText(el.getAttribute('title'));
-    if (title) return title.slice(0, 120);
-    const alt = cleanText(el.getAttribute('alt'));
-    if (alt) return alt.slice(0, 120);
-    if (tag === 'input') {
-      const t = (el.getAttribute('type') || 'text').toLowerCase();
-      if ((t === 'submit' || t === 'button' || t === 'reset') && el.value) {
-        return cleanText(el.value).slice(0, 120);
-      }
-    }
-    const inner = cleanText(el.innerText || el.textContent);
-    if (inner) return inner.slice(0, 120);
-    const attrName = cleanText(el.getAttribute('name'));
-    if (attrName) return attrName.slice(0, 120);
-    const id = cleanText(el.id);
-    if (id) return id.slice(0, 120);
-    if (tag === 'canvas' || tag === 'svg') {
-      const container = el.closest && el.closest('.chart, .section, section, figure, [class*="chart"], [id*="chart"], div');
-      if (container) {
-        const heading =
-          container.querySelector('h1,h2,h3,h4,figcaption,legend,.chart-title') ||
-          (container.previousElementSibling && /^(H[1-6]|P|DIV|SPAN|LABEL)$/.test(container.previousElementSibling.tagName)
-            ? container.previousElementSibling
-            : null);
-        const hText = heading ? cleanText(heading.innerText || heading.textContent) : '';
-        if (hText) return (hText.slice(0, 90) + ' ' + tag).trim();
-        const cid = cleanText(container.id || container.getAttribute('class'));
-        if (cid) return (cid.slice(0, 90) + ' ' + tag).trim();
-      }
-      const cls = cleanText(el.getAttribute('class'));
-      if (cls) return (cls.slice(0, 90) + ' ' + tag).trim();
-    }
-    return '';
-  };
-
-  const nodes = [];
-  const chartRectIndexByKey = new Map();
-  for (const el of els) {
-    if (nodes.length >= limit) break;
-    const tag = el.tagName.toLowerCase();
-    if (tag === 'option') continue;
-    let rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) continue;
-    // Skip small decorative/icon SVGs, tiny canvases, and offscreen measurement canvases/SVGs (e.g. Plotly js-plotly-tester at -10000)
-    if (
-      (tag === 'canvas' || tag === 'svg') &&
-      (rect.width < 80 || rect.height < 50 || rect.right <= -500 || rect.bottom <= -500 || rect.left < -2000 || rect.top < -2000)
-    ) {
-      continue;
-    }
-    const style = window.getComputedStyle(el);
-    if (style.visibility === 'hidden' || style.display === 'none') continue;
-    const inputType = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : undefined;
-    // For styled/visually-hidden/clipped radio & checkbox inputs (Streamlit/BaseWeb/Radix/MUI/Tailwind),
-    // prefer the enclosing or associated <label> bounds whenever the raw <input> is hidden or occluded.
-    if (tag === 'input' && (inputType === 'radio' || inputType === 'checkbox')) {
-      const lbl =
-        (typeof el.closest === 'function' && el.closest('label')) ||
-        (el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null);
-      if (lbl) {
-        const lr = lbl.getBoundingClientRect();
-        const rawCx = Math.round(rect.left + rect.width / 2);
-        const rawCy = Math.round(rect.top + rect.height / 2);
-        const hit =
-          rawCx >= 0 && rawCy >= 0 && rawCx <= vw && rawCy <= vh
-            ? document.elementFromPoint(rawCx, rawCy)
-            : null;
-        const occluded = Boolean(hit && hit !== el && !el.contains(hit) && !lbl.contains(hit));
-        const hiddenOrCustom =
-          parseFloat(style.opacity || '1') === 0 || rect.width <= 2 || rect.height <= 2 || occluded;
-        if (hiddenOrCustom && lr.width > 4 && lr.height > 4) {
-          rect = lr;
-        }
-      }
-    }
-    // Deduplicate stacked chart layers (e.g., Flot .flot-base + .flot-overlay) at identical bounds,
-    // keeping the later (top-most interactive) layer.
-    const chartKey =
-      tag === 'canvas' || tag === 'svg'
-        ? tag + ':' + Math.round(rect.left / 4) + ':' + Math.round(rect.top / 4) + ':' + Math.round(rect.width / 4) + ':' + Math.round(rect.height / 4)
-        : null;
-    const existingChartIdx = chartKey ? chartRectIndexByKey.get(chartKey) : undefined;
-    const nodeId = existingChartIdx !== undefined ? 'n' + (existingChartIdx + 1) : 'n' + (nodes.length + 1);
-    snapMap[nodeId] = el;
-    const role =
-      el.getAttribute('role') ||
-      (tag === 'a'
-        ? 'link'
-        : tag === 'button'
-          ? 'button'
-          : tag === 'input' && (inputType === 'checkbox' || inputType === 'radio')
-            ? inputType
-            : tag === 'input' && (inputType === 'submit' || inputType === 'button' || inputType === 'reset')
-              ? 'button'
-              : tag === 'canvas' || tag === 'svg'
-                ? 'chart'
-                : tag.startsWith('h')
-                  ? 'heading'
-                  : tag);
-    const cx = Math.round(rect.left + rect.width / 2);
-    const cy = Math.round(rect.top + rect.height / 2);
-    const inViewport = cx >= 0 && cy >= 0 && cx <= vw && cy <= vh;
-    const ariaChecked = el.getAttribute('aria-checked');
-    const checked =
-      tag === 'input' && (inputType === 'checkbox' || inputType === 'radio')
-        ? Boolean(el.checked)
-        : ariaChecked === 'true'
-          ? true
-          : ariaChecked === 'false'
-            ? false
-            : undefined;
-    const ariaSelected = el.getAttribute('aria-selected');
-    const selected =
-      ariaSelected === 'true' ? true : ariaSelected === 'false' ? false : undefined;
-    const disabled =
-      Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true' ? true : undefined;
-    const attrName = el.getAttribute('name') || undefined;
-    const accessibleName = resolveAccessibleName(el, tag);
-    const acVal = (el.getAttribute('autocomplete') || '').toLowerCase();
-    const acList = acVal ? acVal.split(/\\s+/) : [];
-    const dataSecret =
-      el.hasAttribute('data-hi0-secret') ||
-      (el.getAttribute('data-secret') || '').toLowerCase() === 'true';
-    const sensitiveNameRe =
-      /(^|[\\s_\\-./:])(pass(word|wd|code|phrase)?|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|cvv|cvc|otp|totp|pin)($|[\\s_\\-./:])/i;
-    const isEditableField =
-      (tag === 'input' &&
-        inputType !== 'button' &&
-        inputType !== 'submit' &&
-        inputType !== 'reset' &&
-        inputType !== 'checkbox' &&
-        inputType !== 'radio' &&
-        inputType !== 'file' &&
-        inputType !== 'hidden') ||
-      tag === 'textarea' ||
-      role === 'textbox' ||
-      role === 'searchbox';
-    const isSensitive =
-      dataSecret ||
-      inputType === 'password' ||
-      acList.some((tok) =>
-        tok === 'current-password' ||
-        tok === 'new-password' ||
-        tok === 'one-time-code' ||
-        tok === 'cc-number' ||
-        tok === 'cc-csc'
-      ) ||
-      (isEditableField &&
-        [attrName, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder'), accessibleName]
-          .filter(Boolean)
-          .some((s) => sensitiveNameRe.test(String(s))));
-    const rawValue = 'value' in el && typeof el.value === 'string' ? el.value : undefined;
-    const node = {
-      tag,
-      role,
-      name: accessibleName,
-      text: isSensitive || tag === 'canvas' || tag === 'svg' ? '' : cleanText(el.innerText || el.textContent).slice(0, 120),
-      href: el instanceof HTMLAnchorElement ? el.href : undefined,
-      value: isSensitive
-        ? rawValue && rawValue.length > 0
-          ? '[redacted]'
-          : inputType === 'password'
-            ? '[redacted]'
-            : undefined
-        : rawValue !== undefined
-          ? rawValue.slice(0, 120)
-          : undefined,
-      ...(isSensitive ? { redacted: true } : {}),
-      ...(inputType ? { inputType } : {}),
-      ...(attrName ? { attrName } : {}),
-      ...(checked !== undefined ? { checked } : {}),
-      ...(selected !== undefined ? { selected } : {}),
-      ...(disabled ? { disabled } : {}),
-      inViewport,
-      x: cx,
-      y: cy,
-      ...(tag === 'canvas' || tag === 'svg' ? { left: Math.round(rect.left), top: Math.round(rect.top) } : {}),
-      width: Math.round(rect.width),
-      height: Math.round(rect.height),
-    };
-    if (queryNeedle) {
-      const hay = [node.role, node.name, node.text, node.value, node.attrName, node.href]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      if (!hay.includes(queryNeedle)) {
-        delete snapMap[nodeId];
-        continue;
-      }
-    }
-    if (existingChartIdx !== undefined) {
-      nodes[existingChartIdx] = node;
-    } else {
-      if (chartKey) chartRectIndexByKey.set(chartKey, nodes.length);
-      nodes.push(node);
-    }
-  }
-
-  const rawBodyText = (document.body && (document.body.innerText || document.body.textContent)) ||
-    (document.documentElement && document.documentElement.textContent) || '';
-  const textSample = rawBodyText.trim().slice(0, 4000);
-  if (nodes.length === 0 && textSample) {
-    const contentEl = document.querySelector('pre, main, article') || document.body || document.documentElement;
-    if (contentEl) {
-      const r = contentEl.getBoundingClientRect();
-      snapMap['n1'] = contentEl;
-      nodes.push({
-        tag: contentEl.tagName ? contentEl.tagName.toLowerCase() : 'body',
-        role: 'document',
-        name: document.title || location.pathname || 'document',
-        text: textSample.slice(0, 400),
-        inViewport: true,
-        x: Math.max(0, Math.round(r.left + Math.min(r.width, vw) / 2)),
-        y: Math.max(0, Math.round(r.top + Math.min(r.height, vh) / 2)),
-        width: Math.round(r.width),
-        height: Math.round(r.height),
-      });
-    }
-  }
-
-  return {
-    url: location.href,
-    title: document.title || '',
-    textSample,
-    viewport: { width: vw, height: vh },
-    nodes,
-  };
-}`;
-
-const SCROLL_REF_INTO_VIEW_EXPRESSION = `async (snapId, nodeId) => {
-  const el = window.__hi0Refs && window.__hi0Refs[snapId] && window.__hi0Refs[snapId][nodeId];
-  if (!el || !el.isConnected) return null;
-  let target = el;
-  const tag = (el.tagName || '').toLowerCase();
-  if (tag === 'input' && (el.type === 'radio' || el.type === 'checkbox')) {
-    const st = window.getComputedStyle(el);
-    const er = el.getBoundingClientRect();
-    const lbl =
-      (typeof el.closest === 'function' && el.closest('label')) ||
-      (el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null);
-    if (lbl) {
-      const lr = lbl.getBoundingClientRect();
-      const rawCx = Math.round(er.left + er.width / 2);
-      const rawCy = Math.round(er.top + er.height / 2);
-      const rawHit =
-        rawCx >= 0 && rawCy >= 0 && rawCx <= (window.innerWidth || 0) && rawCy <= (window.innerHeight || 0)
-          ? document.elementFromPoint(rawCx, rawCy)
-          : null;
-      const occluded = Boolean(rawHit && rawHit !== el && !el.contains(rawHit) && !lbl.contains(rawHit));
-      if (
-        (parseFloat(st.opacity || '1') === 0 || er.width <= 2 || er.height <= 2 || st.pointerEvents === 'none' || occluded) &&
-        lr.width > 4 &&
-        lr.height > 4
-      ) {
-        target = lbl;
-      }
-    }
-  }
-  const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-  if (typeof target.scrollIntoView === 'function') {
-    target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-  }
-  await waitFrame();
-  let r = target.getBoundingClientRect();
-  let vw = window.innerWidth || 0;
-  let vh = window.innerHeight || 0;
-  let cx = Math.round(r.left + r.width / 2);
-  let cy = Math.round(r.top + r.height / 2);
-  if (cy < 0 || cy > vh || cx < 0 || cx > vw) {
-    window.scrollBy({ left: cx - vw / 2, top: cy - vh / 2, behavior: 'instant' });
-    await waitFrame();
-    r = target.getBoundingClientRect();
-    cx = Math.round(r.left + r.width / 2);
-    cy = Math.round(r.top + r.height / 2);
-  }
-  const inViewport = r.width > 0 && r.height > 0 && cx >= 0 && cy >= 0 && cx <= vw && cy <= vh;
-  const hit = inViewport ? document.elementFromPoint(cx, cy) : null;
-  const hitMatches = !hit || hit === target || target.contains(hit) || hit.contains(target) || hit === el;
-  return { x: cx, y: cy, inViewport, hitMatches, viewport: { width: vw, height: vh } };
-}`;
-
-const PAGE_SUMMARY_EXPRESSION = `() => ({
-  url: location.href,
-  title: document.title,
-  width: window.innerWidth,
-  height: window.innerHeight,
-})`;
-
-/**
- * Event-driven post-action rAF micro-wait + summary in ONE CDP round-trip.
- * Replaces blind 150ms sleeps: waits 2 animation frames (typically 16-32ms) or, for combobox fills,
- * up to 180ms until autocomplete [role="option"] items become visible, then returns page summary.
- */
-const CDP_POST_ACTION_SETTLE_EXPRESSION = `(isComboboxFill) => new Promise((resolve) => {
-  const maxMs = isComboboxFill ? 180 : 60;
-  let frames = 0;
-  let done = false;
-  const finish = () => {
-    if (done) return;
-    done = true;
-    resolve({
-      url: location.href,
-      title: document.title || '',
-      width: window.innerWidth,
-      height: window.innerHeight,
-    });
-  };
-  const timer = setTimeout(finish, maxMs);
-  const check = () => {
-    if (done) return;
-    frames += 1;
-    if (frames >= 2) {
-      if (!isComboboxFill) {
-        clearTimeout(timer);
-        finish();
-        return;
-      }
-      const active = document.activeElement;
-      const ids = ((active && (active.getAttribute('aria-controls') || active.getAttribute('aria-owns'))) || '')
-        .split(/\\s+/)
-        .filter(Boolean);
-      const roots = ids.length ? ids.map((id) => document.getElementById(id)).filter(Boolean) : [document];
-      const hasOption = roots.some((root) =>
-        Array.from(root.querySelectorAll('[role="option"]')).some((el) => {
-          const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
-        }),
-      );
-      if (hasOption) {
-        clearTimeout(timer);
-        finish();
-        return;
-      }
-    }
-    requestAnimationFrame(check);
-  };
-  requestAnimationFrame(check);
-})`;
-
-/**
- * Event-driven post-navigate readiness micro-wait + summary in ONE CDP round-trip.
- * Resolves as soon as document.readyState leaves 'loading' + 1 paint frame (capped at maxMs).
- */
-const CDP_NAVIGATE_SETTLE_EXPRESSION = `(maxMs) => new Promise((resolve) => {
-  let done = false;
-  const finish = () => {
-    if (done) return;
-    done = true;
-    resolve({
-      url: location.href,
-      title: document.title || '',
-      width: window.innerWidth,
-      height: window.innerHeight,
-    });
-  };
-  const timer = setTimeout(finish, Math.max(40, Math.min(400, Number(maxMs) || 250)));
-  const onReady = () => {
-    requestAnimationFrame(() => {
-      clearTimeout(timer);
-      finish();
-    });
-  };
-  if (document.readyState !== 'loading') {
-    onReady();
-  } else {
-    document.addEventListener('DOMContentLoaded', onReady, { once: true });
-    window.addEventListener('load', onReady, { once: true });
-  }
-})`;
-
-/**
- * Event-driven in-page MutationObserver wait expression (runs in CDP Isolated World).
- * Converges immediately when text, selector, and urlContains match instead of polling across VM every 200ms.
- */
-const CDP_WAIT_CONDITION_EXPRESSION = `(needleText, selector, urlContains, maxMs) => new Promise((resolve) => {
-  const budget = Math.max(40, Math.min(4000, Number(maxMs) || 1000));
-  let done = false;
-  let observer = null;
-  let pollTimer = null;
-  let deadlineTimer = null;
-  const check = () => {
-    const url = location.href || '';
-    const title = document.title || '';
-    const urlOk = !urlContains || url.includes(urlContains);
-    const hasSelector = !selector || Boolean(document.querySelector(selector));
-    const textOk = !needleText || ((document.body && document.body.innerText) || '').includes(needleText);
-    if (urlOk && hasSelector && textOk) {
-      return { matched: true, url, title, hasSelector };
-    }
-    return null;
-  };
-  const finish = (hit) => {
-    if (done) return;
-    done = true;
-    if (observer) { try { observer.disconnect(); } catch {} }
-    if (pollTimer !== null) clearInterval(pollTimer);
-    if (deadlineTimer !== null) clearTimeout(deadlineTimer);
-    window.removeEventListener('popstate', onChange);
-    window.removeEventListener('hashchange', onChange);
-    resolve(hit || { matched: false, url: location.href || '', title: document.title || '' });
-  };
-  const onChange = () => {
-    const hit = check();
-    if (hit) finish(hit);
-  };
-  const immediate = check();
-  if (immediate) {
-    finish(immediate);
-    return;
-  }
-  window.addEventListener('popstate', onChange);
-  window.addEventListener('hashchange', onChange);
-  try {
-    const root = document.documentElement || document.body;
-    if (root && typeof MutationObserver === 'function') {
-      observer = new MutationObserver(onChange);
-      observer.observe(root, { childList: true, subtree: true, characterData: true, attributes: true });
-    }
-  } catch {}
-  // Lightweight safety interval for SPA history.pushState URL changes that don't emit popstate
-  if (urlContains) {
-    pollTimer = setInterval(onChange, 60);
-  }
-  deadlineTimer = setTimeout(() => finish(check()), budget);
-})`;
-
-const KEY_CODE_MAP: Record<string, { code: string; key: string; keyCode: number }> = {
-  Enter: { code: 'Enter', key: 'Enter', keyCode: 13 },
-  Return: { code: 'Enter', key: 'Enter', keyCode: 13 },
-  Tab: { code: 'Tab', key: 'Tab', keyCode: 9 },
-  Escape: { code: 'Escape', key: 'Escape', keyCode: 27 },
-  Backspace: { code: 'Backspace', key: 'Backspace', keyCode: 8 },
-  Space: { code: 'Space', key: ' ', keyCode: 32 },
-  ArrowUp: { code: 'ArrowUp', key: 'ArrowUp', keyCode: 38 },
-  ArrowDown: { code: 'ArrowDown', key: 'ArrowDown', keyCode: 40 },
-  ArrowLeft: { code: 'ArrowLeft', key: 'ArrowLeft', keyCode: 37 },
-  ArrowRight: { code: 'ArrowRight', key: 'ArrowRight', keyCode: 39 },
-};
-
-function resolveSafeWorkspacePath(
-  baseDir: string,
-  relPath: string,
-  linkedFolders: readonly LinkedHostFolder[] = [],
-  harnessRoots: readonly HarnessRootEntry[] = [],
-): string {
-  const trimmed = relPath.trim();
-  const normalized = trimmed.replace(/\\/g, '/');
-  if (normalized === '/host' || normalized.startsWith('/host/') || normalized.startsWith('host/')) {
-    const resolvedHost = resolveHarnessHostPath(normalized, harnessRoots);
-    if (resolvedHost) return resolvedHost;
-    throw new Error(`Dynamic harness root not found for path: ${trimmed}`);
-  }
-  if (
-    harnessRoots.length > 0 &&
-    !normalized.startsWith('/workspace') &&
-    !normalized.startsWith('/projects') &&
-    (trimmed.startsWith('~/') || trimmed.startsWith('/') || /^[A-Za-z]:[\\/]/.test(trimmed))
-  ) {
-    const harnessHit = mapHostPathToHarnessRoot(trimmed, harnessRoots);
-    if (harnessHit) {
-      return harnessHit.hostPath;
-    }
-  }
-  if (trimmed.startsWith('~/') || /^\/(Users|home|Volumes|private|tmp)\//.test(trimmed)) {
-    const mapped = resolveHostPathMapping(trimmed, baseDir, linkedFolders);
-    if (mapped.linked && mapped.containerPath) {
-      return resolveSafeSpacePath(baseDir, mapped.containerPath, linkedFolders);
-    }
-    throw new Error(
-      `Host folder is not shared with Hi0 yet (${trimmed}). Call workspace_files with action="link_host_folder" and path="${trimmed}" to request user approval.`,
-    );
-  }
-  return resolveSafeSpacePath(baseDir, relPath, linkedFolders);
 }
 
 export function isAllowedNavigationUrl(rawUrl: string): boolean {
@@ -1932,27 +797,29 @@ export function createMcpRuntime(options: {
   }>;
 }) {
   const { arbiter, vm, shadow } = options;
-  const MAX_SNAPSHOTS = 64;
-  const MAX_LAST_CLICK_REFS = 256;
-  const MAX_ISOLATED_WORLDS = 64;
-  const MAX_SENSITIVE_WINDOWS = 64;
   const MAX_CDP_BATCH_SLICE = 32;
 
-  function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
-    if (map.has(key)) {
-      map.delete(key);
-    }
-    map.set(key, value);
-    while (map.size > maxEntries) {
-      const oldestKey = map.keys().next().value;
-      if (oldestKey === undefined) break;
-      map.delete(oldestKey);
-    }
-  }
+  const snapshotStore = createGuiSnapshotStore({
+    arbiter,
+    getShadowWindowKeys: () => (shadow?.windows() ?? []).map((w) => w.key),
+  });
+  const {
+    snapshots,
+    isolatedWorlds,
+    latestSnapByScope,
+    lastClickAtByRef,
+    nextSnapshotId,
+    recordSnapshot,
+    recordLastClickAt,
+    recordIsolatedWorld,
+    recordWindowSensitiveRects,
+    hasInspectedSensitiveWindow,
+    collectShadowSensitiveRects,
+    invalidateScopeSnapshots,
+    invalidateIsolatedWorlds,
+    invalidateCdpSnapshots,
+  } = snapshotStore;
 
-  const snapshots = new Map<string, SnapshotRecord>();
-  const sensitiveDesktopRectsByWindow = new Map<string, { epoch: number; rects: RedactRect[] }>();
-  const isolatedWorlds = new Map<string, { contextId: number; epoch: number }>();
   let atspiAppsCache: { commitSeq: number; fetchedAt: number; apps: AtspiAppInfo[] } | null = null;
   const ATSPI_APPS_CACHE_TTL_MS = 500;
 
@@ -1999,74 +866,6 @@ export function createMcpRuntime(options: {
         cdpPort,
       );
     }
-  }
-
-  function collectShadowSensitiveRects(
-    scope: 'desktop' | 'window',
-    winKey?: string,
-    winBounds?: { x: number; y: number; width: number; height: number },
-  ): RedactRect[] {
-    const currentEpoch = arbiter.getSnapshot().epoch;
-    const activeKeys = new Set((shadow?.windows() ?? []).map((w) => w.key));
-    const rects: RedactRect[] = [];
-    for (const [k, rec] of sensitiveDesktopRectsByWindow.entries()) {
-      if (rec.epoch !== currentEpoch || (activeKeys.size > 0 && !activeKeys.has(k))) {
-        sensitiveDesktopRectsByWindow.delete(k);
-        continue;
-      }
-      if (scope === 'window' && winKey && k !== winKey) continue;
-      for (const r of rec.rects) {
-        if (scope === 'window' && winBounds) {
-          rects.push({
-            x: r.x - winBounds.x,
-            y: r.y - winBounds.y,
-            width: r.width,
-            height: r.height,
-          });
-        } else {
-          rects.push(r);
-        }
-      }
-    }
-    return rects;
-  }
-  const latestSnapByScope = new Map<string, string>();
-  const lastClickAtByRef = new Map<string, number>();
-  let snapSeq = 0;
-
-  interface BackgroundShellJob {
-    jobId: string;
-    command: string;
-    cwd: string;
-    status: 'running' | 'completed' | 'failed' | 'cancelled';
-    startedAt: number;
-    finishedAt: number | null;
-    exitCode: number | null;
-    stdout: string;
-    stderr: string;
-    logPath: string | null;
-    controller: AbortController;
-  }
-  const backgroundJobs = new Map<string, BackgroundShellJob>();
-  const MAX_FINISHED_JOBS = 50;
-  let jobSeq = 0;
-
-  function pruneFinishedJobs(): void {
-    const finished = [...backgroundJobs.entries()]
-      .filter(([, j]) => j.status !== 'running')
-      .sort(([, a], [, b]) => (a.finishedAt ?? a.startedAt) - (b.finishedAt ?? b.startedAt));
-    while (finished.length > MAX_FINISHED_JOBS) {
-      const oldest = finished.shift();
-      if (oldest) backgroundJobs.delete(oldest[0]);
-    }
-  }
-
-  const MAX_JOB_RING_BYTES = 262_144;
-  function appendRing(current: string, chunk: string): string {
-    const combined = current + chunk;
-    return combined.length > MAX_JOB_RING_BYTES
-      ? combined.slice(combined.length - MAX_JOB_RING_BYTES)
-      : combined;
   }
 
   function filterAtspiActions(actions?: string[]): string[] | undefined {
@@ -2158,47 +957,6 @@ export function createMcpRuntime(options: {
       return single.length > 0 ? [single] : [];
     }
     return [];
-  }
-
-  function invalidateScopeSnapshots(scopeKey: string): void {
-    const prevId = latestSnapByScope.get(scopeKey);
-    if (prevId) {
-      snapshots.delete(prevId);
-    }
-    for (const [sid, rec] of snapshots.entries()) {
-      if (rec.scopeKey === scopeKey) {
-        snapshots.delete(sid);
-      }
-    }
-    latestSnapByScope.delete(scopeKey);
-  }
-
-  function invalidateIsolatedWorlds(targetId?: string, cdpPort?: number): void {
-    const portTag = cdpPort === undefined ? 'pipe' : String(cdpPort);
-    for (const key of isolatedWorlds.keys()) {
-      const prefix = `${portTag}:`;
-      if (!key.startsWith(prefix)) continue;
-      if (!targetId || key === `${prefix}${targetId}` || key === `${prefix}default`) {
-        isolatedWorlds.delete(key);
-      }
-    }
-  }
-
-  function invalidateCdpSnapshots(targetId?: string, cdpPort?: number): void {
-    invalidateIsolatedWorlds(targetId, cdpPort);
-    for (const [sid, rec] of snapshots.entries()) {
-      const portMatches = rec.cdpPort === cdpPort;
-      if (
-        rec.channel === 'cdp' &&
-        portMatches &&
-        (!targetId || rec.targetId === targetId || !rec.targetId)
-      ) {
-        snapshots.delete(sid);
-        if (latestSnapByScope.get(rec.scopeKey) === sid) {
-          latestSnapByScope.delete(rec.scopeKey);
-        }
-      }
-    }
   }
 
   function makeFail(
@@ -2318,9 +1076,9 @@ export function createMcpRuntime(options: {
     }
     const finalTid = iw?.targetId ?? resolvedTid;
     const finalKey = `${portTag}:${finalTid ?? 'default'}`;
-    setBoundedMap(isolatedWorlds, finalKey, { contextId, epoch }, MAX_ISOLATED_WORLDS);
+    recordIsolatedWorld(finalKey, { contextId, epoch });
     if (finalKey !== initialKey && targetId === undefined) {
-      setBoundedMap(isolatedWorlds, initialKey, { contextId, epoch }, MAX_ISOLATED_WORLDS);
+      recordIsolatedWorld(initialKey, { contextId, epoch });
     }
     return { contextId, targetId: finalTid, worldKey: finalKey };
   }
@@ -2593,6 +1351,62 @@ export function createMcpRuntime(options: {
     throw new Error('Workspace directory not configured');
   }
 
+  const shellJobManager = createGuestShellJobManager({
+    resolveWorkspaceRoot,
+    listDevPorts: options.listDevPorts,
+  });
+
+  async function ensureShadowSensitiveRectsInspected(
+    scope: 'desktop' | 'window',
+    winKey?: string,
+  ): Promise<void> {
+    if (!shadow || !vm?.cdpCommand) return;
+    const currentEpoch = arbiter.getSnapshot().epoch;
+    const wins = (shadow.windows() ?? []).filter(
+      (w) =>
+        !w.minimized &&
+        w.width > 0 &&
+        w.height > 0 &&
+        (scope === 'desktop' || !winKey || w.key === winKey),
+    );
+    for (const w of wins) {
+      if (hasInspectedSensitiveWindow(w.key, currentEpoch)) continue;
+      const route = resolveCdpRoute(undefined, w);
+      if (!route.useCdp) {
+        recordWindowSensitiveRects(w.key, currentEpoch, []);
+        continue;
+      }
+      try {
+        const tid = await resolveCdpTargetId(undefined, route, { win: w });
+        const vpEval = await evalPage<{
+          width?: number;
+          height?: number;
+          dpr?: number;
+          sensitiveRects?: RedactRect[];
+        }>(buildSensitiveRectsProbeExpression(false), tid, route.cdpPort);
+        const rawRects = Array.isArray(vpEval?.value?.sensitiveRects)
+          ? vpEval.value.sensitiveRects
+          : [];
+        const dpr =
+          typeof vpEval?.value?.dpr === 'number' && vpEval.value.dpr > 0 ? vpEval.value.dpr : 1;
+        const vpH = typeof vpEval?.value?.height === 'number' ? vpEval.value.height : 0;
+        const topChromeOffset =
+          vpH > 0 && w.height > vpH && w.height - vpH <= 140 ? w.height - vpH : 0;
+        const desktopRects: RedactRect[] = rawRects
+          .filter((r) => r && r.width > 0 && r.height > 0)
+          .map((r) => ({
+            x: Math.round(w.x + r.x / dpr),
+            y: Math.round(w.y + topChromeOffset + r.y / dpr),
+            width: Math.round(r.width / dpr),
+            height: Math.round(r.height / dpr),
+          }));
+        recordWindowSensitiveRects(w.key, currentEpoch, desktopRects);
+      } catch {
+        // Non-fatal if CDP target is not ready yet
+      }
+    }
+  }
+
   async function saveOutPng(png: Buffer, saveAs: string): Promise<string> {
     const wsRoot = await resolveWorkspaceRoot();
     const raw = saveAs.trim();
@@ -2848,6 +1662,7 @@ export function createMcpRuntime(options: {
           actualScope = 'desktop';
         }
       }
+      await ensureShadowSensitiveRectsInspected(actualScope, winRef);
       const maskRects = collectShadowSensitiveRects(actualScope, winRef, winBounds);
       let shotData: Buffer;
       let shotMime: 'image/jpeg' | 'image/png';
@@ -3660,8 +2475,7 @@ export function createMcpRuntime(options: {
             return makeFail('SEMANTIC_UNAVAILABLE', res.error ?? 'AT-SPI observe failed');
           }
 
-          snapSeq += 1;
-          const snapId = `s${snapSeq}`;
+          const snapId = nextSnapshotId();
           const nodeMap = new Map<string, ObservedNodeRecord>();
           const origin = resolveAtspiWindowOrigin(matchedWin, res.windowBounds);
           const winOriginX = origin.x;
@@ -3731,39 +2545,21 @@ export function createMcpRuntime(options: {
             return item;
           });
           if (matchedWin?.key) {
-            if (sensitiveRects.length > 0) {
-              setBoundedMap(
-                sensitiveDesktopRectsByWindow,
-                matchedWin.key,
-                {
-                  epoch: currentEpoch,
-                  rects: sensitiveRects,
-                },
-                MAX_SENSITIVE_WINDOWS,
-              );
-            } else {
-              sensitiveDesktopRectsByWindow.delete(matchedWin.key);
-            }
+            recordWindowSensitiveRects(matchedWin.key, currentEpoch, sensitiveRects);
           }
 
           const atspiScopeKey = matchedWin?.key
             ? `atspi:${matchedWin.key}`
             : `atspi:${res.appName ?? reqApp ?? 'default'}:${res.windowTitle || 'main'}`;
           invalidateScopeSnapshots(atspiScopeKey);
-          setBoundedMap(
-            snapshots,
-            snapId,
-            {
-              epoch: currentEpoch,
-              channel: 'atspi',
-              scopeKey: atspiScopeKey,
-              windowKey: matchedWin?.key,
-              appName: res.appName,
-              nodes: nodeMap,
-            },
-            MAX_SNAPSHOTS,
-          );
-          latestSnapByScope.set(atspiScopeKey, snapId);
+          recordSnapshot(snapId, {
+            epoch: currentEpoch,
+            channel: 'atspi',
+            scopeKey: atspiScopeKey,
+            windowKey: matchedWin?.key,
+            appName: res.appName,
+            nodes: nodeMap,
+          });
 
           const filteredAtspiRaw = filterObservedNodes(nodes, reqQuery, reqIncludeOffscreen);
           const atspiWindowTitle = res.windowTitle || matchedWin?.title || '';
@@ -3860,8 +2656,7 @@ export function createMcpRuntime(options: {
           };
         };
 
-        snapSeq += 1;
-        const snapId = `s${snapSeq}`;
+        const snapId = nextSnapshotId();
         const maxCdpAttempts = effectiveCdpPort !== undefined ? 4 : 1;
         let lastCdpErr: unknown;
         for (let attempt = 0; attempt < maxCdpAttempts; attempt += 1) {
@@ -3939,36 +2734,18 @@ export function createMcpRuntime(options: {
           return item;
         });
         if (matchedWin?.key) {
-          if (cdpSensitiveDesktopRects.length > 0) {
-            setBoundedMap(
-              sensitiveDesktopRectsByWindow,
-              matchedWin.key,
-              {
-                epoch: currentEpoch,
-                rects: cdpSensitiveDesktopRects,
-              },
-              MAX_SENSITIVE_WINDOWS,
-            );
-          } else {
-            sensitiveDesktopRectsByWindow.delete(matchedWin.key);
-          }
+          recordWindowSensitiveRects(matchedWin.key, currentEpoch, cdpSensitiveDesktopRects);
         }
 
-        setBoundedMap(
-          snapshots,
-          snapId,
-          {
-            epoch: currentEpoch,
-            channel: 'cdp',
-            scopeKey: cdpScopeKey,
-            targetId: resolvedTargetId,
-            ...(effectiveCdpPort !== undefined ? { cdpPort: effectiveCdpPort } : {}),
-            windowKey: matchedWin?.key,
-            nodes: nodeMap,
-          },
-          MAX_SNAPSHOTS,
-        );
-        latestSnapByScope.set(cdpScopeKey, snapId);
+        recordSnapshot(snapId, {
+          epoch: currentEpoch,
+          channel: 'cdp',
+          scopeKey: cdpScopeKey,
+          targetId: resolvedTargetId,
+          ...(effectiveCdpPort !== undefined ? { cdpPort: effectiveCdpPort } : {}),
+          windowKey: matchedWin?.key,
+          nodes: nodeMap,
+        });
 
         const effectiveTitle =
           evaluated.value.title || matchedWin?.title || evaluated.value.url || '';
@@ -4357,7 +3134,7 @@ export function createMcpRuntime(options: {
             if (gap < 260) {
               await new Promise((r) => setTimeout(r, 260 - gap));
             }
-            setBoundedMap(lastClickAtByRef, effectiveRef, Date.now(), MAX_LAST_CLICK_REFS);
+            recordLastClickAt(effectiveRef, Date.now());
           }
 
           if (resolvedNode.channel === 'atspi' && reqChannel !== 'compositor') {
@@ -5435,6 +4212,7 @@ export function createMcpRuntime(options: {
             const rawSaveAs = typeof input.saveAs === 'string' ? input.saveAs.trim() : '';
             const explicitFormat =
               input.format === 'png' || input.format === 'jpeg' ? input.format : undefined;
+            await ensureShadowSensitiveRectsInspected(scope, winRef);
             const shadowMaskRects = collectShadowSensitiveRects(scope, winRef, winBounds);
             const wantsPng =
               shadowMaskRects.length > 0 ||
@@ -5562,31 +4340,7 @@ export function createMcpRuntime(options: {
             dpr: number;
             sensitiveRects?: RedactRect[];
           }>(
-            `(() => {
-              const dpr = window.devicePixelRatio || 1;
-              const re = /(^|[\\s_\\-./:])(pass(word|wd|code|phrase)?|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|cvv|cvc|otp|totp|pin)($|[\\s_\\-./:])/i;
-              const acSet = new Set(['current-password','new-password','one-time-code','cc-number','cc-csc']);
-              const rects = [];
-              const fullPage = ${Boolean(input.fullPage)};
-              const sx = fullPage ? (window.scrollX || 0) : 0;
-              const sy = fullPage ? (window.scrollY || 0) : 0;
-              for (const el of document.querySelectorAll('input,textarea,[data-hi0-secret],[data-secret="true"]')) {
-                const style = window.getComputedStyle(el);
-                if (style.display === 'none' || style.visibility === 'hidden') continue;
-                const r = el.getBoundingClientRect();
-                if (r.width <= 0 || r.height <= 0) continue;
-                const tag = el.tagName.toLowerCase();
-                const t = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
-                if (tag === 'input' && (t === 'button' || t === 'submit' || t === 'reset' || t === 'checkbox' || t === 'radio' || t === 'file' || t === 'hidden')) continue;
-                const ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
-                const dataSecret = el.hasAttribute('data-hi0-secret') || (el.getAttribute('data-secret') || '').toLowerCase() === 'true';
-                const hit = dataSecret || t === 'password' || ac.some((x) => acSet.has(x)) || [el.getAttribute('name'), el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder')].filter(Boolean).some((s) => re.test(String(s)));
-                if (hit) {
-                  rects.push({ x: (r.left + sx) * dpr, y: (r.top + sy) * dpr, width: r.width * dpr, height: r.height * dpr });
-                }
-              }
-              return { width: window.innerWidth || 0, height: window.innerHeight || 0, dpr, sensitiveRects: rects };
-            })()`,
+            buildSensitiveRectsProbeExpression(Boolean(input.fullPage)),
             targetId,
             shotCdpPort,
           ).catch(() => null),
@@ -5759,531 +4513,28 @@ export function createMcpRuntime(options: {
         if (!vm?.execShell) {
           return makeFail('INTERNAL_ERROR', 'Isolated shell runner not configured');
         }
-        const jobAction = typeof input.jobAction === 'string' ? input.jobAction : undefined;
-        if (jobAction) {
-          if (jobAction === 'list') {
-            const jobs = Array.from(backgroundJobs.values()).map((j) => ({
-              jobId: j.jobId,
-              status: j.status,
-              command: j.command,
-              cwd: j.cwd,
-              startedAt: j.startedAt,
-              finishedAt: j.finishedAt,
-              exitCode: j.exitCode,
-              logPath: j.logPath,
-            }));
-            return makeOk({ jobs });
-          }
-          const jobId = typeof input.jobId === 'string' ? input.jobId.trim() : '';
-          const job = jobId ? backgroundJobs.get(jobId) : undefined;
-          if (!job) {
-            return makeFail('ACTION_BLOCKED', `Background job not found: ${jobId || '(missing jobId)'}`);
-          }
-          if (jobAction === 'cancel') {
-            if (job.status === 'running') {
-              job.status = 'cancelled';
-              job.exitCode = 130;
-              job.finishedAt = Date.now();
-              job.controller.abort();
-              hooks?.onShellBackgroundDone?.(job.jobId, {
-                status: 'cancelled',
-                exitCode: 130,
-              });
-            }
-            return makeOk({
-              jobId: job.jobId,
-              status: job.status,
-              exitCode: job.exitCode,
-              logPath: job.logPath,
-            });
-          }
-          if (jobAction === 'log') {
-            const tailBytes = Math.max(256, Math.min(Number(input.tailBytes ?? 16_384), 262_144));
-            return makeOk({
-              jobId: job.jobId,
-              status: job.status,
-              exitCode: job.exitCode,
-              stdout: job.stdout.slice(-tailBytes),
-              stderr: job.stderr.slice(-tailBytes),
-              logPath: job.logPath,
-            });
-          }
-          // status
-          const activeDevPorts = options.listDevPorts
-            ? await options.listDevPorts().catch(() => [])
-            : [];
-          return makeOk({
-            jobId: job.jobId,
-            status: job.status,
-            command: job.command,
-            cwd: job.cwd,
-            startedAt: job.startedAt,
-            finishedAt: job.finishedAt,
-            exitCode: job.exitCode,
-            stdoutTail: job.stdout.slice(-2048),
-            stderrTail: job.stderr.slice(-2048),
-            logPath: job.logPath,
-            ...(activeDevPorts.length > 0
-              ? {
-                  devPorts: activeDevPorts.map((p) => ({
-                    port: p.port,
-                    name: p.alias || p.suggestedName,
-                    url: p.url,
-                  })),
-                }
-              : {}),
-          });
-        }
-
-        const command = typeof input.command === 'string' ? input.command : '';
-        if (!command.trim()) {
-          return makeFail('ACTION_BLOCKED', 'command is required');
-        }
-        const cwd = typeof input.cwd === 'string' ? input.cwd : undefined;
-        const timeoutMs = typeof input.timeoutMs === 'number' ? input.timeoutMs : undefined;
-
-        if (input.background === true) {
-          jobSeq += 1;
-          const jobId = `job-${jobSeq}`;
-          const controller = new AbortController();
-          let logFileAbs: string | null = null;
-          let logPath: string | null = null;
-          try {
-            const wsRoot = await resolveWorkspaceRoot();
-            const logsDir = join(wsRoot, 'out', 'logs');
-            mkdirSync(logsDir, { recursive: true });
-            logFileAbs = join(logsDir, `${jobId}.log`);
-            logPath = `/workspace/out/logs/${jobId}.log`;
-            writeFileSync(logFileAbs, `$ ${command}\n`, 'utf8');
-          } catch {
-            // Optional log file
-          }
-
-          const job: BackgroundShellJob = {
-            jobId,
-            command,
-            cwd: cwd ?? '/workspace',
-            status: 'running',
-            startedAt: Date.now(),
-            finishedAt: null,
-            exitCode: null,
-            stdout: '',
-            stderr: '',
-            logPath,
-            controller,
-          };
-          backgroundJobs.set(jobId, job);
-          hooks?.onShellBackgroundStart?.({
-            jobId,
-            command,
-            cwd: job.cwd,
-            logPath,
-            controller,
-          });
-
-          void vm
-            .execShell(command, {
-              cwd,
-              timeoutMs: timeoutMs ?? 1_800_000,
-              signal: controller.signal,
-              onChunk: (stream, chunk) => {
-                if (stream === 'stdout') {
-                  job.stdout = appendRing(job.stdout, chunk);
-                } else {
-                  job.stderr = appendRing(job.stderr, chunk);
-                }
-                if (logFileAbs) {
-                  try {
-                    appendFileSync(logFileAbs, chunk, 'utf8');
-                  } catch {
-                    // Ignore log write errors
-                  }
-                }
-                hooks?.onShellBackgroundChunk?.(jobId, stream, chunk);
-              },
-            })
-            .then((res) => {
-              if (!job.stdout && res.stdout) job.stdout = appendRing(job.stdout, res.stdout);
-              if (!job.stderr && res.stderr) job.stderr = appendRing(job.stderr, res.stderr);
-              job.exitCode = res.exitCode;
-              job.finishedAt = Date.now();
-              const wasCancelled = job.status === 'cancelled' || controller.signal.aborted;
-              if (!wasCancelled) {
-                job.status = res.exitCode === 0 ? 'completed' : 'failed';
-              } else {
-                job.status = 'cancelled';
-              }
-              const combinedFallback = [res.stdout, res.stderr].filter(Boolean).join('\n');
-              hooks?.onShellBackgroundDone?.(jobId, {
-                status: job.status,
-                exitCode: job.exitCode,
-                ...(combinedFallback ? { outputFallback: combinedFallback } : {}),
-              });
-              pruneFinishedJobs();
-            })
-            .catch((err) => {
-              const msg = `${(err as Error).message}\n`;
-              job.stderr = appendRing(job.stderr, msg);
-              job.exitCode = controller.signal.aborted ? 130 : 1;
-              job.finishedAt = Date.now();
-              if (job.status !== 'cancelled') {
-                job.status = controller.signal.aborted ? 'cancelled' : 'failed';
-              }
-              hooks?.onShellBackgroundDone?.(jobId, {
-                status: job.status,
-                exitCode: job.exitCode,
-                outputFallback: msg,
-              });
-              pruneFinishedJobs();
-            });
-
-          return makeOk({
-            jobId,
-            status: 'running',
-            command,
-            cwd: job.cwd,
-            startedAt: job.startedAt,
-            logPath,
-          });
-        }
-
-        const out = await vm.execShell(command, {
-          cwd,
-          timeoutMs,
-          signal: hooks?.shellSignal,
-          onChunk: hooks?.onShellChunk,
+        return await shellJobManager.executeShellTool({
+          execShell: (cmd, opts) => vm.execShell!(cmd, opts),
+          input,
+          hooks,
+          makeOk,
+          makeFail: (code, message) => makeFail(code, message),
         });
-        const SPILL_THRESHOLD = 65_536;
-        if (out.stdout.length > SPILL_THRESHOLD) {
-          let logPath: string | undefined;
-          try {
-            const wsRoot = await resolveWorkspaceRoot();
-            const logsDir = join(wsRoot, 'out', 'logs');
-            mkdirSync(logsDir, { recursive: true });
-            const fname = `shell-${Date.now()}.log`;
-            writeFileSync(join(logsDir, fname), out.stdout, 'utf8');
-            logPath = `/workspace/out/logs/${fname}`;
-          } catch {
-            // Best effort
-          }
-          return makeOk({
-            ...out,
-            stdout:
-              out.stdout.slice(0, 16_384) +
-              `\n... [truncated ${out.stdout.length - 32_768} chars${logPath ? `, full log at ${logPath}` : ''}] ...\n` +
-              out.stdout.slice(-16_384),
-            stdoutTruncated: true,
-            totalStdoutBytes: out.stdout.length,
-            ...(logPath ? { logPath } : {}),
-          });
-        }
-        return makeOk(out);
       }
 
       if (tool === 'workspace_files') {
         const wsRoot = await resolveWorkspaceRoot();
-        mkdirSync(wsRoot, { recursive: true });
         const linkedFolders = options.getLinkedFolders?.() ?? [];
         const harnessRoots = options.getHarnessRoots?.(hooks?.sessionId) ?? [];
-        const action = typeof input.action === 'string' ? input.action : 'list';
-        const rel = typeof input.path === 'string' ? input.path : '';
-
-        if (action === 'resolve_host_path') {
-          if (!rel.trim()) {
-            return makeFail('ACTION_BLOCKED', 'path is required for workspace_files resolve_host_path');
-          }
-          const harnessHit = mapHostPathToHarnessRoot(rel, harnessRoots);
-          if (harnessHit) {
-            return makeOk({
-              linked: true,
-              alreadyInSpace: false,
-              dynamicHarnessRoot: true,
-              hostPath: harnessHit.hostPath,
-              containerPath: harnessHit.containerPath,
-              mainSpaceHostPath: wsRoot,
-              harnessRoots: harnessRoots.map((r) => ({
-                name: r.name,
-                mountName: r.mountName,
-                hostPath: r.hostPath,
-                containerPath: r.containerPath,
-              })),
-            });
-          }
-          const mapped = resolveHostPathMapping(rel, wsRoot, linkedFolders);
-          return makeOk({
-            ...mapped,
-            mainSpaceHostPath: wsRoot,
-            ...(harnessRoots.length > 0
-              ? {
-                  harnessRoots: harnessRoots.map((r) => ({
-                    name: r.name,
-                    mountName: r.mountName,
-                    hostPath: r.hostPath,
-                    containerPath: r.containerPath,
-                  })),
-                }
-              : {}),
-            linkedFolders: linkedFolders.map((f) => ({
-              id: f.id,
-              name: f.name,
-              hostPath: f.hostPath,
-              containerPath: `/projects/${f.mountName}`,
-            })),
-          });
-        }
-
-        if (action === 'link_host_folder') {
-          if (!rel.trim()) {
-            return makeFail('ACTION_BLOCKED', 'path is required for workspace_files link_host_folder');
-          }
-          const harnessHit = mapHostPathToHarnessRoot(rel, harnessRoots);
-          if (harnessHit) {
-            return makeOk({
-              linked: true,
-              alreadyInSpace: false,
-              alreadyLinked: true,
-              dynamicHarnessRoot: true,
-              reloaded: false,
-              hostPath: harnessHit.hostPath,
-              containerPath: harnessHit.containerPath,
-              spaceRelPath: '',
-            });
-          }
-          const mapped = resolveHostPathMapping(rel, wsRoot, linkedFolders);
-          if (mapped.linked && mapped.containerPath) {
-            return makeOk({
-              linked: true,
-              alreadyInSpace: Boolean(mapped.alreadyInSpace),
-              alreadyLinked: !mapped.alreadyInSpace,
-              reloaded: false,
-              hostPath: mapped.hostPath,
-              containerPath: mapped.containerPath,
-              spaceRelPath: mapped.spaceRelPath ?? '',
-              ...(mapped.folder ? { folder: mapped.folder } : {}),
-            });
-          }
-          if (!options.requestHostFolderLink) {
-            return makeFail(
-              'ACTION_BLOCKED',
-              'Host folder linking is not enabled in this runtime.',
-            );
-          }
-          const approval = await options.requestHostFolderLink({
-            hostPath: rel.trim(),
-            name: typeof input.name === 'string' ? input.name.trim() || undefined : undefined,
-            reason: typeof input.reason === 'string' ? input.reason.trim() || undefined : undefined,
-            client: typeof input._client === 'string' ? input._client : undefined,
-          });
-          if (approval.status === 'still_waiting') {
-            return makeOk({
-              linked: false,
-              state: 'AWAITING_HUMAN',
-              status: 'still_waiting',
-              requestId: approval.requestId,
-              hostPath: approval.hostPath,
-              name: approval.name,
-              elapsedMs: approval.elapsedMs ?? 0,
-              nextAction: `Waiting for human to click Allow on the top capsule in Hi0 for host folder "${approval.name ?? rel.trim()}". Call human_takeover({ action: "wait", reason: "Approve host folder access in Hi0" }) to continue waiting, or proceed in /workspace/out without linking if host files are not required.`,
-            });
-          }
-          if (!approval.approved) {
-            return makeFail(
-              'ACTION_BLOCKED',
-              approval.error || 'User declined sharing this host folder with Hi0.',
-            );
-          }
-          return makeOk({
-            linked: true,
-            alreadyInSpace: Boolean(approval.alreadyInSpace),
-            alreadyLinked: Boolean(approval.alreadyLinked),
-            reloaded: Boolean(approval.reloaded),
-            hostPath: approval.hostPath,
-            containerPath: approval.containerPath,
-            spaceRelPath: approval.spaceRelPath ?? '',
-            ...(approval.folder ? { folder: approval.folder } : {}),
-          });
-        }
-
-        const target = resolveSafeWorkspacePath(wsRoot, rel, linkedFolders, harnessRoots);
-
-        if (action === 'list') {
-          const entries = readdirSync(target, { withFileTypes: true }).map((d) => ({
-            name: d.name,
-            type: d.isDirectory() ? 'directory' : 'file',
-          }));
-          return makeOk({ path: rel || '/workspace', entries });
-        }
-        if (action === 'stat') {
-          const st = statSync(target);
-          return makeOk({
-            path: rel,
-            size: st.size,
-            isDirectory: st.isDirectory(),
-            mtimeMs: Math.round(st.mtimeMs),
-          });
-        }
-        if (action === 'read') {
-          const IMAGE_MIMES: Record<string, string> = {
-            '.png': 'image/png',
-            '.jpg': 'image/jpeg',
-            '.jpeg': 'image/jpeg',
-            '.webp': 'image/webp',
-            '.gif': 'image/gif',
-          };
-          const imgMime = IMAGE_MIMES[extname(target).toLowerCase()];
-          const raw = readFileSync(target);
-          if (imgMime && raw.length <= 4 * 1024 * 1024) {
-            return makeOk({
-              path: rel,
-              kind: 'image',
-              mimeType: imgMime,
-              size: raw.length,
-              dataBase64: raw.toString('base64'),
-            });
-          }
-          const maxBytes = Math.max(1, Math.min(Number(input.maxBytes ?? 65536), 512_000));
-          const sliced = raw.subarray(0, maxBytes);
-          return makeOk({
-            path: rel,
-            size: raw.length,
-            truncated: raw.length > maxBytes,
-            content: sliced.toString('utf8'),
-          });
-        }
-        if (action === 'write') {
-          if (!rel.trim()) {
-            return makeFail('ACTION_BLOCKED', 'path is required for workspace_files write');
-          }
-          if (typeof input.content !== 'string') {
-            return makeFail('ACTION_BLOCKED', 'content string is required for workspace_files write');
-          }
-          const buf = Buffer.from(input.content, 'utf8');
-          const MAX_WRITE_BYTES = 2 * 1024 * 1024;
-          if (buf.length > MAX_WRITE_BYTES) {
-            return makeFail(
-              'ACTION_BLOCKED',
-              `File content exceeds 2MB limit (${buf.length} bytes)`,
-            );
-          }
-          const append = input.append === true;
-          const LARGE_FILE_GUARD_BYTES = 8 * 1024;
-          let overwroteLargeFile = false;
-          if (!append && existsSync(target)) {
-            try {
-              const existingStat = statSync(target);
-              if (existingStat.isFile() && existingStat.size >= LARGE_FILE_GUARD_BYTES) {
-                if (input.forceOverwrite !== true) {
-                  return makeFail(
-                    'ACTION_BLOCKED',
-                    `Blocked full overwrite of existing ${Math.round(existingStat.size / 1024)}KB file "${rel}". Full rewrites waste output tokens and latency.`,
-                    'safe',
-                    'not_delivered',
-                    {
-                      hint: `Use workspace_files({ action: "edit", path: ${JSON.stringify(rel)}, edits: [{ oldText: "...", newText: "..." }] }) for targeted changes, or pass forceOverwrite: true if a full rewrite is genuinely required.`,
-                      details: {
-                        reasonCode: 'FULL_REWRITE_GUARD',
-                        existingBytes: existingStat.size,
-                      },
-                    },
-                  );
-                }
-                overwroteLargeFile = true;
-              }
-            } catch {
-              // Ignore stat error and proceed
-            }
-          }
-          mkdirSync(dirname(target), { recursive: true });
-          if (append) {
-            appendFileSync(target, buf);
-          } else {
-            writeFileSync(target, buf);
-          }
-          return makeOk({
-            path: rel,
-            bytes: buf.length,
-            appended: append,
-            ...(overwroteLargeFile ? { overwroteLargeFile: true } : {}),
-          });
-        }
-        if (action === 'edit') {
-          if (!rel.trim()) {
-            return makeFail('ACTION_BLOCKED', 'path is required for workspace_files edit');
-          }
-          if (!existsSync(target)) {
-            return makeFail('ACTION_BLOCKED', `Target file does not exist: ${rel}`);
-          }
-          const rawEdits: FileEditOperation[] = [];
-          if (Array.isArray(input.edits) && input.edits.length > 0) {
-            for (const item of input.edits) {
-              if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-              const obj = item as Record<string, unknown>;
-              rawEdits.push({
-                oldText: String(obj.oldText ?? obj.old_str ?? obj.target ?? ''),
-                newText: String(obj.newText ?? obj.new_str ?? obj.replacement ?? ''),
-                ...(obj.replaceAll === true ? { replaceAll: true } : {}),
-              });
-            }
-          } else if (typeof input.oldText === 'string' || typeof input.old_str === 'string') {
-            rawEdits.push({
-              oldText: String(input.oldText ?? input.old_str ?? ''),
-              newText: String(input.newText ?? input.new_str ?? ''),
-              ...(input.replaceAll === true ? { replaceAll: true } : {}),
-            });
-          }
-          if (rawEdits.length === 0) {
-            return makeFail(
-              'ACTION_BLOCKED',
-              'workspace_files edit requires edits: [{ oldText, newText }] or oldText/newText.',
-            );
-          }
-          const original = readFileSync(target, 'utf8');
-          const applied = applyTargetedFileEdits(original, rawEdits);
-          if (!applied.ok || applied.content === undefined) {
-            return makeFail('ACTION_BLOCKED', applied.error ?? 'Failed to apply file edits');
-          }
-          const syntaxErr = validateEditedFileSyntax(rel, applied.content);
-          if (syntaxErr) {
-            return makeFail('ACTION_BLOCKED', syntaxErr);
-          }
-          const outBuf = Buffer.from(applied.content, 'utf8');
-          writeFileSync(target, outBuf);
-          return makeOk({
-            path: rel,
-            edited: true,
-            appliedEdits: applied.appliedCount,
-            ...(applied.fuzzyMatches > 0 ? { fuzzyMatches: applied.fuzzyMatches } : {}),
-            bytes: outBuf.length,
-          });
-        }
-        if (action === 'mkdir') {
-          if (!rel.trim()) {
-            return makeFail('ACTION_BLOCKED', 'path is required for workspace_files mkdir');
-          }
-          mkdirSync(target, { recursive: true });
-          return makeOk({
-            path: rel,
-            created: true,
-          });
-        }
-        if (action === 'copy') {
-          const destRel = typeof input.destPath === 'string' ? input.destPath.trim() : '';
-          if (!rel.trim() || !destRel) {
-            return makeFail('ACTION_BLOCKED', 'path and destPath are required for workspace_files copy');
-          }
-          if (!existsSync(target)) {
-            return makeFail('ACTION_BLOCKED', `Source path does not exist: ${rel}`);
-          }
-          const destTarget = resolveSafeWorkspacePath(wsRoot, destRel, linkedFolders);
-          mkdirSync(dirname(destTarget), { recursive: true });
-          cpSync(target, destTarget, { recursive: true });
-          return makeOk({
-            path: rel,
-            destPath: destRel,
-            copied: true,
-          });
-        }
-        return makeFail('ACTION_BLOCKED', `Unsupported workspace_files action: ${action}`);
+        return await executeWorkspaceFilesTool({
+          wsRoot,
+          input,
+          linkedFolders,
+          harnessRoots,
+          requestHostFolderLink: options.requestHostFolderLink,
+          makeOk,
+          makeFail,
+        });
       }
 
       return makeFail('ACTION_BLOCKED', `Unsupported tool: ${String(tool)}`);
@@ -6293,18 +4544,7 @@ export function createMcpRuntime(options: {
   }
 
   function close(): void {
-    for (const job of backgroundJobs.values()) {
-      if (job.status === 'running') {
-        job.status = 'cancelled';
-        job.finishedAt = Date.now();
-        try {
-          job.controller.abort();
-        } catch {
-          // Ignore abort errors on shutdown
-        }
-      }
-    }
-    backgroundJobs.clear();
+    shellJobManager.close();
   }
 
   return { executeTool, close };

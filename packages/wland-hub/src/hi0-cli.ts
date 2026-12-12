@@ -169,7 +169,8 @@ export function resolveBundledSkillSourceDir(override?: string | null): string |
 
 export function resolveStdioScriptPath(override?: string): string {
   if (override?.trim()) return resolve(override.trim());
-  const envPath = process.env.HI0_STDIO_SCRIPT_PATH?.trim();
+  const envPath =
+    process.env.HI0_MCP_STDIO_PATH?.trim() || process.env.HI0_STDIO_SCRIPT_PATH?.trim();
   if (envPath) return resolve(envPath);
   const here = dirname(fileURLToPath(import.meta.url));
   const candidates = [

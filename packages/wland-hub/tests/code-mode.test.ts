@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { executeCodeModeScript } from '../src/code-mode-bridge.js';
+import { CodeModeDispatcher } from '../src/code-mode-bridge.js';
 import { searchCodeModeRecipes } from '../src/code-mode-recipes.js';
 import { createHubServer } from '../src/server.js';
 
@@ -35,15 +35,15 @@ test('searchCodeModeRecipes matches spreadsheets, webpages, reports, charts, and
   assert.equal(guiMatches[0].id, 'gui_loop_batch');
 });
 
-test('executeCodeModeScript runs real Python script with bidirectional hi0.* RPC, phase, deliver, and result', async () => {
+test('CodeModeDispatcher runs real Python script with bidirectional hi0.* RPC, phase, deliver, and result', async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'hi0-cm-py-'));
+  const dispatcher = new CodeModeDispatcher(localPythonSpawnSpec);
   const rpcLog: Array<{ method: string; params: Record<string, unknown> }> = [];
   try {
-    const res = await executeCodeModeScript({
+    const res = await dispatcher.execute({
       language: 'python',
       cwd: tmp,
       timeoutMs: 15_000,
-      buildSpawnSpec: localPythonSpawnSpec,
       code: `
 print("starting python code mode")
 hi0.phase("构建数据")
@@ -77,18 +77,19 @@ hi0.result({"windowCount": len(info["windows"]), "ok": True})
       ['__hi0_phase__', 'app_list', '__hi0_deliver__'],
     );
   } finally {
+    dispatcher.close();
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
-test('executeCodeModeScript runs real JavaScript script with parallel Promise.all RPC and return value', async () => {
+test('CodeModeDispatcher runs real JavaScript script with parallel Promise.all RPC and return value', async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'hi0-cm-js-'));
+  const dispatcher = new CodeModeDispatcher(localPythonSpawnSpec);
   try {
-    const res = await executeCodeModeScript({
+    const res = await dispatcher.execute({
       language: 'javascript',
       cwd: tmp,
       timeoutMs: 15_000,
-      buildSpawnSpec: localPythonSpawnSpec,
       code: `
 await hi0.phase("并行读取状态");
 const [apps, files] = await Promise.all([
@@ -108,20 +109,21 @@ return { apps: apps.count, files: files.items.length };
     assert.deepEqual(res.result, { apps: 3, files: 2 });
     assert.equal(res.rpcCount, 3);
   } finally {
+    dispatcher.close();
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
-test('executeCodeModeScript enforces RPC quota, timeout, and AbortSignal cancellation', async () => {
+test('CodeModeDispatcher enforces RPC quota, timeout, and AbortSignal cancellation while reusing warm channel', async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'hi0-cm-limits-'));
+  const dispatcher = new CodeModeDispatcher(localPythonSpawnSpec);
   try {
     // 1. RPC quota
-    const quotaRes = await executeCodeModeScript({
+    const quotaRes = await dispatcher.execute({
       language: 'python',
       cwd: tmp,
       timeoutMs: 10_000,
       maxRpcCalls: 2,
-      buildSpawnSpec: localPythonSpawnSpec,
       code: `
 hi0.app.list()
 hi0.app.list()
@@ -132,12 +134,11 @@ hi0.app.list()
     assert.equal(quotaRes.ok, false);
     assert.match(quotaRes.stderrTail, /Exceeded maximum 2/);
 
-    // 2. Timeout kills long-running script cleanly
-    const timeoutRes = await executeCodeModeScript({
+    // 2. Timeout kills long-running script cleanly without breaking subsequent runs
+    const timeoutRes = await dispatcher.execute({
       language: 'python',
       cwd: tmp,
       timeoutMs: 1_200,
-      buildSpawnSpec: localPythonSpawnSpec,
       code: `
 import time
 time.sleep(15)
@@ -151,12 +152,11 @@ time.sleep(15)
     // 3. AbortSignal simulates human Lock / Takeover mid-execution
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 350);
-    const abortRes = await executeCodeModeScript({
+    const abortRes = await dispatcher.execute({
       language: 'python',
       cwd: tmp,
       timeoutMs: 15_000,
       signal: ac.signal,
-      buildSpawnSpec: localPythonSpawnSpec,
       code: `
 import time
 time.sleep(15)
@@ -166,7 +166,9 @@ time.sleep(15)
     assert.equal(abortRes.ok, false);
     assert.equal(abortRes.aborted, true);
     assert.equal(abortRes.error?.code, 'HUMAN_IN_CONTROL');
+    assert.equal(dispatcher.stats().spawns, 1);
   } finally {
+    dispatcher.close();
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
@@ -348,13 +350,13 @@ test('Code Mode v1.1: local zero-RPC hi0.ui.wait, auto-chunking batch > 12 steps
   mkdirSync(chineseHostDir, { recursive: true });
   const rpcCalls: Array<{ method: string; stepLen?: number }> = [];
 
+  const dispatcher = new CodeModeDispatcher(localPythonSpawnSpec);
   try {
     // 1. Local zero-RPC wait + transparent batch auto-chunking (27 steps -> 12 + 12 + 3) in Python
-    const pyRes = await executeCodeModeScript({
+    const pyRes = await dispatcher.execute({
       language: 'python',
       cwd: wsDir,
       timeoutMs: 15_000,
-      buildSpawnSpec: localPythonSpawnSpec,
       code: `
 w1 = hi0.ui.wait(15)
 w2 = hi0.ui.wait(15)
@@ -476,6 +478,7 @@ hi0.result({"localWait": w1.get("local"), "chunks": b.get("chunks"), "executed":
       await hub.close();
     }
   } finally {
+    dispatcher.close();
     rmSync(wsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

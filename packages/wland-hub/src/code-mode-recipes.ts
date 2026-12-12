@@ -58,7 +58,7 @@ export const CODE_MODE_RECIPES: readonly CodeModeRecipe[] = [
       '验收',
     ],
     summary:
-      'Turn ANY deliverable into an instant inline **Studio App** in the conversation. Use the built-in offline **Hi0 Studio Kit** (`./__hi0/studio.css` + `./__hi0/studio.js`) for a consistent Quick Look layout (Left: clean matte Stage supporting `stageMode: "canvas"` artboard for bounded deliverables like posters/photos/SVGs/slides OR `stageMode: "bleed"` edge-to-edge viewport for 3D/WebGL/charts/video; Right: 3–6 standardized controls via `window.hi0.kit.mount` — `segmented`, `slider`, `swatches`, `toggle`, `select`, `metrics`, with automatic 50-step Undo/Redo `⌘Z`/`⇧⌘Z`; Bottom-right: one unmistakable Primary Export CTA + 1-line status). Keep the UI ultra-clean: omit duplicate headers/captions/Reset buttons. Back it with real container software (Blender 5.1 at /opt/hi0-apps/opt/blender/blender, FFmpeg, GIMP, Inkscape, LibreOffice, Python) via `hi0.studio.serve_http(name, port, script_code)`, then pass `app={"port": port, "path": "/", "scriptPath": res["scriptPath"]}` to `hi0_present` so Scale-to-Zero idle sleep + 0.3s Click-to-Wake work automatically. Hi0 injects `window.hi0` (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`, `onThemeChange`). Note for Blender 5.1 ARM64: keep `bpy` single-threaded (`HTTPServer`), place `BEVEL`/`SOLIDIFY` before `EDGE_SPLIT`, and set `scene.cycles.use_denoising = False`.',
+      'Turn ANY deliverable into an instant inline **Studio App** in the conversation. Use the built-in offline **Hi0 Studio Kit** (`./__hi0/studio.css` + `./__hi0/studio.js`) for a consistent Quick Look layout (Left: clean matte Stage supporting `stageMode: "canvas"` artboard for bounded deliverables like posters/photos/SVGs/slides OR `stageMode: "bleed"` edge-to-edge viewport for 3D/WebGL/charts/video; Right: 3–6 standardized controls via `window.hi0.kit.mount` — `segmented`, `slider`, `swatches`, `toggle`, `select`, `metrics`, with automatic 50-step Undo/Redo `⌘Z`/`⇧⌘Z`; Bottom-right: one unmistakable Primary Export CTA + 1-line status). Keep the UI ultra-clean: omit duplicate headers/captions/Reset buttons, keep `stageView` transitions smooth in-place (never force a disruptive `stageView` jump or reset control state), and run heavy >1s exports/renders asynchronously via background jobs + status polling so the Studio stays responsive. Back it with real container software (Blender 5.1 at /opt/hi0-apps/opt/blender/blender, FFmpeg, GIMP, Inkscape, LibreOffice, Python) via `hi0.studio.serve_http(name, port, script_code)`, then pass `app={"port": port, "path": "/", "scriptPath": res["scriptPath"]}` to `hi0_present` so Scale-to-Zero idle sleep + 0.3s Click-to-Wake work automatically. Hi0 injects `window.hi0` (`revealFile`, `askAI`, `sendMessage`, `openDesktopApp`, `switchToDesktop`, `theme`, `onThemeChange`). Note for Blender 5.1 ARM64: keep `bpy` single-threaded (`HTTPServer`), place `BEVEL`/`SOLIDIFY` before `EDGE_SPLIT`, and set `scene.cycles.use_denoising = False`.',
     language: 'python',
     example: `server_code = r'''#!/usr/bin/env python3
 import json
@@ -83,8 +83,10 @@ const ui = window.hi0.kit.mount('#root', {
     { id: 'export', label: 'Export PNG & SVG', primary: true },
   ],
   onChange(state) { renderStage(state); },
+  // Switch view/aspect in-place smoothly without forcing a stageView jump or resetting user controls
   onStageView(ratio, state) { renderStage({ ...state, ratio }); },
   async onAction(id, state, api) {
+    // For >1s heavy renders (Blender/FFmpeg/LibreOffice), enqueue an async background job and poll progress
     api.setBusy('export', true); api.setStatus('Exporting…');
     const r = await fetch('./api/export', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(state) }).then(x => x.json());
     api.setBusy('export', false);

@@ -29,6 +29,8 @@ _NEXT_ID = 0
 _RPC_LOCK = threading.Lock()
 _RPC_SOCK = None
 _RPC_BUF = bytearray()
+_MAX_RPC_FRAME_BYTES = 3_984_588  # 3.8 MiB pre-check below host 4 MiB NDJSON line cap
+_MAX_RESULT_CHARS = 512 * 1024
 
 
 class Hi0RpcError(RuntimeError):
@@ -73,6 +75,11 @@ def _rpc(method, params=None):
         _NEXT_ID += 1
         req_id = f"py_{os.getpid()}_{_NEXT_ID}"
         payload = (json.dumps({"id": req_id, "method": method, "params": params or {}}, ensure_ascii=False) + "\n").encode("utf-8")
+        if len(payload) > _MAX_RPC_FRAME_BYTES:
+            raise Hi0RpcError(
+                f"RPC payload for {method} ({len(payload)} bytes) exceeds 3.8 MiB single-call limit; write large files directly via open() in /workspace or /host instead.",
+                code="PAYLOAD_TOO_LARGE",
+            )
         raw_line = None
         for attempt in range(2):
             if _RPC_SOCK is None:
@@ -337,6 +344,12 @@ net = _NetNamespace()
 
 def result(value):
     """Set the concise structured return payload for hi0_execute."""
+    try:
+        raw = json.dumps(value, ensure_ascii=False, default=str)
+        if len(raw.encode("utf-8")) > _MAX_RESULT_CHARS:
+            value = raw[:_MAX_RESULT_CHARS] + "... [truncated]"
+    except Exception:
+        value = str(value)[:_MAX_RESULT_CHARS]
     return _rpc("__hi0_result__", {"value": value})
 
 
@@ -366,6 +379,8 @@ import net from 'node:net';
 import path from 'node:path';
 
 const SOCK_PATH = process.env.HI0_RPC_SOCK || '';
+const MAX_RPC_FRAME_BYTES = 3_984_588; // 3.8 MiB pre-check below host 4 MiB NDJSON line cap
+const MAX_RESULT_CHARS = 512 * 1024;
 let nextId = 0;
 let sharedSock = null;
 let sharedBuf = '';
@@ -446,10 +461,27 @@ function rpc(method, params = {}) {
       return;
     }
     const id = 'js_' + process.pid + '_' + (++nextId);
+    let frame;
+    try {
+      frame = JSON.stringify({ id, method, params }) + '\n';
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    if (Buffer.byteLength(frame, 'utf8') > MAX_RPC_FRAME_BYTES) {
+      const err = new Error(
+        'RPC payload for ' +
+          method +
+          ' exceeds 3.8 MiB single-call limit; write large files directly via fs in /workspace or /host instead.',
+      );
+      err.code = 'PAYLOAD_TOO_LARGE';
+      reject(err);
+      return;
+    }
     const sock = getSharedSocket();
     pending.set(id, { resolve, reject });
     try {
-      sock.write(JSON.stringify({ id, method, params }) + '\n');
+      sock.write(frame);
     } catch (err) {
       pending.delete(id);
       if (pending.size === 0) sock.unref();
@@ -540,7 +572,18 @@ const hi0 = {
   call: (tool, params = {}) => rpc(tool, params),
   phase: (title) => rpc('__hi0_phase__', { title: String(title) }),
   deliver: (path, title) => rpc('__hi0_deliver__', { path: String(path), title: String(title) }),
-  result: (value) => rpc('__hi0_result__', { value }),
+  result: (value) => {
+    let safeValue = value;
+    try {
+      const raw = JSON.stringify(value ?? null);
+      if (raw && Buffer.byteLength(raw, 'utf8') > MAX_RESULT_CHARS) {
+        safeValue = raw.slice(0, MAX_RESULT_CHARS) + '... [truncated]';
+      }
+    } catch {
+      safeValue = String(value).slice(0, MAX_RESULT_CHARS);
+    }
+    return rpc('__hi0_result__', { value: safeValue });
+  },
   outPath: (filename) => {
     const rel = String(filename || '').trim().replace(/^\/+/, '');
     if (!rel) throw new Error('filename is required');
@@ -565,374 +608,13 @@ export { hi0 };
 `;
 
 /**
- * Compact Python supervisor script executed inside the Hi0 container via stdin/stdout framing.
- * Creates an isolated per-run temp dir, mounts a private Unix domain socket for `hi0.*` RPCs,
- * injects `hi0.py` and `hi0.mjs`, executes the Agent script, and cleans up automatically.
- */
-export const CODE_MODE_RUNNER_PY = String.raw`
-import json
-import os
-import shutil
-import signal
-import socket
-import subprocess
-import sys
-import tempfile
-import threading
-
-RPC_PREFIX = "${CODE_MODE_RPC_PREFIX}"
-STDOUT_PREFIX = "${CODE_MODE_STDOUT_PREFIX}"
-STDERR_PREFIX = "${CODE_MODE_STDERR_PREFIX}"
-EXIT_PREFIX = "${CODE_MODE_EXIT_PREFIX}"
-
-out_lock = threading.Lock()
-pending_lock = threading.Lock()
-pending = {}
-active_conns = set()
-shutdown_ev = threading.Event()
-
-
-def emit(prefix, obj):
-    data = (prefix + json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8", errors="replace")
-    with out_lock:
-        sys.stdout.buffer.write(data)
-        sys.stdout.buffer.flush()
-
-
-_stdin_buf = bytearray()
-
-
-def _read_stdin_line():
-    while True:
-        nl = _stdin_buf.find(b"\n")
-        if nl != -1:
-            raw = bytes(_stdin_buf[: nl + 1])
-            del _stdin_buf[: nl + 1]
-            return raw
-        try:
-            chunk = os.read(0, 65536)
-        except OSError:
-            chunk = b""
-        if not chunk:
-            if _stdin_buf:
-                raw = bytes(_stdin_buf)
-                _stdin_buf.clear()
-                return raw
-            return b""
-        _stdin_buf.extend(chunk)
-
-
-def read_init():
-    raw = _read_stdin_line()
-    if not raw:
-        sys.exit(2)
-    return json.loads(raw.decode("utf-8", errors="replace"))
-
-
-def stdin_pump(proc_holder):
-    while True:
-        raw = _read_stdin_line()
-        if not raw:
-            break
-        line = raw.decode("utf-8", errors="replace").strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except Exception:
-            continue
-        if msg.get("type") == "abort":
-            shutdown_ev.set()
-            proc = proc_holder.get("proc")
-            if proc is not None:
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-            break
-        req_id = msg.get("id")
-        if not req_id:
-            continue
-        with pending_lock:
-            entry = pending.pop(req_id, None)
-        if entry is not None:
-            conn, conn_lock = entry
-            try:
-                data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
-                with conn_lock:
-                    conn.sendall(data)
-            except Exception:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-
-
-def handle_rpc_conn(conn):
-    conn_lock = threading.Lock()
-    with pending_lock:
-        active_conns.add(conn)
-    buf = bytearray()
-    try:
-        while not shutdown_ev.is_set():
-            chunk = conn.recv(65536)
-            if not chunk:
-                break
-            buf.extend(chunk)
-            while True:
-                nl = buf.find(b"\n")
-                if nl == -1:
-                    break
-                raw = bytes(buf[:nl]).decode("utf-8", errors="replace").strip()
-                del buf[: nl + 1]
-                if not raw:
-                    continue
-                req = json.loads(raw)
-                req_id = req.get("id")
-                if not req_id:
-                    continue
-                with pending_lock:
-                    pending[req_id] = (conn, conn_lock)
-                emit(RPC_PREFIX, req)
-    except Exception:
-        pass
-    finally:
-        with pending_lock:
-            active_conns.discard(conn)
-        try:
-            conn.close()
-        except Exception:
-            pass
-
-
-def rpc_server(srv):
-    try:
-        while not shutdown_ev.is_set():
-            try:
-                conn, _ = srv.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            threading.Thread(target=handle_rpc_conn, args=(conn,), daemon=True).start()
-    finally:
-        try:
-            srv.close()
-        except Exception:
-            pass
-
-
-def stream_pipe(pipe, prefix):
-    try:
-        fd = pipe.fileno()
-        while True:
-            chunk = os.read(fd, 4096)
-            if not chunk:
-                break
-            text = chunk.decode("utf-8", errors="replace")
-            if text:
-                emit(prefix, {"chunk": text})
-    except Exception:
-        pass
-
-
-def main():
-    init = read_init()
-    if init.get("type") == "abort":
-        return
-    lang = str(init.get("language") or "python").lower()
-    code = str(init.get("code") or "")
-    cwd = str(init.get("cwd") or "/workspace")
-    py_sdk = str(init.get("pySdk") or "")
-    js_sdk = str(init.get("jsSdk") or "")
-
-    run_dir = tempfile.mkdtemp(prefix="hi0-cm-")
-    try:
-        os.chmod(run_dir, 0o700)
-    except OSError:
-        pass
-    sock_path = os.path.join(run_dir, "rpc.sock")
-    proc_holder = {"proc": None}
-
-    try:
-        with open(os.path.join(run_dir, "hi0.py"), "w", encoding="utf-8") as f:
-            f.write(py_sdk)
-        with open(os.path.join(run_dir, "hi0.mjs"), "w", encoding="utf-8") as f:
-            f.write(js_sdk)
-
-        if os.name != "nt" and hasattr(socket, "AF_UNIX"):
-            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            srv.bind(sock_path)
-            try:
-                os.chmod(sock_path, 0o600)
-            except OSError:
-                pass
-            rpc_endpoint = sock_path
-        else:
-            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            srv.bind(("127.0.0.1", 0))
-            rpc_endpoint = f"tcp://127.0.0.1:{srv.getsockname()[1]}"
-        srv.listen(32)
-        srv.settimeout(0.25)
-
-        t_rpc = threading.Thread(target=rpc_server, args=(srv,), daemon=True)
-        t_rpc.start()
-        t_in = threading.Thread(target=stdin_pump, args=(proc_holder,), daemon=True)
-        t_in.start()
-
-        env = os.environ.copy()
-        extra_env = init.get("extraEnv")
-        if isinstance(extra_env, dict):
-            for ek, ev in extra_env.items():
-                if isinstance(ek, str) and isinstance(ev, str) and ek:
-                    env[ek] = ev
-        env["HI0_RPC_SOCK"] = rpc_endpoint
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONIOENCODING"] = "utf-8"
-        user_apps = env.setdefault("HI0_USER_APPS_DIR", "/opt/hi0-apps/user")
-        py_user_base = env.setdefault("PYTHONUSERBASE", os.path.join(user_apps, "python"))
-        npm_prefix = env.setdefault("NPM_CONFIG_PREFIX", os.path.join(user_apps, "npm-global"))
-        bun_install = env.setdefault("BUN_INSTALL", os.path.join(user_apps, "bun"))
-        env.setdefault("PIPX_HOME", os.path.join(user_apps, "pipx"))
-        env.setdefault("PIPX_BIN_DIR", os.path.join(user_apps, "bin"))
-        env.setdefault("UV_TOOL_DIR", os.path.join(user_apps, "uv", "tools"))
-        env.setdefault("UV_TOOL_BIN_DIR", os.path.join(user_apps, "bin"))
-        env.setdefault("UV_CACHE_DIR", os.path.join(user_apps, "uv", "cache"))
-        env.setdefault("PIP_USER", "1")
-        env.setdefault("PIP_BREAK_SYSTEM_PACKAGES", "1")
-        env.setdefault("R_LIBS_USER", os.path.join(user_apps, "R", "library"))
-
-        extra_bins = [
-            os.path.join(user_apps, "bin"),
-            os.path.join(py_user_base, "bin"),
-            os.path.join(npm_prefix, "bin"),
-            os.path.join(bun_install, "bin"),
-        ]
-        cur_path_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
-        merged_path = [p for p in extra_bins if p not in cur_path_parts] + cur_path_parts
-        env["PATH"] = os.pathsep.join(merged_path)
-
-        import glob as _glob
-        py_site_dirs = sorted(_glob.glob(os.path.join(py_user_base, "lib", "python*", "site-packages")))
-        pp_parts = [run_dir] + [d for d in py_site_dirs if os.path.isdir(d)]
-        prev_pp = env.get("PYTHONPATH", "")
-        if prev_pp:
-            pp_parts.extend([p for p in prev_pp.split(os.pathsep) if p and p not in pp_parts])
-        env["PYTHONPATH"] = os.pathsep.join(pp_parts)
-
-        npm_mods = os.path.join(npm_prefix, "lib", "node_modules")
-        if os.path.isdir(npm_mods):
-            prev_np = env.get("NODE_PATH", "")
-            np_parts = [npm_mods] + ([p for p in prev_np.split(os.pathsep) if p and p != npm_mods] if prev_np else [])
-            env["NODE_PATH"] = os.pathsep.join(np_parts)
-
-        # Ensure matplotlib renders CJK labels cleanly out-of-the-box (Debian NotoSansCJK .ttc indexes as Noto Sans CJK JP)
-        mpl_rc_path = os.path.join(run_dir, "matplotlibrc")
-        try:
-            with open(mpl_rc_path, "w", encoding="utf-8") as _mf:
-                _mf.write("font.sans-serif: Noto Sans CJK JP, Noto Sans CJK SC, WenQuanYi Zen Hei, DejaVu Sans\naxes.unicode_minus: False\n")
-            env.setdefault("MATPLOTLIBRC", mpl_rc_path)
-        except OSError:
-            pass
-
-        env["PYTHONUNBUFFERED"] = "1"
-
-        if cwd.startswith("/host/") and not os.path.isdir(cwd):
-            for _ in range(10):
-                if os.path.isdir(cwd):
-                    break
-                threading.Event().wait(0.08)
-        work_cwd = cwd if os.path.isdir(cwd) else "/workspace" if os.path.isdir("/workspace") else run_dir
-
-        if lang in ("js", "javascript", "node", "ts", "typescript"):
-            entry_path = os.path.join(run_dir, "script.mjs")
-            user_path = os.path.join(run_dir, "user_code.txt")
-            with open(user_path, "w", encoding="utf-8") as f:
-                f.write(code)
-            # Detect pure arrow function expression vs top-level statements
-            stripped = code.strip()
-            if stripped.startswith("export default "):
-                stripped = stripped[len("export default "):].strip()
-            is_fn_expr = stripped.startswith("async (") or stripped.startswith("async(") or stripped.startswith("async function")
-            body = f"const __fn = ({stripped});\nconst __res = await __fn();" if is_fn_expr else f"const __res = await (async () => {{\n{code}\n}})();"
-            wrapper = (
-                "import hi0 from './hi0.mjs';\n"
-                "globalThis.hi0 = hi0;\n"
-                + body + "\n"
-                "if (__res !== undefined) { await hi0.result(__res); }\n"
-            )
-            with open(entry_path, "w", encoding="utf-8") as f:
-                f.write(wrapper)
-            cmd = ["node", entry_path]
-        else:
-            user_path = os.path.join(run_dir, "user_script.py")
-            with open(user_path, "w", encoding="utf-8") as f:
-                f.write(code)
-            entry_path = os.path.join(run_dir, "run_py.py")
-            wrapper = (
-                "import hi0, sys\n"
-                "with open(sys.argv[1], 'r', encoding='utf-8') as _f:\n"
-                "    _src = _f.read()\n"
-                "_ns = {'__name__': '__main__', '__file__': sys.argv[1], 'hi0': hi0}\n"
-                "exec(compile(_src, sys.argv[1], 'exec'), _ns)\n"
-            )
-            with open(entry_path, "w", encoding="utf-8") as f:
-                f.write(wrapper)
-            cmd = [sys.executable, "-u", entry_path, user_path]
-
-        proc = subprocess.Popen(
-            cmd,
-            cwd=work_cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=(os.name != "nt"),
-        )
-        proc_holder["proc"] = proc
-
-        t_out = threading.Thread(target=stream_pipe, args=(proc.stdout, STDOUT_PREFIX), daemon=True)
-        t_err = threading.Thread(target=stream_pipe, args=(proc.stderr, STDERR_PREFIX), daemon=True)
-        t_out.start()
-        t_err.start()
-
-        exit_code = proc.wait()
-        t_out.join(timeout=2.0)
-        t_err.join(timeout=2.0)
-        emit(EXIT_PREFIX, {"exitCode": exit_code})
-    finally:
-        shutdown_ev.set()
-        proc = proc_holder.get("proc")
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-        with pending_lock:
-            for c in list(active_conns):
-                try:
-                    c.close()
-                except Exception:
-                    pass
-            active_conns.clear()
-            pending.clear()
-        shutil.rmtree(run_dir, ignore_errors=True)
-
-
-if __name__ == "__main__":
-    main()
-`;
-
-/**
  * Stateless persistent guest dispatcher (`shelluser` bare stdlib Python).
  * Keeps the container exec/wsl stdio channel open across hi0_execute calls to eliminate
  * 200-600ms shell spawn + supervisor startup latency, while ALWAYS spawning a brand-new
  * isolated OS child process per run (zero state pollution, zero fork deadlock risk).
  */
 export const CODE_MODE_DISPATCHER_PY = String.raw`
+import codecs
 import glob
 import json
 import os
@@ -1092,8 +774,13 @@ def _run_job(run_id, lang, code, cwd, tpl_dir, base_env, extra_env=None):
                         continue
                     with pending_lock:
                         state["pending"][req_id] = (conn, conn_lock)
-                    req["runId"] = run_id
-                    emit(RPC_PREFIX, req)
+                    framed_req = {
+                        "id": req_id,
+                        "runId": run_id,
+                        "method": req.get("method"),
+                        "params": req.get("params") if isinstance(req.get("params"), dict) else {},
+                    }
+                    emit(RPC_PREFIX, framed_req)
         except Exception:
             pass
         finally:
@@ -1121,13 +808,17 @@ def _run_job(run_id, lang, code, cwd, tpl_dir, base_env, extra_env=None):
                 pass
 
     def stream_pipe(pipe, prefix):
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         try:
             fd = pipe.fileno()
             while True:
                 chunk = os.read(fd, 4096)
                 if not chunk:
+                    tail = decoder.decode(b"", final=True)
+                    if tail:
+                        emit(prefix, {"runId": run_id, "chunk": tail})
                     break
-                text = chunk.decode("utf-8", errors="replace")
+                text = decoder.decode(chunk, final=False)
                 if text:
                     emit(prefix, {"runId": run_id, "chunk": text})
         except Exception:
