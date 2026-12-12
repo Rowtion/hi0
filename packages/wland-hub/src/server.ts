@@ -76,6 +76,7 @@ import {
   McpViewerGrantStore,
   readHi0McpAppResourceByUri,
   type McpAppHostProfile,
+  type ViewerActivitySummary,
 } from './mcp-app.js';
 import { McpBehaviorGovernor } from './mcp-behavior.js';
 import {
@@ -1619,6 +1620,12 @@ export async function createHubServer(options: HubServerOptions = {}) {
     makeStateEvent,
     broadcastControlEvent,
     broadcastActivityEvent,
+    onAgentCursor: (cursor) => {
+      mcpAppLiveRef?.notifyAgentCursor(cursor);
+    },
+    onAgentPhaseLabel: (label, agentName, agentColor) => {
+      mcpAppLiveRef?.updateAgentCursorLabel(label, agentName, agentColor);
+    },
   });
 
   const demoDirector = demoMode
@@ -2187,6 +2194,29 @@ export async function createHubServer(options: HubServerOptions = {}) {
         }
       : undefined,
   });
+  const toViewerActivitySummary = (ent: ActivityEntry): ViewerActivitySummary => {
+    const rawCode = (ent.code || ent.command || ent.inputPreview || '').trim();
+    const codeLines = rawCode ? rawCode.split('\n').slice(0, 6).join('\n').slice(0, 320) : undefined;
+    const rawOut = (ent.outputTail || ent.resultPreview || ent.errorMessage || '').trim();
+    const outLines = rawOut ? rawOut.split('\n').slice(-7).join('\n').slice(-420) : undefined;
+    const delivered = ent.deliveredOutputs;
+    return {
+      actionId: ent.actionId,
+      agentName: (ent.userDisplayName || ent.client || 'Agent').slice(0, 40),
+      ...(ent.userColor ? { agentColor: ent.userColor } : {}),
+      tool: ent.tool,
+      status: ent.status,
+      ...(ent.phaseTitle ? { phase: ent.phaseTitle.slice(0, 80) } : {}),
+      summary: (ent.summary || ent.tool).slice(0, 120),
+      ...(ent.language ? { language: ent.language } : {}),
+      ...(codeLines ? { codePreview: codeLines } : {}),
+      ...(outLines ? { outputTail: outLines } : {}),
+      ...(typeof ent.elapsedMs === 'number' ? { elapsedMs: ent.elapsedMs } : {}),
+      startedAt: ent.startedAt,
+      ...(delivered && delivered.length > 0 ? { deliverables: delivered.slice(0, 4) } : {}),
+    };
+  };
+
   const mcpAppLive = createMcpAppLiveController({
     arbiter,
     shadow,
@@ -2196,6 +2226,14 @@ export async function createHubServer(options: HubServerOptions = {}) {
     getActivePhase: () => {
       const running = activityLog.find((ent) => ent.status === 'running');
       return running?.phaseTitle || running?.summary || running?.tool || null;
+    },
+    getActivitySnapshot: () => {
+      const visible = activityLog.filter((ent) => ent.tier !== 'T0' || ent.tool === 'hi0_present');
+      const running = visible.find((ent) => ent.status === 'running') ?? null;
+      return {
+        liveActivity: running ? toViewerActivitySummary(running) : null,
+        recentActivities: visible.slice(0, 4).map(toViewerActivitySummary),
+      };
     },
     performHumanTakeover,
     performHumanHandback: (clientId, clearClipboard) =>

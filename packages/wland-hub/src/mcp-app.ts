@@ -213,7 +213,7 @@ export function buildToolListForClient(
           'ui/resourceUri': HI0_MCP_APP_RESOURCE_URI,
           'com.google.antigravity/ui': {
             entrypoints: [
-              { type: 'aux_pane', title: 'Hi0 Computer' },
+              { type: 'aux_pane', title: 'Hi0 Computer', hideFloatingComposer: true },
               { type: 'global', title: 'Hi0 Computer' },
             ],
           },
@@ -502,6 +502,38 @@ export function readHi0McpAppResourceByUri(
   };
 }
 
+export interface ViewerAgentCursor {
+  seq: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  kind: string;
+  from?: { x: number; y: number };
+  to?: { x: number; y: number };
+  windowKey?: string;
+  agentName: string;
+  agentColor?: string;
+  label: string;
+  at: number;
+}
+
+export interface ViewerActivitySummary {
+  actionId: string;
+  agentName: string;
+  agentColor?: string;
+  tool: string;
+  status: 'running' | 'ok' | 'error' | 'blocked';
+  phase?: string;
+  summary: string;
+  language?: string;
+  codePreview?: string;
+  outputTail?: string;
+  elapsedMs?: number;
+  startedAt: number;
+  deliverables?: Array<{ path: string; title: string }>;
+}
+
 export interface McpAppLiveControllerDeps {
   arbiter: Pick<InputArbiter, 'getSnapshot' | 'attachHumanController'>;
   shadow?: ShadowCompositor | null;
@@ -512,6 +544,10 @@ export interface McpAppLiveControllerDeps {
   grantStore: McpViewerGrantStore;
   getHttpOrigin: () => string;
   getActivePhase: () => string | null;
+  getActivitySnapshot?: () => {
+    liveActivity: ViewerActivitySummary | null;
+    recentActivities: ViewerActivitySummary[];
+  };
   performHumanTakeover: (clientId: string, locked?: boolean) => void;
   performHumanHandback: (clientId: string, clearClipboard?: boolean) => Promise<{ clipboardCleared: boolean }>;
 }
@@ -541,10 +577,95 @@ export interface McpAppStateSnapshot {
   width: number;
   height: number;
   windows: ViewerWindowBadge[];
+  cursor?: ViewerAgentCursor | null;
+  liveActivity?: ViewerActivitySummary | null;
+  recentActivities?: ViewerActivitySummary[];
 }
+
+const CURSOR_TTL_MS = 5_500;
 
 export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
   const activeSockets = new Set<WebSocket>();
+  let cursorSeq = 0;
+  let latestCursor: ViewerAgentCursor | null = null;
+
+  const getFreshCursor = (): ViewerAgentCursor | null => {
+    if (!latestCursor) return null;
+    if (Date.now() - latestCursor.at > CURSOR_TTL_MS) return null;
+    return latestCursor;
+  };
+
+  const broadcastCursorToSockets = (cursor: ViewerAgentCursor): void => {
+    const payload = JSON.stringify({ type: 'cursor', cursor });
+    for (const sock of activeSockets) {
+      if (sock.readyState !== sock.OPEN) continue;
+      try {
+        sock.send(payload);
+      } catch {
+        // Ignore write error on closing socket
+      }
+    }
+  };
+
+  const notifyAgentCursor = (input: {
+    x: number;
+    y: number;
+    width?: number;
+    height?: number;
+    kind?: string;
+    from?: { x: number; y: number };
+    to?: { x: number; y: number };
+    windowKey?: string;
+    agentName?: string;
+    agentColor?: string;
+    label?: string;
+  }): ViewerAgentCursor => {
+    const w =
+      typeof input.width === 'number' && Number.isFinite(input.width)
+        ? Math.max(0, Math.round(input.width))
+        : 0;
+    const h =
+      typeof input.height === 'number' && Number.isFinite(input.height)
+        ? Math.max(0, Math.round(input.height))
+        : 0;
+    const rawX = typeof input.x === 'number' && Number.isFinite(input.x) ? input.x : 0;
+    const rawY = typeof input.y === 'number' && Number.isFinite(input.y) ? input.y : 0;
+    const tipX = input.to ? Math.round(input.to.x) : Math.round(rawX + (w > 4 ? w * 0.5 : 0));
+    const tipY = input.to ? Math.round(input.to.y) : Math.round(rawY + (h > 4 ? h * 0.5 : 0));
+    const next: ViewerAgentCursor = {
+      seq: ++cursorSeq,
+      x: tipX,
+      y: tipY,
+      width: w,
+      height: h,
+      kind: (input.kind || 'move').slice(0, 32),
+      ...(input.from ? { from: { x: Math.round(input.from.x), y: Math.round(input.from.y) } } : {}),
+      ...(input.to ? { to: { x: Math.round(input.to.x), y: Math.round(input.to.y) } } : {}),
+      ...(input.windowKey ? { windowKey: input.windowKey } : {}),
+      agentName: (input.agentName || 'Agent').trim().slice(0, 40) || 'Agent',
+      ...(input.agentColor ? { agentColor: input.agentColor.slice(0, 24) } : {}),
+      label: (input.label || deps.getActivePhase() || '').trim().slice(0, 80),
+      at: Date.now(),
+    };
+    latestCursor = next;
+    broadcastCursorToSockets(next);
+    return next;
+  };
+
+  const updateAgentCursorLabel = (label: string, agentName?: string, agentColor?: string): void => {
+    const fresh = getFreshCursor();
+    if (!fresh) return;
+    const next: ViewerAgentCursor = {
+      ...fresh,
+      seq: ++cursorSeq,
+      label: label.trim().slice(0, 80),
+      ...(agentName ? { agentName: agentName.trim().slice(0, 40) } : {}),
+      ...(agentColor ? { agentColor: agentColor.slice(0, 24) } : {}),
+      at: Date.now(),
+    };
+    latestCursor = next;
+    broadcastCursorToSockets(next);
+  };
   const VM_STATUS_CACHE_TTL_MS = 3_000;
   let cachedVmStatus: {
     at: number;
@@ -656,6 +777,7 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
         order: w.order,
       }));
 
+    const actSnap = deps.getActivitySnapshot?.();
     return {
       controlState: snap.state,
       epoch: snap.epoch,
@@ -668,6 +790,13 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
       width: viewport.width,
       height: viewport.height,
       windows,
+      cursor: snap.state === 'AGENT_CONTROL' ? getFreshCursor() : null,
+      ...(actSnap
+        ? {
+            liveActivity: actSnap.liveActivity,
+            recentActivities: actSnap.recentActivities,
+          }
+        : {}),
     };
   };
 
@@ -1068,6 +1197,17 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     }, 33);
     interval.unref?.();
 
+    let wsTaskChain: Promise<void> = Promise.resolve();
+    const enqueueWsTask = (fn: () => Promise<void>): void => {
+      wsTaskChain = wsTaskChain
+        .then(async () => {
+          if (!closed) await fn();
+        })
+        .catch(() => {
+          // Keep queue alive across transient errors
+        });
+    };
+
     ws.on('message', (raw) => {
       if (closed) return;
       let msg: Record<string, unknown>;
@@ -1087,27 +1227,31 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
         const windowId = typeof msg.windowId === 'string' && msg.windowId ? msg.windowId : null;
         pinnedWindowId = windowId;
         focusCandidateId = null;
-        if (windowId) {
-          autoTargetWindowId = windowId;
-          void applyControlAction('focus_window', clientId, windowId).then(async () => {
-            await pushStateIfChanged(true);
-            await pumpTick(true);
-          });
-        } else {
-          void pushStateIfChanged(true).then(() => pumpTick(true));
-        }
+        enqueueWsTask(async () => {
+          if (windowId) {
+            autoTargetWindowId = windowId;
+            await applyControlAction('focus_window', clientId, windowId);
+          }
+          await pushStateIfChanged(true);
+          await pumpTick(true);
+        });
       } else if (type === 'focus_window') {
         const windowId = typeof msg.windowId === 'string' && msg.windowId ? msg.windowId : undefined;
         pinnedWindowId = windowId ?? null;
         focusCandidateId = null;
-        void applyControlAction('focus_window', clientId, windowId).then(async () => {
+        enqueueWsTask(async () => {
+          await applyControlAction('focus_window', clientId, windowId);
           await pushStateIfChanged(true);
           await pumpTick(true);
         });
       } else if (type === 'takeover' || type === 'handback') {
-        void applyControlAction(type, clientId).then(() => pushStateIfChanged(true));
+        enqueueWsTask(async () => {
+          await applyControlAction(type, clientId);
+          await pushStateIfChanged(true);
+        });
       } else if (type === 'input') {
-        void dispatchTakeoverGatedInput(msg, clientId).then((r) => {
+        enqueueWsTask(async () => {
+          const r = await dispatchTakeoverGatedInput(msg, clientId);
           if (!r.ok) {
             sendJsonMsg({ type: 'error', error: r.error });
           }
@@ -1153,6 +1297,8 @@ export function createMcpAppLiveController(deps: McpAppLiveControllerDeps) {
     handleEntrypointLaunch,
     handleHiddenToolCall,
     attachWebSocket,
+    notifyAgentCursor,
+    updateAgentCursorLabel,
     activeViewerCount: () => activeSockets.size,
     closeAll: () => {
       for (const ws of [...activeSockets]) {

@@ -109,6 +109,20 @@ export function createMcpActionRunner(deps: {
   makeStateEvent: () => HubServerEvent;
   broadcastControlEvent: (ev: HubServerEvent) => void;
   broadcastActivityEvent: (ev: ActivityStreamEvent) => void;
+  onAgentCursor?: (cursor: {
+    x: number;
+    y: number;
+    width?: number;
+    height?: number;
+    kind?: string;
+    from?: { x: number; y: number };
+    to?: { x: number; y: number };
+    windowKey?: string;
+    agentName?: string;
+    agentColor?: string;
+    label?: string;
+  }) => void;
+  onAgentPhaseLabel?: (label: string, agentName?: string, agentColor?: string) => void;
 }) {
   let actionSeq = 0;
   let cachedBootApps: { at: number; apps: GuestAppInfo[] } | null = null;
@@ -1015,6 +1029,11 @@ export function createMcpActionRunner(deps: {
                       workspaceName: sessionWorkspaceName,
                     });
                     entry.phaseTitle = phaseTitle;
+                    deps.onAgentPhaseLabel?.(
+                      phaseTitle,
+                      osUser.displayName || client,
+                      osUser.color,
+                    );
                     if (nextHierarchy) {
                       deps.broadcastActivityEvent({
                         type: 'activity.start',
@@ -1276,6 +1295,19 @@ export function createMcpActionRunner(deps: {
           onHighlight: (rect) => {
             const hl = { ...rect, space: 'viewport_logical' as const };
             entry.highlight = hl;
+            deps.onAgentCursor?.({
+              x: hl.x,
+              y: hl.y,
+              width: hl.width,
+              height: hl.height,
+              kind: hl.kind,
+              from: hl.from,
+              to: hl.to,
+              windowKey: hl.windowKey,
+              agentName: osUser.displayName || client,
+              agentColor: osUser.color,
+              label: entry.phaseTitle || summary || tool,
+            });
             deps.broadcastControlEvent({
               type: 'action.intent',
               seq: deps.nextSeq(),

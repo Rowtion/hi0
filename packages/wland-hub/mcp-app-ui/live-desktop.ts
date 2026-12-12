@@ -27,6 +27,38 @@ interface WindowBadge {
   order?: number;
 }
 
+interface AgentCursorPayload {
+  seq: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  kind: string;
+  from?: { x: number; y: number };
+  to?: { x: number; y: number };
+  windowKey?: string;
+  agentName: string;
+  agentColor?: string;
+  label: string;
+  at: number;
+}
+
+interface ActivitySummaryPayload {
+  actionId: string;
+  agentName: string;
+  agentColor?: string;
+  tool: string;
+  status: 'running' | 'ok' | 'error' | 'blocked' | string;
+  phase?: string;
+  summary: string;
+  language?: string;
+  codePreview?: string;
+  outputTail?: string;
+  elapsedMs?: number;
+  startedAt: number;
+  deliverables?: Array<{ path: string; title: string }>;
+}
+
 interface ViewerStateSnapshot {
   controlState: 'AGENT_CONTROL' | 'AWAITING_HUMAN' | 'HUMAN_TAKEOVER' | 'PAUSED' | string;
   epoch: number;
@@ -40,6 +72,9 @@ interface ViewerStateSnapshot {
   height?: number;
   windows?: WindowBadge[];
   pinnedWindowId?: string | null;
+  cursor?: AgentCursorPayload | null;
+  liveActivity?: ActivitySummaryPayload | null;
+  recentActivities?: ActivitySummaryPayload[];
   viewer?: ViewerGrantMeta;
 }
 
@@ -67,8 +102,23 @@ const elBtnTakeover = document.getElementById('btn-takeover') as HTMLButtonEleme
 const elBtnOpen = document.getElementById('btn-open') as HTMLButtonElement;
 const elStage = document.getElementById('stage') as HTMLDivElement;
 const elCanvas = document.getElementById('screen') as HTMLCanvasElement;
+const elOverlay = document.getElementById('agent-overlay') as HTMLDivElement;
+const elTargetBox = document.getElementById('agent-target-box') as HTMLDivElement;
+const elRipples = document.getElementById('agent-ripples') as HTMLDivElement;
+const elCursor = document.getElementById('agent-cursor') as HTMLDivElement;
+const elCursorName = document.getElementById('agent-cursor-name') as HTMLSpanElement;
+const elCursorSep = document.getElementById('agent-cursor-sep') as HTMLSpanElement;
+const elCursorAction = document.getElementById('agent-cursor-action') as HTMLSpanElement;
 const elEmpty = document.getElementById('empty-state') as HTMLDivElement;
+const elIdleBadge = document.getElementById('idle-badge') as HTMLDivElement;
 const elEmptyLabel = document.getElementById('empty-label') as HTMLSpanElement;
+const elActCard = document.getElementById('activity-card') as HTMLDivElement;
+const elActDot = document.getElementById('act-dot') as HTMLSpanElement;
+const elActAgent = document.getElementById('act-agent') as HTMLSpanElement;
+const elActPhase = document.getElementById('act-phase') as HTMLSpanElement;
+const elActMeta = document.getElementById('act-meta') as HTMLSpanElement;
+const elActStream = document.getElementById('act-stream') as HTMLPreElement;
+const elActSteps = document.getElementById('act-steps') as HTMLDivElement;
 const elHandoffBar = document.getElementById('handoff-bar') as HTMLDivElement;
 const elHandoffReason = document.getElementById('handoff-reason') as HTMLSpanElement;
 const elBtnHandoffDone = document.getElementById('btn-handoff-done') as HTMLButtonElement;
@@ -76,6 +126,10 @@ const elImeSink = document.getElementById('ime-sink') as HTMLInputElement;
 const ctx2d = elCanvas.getContext('2d', { alpha: false });
 
 const app = new App({ name: 'Hi0 Computer', version: '0.2.2' }, {});
+
+const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const CLICK_KINDS = new Set(['click', 'dblclick', 'double_click', 'down', 'mouse_down', 'tap', 'act']);
+const CURSOR_FADE_MS = 4_500;
 
 let currentGrant: ViewerGrantMeta | null = null;
 let currentState: ViewerStateSnapshot = {
@@ -117,6 +171,10 @@ let currentTheme: 'dark' | 'light' =
 let hostThemeDriven = false;
 document.documentElement.dataset.theme = currentTheme;
 document.documentElement.dataset.hi0Theme = currentTheme;
+let activeCursor: AgentCursorPayload | null = null;
+let lastRenderedCursorSeq = -1;
+let cursorFadeTimer: number | null = null;
+let elapsedTickTimer: number | null = null;
 
 function resolveUiLocale(): 'zh-Hans' | 'en' {
   const raw =
@@ -132,11 +190,14 @@ const LIVE_I18N = {
     awaitingYou: '等待确认',
     paused: '已暂停',
     live: '实时',
+    working: '执行中',
+    ready: '就绪',
     idle: '空闲',
     handBack: '交还控制',
     takeOver: '接管操作',
+    takeOverTitle: '点击画面或按此按钮直接接管',
     confirmNeeded: '需要人工确认',
-    noActiveWindow: '暂无活动窗口',
+    readyFull: 'Hi0 Computer · 就绪',
     openInBrowser: '在浏览器中打开 Hi0',
     pinnedHint: '（已固定 — 点击恢复自动跟随）',
     clickToPin: '（点击固定）',
@@ -146,11 +207,14 @@ const LIVE_I18N = {
     awaitingYou: 'Awaiting you',
     paused: 'Paused',
     live: 'Live',
+    working: 'Working',
+    ready: 'Ready',
     idle: 'Idle',
     handBack: 'Hand Back',
     takeOver: 'Take Over',
+    takeOverTitle: 'Click window or press to take over',
     confirmNeeded: 'Human confirmation needed',
-    noActiveWindow: 'No active window',
+    readyFull: 'Hi0 Computer · Ready',
     openInBrowser: 'Open Hi0 in browser',
     pinnedHint: ' (pinned — click to auto-follow)',
     clickToPin: ' (click to pin)',
@@ -173,6 +237,7 @@ if (typeof window !== 'undefined' && window.matchMedia) {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'theme', theme: currentTheme }));
       }
+      renderAgentCursor(false);
     }
   });
 }
@@ -190,6 +255,7 @@ function applyHostContext(hostCtx: McpUiHostContext | undefined): void {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'theme', theme: currentTheme }));
       }
+      renderAgentCursor(false);
     }
   }
   if (hostCtx.styles?.variables) {
@@ -204,6 +270,140 @@ function isInteractive(): boolean {
   );
 }
 
+function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function resolveCursorAccent(rawColor?: string): string {
+  if (rawColor && SAFE_HEX_COLOR_RE.test(rawColor)) return rawColor;
+  return currentTheme === 'light' ? '#16803f' : '#1f9d55';
+}
+
+function hideAgentCursor(): void {
+  elCursor.classList.remove('visible');
+  elTargetBox.classList.remove('visible');
+  if (cursorFadeTimer !== null) {
+    window.clearTimeout(cursorFadeTimer);
+    cursorFadeTimer = null;
+  }
+}
+
+function computeCanvasDrawBox(): {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  scale: number;
+} | null {
+  if (!hasFrame || frameWidth <= 0 || frameHeight <= 0) return null;
+  const stageRect = elStage.getBoundingClientRect();
+  const rect = elCanvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0 || stageRect.width <= 0 || stageRect.height <= 0) {
+    return null;
+  }
+  const scale = Math.min(rect.width / frameWidth, rect.height / frameHeight);
+  const drawW = frameWidth * scale;
+  const drawH = frameHeight * scale;
+  const left = rect.left - stageRect.left + (rect.width - drawW) / 2;
+  const top = rect.top - stageRect.top + (rect.height - drawH) / 2;
+  return { left, top, width: drawW, height: drawH, scale };
+}
+
+function spawnClickRipple(px: number, py: number): void {
+  const ring = document.createElement('div');
+  ring.className = 'agent-ripple';
+  ring.style.left = `${Math.round(px)}px`;
+  ring.style.top = `${Math.round(py)}px`;
+  elRipples.appendChild(ring);
+  window.setTimeout(() => {
+    ring.remove();
+  }, 560);
+}
+
+function renderAgentCursor(triggerRipple = false): void {
+  if (!hasFrame || isInteractive() || !activeCursor) {
+    elOverlay.style.display = 'none';
+    hideAgentCursor();
+    return;
+  }
+  const box = computeCanvasDrawBox();
+  if (!box) {
+    elOverlay.style.display = 'none';
+    return;
+  }
+  if (activeCursor.windowKey && activeWindowId && activeCursor.windowKey !== activeWindowId) {
+    hideAgentCursor();
+    return;
+  }
+
+  elOverlay.style.display = 'block';
+  elOverlay.style.left = `${Math.round(box.left)}px`;
+  elOverlay.style.top = `${Math.round(box.top)}px`;
+  elOverlay.style.width = `${Math.round(box.width)}px`;
+  elOverlay.style.height = `${Math.round(box.height)}px`;
+
+  const localX = (activeCursor.x - frameOffsetX) * box.scale;
+  const localY = (activeCursor.y - frameOffsetY) * box.scale;
+  const clampedX = Math.max(2, Math.min(box.width - 4, localX));
+  const clampedY = Math.max(2, Math.min(box.height - 4, localY));
+
+  const accent = resolveCursorAccent(activeCursor.agentColor);
+  elOverlay.style.setProperty('--cursor-color', accent);
+
+  elCursorName.textContent = activeCursor.agentName || 'Agent';
+  const actionLabel = (activeCursor.label || currentState.activePhase || '').trim();
+  if (actionLabel && actionLabel !== elCursorName.textContent) {
+    elCursorSep.style.display = 'inline';
+    elCursorAction.textContent = actionLabel;
+    elCursorAction.style.display = 'inline';
+  } else {
+    elCursorSep.style.display = 'none';
+    elCursorAction.textContent = '';
+    elCursorAction.style.display = 'none';
+  }
+
+  elCursor.classList.toggle('flip-x', clampedX > box.width * 0.6);
+  elCursor.classList.toggle('flip-y', clampedY > box.height * 0.82);
+  elCursor.style.transform = `translate3d(${Math.round(clampedX)}px, ${Math.round(clampedY)}px, 0)`;
+  elCursor.classList.add('visible');
+
+  if (activeCursor.width > 8 && activeCursor.height > 8) {
+    const bx = (activeCursor.x - activeCursor.width * 0.5 - frameOffsetX) * box.scale;
+    const by = (activeCursor.y - activeCursor.height * 0.5 - frameOffsetY) * box.scale;
+    const bw = activeCursor.width * box.scale;
+    const bh = activeCursor.height * box.scale;
+    if (bw < box.width * 0.92 && bh < box.height * 0.92) {
+      elTargetBox.style.transform = `translate3d(${Math.round(bx)}px, ${Math.round(by)}px, 0)`;
+      elTargetBox.style.width = `${Math.max(8, Math.round(bw))}px`;
+      elTargetBox.style.height = `${Math.max(8, Math.round(bh))}px`;
+      elTargetBox.classList.add('visible');
+    } else {
+      elTargetBox.classList.remove('visible');
+    }
+  } else {
+    elTargetBox.classList.remove('visible');
+  }
+
+  if (triggerRipple && CLICK_KINDS.has(activeCursor.kind.toLowerCase())) {
+    spawnClickRipple(clampedX, clampedY);
+  }
+
+  if (cursorFadeTimer !== null) window.clearTimeout(cursorFadeTimer);
+  cursorFadeTimer = window.setTimeout(() => {
+    hideAgentCursor();
+  }, CURSOR_FADE_MS);
+}
+
+function ingestCursor(next: AgentCursorPayload | null | undefined): void {
+  if (!next) return;
+  const isNew = next.seq !== lastRenderedCursorSeq;
+  lastRenderedCursorSeq = next.seq;
+  activeCursor = next;
+  renderAgentCursor(isNew);
+}
+
 function clearCanvas(): void {
   hasFrame = false;
   frameWidth = 0;
@@ -211,9 +411,91 @@ function clearCanvas(): void {
   frameOffsetX = 0;
   frameOffsetY = 0;
   activeWindowId = null;
+  elOverlay.style.display = 'none';
+  hideAgentCursor();
   if (ctx2d && elCanvas.width > 0 && elCanvas.height > 0) {
     ctx2d.clearRect(0, 0, elCanvas.width, elCanvas.height);
   }
+}
+
+function syncElapsedTicker(): void {
+  const running = currentState.liveActivity?.status === 'running' && !hasFrame;
+  if (running && elapsedTickTimer === null) {
+    elapsedTickTimer = window.setInterval(() => {
+      const live = currentState.liveActivity;
+      if (!live || live.status !== 'running' || hasFrame) {
+        if (elapsedTickTimer !== null) {
+          window.clearInterval(elapsedTickTimer);
+          elapsedTickTimer = null;
+        }
+        return;
+      }
+      elActMeta.textContent = formatDurationMs(Math.max(0, Date.now() - live.startedAt));
+    }, 300);
+  } else if (!running && elapsedTickTimer !== null) {
+    window.clearInterval(elapsedTickTimer);
+    elapsedTickTimer = null;
+  }
+}
+
+function renderHeadlessStage(): void {
+  const live = currentState.liveActivity ?? null;
+  const recents = currentState.recentActivities ?? [];
+  const primary = live ?? recents[0] ?? null;
+
+  if (!primary && !currentState.activePhase) {
+    elActCard.style.display = 'none';
+    elIdleBadge.style.display = 'inline-flex';
+    elEmptyLabel.textContent = currentState.vmRunning ? lt('readyFull') : 'Hi0 Computer';
+    syncElapsedTicker();
+    return;
+  }
+
+  elIdleBadge.style.display = 'none';
+  elActCard.style.display = 'flex';
+
+  const isRunning = Boolean(live && live.status === 'running');
+  elActDot.className = `dot ${isRunning ? 'dot-awaiting' : primary?.status === 'error' ? 'dot-takeover' : 'dot-live'}`;
+  elActAgent.textContent = primary?.agentName || 'Agent';
+  elActPhase.textContent = primary?.phase || currentState.activePhase || primary?.summary || '';
+  elActMeta.textContent =
+    isRunning && live
+      ? formatDurationMs(Math.max(0, Date.now() - live.startedAt))
+      : typeof primary?.elapsedMs === 'number'
+        ? formatDurationMs(primary.elapsedMs)
+        : '';
+
+  const streamBody = (primary?.outputTail || primary?.codePreview || '').trim();
+  if (streamBody) {
+    elActStream.style.display = 'block';
+    elActStream.textContent = streamBody;
+  } else {
+    elActStream.style.display = 'none';
+    elActStream.textContent = '';
+  }
+
+  const historyRows = recents.filter((item) => item.actionId !== primary?.actionId).slice(0, 3);
+  elActSteps.innerHTML = '';
+  if (historyRows.length > 0) {
+    elActSteps.style.display = 'flex';
+    for (const item of historyRows) {
+      const row = document.createElement('div');
+      row.className = 'act-step';
+      const titleEl = document.createElement('span');
+      titleEl.className = 'act-step-title';
+      titleEl.textContent = item.phase || item.summary || item.tool;
+      const timeEl = document.createElement('span');
+      timeEl.className = 'act-step-time';
+      timeEl.textContent =
+        typeof item.elapsedMs === 'number' ? formatDurationMs(item.elapsedMs) : '';
+      row.appendChild(titleEl);
+      row.appendChild(timeEl);
+      elActSteps.appendChild(row);
+    }
+  } else {
+    elActSteps.style.display = 'none';
+  }
+  syncElapsedTicker();
 }
 
 function renderChrome(): void {
@@ -224,6 +506,7 @@ function renderChrome(): void {
     wins.find((w) => w.focused) ??
     wins[0];
   const interactive = isInteractive();
+  const hasRunningJob = currentState.liveActivity?.status === 'running';
 
   elDot.className = 'dot';
   if (st === 'HUMAN_TAKEOVER' && currentState.locked) {
@@ -238,9 +521,12 @@ function renderChrome(): void {
   } else if (hasFrame || wins.length > 0) {
     elDot.classList.add('dot-live');
     elStatusLabel.textContent = activeWin?.title?.trim() || activeWin?.appId || lt('live');
+  } else if (hasRunningJob) {
+    elDot.classList.add('dot-live');
+    elStatusLabel.textContent = currentState.liveActivity?.agentName || lt('working');
   } else {
     elDot.classList.add('dot-offline');
-    elStatusLabel.textContent = currentState.vmRunning ? lt('idle') : 'Hi0 Computer';
+    elStatusLabel.textContent = currentState.vmRunning ? lt('ready') : 'Hi0 Computer';
   }
 
   const sub =
@@ -264,7 +550,9 @@ function renderChrome(): void {
       btn.className = `win-pill${isActive ? ' active' : ''}${isPinned ? ' pinned' : ''}`;
       const label = (w.title || w.appId || w.id).slice(0, 16);
       btn.textContent = isPinned ? `• ${label}` : label;
-      btn.title = isPinned ? `${w.title || w.id}${lt('pinnedHint')}` : `${w.title || w.id}${lt('clickToPin')}`;
+      btn.title = isPinned
+        ? `${w.title || w.id}${lt('pinnedHint')}`
+        : `${w.title || w.id}${lt('clickToPin')}`;
       btn.addEventListener('click', () => {
         const nextPin = isPinned ? null : w.id;
         selectedWindowId = nextPin;
@@ -279,9 +567,11 @@ function renderChrome(): void {
   elBtnTakeover.style.display = hasFrame || interactive || wins.length > 0 ? 'inline-flex' : 'none';
   if (interactive) {
     elBtnTakeover.textContent = lt('handBack');
+    elBtnTakeover.title = '';
     elBtnTakeover.className = st === 'AWAITING_HUMAN' ? 'btn btn-accent' : 'btn btn-primary';
   } else {
     elBtnTakeover.textContent = lt('takeOver');
+    elBtnTakeover.title = lt('takeOverTitle');
     elBtnTakeover.className = 'btn';
   }
   elBtnHandoffDone.textContent = lt('handBack');
@@ -289,8 +579,8 @@ function renderChrome(): void {
   elBtnOpen.setAttribute('aria-label', lt('openInBrowser'));
   elBtnOpen.style.display = canOpenLinks && currentGrant?.httpUrl ? 'inline-flex' : 'none';
 
-  // Desktop stage interactive styling
   elStage.classList.toggle('takeover', interactive);
+  elStage.classList.toggle('live-watch', hasFrame && !interactive);
   elStage.classList.toggle('awaiting', st === 'AWAITING_HUMAN');
 
   if (st === 'AWAITING_HUMAN') {
@@ -303,12 +593,13 @@ function renderChrome(): void {
   if (hasFrame) {
     elCanvas.style.display = 'block';
     elEmpty.style.display = 'none';
+    syncElapsedTicker();
+    renderAgentCursor(false);
   } else {
     elCanvas.style.display = 'none';
+    elOverlay.style.display = 'none';
     elEmpty.style.display = 'flex';
-    elEmptyLabel.textContent =
-      currentState.activePhase?.trim() ||
-      (currentState.vmRunning ? lt('noActiveWindow') : 'Hi0 Computer');
+    renderHeadlessStage();
   }
 }
 
@@ -325,11 +616,17 @@ function mergeState(next?: Partial<ViewerStateSnapshot> | null): void {
   if (next.viewer) {
     adoptGrant(next.viewer);
   }
+  if (next.cursor) {
+    ingestCursor(next.cursor);
+  } else if (next.cursor === null && isInteractive()) {
+    hideAgentCursor();
+  }
   renderChrome();
 }
 
 function drawBitmap(bitmap: ImageBitmap | HTMLImageElement, w: number, h: number): void {
   if (!ctx2d || w <= 0 || h <= 0) return;
+  const sizeChanged = frameWidth !== w || frameHeight !== h;
   frameWidth = w;
   frameHeight = h;
   if (elCanvas.width !== w || elCanvas.height !== h) {
@@ -340,6 +637,8 @@ function drawBitmap(bitmap: ImageBitmap | HTMLImageElement, w: number, h: number
   if (!hasFrame) {
     hasFrame = true;
     renderChrome();
+  } else if (sizeChanged) {
+    renderAgentCursor(false);
   }
 }
 
@@ -462,7 +761,9 @@ function startPollingFallback(): void {
           if (typeof payload.offsetY === 'number') frameOffsetY = payload.offsetY;
           if (typeof payload.windowId === 'string') activeWindowId = payload.windowId;
           if (typeof payload.dataBase64 === 'string' && payload.dataBase64.length > 0) {
-            await renderBlobFrame(base64ToBlob(payload.dataBase64, payload.mimeType || 'image/jpeg'));
+            await renderBlobFrame(
+              base64ToBlob(payload.dataBase64, payload.mimeType || 'image/jpeg'),
+            );
             renderChrome();
           }
         }
@@ -472,7 +773,9 @@ function startPollingFallback(): void {
     } finally {
       pollInFlight = false;
       if (transportMode === 'poll') {
-        schedule(changed || isInteractive() ? 220 : 800);
+        schedule(
+          changed || isInteractive() || currentState.liveActivity?.status === 'running' ? 220 : 800,
+        );
       }
     }
   };
@@ -523,6 +826,7 @@ function connectWebSocket(grant: ViewerGrantMeta): void {
           const msg = JSON.parse(event.data) as {
             type?: string;
             state?: ViewerStateSnapshot;
+            cursor?: AgentCursorPayload;
             commitSeq?: number;
             offsetX?: number;
             offsetY?: number;
@@ -530,6 +834,8 @@ function connectWebSocket(grant: ViewerGrantMeta): void {
           };
           if (msg.type === 'state' && msg.state) {
             mergeState(msg.state);
+          } else if (msg.type === 'cursor' && msg.cursor) {
+            ingestCursor(msg.cursor);
           } else if (msg.type === 'frame_meta') {
             if (typeof msg.commitSeq === 'number') lastCommitSeq = msg.commitSeq;
             if (typeof msg.offsetX === 'number') frameOffsetX = msg.offsetX;
@@ -537,6 +843,8 @@ function connectWebSocket(grant: ViewerGrantMeta): void {
             if (typeof msg.windowId === 'string') {
               activeWindowId = msg.windowId;
               renderChrome();
+            } else {
+              renderAgentCursor(false);
             }
           } else if (msg.type === 'no_window') {
             clearCanvas();
@@ -727,6 +1035,28 @@ function focusImeSink(): void {
   }
 }
 
+// Direct 0ms Click-to-Takeover: clicking anywhere on the live window engages takeover
+// and immediately forwards that first pointer press on the serialized WS / RPC queue!
+let takeoverInFlight: Promise<void> | null = null;
+
+async function ensureInteractiveOnFirstClick(): Promise<void> {
+  if (isInteractive()) return;
+  hideAgentCursor();
+  currentState = { ...currentState, controlState: 'HUMAN_TAKEOVER', locked: true };
+  renderChrome();
+  focusImeSink();
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'takeover' }));
+    return;
+  }
+  if (!takeoverInFlight) {
+    takeoverInFlight = sendControlAction('takeover').finally(() => {
+      takeoverInFlight = null;
+    });
+  }
+  await takeoverInFlight;
+}
+
 elBtnTakeover.addEventListener('click', () => {
   void sendControlAction(isInteractive() ? 'handback' : 'takeover');
 });
@@ -742,18 +1072,25 @@ elBtnOpen.addEventListener('click', () => {
 });
 
 elCanvas.addEventListener('pointerdown', (e) => {
-  if (!isInteractive()) return;
   const pt = mapClientToDesktopCoords(e.clientX, e.clientY);
   if (!pt) return;
   e.preventDefault();
   focusImeSink();
+  const wasInteractive = isInteractive();
   pointerDown = true;
-  if (e.button === 2) {
-    void sendInputEvent({ kind: 'right_click', x: pt.x, y: pt.y });
-    pointerDown = false;
-    return;
-  }
-  void sendInputEvent({ kind: 'mouse_down', x: pt.x, y: pt.y });
+
+  const dispatchPress = async () => {
+    if (!wasInteractive) {
+      await ensureInteractiveOnFirstClick();
+    }
+    if (e.button === 2) {
+      await sendInputEvent({ kind: 'right_click', x: pt.x, y: pt.y });
+      pointerDown = false;
+      return;
+    }
+    await sendInputEvent({ kind: 'mouse_down', x: pt.x, y: pt.y });
+  };
+  void dispatchPress();
 });
 
 elCanvas.addEventListener('pointermove', (e) => {
@@ -769,10 +1106,14 @@ elCanvas.addEventListener('pointermove', (e) => {
 window.addEventListener('pointerup', (e) => {
   if (!pointerDown) return;
   pointerDown = false;
-  if (!isInteractive()) return;
   const pt = mapClientToDesktopCoords(e.clientX, e.clientY);
   if (!pt) return;
-  void sendInputEvent({ kind: 'mouse_up', x: pt.x, y: pt.y });
+  const dispatchRelease = async () => {
+    if (takeoverInFlight) await takeoverInFlight;
+    if (!isInteractive()) return;
+    await sendInputEvent({ kind: 'mouse_up', x: pt.x, y: pt.y });
+  };
+  void dispatchRelease();
 });
 
 elCanvas.addEventListener('dblclick', (e) => {
@@ -784,7 +1125,7 @@ elCanvas.addEventListener('dblclick', (e) => {
 });
 
 elCanvas.addEventListener('contextmenu', (e) => {
-  if (isInteractive()) e.preventDefault();
+  if (hasFrame) e.preventDefault();
 });
 
 elCanvas.addEventListener(
@@ -804,6 +1145,15 @@ elCanvas.addEventListener(
   },
   { passive: false },
 );
+
+if (typeof ResizeObserver === 'function') {
+  const stageObserver = new ResizeObserver(() => {
+    if (hasFrame && activeCursor && !isInteractive()) {
+      renderAgentCursor(false);
+    }
+  });
+  stageObserver.observe(elStage);
+}
 
 const SPECIAL_KEYS = new Set([
   'Enter',
@@ -857,7 +1207,6 @@ elImeSink.addEventListener('keydown', (e) => {
   }
 });
 
-// Register MCP Apps lifecycle handlers BEFORE connect() so no initial notification is missed.
 app.ontoolinput = () => {
   renderChrome();
 };
@@ -895,7 +1244,9 @@ async function bootstrap(): Promise<void> {
         if (typeof payload?.offsetY === 'number') frameOffsetY = payload.offsetY;
         if (typeof payload?.windowId === 'string') activeWindowId = payload.windowId;
         if (typeof payload?.dataBase64 === 'string' && payload.dataBase64.length > 0) {
-          await renderBlobFrame(base64ToBlob(payload.dataBase64, payload.mimeType || 'image/jpeg'));
+          await renderBlobFrame(
+            base64ToBlob(payload.dataBase64, payload.mimeType || 'image/jpeg'),
+          );
         }
         renderChrome();
         if (transportMode === 'idle') {

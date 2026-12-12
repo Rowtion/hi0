@@ -213,23 +213,33 @@ const html = `<!doctype html>
     --bg: var(--color-background-primary, #0b0e13);
     --bar-bg: var(--color-background-secondary, #070a0e);
     --stage-bg: #05070a;
+    --card-bg: #0b0e13;
+    --sunken-bg: #0e131b;
     --fg: var(--color-text-primary, #eaf0f7);
     --fg-muted: var(--color-text-secondary, #92a2b4);
+    --fg-faint: #77879a;
     --border: var(--color-border-primary, rgba(196, 226, 248, 0.08));
+    --rim: rgba(196, 226, 248, 0.14);
     --btn-bg: rgba(196, 226, 248, 0.065);
     --btn-bg-hover: rgba(196, 226, 248, 0.12);
     --warn: #f2a63b;
     --live: #2bc268;
     --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif);
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
   }
   [data-hi0-theme="light"],
   [data-theme="light"] {
     --bg: var(--color-background-primary, #ffffff);
     --bar-bg: var(--color-background-secondary, #f4f4f6);
     --stage-bg: #f9f9fa;
+    --card-bg: #ffffff;
+    --sunken-bg: #efeff2;
     --fg: var(--color-text-primary, #111318);
     --fg-muted: var(--color-text-secondary, #525866);
+    --fg-faint: #616775;
     --border: var(--color-border-primary, rgba(17, 19, 24, 0.085));
+    --rim: rgba(255, 255, 255, 0.92);
     --btn-bg: rgba(17, 19, 24, 0.05);
     --btn-bg-hover: rgba(17, 19, 24, 0.095);
     --warn: #a65d08;
@@ -380,19 +390,219 @@ const html = `<!doctype html>
     overflow: hidden;
     user-select: none;
   }
-  .stage.takeover { box-shadow: inset 0 0 0 2px var(--warn); cursor: default; }
+  .stage.live-watch canvas#screen { cursor: pointer; }
+  .stage.takeover, .stage.takeover canvas#screen { cursor: default; }
   canvas#screen { width: 100%; height: 100%; object-fit: contain; display: none; }
+
+  /* Live Named AI Collaborator Cursor + Target Highlight + Click Ripple */
+  .agent-overlay {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 12;
+    display: none;
+  }
+  .agent-target-box {
+    position: absolute;
+    left: 0;
+    top: 0;
+    border-radius: 6px;
+    border: 1.5px solid var(--cursor-color, #2bc268);
+    background: rgba(43, 194, 104, 0.08);
+    opacity: 0;
+    transition: transform 160ms var(--ease), width 160ms var(--ease), height 160ms var(--ease), opacity 200ms ease;
+  }
+  .agent-target-box.visible { opacity: 1; }
+  .agent-ripples {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .agent-ripple {
+    position: absolute;
+    width: 34px;
+    height: 34px;
+    margin-left: -17px;
+    margin-top: -17px;
+    border-radius: 50%;
+    border: 2px solid var(--cursor-color, #2bc268);
+    background: rgba(43, 194, 104, 0.16);
+    animation: hi0-ripple 520ms var(--ease) forwards;
+  }
+  @keyframes hi0-ripple {
+    0% { transform: scale(0.28); opacity: 0.95; }
+    100% { transform: scale(1.45); opacity: 0; }
+  }
+  .agent-cursor {
+    position: absolute;
+    left: 0;
+    top: 0;
+    opacity: 0;
+    transform: translate3d(0, 0, 0);
+    transition: transform 180ms var(--ease), opacity 220ms ease;
+    will-change: transform, opacity;
+  }
+  .agent-cursor.visible { opacity: 1; }
+  .agent-cursor-arrow {
+    width: 18px;
+    height: 18px;
+    display: block;
+    filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.36));
+  }
+  .agent-cursor-pill {
+    position: absolute;
+    left: 14px;
+    top: 14px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 240px;
+    padding: 4px 9px;
+    border-radius: 7px;
+    border-top-left-radius: 2px;
+    background: var(--cursor-color, #16803f);
+    color: #ffffff;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32), 0 1px 2px rgba(0, 0, 0, 0.2);
+    font-size: 11px;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .agent-cursor.flip-x .agent-cursor-pill {
+    left: auto;
+    right: 6px;
+    border-top-left-radius: 7px;
+    border-top-right-radius: 2px;
+  }
+  .agent-cursor.flip-y .agent-cursor-pill {
+    top: auto;
+    bottom: 20px;
+  }
+  .agent-cursor-name {
+    font-weight: 620;
+    flex: 0 0 auto;
+  }
+  .agent-cursor-sep {
+    opacity: 0.68;
+    flex: 0 0 auto;
+  }
+  .agent-cursor-action {
+    opacity: 0.94;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Cloud & Abyss Headless Execution Stage */
   .empty-state {
     position: absolute;
     inset: 0;
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--fg-muted);
-    font-size: 12px;
-    font-weight: 500;
+    padding: 20px;
     pointer-events: none;
   }
+  .idle-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 13px;
+    border-radius: 999px;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    color: var(--fg-muted);
+    font-size: 12px;
+    font-weight: 550;
+  }
+  .activity-card {
+    display: none;
+    flex-direction: column;
+    width: 100%;
+    max-width: 460px;
+    border-radius: 12px;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    box-shadow: inset 0 1px 0 var(--rim), 0 14px 36px rgba(0, 0, 0, 0.2);
+    overflow: hidden;
+  }
+  .act-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .act-head-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .act-agent {
+    font-weight: 600;
+    font-size: 12.5px;
+    color: var(--fg);
+    flex: 0 0 auto;
+  }
+  .act-phase {
+    color: var(--fg-muted);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .act-meta {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: var(--fg-faint);
+    flex: 0 0 auto;
+  }
+  .act-stream {
+    margin: 0;
+    padding: 11px 14px;
+    background: var(--sunken-bg);
+    color: var(--fg);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 176px;
+    overflow: hidden;
+  }
+  .act-steps {
+    display: flex;
+    flex-direction: column;
+    padding: 6px 14px 10px;
+    gap: 6px;
+  }
+  .act-step {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--fg-muted);
+  }
+  .act-step-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .act-step-time {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: var(--fg-faint);
+    flex: 0 0 auto;
+  }
+
   .handoff-bar {
     position: absolute;
     left: 12px;
@@ -403,15 +613,19 @@ const html = `<!doctype html>
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 7px 10px 7px 12px;
-    border-radius: 10px;
-    background: var(--bg);
+    padding: 8px 10px 8px 13px;
+    border-radius: 12px;
+    background: var(--card-bg);
     color: var(--fg);
     border: 1px solid var(--warn);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
   }
   .handoff-reason { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
   #ime-sink { position: absolute; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .agent-cursor, .agent-target-box { transition: none; }
+    .agent-ripple, .dot-awaiting { animation: none; }
+  }
 </style>
 </head>
 <body>
@@ -429,7 +643,35 @@ const html = `<!doctype html>
   </div>
   <div id="stage" class="stage">
     <canvas id="screen"></canvas>
-    <div id="empty-state" class="empty-state"><span id="empty-label">Hi0 Computer</span></div>
+    <div id="agent-overlay" class="agent-overlay" aria-hidden="true">
+      <div id="agent-target-box" class="agent-target-box"></div>
+      <div id="agent-ripples" class="agent-ripples"></div>
+      <div id="agent-cursor" class="agent-cursor">
+        <svg class="agent-cursor-arrow" viewBox="0 0 24 24">
+          <path d="M4.2 3.2L19.4 10.6L12.1 12.9L9.4 20.1L4.2 3.2Z" fill="var(--cursor-color, #16803f)" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round" />
+        </svg>
+        <div id="agent-cursor-pill" class="agent-cursor-pill">
+          <span id="agent-cursor-name" class="agent-cursor-name">Agent</span>
+          <span id="agent-cursor-sep" class="agent-cursor-sep" style="display:none">·</span>
+          <span id="agent-cursor-action" class="agent-cursor-action"></span>
+        </div>
+      </div>
+    </div>
+    <div id="empty-state" class="empty-state">
+      <div id="idle-badge" class="idle-badge"><span class="dot dot-offline"></span><span id="empty-label">Hi0 Computer</span></div>
+      <div id="activity-card" class="activity-card">
+        <div class="act-head">
+          <div class="act-head-left">
+            <span id="act-dot" class="dot dot-live"></span>
+            <span id="act-agent" class="act-agent">Agent</span>
+            <span id="act-phase" class="act-phase"></span>
+          </div>
+          <span id="act-meta" class="act-meta"></span>
+        </div>
+        <pre id="act-stream" class="act-stream" style="display:none"></pre>
+        <div id="act-steps" class="act-steps" style="display:none"></div>
+      </div>
+    </div>
     <div id="handoff-bar" class="handoff-bar">
       <span id="handoff-reason" class="handoff-reason"></span>
       <button id="btn-handoff-done" class="btn btn-accent" type="button">Hand Back</button>

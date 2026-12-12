@@ -8,11 +8,14 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 import { DevPortProxyManager } from '../src/dev-port-proxy.js';
+import { InputArbiter } from '../src/index.js';
 import {
+  createMcpAppLiveController,
   detectMcpAppHostProfile,
   HI0_MCP_APP_RESOURCE_URI,
   MCP_APP_EXTENSION_ID,
   MCP_APP_MIME_TYPE,
+  McpViewerGrantStore,
 } from '../src/mcp-app.js';
 import {
   createMcpPresentController,
@@ -1311,5 +1314,160 @@ test('Scale-to-Zero studio lifecycle: confined scriptPath, LRU eviction, idle sw
     }
   } finally {
     rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('Live Desktop side pane: named AI cursor streaming, headless activity console snapshot, and 0ms first-click WS takeover queue', async () => {
+  const arbiter = new InputArbiter('AGENT_CONTROL');
+  const grantStore = new McpViewerGrantStore();
+  const pointerCalls: Array<{ action: string; x?: number; y?: number }> = [];
+
+  const mockShadow = {
+    isConnected: () => true,
+    ensureConnected: async () => undefined,
+    getViewport: () => ({ width: 1280, height: 800 }),
+    getStageSnapshot: () => ({
+      windows: [
+        {
+          key: 'win-calc',
+          title: 'LibreOffice Calc',
+          appId: 'libreoffice-calc',
+          x: 80,
+          y: 60,
+          width: 960,
+          height: 640,
+          focused: true,
+          maximized: false,
+          minimized: false,
+          order: 1,
+        },
+      ],
+    }),
+    getCommitSeq: () => 7,
+    captureActiveWindowJpeg: () => ({
+      data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+      width: 960,
+      height: 640,
+      offsetX: 80,
+      offsetY: 60,
+      windowId: 'win-calc',
+      title: 'LibreOffice Calc',
+      appId: 'libreoffice-calc',
+      commitSeq: 7,
+    }),
+    pointerAction: async (p: { action: string; x?: number; y?: number }) => {
+      pointerCalls.push({ action: p.action, x: p.x, y: p.y });
+    },
+    typeText: async () => undefined,
+    windowAction: async () => true,
+  };
+
+  let activePhase = 'Filling Q4 revenue model';
+  const liveCtrl = createMcpAppLiveController({
+    arbiter,
+    shadow: mockShadow as never,
+    grantStore,
+    getHttpOrigin: () => 'http://127.0.0.1:17799',
+    getActivePhase: () => activePhase,
+    getActivitySnapshot: () => ({
+      liveActivity: {
+        actionId: 'act_1',
+        agentName: 'Antigravity',
+        agentColor: '#2bc268',
+        tool: 'hi0_execute',
+        status: 'running',
+        phase: activePhase,
+        summary: 'Generating Q4 model',
+        language: 'python',
+        outputTail: 'Wrote 48 formulas to Q4_Model.xlsx',
+        startedAt: Date.now() - 1800,
+      },
+      recentActivities: [],
+    }),
+    performHumanTakeover: (clientId, locked) => {
+      arbiter.takeover(clientId, { locked: locked ?? true });
+    },
+    performHumanHandback: async (clientId) => {
+      arbiter.handback(clientId);
+      return { clipboardCleared: true };
+    },
+  });
+
+  const wsServer = createServer();
+  const { WebSocketServer } = await import('ws');
+  const wss = new WebSocketServer({ server: wsServer });
+  wss.on('connection', (sock, req) => {
+    const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const grant = grantStore.validate(u.searchParams.get('token') ?? undefined);
+    if (!grant) {
+      sock.close(1008, 'Forbidden');
+      return;
+    }
+    liveCtrl.attachWebSocket(sock, grant);
+  });
+  await new Promise<void>((r) => wsServer.listen(0, '127.0.0.1', () => r()));
+  const wsPort = (wsServer.address() as net.AddressInfo).port;
+
+  const grant = grantStore.issue('sess-live', 'antigravity-user');
+  const client = await connectWs(`ws://127.0.0.1:${wsPort}/ws/mcp-viewer?token=${grant.token}`);
+  try {
+    const initMsg = await client.nextJson((m) => m.type === 'state');
+    const initState = initMsg.state as {
+      liveActivity?: { agentName: string; outputTail?: string };
+      activePhase?: string;
+    };
+    assert.equal(initState.liveActivity?.agentName, 'Antigravity');
+    assert.match(initState.liveActivity?.outputTail ?? '', /Q4_Model\.xlsx/);
+
+    const cursorPromise = client.nextJson((m) => m.type === 'cursor');
+    liveCtrl.notifyAgentCursor({
+      x: 300,
+      y: 220,
+      width: 80,
+      height: 28,
+      kind: 'click',
+      windowKey: 'win-calc',
+      agentName: 'Antigravity',
+      agentColor: '#2bc268',
+      label: 'Clicking cell B12',
+    });
+    const cursorMsg = (await cursorPromise) as {
+      cursor: { x: number; y: number; agentName: string; label: string; kind: string };
+    };
+    assert.equal(cursorMsg.cursor.x, 340);
+    assert.equal(cursorMsg.cursor.y, 234);
+    assert.equal(cursorMsg.cursor.agentName, 'Antigravity');
+    assert.equal(cursorMsg.cursor.label, 'Clicking cell B12');
+    assert.equal(cursorMsg.cursor.kind, 'click');
+
+    const updatedCursorPromise = client.nextJson(
+      (m) => m.type === 'cursor' && (m.cursor as { label?: string })?.label === 'Formatting currency totals',
+    );
+    activePhase = 'Formatting currency totals';
+    liveCtrl.updateAgentCursorLabel('Formatting currency totals');
+    await updatedCursorPromise;
+
+    const takeoverStatePromise = client.nextJson(
+      (m) => m.type === 'state' && (m.state as { controlState?: string })?.controlState === 'HUMAN_TAKEOVER',
+    );
+    client.ws.send(JSON.stringify({ type: 'takeover' }));
+    client.ws.send(JSON.stringify({ type: 'input', kind: 'mouse_down', x: 240, y: 180 }));
+    client.ws.send(JSON.stringify({ type: 'input', kind: 'mouse_up', x: 240, y: 180 }));
+    await takeoverStatePromise;
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(arbiter.getSnapshot().state, 'HUMAN_TAKEOVER');
+    assert.deepEqual(pointerCalls, [
+      { action: 'down', x: 240, y: 180 },
+      { action: 'up', x: 240, y: 180 },
+    ]);
+
+    const humanSnap = await liveCtrl.buildStateSnapshot();
+    assert.equal(humanSnap.cursor, null);
+  } finally {
+    client.close();
+    liveCtrl.closeAll();
+    wss.close();
+    await new Promise<void>((r) => wsServer.close(() => r()));
   }
 });
