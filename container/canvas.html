@@ -6,21 +6,9 @@
   <title>Canvas · Hi0</title>
   <link rel="icon" type="image/svg+xml" href="/apps/canvas/icon.svg" />
   <style id="hi0-fallback-tokens">
-    /* Fallback Hi0 HIG 2.0 (Cloud & Abyss) tokens when opened standalone outside guest_launcher.
+    /* Fallback Hi0 Cloud & Abyss v2.2 tokens when opened standalone outside guest_launcher.
      * Placed BEFORE /sdk/hi0-app.css so the SSOT SDK stylesheet ALWAYS wins the cascade.
      */
-    :root:lang(zh-Hant) {
-      --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Hiragino Sans CNS", "Segoe UI", "Microsoft JhengHei", "Noto Sans CJK TC", system-ui, sans-serif;
-      --hi0-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono CJK TC", Menlo, Consolas, monospace;
-    }
-    :root:lang(ja) {
-      --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
-      --hi0-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono CJK JP", Menlo, Consolas, monospace;
-    }
-    :root:lang(ko) {
-      --hi0-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
-      --hi0-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono CJK KR", Menlo, Consolas, monospace;
-    }
     :root,
     :root[data-theme="light"],
     [data-hi0-theme="light"] {
@@ -33,28 +21,28 @@
       --hi0-radius-lg: 16px;
       --hi0-radius-xl: 20px;
       --hi0-radius-pill: 9999px;
-      --hi0-canvas: #F2F5F9;
-      --hi0-chrome: #EBF0F6;
-      --hi0-sunken: #E7ECF3;
+      --hi0-canvas: #F9F9FA;
+      --hi0-chrome: #F4F4F6;
+      --hi0-sunken: #EFEFF2;
       --hi0-card: #FFFFFF;
       --hi0-control: #FFFFFF;
-      --hi0-control-hover: #E3E9F2;
-      --hi0-ink: #1A2B3C;
-      --hi0-ink-strong: #0F1A26;
-      --hi0-ink-secondary: #4E5E70;
-      --hi0-ink-tertiary: #637385;
-      --hi0-border-subtle: rgba(26, 48, 69, 0.035);
-      --hi0-border: rgba(26, 48, 69, 0.075);
-      --hi0-border-strong: rgba(26, 48, 69, 0.16);
+      --hi0-control-hover: #EAEAEF;
+      --hi0-ink: #1C1F26;
+      --hi0-ink-strong: #111318;
+      --hi0-ink-secondary: #525866;
+      --hi0-ink-tertiary: #616775;
+      --hi0-border-subtle: rgba(17, 19, 24, 0.045);
+      --hi0-border: rgba(17, 19, 24, 0.085);
+      --hi0-border-strong: rgba(17, 19, 24, 0.16);
       --hi0-accent: #1868C4;
       --hi0-accent-hover: #1459AC;
-      --hi0-accent-soft: #EBF2FE;
+      --hi0-accent-soft: #EDF4FE;
       --hi0-accent-on: #FFFFFF;
       --hi0-danger: #C93838;
       --hi0-danger-soft: rgba(201, 56, 56, 0.11);
-      --hi0-shadow-resting: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 2px 5px rgba(26, 48, 69, 0.025), 0 14px 36px rgba(26, 48, 69, 0.045);
-      --hi0-shadow-raised: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 3px 8px rgba(26, 48, 69, 0.025), 0 26px 72px rgba(26, 48, 69, 0.068);
-      --hi0-shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 12px 28px rgba(26, 48, 69, 0.06), 0 36px 84px rgba(26, 48, 69, 0.10);
+      --hi0-shadow-resting: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 1px 3px rgba(17, 19, 24, 0.035), 0 10px 28px rgba(17, 19, 24, 0.045);
+      --hi0-shadow-raised: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 3px 8px rgba(17, 19, 24, 0.04), 0 22px 56px rgba(17, 19, 24, 0.068);
+      --hi0-shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 12px 28px rgba(17, 19, 24, 0.07), 0 32px 72px rgba(17, 19, 24, 0.10);
       --hi0-ease: cubic-bezier(0.22, 1, 0.36, 1);
     }
 
@@ -117,29 +105,29 @@
   <style>
     :root {
       --canvas-paper: #FFFFFF;
-      --canvas-dot: rgba(26, 48, 69, 0.065);
+      --canvas-dot: rgba(17, 19, 24, 0.065);
       --canvas-frame-border: var(--hi0-border);
     }
 
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]) {
-        --canvas-paper: #E6ECF4;
-        --canvas-dot: rgba(15, 26, 38, 0.09);
+        --canvas-paper: #EFEFF2;
+        --canvas-dot: rgba(17, 19, 24, 0.09);
         --canvas-frame-border: rgba(196, 226, 248, 0.14);
       }
     }
 
     :root[data-theme="dark"],
     [data-hi0-theme="dark"] {
-      --canvas-paper: #E6ECF4;
-      --canvas-dot: rgba(15, 26, 38, 0.09);
+      --canvas-paper: #EFEFF2;
+      --canvas-dot: rgba(17, 19, 24, 0.09);
       --canvas-frame-border: rgba(196, 226, 248, 0.14);
     }
 
     :root[data-theme="light"],
     [data-hi0-theme="light"] {
       --canvas-paper: #FFFFFF;
-      --canvas-dot: rgba(26, 48, 69, 0.065);
+      --canvas-dot: rgba(17, 19, 24, 0.065);
       --canvas-frame-border: var(--hi0-border);
     }
 
@@ -448,32 +436,6 @@
           colorAria: '颜色 {name}',
           colors: ['黑色', '红色', '橙色', '黄色', '绿色', '蓝色', '紫色', '棕色'],
         },
-        'zh-Hant': {
-          pageTitle: '畫板 · Hi0',
-          canvasAria: '畫板畫布',
-          toolbarAria: '畫筆工具列',
-          colorsAria: '畫筆顏色',
-          sizesAria: '畫筆粗細',
-          sizeThin: '細',
-          sizeThinAria: '畫筆 細',
-          sizeMed: '中',
-          sizeMedAria: '畫筆 中',
-          sizeThick: '粗',
-          sizeThickAria: '畫筆 粗',
-          pen: '畫筆',
-          penTitle: '畫筆 (B)',
-          eraser: '橡皮擦',
-          eraserTitle: '橡皮擦 (E)',
-          undo: '還原',
-          undoTitle: '還原 (⌘Z)',
-          redo: '重做',
-          redoTitle: '重做 (⌘⇧Z)',
-          savePng: '儲存 PNG',
-          savePngTitle: '儲存 PNG (⌘S)',
-          clearBoard: '清除畫布',
-          colorAria: '顏色 {name}',
-          colors: ['黑色', '紅色', '橙色', '黃色', '綠色', '藍色', '紫色', '棕色'],
-        },
         en: {
           pageTitle: 'Canvas · Hi0',
           canvasAria: 'Drawing canvas',
@@ -500,214 +462,6 @@
           colorAria: 'Color {name}',
           colors: ['Black', 'Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple', 'Brown'],
         },
-        ja: {
-          pageTitle: 'キャンバス · Hi0',
-          canvasAria: 'キャンバス',
-          toolbarAria: '描画ツールバー',
-          colorsAria: 'ペンの色',
-          sizesAria: 'ペンの太さ',
-          sizeThin: '細',
-          sizeThinAria: '細いペン',
-          sizeMed: '中',
-          sizeMedAria: '標準のペン',
-          sizeThick: '太',
-          sizeThickAria: '太いペン',
-          pen: 'ペン',
-          penTitle: 'ペン (B)',
-          eraser: '消しゴム',
-          eraserTitle: '消しゴム (E)',
-          undo: '元に戻す',
-          undoTitle: '元に戻す (⌘Z)',
-          redo: 'やり直す',
-          redoTitle: 'やり直す (⌘⇧Z)',
-          savePng: 'PNG を保存',
-          savePngTitle: 'PNG を保存 (⌘S)',
-          clearBoard: 'キャンバスを消去',
-          colorAria: '色 {name}',
-          colors: ['黒', '赤', 'オレンジ', '黄', '緑', '青', '紫', '茶'],
-        },
-        ko: {
-          pageTitle: '캔버스 · Hi0',
-          canvasAria: '그림판 캔버스',
-          toolbarAria: '그리기 도구 모음',
-          colorsAria: '브러시 색상',
-          sizesAria: '브러시 굵기',
-          sizeThin: '가늘게',
-          sizeThinAria: '가는 브러시',
-          sizeMed: '보통',
-          sizeMedAria: '보통 브러시',
-          sizeThick: '굵게',
-          sizeThickAria: '굵은 브러시',
-          pen: '펜',
-          penTitle: '펜 (B)',
-          eraser: '지우개',
-          eraserTitle: '지우개 (E)',
-          undo: '실행 취소',
-          undoTitle: '실행 취소 (⌘Z)',
-          redo: '다시 실행',
-          redoTitle: '다시 실행 (⌘⇧Z)',
-          savePng: 'PNG 저장',
-          savePngTitle: 'PNG 저장 (⌘S)',
-          clearBoard: '캔버스 비우기',
-          colorAria: '색상 {name}',
-          colors: ['검정', '빨강', '주황', '노랑', '초록', '파랑', '보라', '갈색'],
-        },
-        fr: {
-          pageTitle: 'Canevas · Hi0',
-          canvasAria: 'Toile de dessin',
-          toolbarAria: 'Barre d’outils de dessin',
-          colorsAria: 'Couleurs du pinceau',
-          sizesAria: 'Tailles du pinceau',
-          sizeThin: 'Fin',
-          sizeThinAria: 'Pinceau fin',
-          sizeMed: 'Moyen',
-          sizeMedAria: 'Pinceau moyen',
-          sizeThick: 'Épais',
-          sizeThickAria: 'Pinceau épais',
-          pen: 'Stylo',
-          penTitle: 'Stylo (B)',
-          eraser: 'Gomme',
-          eraserTitle: 'Gomme (E)',
-          undo: 'Annuler',
-          undoTitle: 'Annuler (⌘Z)',
-          redo: 'Rétablir',
-          redoTitle: 'Rétablir (⌘⇧Z)',
-          savePng: 'Enregistrer PNG',
-          savePngTitle: 'Enregistrer PNG (⌘S)',
-          clearBoard: 'Effacer la toile',
-          colorAria: 'Couleur {name}',
-          colors: ['Noir', 'Rouge', 'Orange', 'Jaune', 'Vert', 'Bleu', 'Violet', 'Marron'],
-        },
-        de: {
-          pageTitle: 'Zeichenfläche · Hi0',
-          canvasAria: 'Zeichenfläche',
-          toolbarAria: 'Zeichenwerkzeuge',
-          colorsAria: 'Pinselfarben',
-          sizesAria: 'Pinselgrößen',
-          sizeThin: 'Fein',
-          sizeThinAria: 'Feiner Pinsel',
-          sizeMed: 'Mittel',
-          sizeMedAria: 'Mittlerer Pinsel',
-          sizeThick: 'Dick',
-          sizeThickAria: 'Dicker Pinsel',
-          pen: 'Stift',
-          penTitle: 'Stift (B)',
-          eraser: 'Radierer',
-          eraserTitle: 'Radierer (E)',
-          undo: 'Widerrufen',
-          undoTitle: 'Widerrufen (⌘Z)',
-          redo: 'Wiederholen',
-          redoTitle: 'Wiederholen (⌘⇧Z)',
-          savePng: 'PNG speichern',
-          savePngTitle: 'PNG speichern (⌘S)',
-          clearBoard: 'Leinwand leeren',
-          colorAria: 'Farbe {name}',
-          colors: ['Schwarz', 'Rot', 'Orange', 'Gelb', 'Grün', 'Blau', 'Lila', 'Braun'],
-        },
-        es: {
-          pageTitle: 'Lienzo · Hi0',
-          canvasAria: 'Lienzo de dibujo',
-          toolbarAria: 'Barra de herramientas',
-          colorsAria: 'Colores del pincel',
-          sizesAria: 'Grosor del pincel',
-          sizeThin: 'Fino',
-          sizeThinAria: 'Pincel fino',
-          sizeMed: 'Medio',
-          sizeMedAria: 'Pincel medio',
-          sizeThick: 'Grueso',
-          sizeThickAria: 'Pincel grueso',
-          pen: 'Lápiz',
-          penTitle: 'Lápiz (B)',
-          eraser: 'Borrador',
-          eraserTitle: 'Borrador (E)',
-          undo: 'Deshacer',
-          undoTitle: 'Deshacer (⌘Z)',
-          redo: 'Rehacer',
-          redoTitle: 'Rehacer (⌘⇧Z)',
-          savePng: 'Guardar PNG',
-          savePngTitle: 'Guardar PNG (⌘S)',
-          clearBoard: 'Limpiar lienzo',
-          colorAria: 'Color {name}',
-          colors: ['Negro', 'Rojo', 'Naranja', 'Amarillo', 'Verde', 'Azul', 'Morado', 'Marrón'],
-        },
-        it: {
-          pageTitle: 'Lavagna · Hi0',
-          canvasAria: 'Tela da disegno',
-          toolbarAria: 'Barra degli strumenti',
-          colorsAria: 'Colori pennello',
-          sizesAria: 'Dimensione pennello',
-          sizeThin: 'Fine',
-          sizeThinAria: 'Pennello fine',
-          sizeMed: 'Medio',
-          sizeMedAria: 'Pennello medio',
-          sizeThick: 'Spesso',
-          sizeThickAria: 'Pennello spesso',
-          pen: 'Penna',
-          penTitle: 'Penna (B)',
-          eraser: 'Gomma',
-          eraserTitle: 'Gomma (E)',
-          undo: 'Annulla',
-          undoTitle: 'Annulla (⌘Z)',
-          redo: 'Ripristina',
-          redoTitle: 'Ripristina (⌘⇧Z)',
-          savePng: 'Salva PNG',
-          savePngTitle: 'Salva PNG (⌘S)',
-          clearBoard: 'Pulisci tela',
-          colorAria: 'Colore {name}',
-          colors: ['Nero', 'Rosso', 'Arancione', 'Giallo', 'Verde', 'Blu', 'Viola', 'Marrone'],
-        },
-        'pt-BR': {
-          pageTitle: 'Tela · Hi0',
-          canvasAria: 'Tela de desenho',
-          toolbarAria: 'Barra de ferramentas',
-          colorsAria: 'Cores do pincel',
-          sizesAria: 'Espessura do pincel',
-          sizeThin: 'Fino',
-          sizeThinAria: 'Pincel fino',
-          sizeMed: 'Médio',
-          sizeMedAria: 'Pincel médio',
-          sizeThick: 'Grosso',
-          sizeThickAria: 'Pincel grosso',
-          pen: 'Caneta',
-          penTitle: 'Caneta (B)',
-          eraser: 'Borracha',
-          eraserTitle: 'Borracha (E)',
-          undo: 'Desfazer',
-          undoTitle: 'Desfazer (⌘Z)',
-          redo: 'Refazer',
-          redoTitle: 'Refazer (⌘⇧Z)',
-          savePng: 'Salvar PNG',
-          savePngTitle: 'Salvar PNG (⌘S)',
-          clearBoard: 'Limpar tela',
-          colorAria: 'Cor {name}',
-          colors: ['Preto', 'Vermelho', 'Laranja', 'Amarelo', 'Verde', 'Azul', 'Roxo', 'Marrom'],
-        },
-        ru: {
-          pageTitle: 'Холст · Hi0',
-          canvasAria: 'Холст для рисования',
-          toolbarAria: 'Панель инструментов',
-          colorsAria: 'Цвета кисти',
-          sizesAria: 'Толщина кисти',
-          sizeThin: 'Тонкая',
-          sizeThinAria: 'Тонкая кисть',
-          sizeMed: 'Средняя',
-          sizeMedAria: 'Средняя кисть',
-          sizeThick: 'Толстая',
-          sizeThickAria: 'Толстая кисть',
-          pen: 'Кисть',
-          penTitle: 'Кисть (B)',
-          eraser: 'Ластик',
-          eraserTitle: 'Ластик (E)',
-          undo: 'Отменить',
-          undoTitle: 'Отменить (⌘Z)',
-          redo: 'Повторить',
-          redoTitle: 'Повторить (⌘⇧Z)',
-          savePng: 'Сохранить PNG',
-          savePngTitle: 'Сохранить PNG (⌘S)',
-          clearBoard: 'Очистить холст',
-          colorAria: 'Цвет {name}',
-          colors: ['Чёрный', 'Красный', 'Оранжевый', 'Жёлтый', 'Зелёный', 'Синий', 'Фиолетовый', 'Коричневый'],
-        },
       };
 
       const PALETTE_BASE = [
@@ -725,16 +479,7 @@
         if (!raw || typeof raw !== 'string') return null;
         const lower = raw.trim().toLowerCase().replace(/_/g, '-');
         if (!lower) return null;
-        if (lower.startsWith('zh')) {
-          if (lower.includes('hant') || lower.includes('tw') || lower.includes('hk') || lower.includes('mo')) {
-            return 'zh-Hant';
-          }
-          return 'zh-Hans';
-        }
-        if (lower.startsWith('pt')) return 'pt-BR';
-        const base = lower.split('-')[0];
-        const map = { en: 'en', ja: 'ja', ko: 'ko', fr: 'fr', de: 'de', es: 'es', it: 'it', ru: 'ru' };
-        return map[base] || null;
+        return lower.startsWith('zh') ? 'zh-Hans' : 'en';
       }
 
       const params = new URLSearchParams(window.location.search);

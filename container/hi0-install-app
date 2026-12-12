@@ -6,13 +6,19 @@ if [ "$#" -lt 1 ]; then
   exit 1
 fi
 
+APPS_ROOT="${HI0_APPS_ROOT:-/opt/hi0-apps}"
+WORKSPACE_DIR="${HI0_WORKSPACE_DIR:-/workspace}"
+APT_LOCK="${HI0_APT_LOCK:-/run/hi0-apt.lock}"
+DEB_STAGE_PARENT="${HI0_DEB_STAGE_DIR:-/run}"
+CATALOG_PATH="${HI0_APP_CATALOG_PATH:-/usr/local/lib/hi0/app-catalog.json}"
+
 if [ "$1" = "--link-opt" ]; then
   app_id="${2:-}"
   if [ "$#" -ne 2 ] || ! printf '%s' "$app_id" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,63}$'; then
     echo "Invalid --link-opt appId: $app_id" >&2
     exit 1
   fi
-  target_dir="/opt/hi0-apps/opt/$app_id"
+  target_dir="$APPS_ROOT/opt/$app_id"
   if [ ! -d "$target_dir" ]; then
     echo "Target app directory does not exist: $target_dir" >&2
     exit 1
@@ -21,10 +27,122 @@ if [ "$1" = "--link-opt" ]; then
   exit 0
 fi
 
-mkdir -p /opt/hi0-apps/apt-cache/partial /opt/hi0-apps/user/debs
+mkdir -p "$APPS_ROOT/apt-cache/partial" "$APPS_ROOT/user/debs"
+
+record_apps_manifest() {
+  record_kind="$1"
+  shift
+  if [ ! -d "$WORKSPACE_DIR" ] || [ -L "$WORKSPACE_DIR" ]; then
+    return 0
+  fi
+  python3 - "$WORKSPACE_DIR" "$record_kind" "$@" <<'PY' || true
+import grp
+import json
+import os
+import pwd
+import secrets
+import stat
+import sys
+
+ws_dir = sys.argv[1]
+record_kind = sys.argv[2]
+items = sys.argv[3:]
+
+# Drop root privileges to guiuser BEFORE touching any shared /workspace/.hi0 path
+if os.geteuid() == 0:
+    try:
+        pw = pwd.getpwnam("guiuser")
+        try:
+            hi0ws_gid = grp.getgrnam("hi0ws").gr_gid
+        except KeyError:
+            hi0ws_gid = pw.pw_gid
+        os.setgroups([pw.pw_gid, hi0ws_gid])
+        os.setgid(hi0ws_gid)
+        os.setuid(pw.pw_uid)
+    except (KeyError, OSError):
+        sys.exit(1)
+
+st_ws = os.lstat(ws_dir)
+if not stat.S_ISDIR(st_ws.st_mode):
+    sys.exit(1)
+
+hi0_dir = os.path.join(ws_dir, ".hi0")
+if not os.path.lexists(hi0_dir):
+    os.mkdir(hi0_dir, 0o755)
+
+st_hi0 = os.lstat(hi0_dir)
+if not stat.S_ISDIR(st_hi0.st_mode):
+    sys.exit(1)
+
+dir_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_DIRECTORY", 0)
+dir_fd = os.open(hi0_dir, dir_flags)
+try:
+    if not stat.S_ISDIR(os.fstat(dir_fd).st_mode):
+        sys.exit(1)
+
+    data = {"installedPackages": [], "installedDebs": []}
+    try:
+        st_apps = os.lstat("apps.json", dir_fd=dir_fd)
+        if not stat.S_ISREG(st_apps.st_mode):
+            sys.exit(1)
+        read_fd = os.open("apps.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
+        with os.fdopen(read_fd, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            data.update(loaded)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        pass
+
+    pkgs = data.get("installedPackages")
+    if not isinstance(pkgs, list):
+        pkgs = []
+    debs = data.get("installedDebs")
+    if not isinstance(debs, list):
+        debs = []
+
+    if record_kind == "deb":
+        for item in items:
+            if item not in debs:
+                debs.append(item)
+    else:
+        for item in items:
+            if item not in pkgs:
+                pkgs.append(item)
+
+    data["installedPackages"] = pkgs
+    data["installedDebs"] = debs
+
+    tmp_name = f".apps.json.tmp.{os.getpid()}.{secrets.token_hex(8)}"
+    tmp_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    tmp_fd = os.open(tmp_name, tmp_flags, 0o644, dir_fd=dir_fd)
+    try:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        try:
+            st_dest = os.lstat("apps.json", dir_fd=dir_fd)
+            if not stat.S_ISREG(st_dest.st_mode):
+                os.unlink(tmp_name, dir_fd=dir_fd)
+                sys.exit(1)
+        except FileNotFoundError:
+            pass
+        os.replace(tmp_name, "apps.json", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except Exception:
+        try:
+            os.unlink(tmp_name, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+finally:
+    os.close(dir_fd)
+PY
+}
 
 is_deb=0
 deb_abs=""
+deb_base=""
 if [ "$#" -eq 1 ]; then
   case "$1" in
     *.deb)
@@ -34,22 +152,63 @@ if [ "$#" -eq 1 ]; then
         echo "Debian package file not found: $1" >&2
         exit 1
       fi
+      ws_real="$(realpath "$WORKSPACE_DIR" 2>/dev/null || printf '%s' "$WORKSPACE_DIR")"
+      apps_real="$(realpath "$APPS_ROOT" 2>/dev/null || printf '%s' "$APPS_ROOT")"
       case "$deb_abs" in
-        /workspace/*|/opt/hi0-apps/*|/home/guiuser/*|/tmp/*) ;;
+        "$WORKSPACE_DIR"/*|"$ws_real"/*|"$APPS_ROOT"/*|"$apps_real"/*|/workspace/*|/opt/hi0-apps/*|/home/guiuser/*|/tmp/*|/private/tmp/*) ;;
         *)
           echo "Refusing .deb outside allowed directories: $deb_abs" >&2
           exit 1
           ;;
       esac
-      # Prevent local privilege escalation via untrusted .deb maintainer scripts:
-      # UNCONDITIONALLY require the .deb SHA-256 to match a verified artifactSha256 entry
-      # in root-owned /usr/local/lib/hi0/app-catalog.json (including on root boot replay).
-      if [ "${HI0_ALLOW_UNVERIFIED_DEB:-0}" != "1" ]; then
-        python3 - "$deb_abs" <<'PY'
+      deb_base="$(basename "$deb_abs")"
+      if ! printf '%s' "$deb_base" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._+-]*\.deb$'; then
+        echo "Invalid .deb filename: $deb_base" >&2
+        exit 1
+      fi
+      ;;
+  esac
+fi
+
+if [ "$is_deb" -eq 0 ]; then
+  for pkg in "$@"; do
+    if ! printf '%s' "$pkg" | grep -Eq '^[a-z0-9][a-z0-9+.-]{1,63}$'; then
+      echo "Invalid package name: $pkg" >&2
+      exit 1
+    fi
+  done
+fi
+
+mkdir -p "$(dirname "$APT_LOCK")"
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$APT_LOCK"
+  flock 9
+fi
+
+if [ "$is_deb" -eq 1 ]; then
+  mkdir -p "$DEB_STAGE_PARENT"
+  deb_tmp_dir="$(mktemp -d "${DEB_STAGE_PARENT%/}/hi0-deb.XXXXXX")"
+  trap 'rm -rf "$deb_tmp_dir"' EXIT INT TERM
+  if [ "$(id -u)" -eq 0 ]; then
+    chown 0:0 "$deb_tmp_dir"
+  fi
+  chmod 0700 "$deb_tmp_dir"
+
+  staged_deb="$deb_tmp_dir/$deb_base"
+  cp -f -- "$deb_abs" "$staged_deb"
+  if [ "$(id -u)" -eq 0 ]; then
+    chown 0:0 "$staged_deb"
+  fi
+  chmod 0600 "$staged_deb"
+
+  # Prevent local privilege escalation & TOCTOU swap via untrusted .deb maintainer scripts:
+  # verify SHA-256 on the private root:root 0700 staged copy AFTER acquiring flock.
+  if [ "${HI0_ALLOW_UNVERIFIED_DEB:-0}" != "1" ]; then
+    python3 - "$staged_deb" "$CATALOG_PATH" <<'PY'
 import hashlib, json, sys
 
 deb_path = sys.argv[1]
-catalog_path = "/usr/local/lib/hi0/app-catalog.json"
+catalog_path = sys.argv[2]
 h = hashlib.sha256()
 with open(deb_path, "rb") as f:
     for chunk in iter(lambda: f.read(65536), b""):
@@ -81,165 +240,36 @@ if digest not in allowed:
     )
     sys.exit(1)
 PY
-      fi
-      ;;
-  esac
-fi
-
-if [ "$is_deb" -eq 0 ]; then
-  for pkg in "$@"; do
-    if ! printf '%s' "$pkg" | grep -Eq '^[a-z0-9][a-z0-9+.-]{1,63}$'; then
-      echo "Invalid package name: $pkg" >&2
-      exit 1
-    fi
-  done
-fi
-
-if command -v flock >/dev/null 2>&1; then
-  exec 9>/tmp/hi0-apt.lock
-  flock 9
-fi
-
-if [ "$is_deb" -eq 1 ]; then
-  deb_base="$(basename "$deb_abs")"
-  saved_deb="/opt/hi0-apps/user/debs/$deb_base"
-  if [ "$deb_abs" != "$saved_deb" ]; then
-    cp -f "$deb_abs" "$saved_deb"
-    chmod 0644 "$saved_deb" || true
   fi
+
   DEBIAN_FRONTEND=noninteractive apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    -o Dir::Cache::archives=/opt/hi0-apps/apt-cache \
-    "$saved_deb"
-  rm -rf /var/lib/apt/lists/*
-  if [ -d /workspace ]; then
-    python3 - "$deb_base" <<'PY' || true
-import json, os, pwd, grp, sys
-
-deb_name = sys.argv[1]
-hi0_dir = "/workspace/.hi0"
-path = os.path.join(hi0_dir, "apps.json")
-dir_existed = os.path.isdir(hi0_dir)
-file_existed = os.path.exists(path)
-orig_stat = os.stat(path) if file_existed else None
-
-os.makedirs(hi0_dir, exist_ok=True)
-data = {"installedPackages": [], "installedDebs": []}
-if file_existed:
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            loaded = json.load(f)
-        if isinstance(loaded, dict):
-            data.update(loaded)
-    except Exception:
-        pass
-
-debs = data.get("installedDebs")
-if not isinstance(debs, list):
-    debs = []
-if deb_name not in debs:
-    debs.append(deb_name)
-data["installedDebs"] = debs
-if not isinstance(data.get("installedPackages"), list):
-    data["installedPackages"] = []
-
-tmp = f"{path}.tmp.{os.getpid()}"
-with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(data, f, indent=2)
-    f.write("\n")
-
-if orig_stat is not None:
-    try:
-        os.chmod(tmp, orig_stat.st_mode & 0o777)
-        os.chown(tmp, orig_stat.st_uid, orig_stat.st_gid)
-    except OSError:
-        pass
-else:
-    try:
-        uid = pwd.getpwnam("guiuser").pw_uid
-        gid = grp.getgrnam("hi0ws").gr_gid
-        if not dir_existed:
-            os.chown(hi0_dir, uid, gid)
-            os.chmod(hi0_dir, 0o755)
-        os.chown(tmp, uid, gid)
-        os.chmod(tmp, 0o644)
-    except (KeyError, OSError):
-        pass
-
-os.replace(tmp, path)
-PY
+    -o Dir::Cache::archives="$APPS_ROOT/apt-cache" \
+    "$staged_deb"
+  if [ "${HI0_SKIP_APT_LISTS_CLEAN:-0}" != "1" ]; then
+    rm -rf /var/lib/apt/lists/*
   fi
+
+  saved_deb="$APPS_ROOT/user/debs/$deb_base"
+  cp -f -- "$staged_deb" "$saved_deb"
+  if [ "$(id -u)" -eq 0 ]; then
+    chown guiuser:root "$saved_deb" 2>/dev/null || true
+  fi
+  chmod 0644 "$saved_deb" || true
+
+  record_apps_manifest deb "$deb_base"
   exit 0
 fi
 
 DEBIAN_FRONTEND=noninteractive apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  -o Dir::Cache::archives=/opt/hi0-apps/apt-cache \
+  -o Dir::Cache::archives="$APPS_ROOT/apt-cache" \
   "$@"
-rm -rf /var/lib/apt/lists/*
+if [ "${HI0_SKIP_APT_LISTS_CLEAN:-0}" != "1" ]; then
+  rm -rf /var/lib/apt/lists/*
+fi
 for pkg in "$@"; do
-  touch "/opt/hi0-apps/.installed-$pkg"
+  touch "$APPS_ROOT/.installed-$pkg"
 done
 
-if [ -d /workspace ]; then
-  python3 - "$@" <<'PY' || true
-import json
-import os
-import pwd
-import grp
-import sys
-
-new_pkgs = sys.argv[1:]
-hi0_dir = "/workspace/.hi0"
-path = os.path.join(hi0_dir, "apps.json")
-dir_existed = os.path.isdir(hi0_dir)
-file_existed = os.path.exists(path)
-orig_stat = os.stat(path) if file_existed else None
-
-os.makedirs(hi0_dir, exist_ok=True)
-data = {"installedPackages": [], "installedDebs": []}
-if file_existed:
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            loaded = json.load(f)
-        if isinstance(loaded, dict):
-            data.update(loaded)
-    except Exception:
-        pass
-
-pkgs = data.get("installedPackages")
-if not isinstance(pkgs, list):
-    pkgs = []
-for pkg in new_pkgs:
-    if pkg not in pkgs:
-        pkgs.append(pkg)
-data["installedPackages"] = pkgs
-if not isinstance(data.get("installedDebs"), list):
-    data["installedDebs"] = []
-
-tmp = f"{path}.tmp.{os.getpid()}"
-with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(data, f, indent=2)
-    f.write("\n")
-
-if orig_stat is not None:
-    try:
-        os.chmod(tmp, orig_stat.st_mode & 0o777)
-        os.chown(tmp, orig_stat.st_uid, orig_stat.st_gid)
-    except OSError:
-        pass
-else:
-    try:
-        uid = pwd.getpwnam("guiuser").pw_uid
-        gid = grp.getgrnam("hi0ws").gr_gid
-        if not dir_existed:
-            os.chown(hi0_dir, uid, gid)
-            os.chmod(hi0_dir, 0o755)
-        os.chown(tmp, uid, gid)
-        os.chmod(tmp, 0o644)
-    except (KeyError, OSError):
-        pass
-
-os.replace(tmp, path)
-PY
-fi
+record_apps_manifest pkg "$@"

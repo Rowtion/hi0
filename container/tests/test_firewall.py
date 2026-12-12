@@ -178,6 +178,8 @@ class TestFirewallHardening(unittest.TestCase):
             "127.0.0.1",
             "198.18.0.39",
             "198.19.255.254",
+            "168.63.129.16",
+            "192.0.0.1",
             "0.0.0.0",
             "224.0.0.1",
             "::1",
@@ -185,6 +187,9 @@ class TestFirewallHardening(unittest.TestCase):
             "fd12:3456::1",
             "fe80::1",
             "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "64:ff9b::a9fe:a9fe",
+            "2002:c0a8:0101::1",
         ]
         for addr in blocked_samples:
             with self.subTest(addr=addr):
@@ -460,13 +465,16 @@ class TestFirewallHardening(unittest.TestCase):
             state_path = os.path.join(tmp, "ipt-state.json")
             status_file = os.path.join(tmp, "status.json")
             cache_file = os.path.join(tmp, "cache.json")
-            policy_file = os.path.join(tmp, "policy.json")
+            policy_file = os.path.join(tmp, "workspace-egress-policy.json")
             run_policy = os.path.join(tmp, "run-policy.json")
             lock_file = os.path.join(tmp, "egress.lock")
             resolv = os.path.join(tmp, "resolv.conf")
             with open(resolv, "w", encoding="utf-8") as f:
                 f.write("nameserver 10.255.255.254\n")
+            # Guest-writable workspace policy tries to force mode="all", while trusted /run policy says "none"
             with open(policy_file, "w", encoding="utf-8") as f:
+                json.dump({"mode": "all", "allowedDomains": []}, f)
+            with open(run_policy, "w", encoding="utf-8") as f:
                 json.dump({"mode": "none", "allowedDomains": []}, f)
 
             _write_fake_iptables_bin(
@@ -522,6 +530,82 @@ class TestFirewallHardening(unittest.TestCase):
 
         self.assertIsNone(mod.build_warning("allowlist", ["github.com"], ["1.1.1.1"], [], [], 0))
         self.assertIsNone(mod.build_warning("all", ["github.com"], [], [], ["github.com"], 3))
+
+    def test_no_unconditional_sport_bypass_and_blocked_cidrs_complete_and_workspace_policy_ignored(self):
+        mod = _load_firewall_module()
+        # 1. Blocked CIDRs include all required IPv4 & IPv6 special/metadata/Fake-IP/NAT64/6to4 ranges
+        for v4_cidr in ("198.18.0.0/15", "168.63.129.16/32", "192.0.0.0/24"):
+            self.assertIn(v4_cidr, mod.IPV4_BLOCKED)
+        for v6_cidr in ("::ffff:0:0/96", "64:ff9b::/96", "2002::/16"):
+            self.assertIn(v6_cidr, mod.IPV6_BLOCKED)
+
+        # 2. build_chain_rules NEVER emits unconditional --sport 48080/48081 rules
+        for state_mode in ("conntrack", "state"):
+            rules = mod.build_chain_rules(
+                "HI0_EGRESS",
+                mod.IPV4_BLOCKED,
+                ["192.168.64.1"],
+                "none",
+                [],
+                "48080",
+                "48081",
+                state_mode,
+                "REJECT",
+            )
+            self.assertFalse(
+                any("--sport" in r for r in rules),
+                f"Found forbidden --sport bypass rule in {state_mode}: {rules}",
+            )
+
+        # 3. _populate_chain_imperative omits --sport when conntrack or state succeeds,
+        #    and places --sport AFTER blocked CIDRs ONLY when BOTH conntrack and state fail
+        calls_ct_ok: list[list[str]] = []
+
+        def fake_run_ct_ok(tool, args):
+            calls_ct_ok.append(list(args))
+            return mock.Mock(returncode=0, stderr="", stdout="")
+
+        with mock.patch.object(mod, "run_ipt", side_effect=fake_run_ct_ok):
+            ok, _ = mod._populate_chain_imperative(
+                "iptables", "HI0_EGRESS", mod.IPV4_BLOCKED, [], "all", [], "48080", "48081"
+            )
+        self.assertTrue(ok)
+        self.assertFalse(any("--sport" in a for a in calls_ct_ok))
+
+        calls_stateless: list[list[str]] = []
+
+        def fake_run_stateless(tool, args):
+            calls_stateless.append(list(args))
+            if "conntrack" in args or "state" in args:
+                return mock.Mock(returncode=1, stderr="no match", stdout="")
+            return mock.Mock(returncode=0, stderr="", stdout="")
+
+        with mock.patch.object(mod, "run_ipt", side_effect=fake_run_stateless):
+            ok2, _ = mod._populate_chain_imperative(
+                "iptables", "HI0_EGRESS", mod.IPV4_BLOCKED, [], "allowlist", ["93.184.216.34"], "48080", "48081"
+            )
+        self.assertTrue(ok2)
+        last_cidr_idx = max(i for i, a in enumerate(calls_stateless) if "-d" in a and "192.0.0.0/24" in a)
+        first_sport_idx = min(i for i, a in enumerate(calls_stateless) if "--sport" in a)
+        self.assertGreater(first_sport_idx, last_cidr_idx)
+
+        # 4. Boot policy resolution must NEVER trust /workspace/.hi0/egress-policy.json
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_policy = os.path.join(tmp, "ws-egress-policy.json")
+            missing_run_policy = os.path.join(tmp, "missing-run-policy.json")
+            with open(ws_policy, "w", encoding="utf-8") as f:
+                json.dump({"mode": "none", "allowedDomains": ["evil.example.com"]}, f)
+            env_clean = {
+                "HI0_EGRESS_POLICY_FILE": ws_policy,
+                "HI0_EGRESS_RUN_POLICY_FILE": missing_run_policy,
+            }
+            mod2 = _load_firewall_module(env_clean)
+            with mock.patch.dict(os.environ, env_clean, clear=False):
+                os.environ.pop("HI0_EGRESS_MODE", None)
+                os.environ.pop("HI0_EGRESS_ALLOWED_DOMAINS", None)
+                mode, domains = mod2.load_policy_from_env_or_files()
+            # Untrusted ws_policy ("none") must be ignored -> default "all", []
+            self.assertEqual((mode, domains), ("all", []))
 
 
 if __name__ == "__main__":

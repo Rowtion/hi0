@@ -7,6 +7,7 @@ try:
 except ImportError:  # Windows host running cross-platform unit tests
     fcntl = None  # type: ignore[assignment]
 import hashlib
+import hmac
 import html
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,8 +16,14 @@ import json
 import math
 import os
 import posixpath
+try:
+    import pwd
+except ImportError:
+    pwd = None  # type: ignore[assignment]
 import re
+import secrets
 import shlex
+import stat
 import shutil
 import socket
 import struct
@@ -28,6 +35,12 @@ import time
 import urllib.parse
 import urllib.request
 
+_SELF_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SELF_DIR not in sys.path:
+    sys.path.insert(0, _SELF_DIR)
+
+PROC_ROOT = "/proc"
+DPKG_STATUS_PATH = "/var/lib/dpkg/status"
 RUNTIME_DIR = "/run/hi0-gui"
 WAYLAND_SOCKET = os.path.join(RUNTIME_DIR, "wayland-0")
 WAYLAND_LODPI_DISPLAY = "wayland-0-lodpi"
@@ -507,10 +520,11 @@ def _is_pid_alive_non_zombie(pid: int) -> bool:
 
 
 def load_apps_manifest() -> dict:
-    """Load /workspace/.hi0/apps.json safely, returning normalized structure."""
+    """Load /workspace/.hi0/apps.json safely without following symlinks, returning normalized structure."""
     path = apps_manifest_path()
+    hi0_dir = os.path.dirname(path)
     default = {"installedPackages": [], "installedDebs": []}
-    if not os.path.isfile(path):
+    if os.path.islink(WORKSPACE_DIR) or os.path.islink(hi0_dir) or os.path.islink(path) or not os.path.isfile(path):
         return default
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -542,20 +556,40 @@ def load_apps_manifest() -> dict:
 
 
 def save_apps_manifest(manifest: dict) -> None:
-    """Persist /workspace/.hi0/apps.json atomically without altering host permissions destructively."""
+    """Persist /workspace/.hi0/apps.json atomically while refusing symlinked .hi0 or apps.json targets."""
     path = apps_manifest_path()
     hi0_dir = os.path.dirname(path)
     with MANIFEST_LOCK:
-        os.makedirs(hi0_dir, exist_ok=True)
+        if os.path.islink(WORKSPACE_DIR):
+            raise PermissionError("Refusing symlinked WORKSPACE_DIR")
+        if not os.path.lexists(hi0_dir):
+            os.makedirs(hi0_dir, exist_ok=True)
+        if not stat.S_ISDIR(os.lstat(hi0_dir).st_mode):
+            raise PermissionError("Refusing non-directory or symlinked .hi0")
+        if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
+            raise PermissionError("Refusing non-regular or symlinked apps.json")
         payload = {
             "installedPackages": list(manifest.get("installedPackages") or []),
             "installedDebs": list(manifest.get("installedDebs") or []),
         }
-        tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2)
-            f.write("\n")
-        os.replace(tmp, path)
+        tmp = f"{path}.tmp.{os.getpid()}.{secrets.token_hex(8)}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(tmp, flags, 0o644)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+                f.write("\n")
+            if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
+                os.unlink(tmp)
+                raise PermissionError("Refusing symlinked apps.json on replace")
+            os.replace(tmp, path)
+        except Exception:
+            if os.path.lexists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            raise
 
 
 def read_firewall_status() -> dict:
@@ -1084,901 +1118,70 @@ def reap_retired_procs() -> None:
 # Zero-custody password policy: browser password capture and /vault/* endpoints have been permanently removed.
 
 
-MAX_CDP_FRAME_BYTES = 64 * 1024 * 1024  # 64 MiB hard cap per CDP pipe/WS frame
-CDP_BUF_SHRINK_THRESHOLD = 4 * 1024 * 1024  # release peak bytearray capacity after >4 MiB frames
-MAX_CDP_BATCH_COMMANDS = 32
-MAX_CDP_PORT_CONNS = 32
-
-
-class CdpPipeClient:
-    """Thread-safe JSON-over-NUL-delimited pipe client for Chromium --remote-debugging-pipe (FD 3/4)."""
-
-    def __init__(self, write_fd: int, read_fd: int) -> None:
-        self._write_fd = write_fd
-        self._read_fd = read_fd
-        self._write_lock = threading.Lock()
-        self._state_lock = threading.Lock()
-        self._next_id = 0
-        self._waiters: dict[int, tuple[threading.Event, dict]] = {}
-        self._sessions: dict[str, str] = {}
-        self._active_target_id: str | None = None
-        self._closed = False
-        self._reader = threading.Thread(target=self._read_loop, daemon=True)
-        self._reader.start()
-
-    def close(self) -> None:
-        self._closed = True
-        for fd in (self._write_fd, self._read_fd):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        with self._state_lock:
-            for ev, holder in self._waiters.values():
-                holder["error"] = {"message": "CDP pipe closed"}
-                ev.set()
-            self._waiters.clear()
-            self._sessions.clear()
-
-    def _read_loop(self) -> None:
-        buf = bytearray()
-        oversize_skip = False
-        while not self._closed:
-            try:
-                chunk = os.read(self._read_fd, 65536)
-            except OSError:
-                break
-            if not chunk:
-                break
-            if oversize_skip:
-                sep = chunk.find(b"\x00")
-                if sep == -1:
-                    continue
-                oversize_skip = False
-                chunk = chunk[sep + 1 :]
-                if not chunk:
-                    continue
-            buf.extend(chunk)
-            while True:
-                sep = buf.find(b"\x00")
-                if sep == -1:
-                    if len(buf) > MAX_CDP_FRAME_BYTES:
-                        buf = bytearray()
-                        oversize_skip = True
-                    break
-                if sep > MAX_CDP_FRAME_BYTES:
-                    del buf[: sep + 1]
-                    if not buf:
-                        buf = bytearray()
-                    continue
-                raw = bytes(buf[:sep])
-                del buf[: sep + 1]
-                if not buf and sep > CDP_BUF_SHRINK_THRESHOLD:
-                    buf = bytearray()
-                if not raw:
-                    continue
-                try:
-                    msg = json.loads(raw.decode("utf-8"))
-                except Exception:
-                    continue
-                msg_id = msg.get("id")
-                if isinstance(msg_id, int):
-                    with self._state_lock:
-                        entry = self._waiters.pop(msg_id, None)
-                    if entry is not None:
-                        ev, holder = entry
-                        holder["msg"] = msg
-                        ev.set()
-                else:
-                    method = msg.get("method")
-                    params = msg.get("params") or {}
-                    if method in ("Target.targetDestroyed", "Target.detachedFromTarget"):
-                        tid = params.get("targetId")
-                        sid = params.get("sessionId")
-                        with self._state_lock:
-                            if tid and tid in self._sessions:
-                                del self._sessions[tid]
-                            if tid and self._active_target_id == tid:
-                                self._active_target_id = None
-                            if sid:
-                                for k, v in list(self._sessions.items()):
-                                    if v == sid:
-                                        del self._sessions[k]
-        self._closed = True
-        with self._state_lock:
-            for ev, holder in self._waiters.values():
-                holder["error"] = {"message": "CDP pipe EOF"}
-                ev.set()
-            self._waiters.clear()
-
-    def _send_raw(
-        self,
-        method: str,
-        params: dict | None = None,
-        session_id: str | None = None,
-        timeout: float = 15.0,
-    ) -> dict:
-        if self._closed:
-            raise RuntimeError("CDP pipe is closed")
-        with self._state_lock:
-            self._next_id += 1
-            msg_id = self._next_id
-            ev = threading.Event()
-            holder: dict = {}
-            self._waiters[msg_id] = (ev, holder)
-
-        payload: dict = {"id": msg_id, "method": method}
-        if params:
-            payload["params"] = params
-        if session_id:
-            payload["sessionId"] = session_id
-
-        frame = (json.dumps(payload, separators=(",", ":")) + "\x00").encode("utf-8")
-        try:
-            with self._write_lock:
-                view = memoryview(frame)
-                sent = 0
-                while sent < len(frame):
-                    sent += os.write(self._write_fd, view[sent:])
-        except Exception:
-            with self._state_lock:
-                self._waiters.pop(msg_id, None)
-            raise
-
-        if not ev.wait(timeout):
-            with self._state_lock:
-                self._waiters.pop(msg_id, None)
-            raise TimeoutError(f"CDP command timed out: {method}")
-
-        if "error" in holder:
-            raise RuntimeError(holder["error"].get("message", "CDP transport error"))
-
-        msg = holder.get("msg") or {}
-        if "error" in msg:
-            err = msg["error"]
-            raise RuntimeError(err.get("message") or str(err))
-        return msg.get("result") or {}
-
-    def _send_raw_batch(
-        self,
-        commands: list[tuple[str, dict | None]],
-        session_id: str | None = None,
-        timeout: float = 15.0,
-    ) -> list[dict]:
-        if self._closed:
-            raise RuntimeError("CDP pipe is closed")
-        if not commands:
-            return []
-        if len(commands) > MAX_CDP_BATCH_COMMANDS:
-            raise ValueError(f"CDP batch exceeds max {MAX_CDP_BATCH_COMMANDS} commands")
-
-        entries: list[tuple[int, str, threading.Event, dict]] = []
-        frames: list[bytes] = []
-        with self._state_lock:
-            for method, params in commands:
-                self._next_id += 1
-                msg_id = self._next_id
-                ev = threading.Event()
-                holder: dict = {}
-                self._waiters[msg_id] = (ev, holder)
-                entries.append((msg_id, method, ev, holder))
-                payload: dict = {"id": msg_id, "method": method}
-                if params:
-                    payload["params"] = params
-                if session_id:
-                    payload["sessionId"] = session_id
-                frames.append((json.dumps(payload, separators=(",", ":")) + "\x00").encode("utf-8"))
-
-        wire = b"".join(frames)
-        try:
-            with self._write_lock:
-                view = memoryview(wire)
-                sent = 0
-                while sent < len(wire):
-                    sent += os.write(self._write_fd, view[sent:])
-        except Exception:
-            with self._state_lock:
-                for msg_id, _, _, _ in entries:
-                    self._waiters.pop(msg_id, None)
-            raise
-
-        deadline = time.monotonic() + timeout
-        results: list[dict] = []
-        first_err: Exception | None = None
-        for idx, (msg_id, method, ev, holder) in enumerate(entries):
-            rem = max(0.0, deadline - time.monotonic())
-            if not ev.wait(rem):
-                with self._state_lock:
-                    for rem_id, _, _, _ in entries[idx:]:
-                        self._waiters.pop(rem_id, None)
-                raise TimeoutError(f"CDP batch command timed out: {method}")
-            if first_err is not None:
-                continue
-            if "error" in holder:
-                first_err = RuntimeError(holder["error"].get("message", "CDP transport error"))
-                continue
-            msg = holder.get("msg") or {}
-            if "error" in msg:
-                err = msg["error"]
-                first_err = RuntimeError(err.get("message") or str(err))
-                continue
-            results.append(msg.get("result") or {})
-        if first_err is not None:
-            raise first_err
-        return results
-
-    def get_targets(self) -> list[dict]:
-        res = self._send_raw("Target.getTargets")
-        infos = res.get("targetInfos") or []
-        infos.sort(key=lambda t: (0 if t.get("type") == "page" else 1, str(t.get("targetId") or "")))
-        return infos
-
-    def _default_page_target(self) -> str:
-        targets = self.get_targets()
-        with self._state_lock:
-            preferred = self._active_target_id
-        if preferred:
-            for t in targets:
-                if t.get("type") == "page" and str(t.get("targetId") or "") == preferred:
-                    return preferred
-        for t in targets:
-            if t.get("type") == "page" and not str(t.get("url") or "").startswith("devtools://"):
-                return str(t["targetId"])
-        for t in targets:
-            if t.get("type") == "page":
-                return str(t["targetId"])
-        raise RuntimeError("No Chromium page target available")
-
-    def _ensure_session(self, target_id: str) -> str:
-        with self._state_lock:
-            existing = self._sessions.get(target_id)
-        if existing:
-            return existing
-        res = self._send_raw(
-            "Target.attachToTarget",
-            {"targetId": target_id, "flatten": True},
-        )
-        sid = str(res["sessionId"])
-        with self._state_lock:
-            self._sessions[target_id] = sid
-        # Automatically inherit active Hi0 Light/Dark theme on every newly attached target
-        try:
-            mode = CURRENT_THEME if CURRENT_THEME in ("light", "dark") else "dark"
-            self._send_raw(
-                "Emulation.setEmulatedMedia",
-                {"features": [{"name": "prefers-color-scheme", "value": mode}]},
-                sid,
-                2.0,
-            )
-        except Exception:
-            pass
-        return sid
-
-    def call(
-        self,
-        method: str,
-        params: dict | None = None,
-        target_id: str | None = None,
-        timeout: float = 15.0,
-    ) -> dict:
-        if method.startswith("Target.") and not target_id:
-            result = self._send_raw(method, params, None, timeout)
-            if method == "Target.createTarget":
-                created_tid = result.get("targetId")
-                if isinstance(created_tid, str) and created_tid:
-                    with self._state_lock:
-                        self._active_target_id = created_tid
-            elif method == "Target.activateTarget":
-                act_tid = (params or {}).get("targetId")
-                if isinstance(act_tid, str) and act_tid:
-                    with self._state_lock:
-                        self._active_target_id = act_tid
-            return {"targetId": None, "sessionId": None, "result": result}
-
-        tid = target_id or self._default_page_target()
-        sid = self._ensure_session(tid)
-        try:
-            result = self._send_raw(method, params, sid, timeout)
-        except Exception as err:
-            text = str(err).lower()
-            if "session" in text or "target" in text:
-                with self._state_lock:
-                    self._sessions.pop(tid, None)
-                sid = self._ensure_session(tid)
-                result = self._send_raw(method, params, sid, timeout)
-            else:
-                raise
-        return {"targetId": tid, "sessionId": sid, "result": result}
-
-    def call_batch(
-        self,
-        commands: list[tuple[str, dict | None]],
-        target_id: str | None = None,
-        timeout: float = 15.0,
-    ) -> dict:
-        if not commands:
-            raise ValueError("CDP batch requires at least one command")
-        if len(commands) > MAX_CDP_BATCH_COMMANDS:
-            raise ValueError(f"CDP batch exceeds max {MAX_CDP_BATCH_COMMANDS} commands")
-        tid = target_id or self._default_page_target()
-        sid = self._ensure_session(tid)
-        try:
-            results = self._send_raw_batch(commands, sid, timeout)
-        except Exception as err:
-            text = str(err).lower()
-            if "session" in text or "target" in text:
-                with self._state_lock:
-                    self._sessions.pop(tid, None)
-                sid = self._ensure_session(tid)
-                results = self._send_raw_batch(commands, sid, timeout)
-            else:
-                raise
-        return {"targetId": tid, "sessionId": sid, "results": results}
-
+from hi0_guest.cdp_bridge import (
+    CDP_BUF_SHRINK_THRESHOLD,
+    CdpPipeClient,
+    CdpPortProxy,
+    MAX_CDP_BATCH_COMMANDS,
+    MAX_CDP_FRAME_BYTES,
+    MAX_CDP_PORT_CONNS,
+    _SimpleCdpWebSocket,
+    _sanitize_loopback_ws_path,
+    _validate_cdp_port,
+    _validate_ws_path,
+)
 
 CDP_CLIENT: CdpPipeClient | None = None
-
-_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-
-
-def _validate_cdp_port(raw_port: object) -> int:
-    """Validate loopback CDP port strictly within 1024..65535."""
-    if isinstance(raw_port, bool):
-        raise ValueError("Invalid CDP port: boolean not allowed")
-    if isinstance(raw_port, int):
-        port = raw_port
-    elif isinstance(raw_port, str) and raw_port.strip().isdigit():
-        port = int(raw_port.strip())
-    else:
-        raise ValueError(f"Invalid CDP port: {raw_port!r}")
-    if port < 1024 or port > 65535:
-        raise ValueError(f"CDP port out of allowed range (1024..65535): {port}")
-    return port
-
-
-def _validate_ws_path(path: str) -> str:
-    """Ensure WebSocket request-target path starts with '/' and contains no whitespace or control chars."""
-    if not isinstance(path, str) or not path.startswith("/"):
-        raise ValueError(f"Invalid CDP WebSocket path: {path!r}")
-    if re.search(r"[\x00-\x20\x7f]", path):
-        raise ValueError("Invalid CDP WebSocket path: contains whitespace or control characters")
-    return path
-
-
-def _sanitize_loopback_ws_path(ws_url: str | None, fallback_path: str) -> str:
-    """Extract only path+query from a loopback ws:// URL; reject any non-loopback host or control chars."""
-    if not ws_url:
-        return _validate_ws_path(fallback_path)
-    raw = str(ws_url)
-    if re.search(r"[\x00-\x20\x7f]", raw):
-        raise ValueError("Invalid CDP WebSocket URL: contains whitespace or control characters")
-    parsed = urllib.parse.urlsplit(raw)
-    if parsed.scheme and parsed.scheme.lower() != "ws":
-        raise ValueError(f"Unsupported CDP WebSocket scheme: {parsed.scheme}")
-    host = (parsed.hostname or "").lower()
-    if host and host not in ("127.0.0.1", "localhost"):
-        raise ValueError(f"Refusing non-loopback CDP WebSocket host: {host}")
-    path = parsed.path or fallback_path
-    if not path.startswith("/"):
-        path = "/" + path
-    if parsed.query:
-        path = f"{path}?{parsed.query}"
-    return _validate_ws_path(path)
-
-
-class _SimpleCdpWebSocket:
-    """Minimal pure-stdlib RFC 6455 WebSocket client restricted strictly to 127.0.0.1:<port>."""
-
-    def __init__(self, port: int, path: str, timeout: float = 10.0) -> None:
-        self.port = _validate_cdp_port(port)
-        self.path = _validate_ws_path(path if path.startswith("/") else "/" + path)
-        self._buf = bytearray()
-        self._closed = False
-        self._sock = socket.create_connection(("127.0.0.1", self.port), timeout=timeout)
-        try:
-            self._handshake(timeout)
-        except Exception:
-            self.close()
-            raise
-
-    def close(self) -> None:
-        self._closed = True
-        try:
-            self._sock.close()
-        except OSError:
-            pass
-
-    def _handshake(self, timeout: float) -> None:
-        deadline = time.monotonic() + timeout
-        key = base64.b64encode(os.urandom(16)).decode("ascii")
-        expected_accept = base64.b64encode(
-            hashlib.sha1((key + _WS_GUID).encode("ascii")).digest()
-        ).decode("ascii")
-        req = (
-            f"GET {self.path} HTTP/1.1\r\n"
-            f"Host: 127.0.0.1:{self.port}\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            f"Sec-WebSocket-Key: {key}\r\n"
-            "Sec-WebSocket-Version: 13\r\n"
-            "\r\n"
-        ).encode("ascii")
-        self._sock.settimeout(timeout)
-        self._sock.sendall(req)
-
-        raw = bytearray()
-        while b"\r\n\r\n" not in raw:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                raise TimeoutError(f"CDP WebSocket handshake timed out on 127.0.0.1:{self.port}")
-            self._sock.settimeout(rem)
-            chunk = self._sock.recv(4096)
-            if not chunk:
-                raise EOFError("CDP WebSocket closed during handshake")
-            raw.extend(chunk)
-            if len(raw) > 65536:
-                raise RuntimeError("CDP WebSocket handshake header too large")
-
-        header_end = raw.index(b"\r\n\r\n")
-        header_bytes = bytes(raw[:header_end])
-        leftover = bytes(raw[header_end + 4 :])
-        if leftover:
-            self._buf.extend(leftover)
-
-        lines = header_bytes.decode("iso-8859-1", errors="replace").split("\r\n")
-        if not lines or " 101 " not in f"{lines[0]} ":
-            raise RuntimeError(f"CDP WebSocket upgrade failed: {lines[0] if lines else 'empty'}")
-        headers: dict[str, str] = {}
-        for line in lines[1:]:
-            if ":" in line:
-                k, v = line.split(":", 1)
-                headers[k.strip().lower()] = v.strip()
-        accept = headers.get("sec-websocket-accept", "")
-        if accept != expected_accept:
-            raise RuntimeError("CDP WebSocket Sec-WebSocket-Accept mismatch")
-
-    def _recv_exact(self, n: int, deadline: float) -> bytes:
-        while len(self._buf) < n:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                raise TimeoutError(f"CDP WebSocket read timed out on 127.0.0.1:{self.port}")
-            self._sock.settimeout(rem)
-            chunk = self._sock.recv(max(4096, n - len(self._buf)))
-            if not chunk:
-                self._closed = True
-                raise EOFError("CDP WebSocket EOF")
-            self._buf.extend(chunk)
-        out = bytes(self._buf[:n])
-        del self._buf[:n]
-        return out
-
-    def _encode_frame(self, opcode: int, payload: bytes) -> bytes:
-        mask_key = os.urandom(4)
-        length = len(payload)
-        header = bytearray([0x80 | (opcode & 0x0F)])
-        if length < 126:
-            header.append(0x80 | length)
-        elif length < 65536:
-            header.append(0x80 | 126)
-            header.extend(struct.pack("!H", length))
-        else:
-            header.append(0x80 | 127)
-            header.extend(struct.pack("!Q", length))
-        header.extend(mask_key)
-        masked = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
-        return bytes(header) + masked
-
-    def _send_frame(self, opcode: int, payload: bytes, timeout: float = 10.0) -> None:
-        if self._closed:
-            raise EOFError("CDP WebSocket is closed")
-        frame = self._encode_frame(opcode, payload)
-        self._sock.settimeout(timeout)
-        self._sock.sendall(frame)
-
-    def send_text(self, text: str, timeout: float = 10.0) -> None:
-        self._send_frame(0x1, text.encode("utf-8"), timeout=timeout)
-
-    def send_texts_pipelined(self, texts: list[str], timeout: float = 10.0) -> None:
-        if self._closed:
-            raise EOFError("CDP WebSocket is closed")
-        if not texts:
-            return
-        wire = b"".join(self._encode_frame(0x1, t.encode("utf-8")) for t in texts)
-        self._sock.settimeout(timeout)
-        self._sock.sendall(wire)
-
-    def recv_text(self, timeout: float = 15.0) -> str:
-        deadline = time.monotonic() + timeout
-        fragments: list[bytes] = []
-        total_bytes = 0
-        msg_opcode: int | None = None
-        while True:
-            b0, b1 = self._recv_exact(2, deadline)
-            fin = bool(b0 & 0x80)
-            opcode = b0 & 0x0F
-            masked = bool(b1 & 0x80)
-            length = b1 & 0x7F
-            if length == 126:
-                (length,) = struct.unpack("!H", self._recv_exact(2, deadline))
-            elif length == 127:
-                (length,) = struct.unpack("!Q", self._recv_exact(8, deadline))
-            if length > MAX_CDP_FRAME_BYTES:
-                self.close()
-                raise ValueError(f"CDP WebSocket frame exceeds {MAX_CDP_FRAME_BYTES} byte limit ({length})")
-            mask_key = self._recv_exact(4, deadline) if masked else b""
-            payload = self._recv_exact(length, deadline) if length else b""
-            if masked and payload:
-                payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
-
-            if opcode == 0x8:  # CLOSE
-                try:
-                    self._send_frame(0x8, b"", timeout=1.0)
-                except Exception:
-                    pass
-                self.close()
-                raise EOFError("CDP WebSocket closed by peer")
-            if opcode == 0x9:  # PING
-                try:
-                    self._send_frame(0xA, payload, timeout=2.0)
-                except Exception:
-                    pass
-                continue
-            if opcode == 0xA:  # PONG
-                continue
-
-            if opcode != 0x0:
-                msg_opcode = opcode
-                fragments = [payload]
-                total_bytes = len(payload)
-            else:
-                total_bytes += len(payload)
-                if total_bytes > MAX_CDP_FRAME_BYTES:
-                    self.close()
-                    raise ValueError(f"CDP WebSocket message exceeds {MAX_CDP_FRAME_BYTES} byte limit")
-                fragments.append(payload)
-
-            if fin:
-                data = b"".join(fragments)
-                if not self._buf and len(data) > CDP_BUF_SHRINK_THRESHOLD:
-                    self._buf = bytearray()
-                if msg_opcode in (0x1, 0x2, None):
-                    return data.decode("utf-8", errors="replace")
-                fragments = []
-                total_bytes = 0
-                msg_opcode = None
-
-
-class CdpPortProxy:
-    """Thread-safe pure-stdlib CDP HTTP + RFC 6455 WebSocket proxy for loopback ports (127.0.0.1:1024..65535)."""
-
-    def __init__(self) -> None:
-        self._pool_lock = threading.Lock()
-        self._conns: dict[tuple[int, str], tuple[threading.Lock, _SimpleCdpWebSocket | None]] = {}
-        self._msg_id = 0
-
-    def _next_id(self) -> int:
-        with self._pool_lock:
-            self._msg_id += 1
-            return self._msg_id
-
-    def _http_get_json(self, port: int, path: str, timeout: float = 5.0):
-        valid_port = _validate_cdp_port(port)
-        conn = http.client.HTTPConnection("127.0.0.1", valid_port, timeout=timeout)
-        try:
-            conn.request("GET", path, headers={"Host": f"127.0.0.1:{valid_port}"})
-            resp = conn.getresponse()
-            raw = resp.read()
-            if resp.status != 200:
-                raise RuntimeError(f"CDP HTTP {path} on 127.0.0.1:{valid_port} returned {resp.status}")
-            return json.loads(raw.decode("utf-8"))
-        finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-    def get_targets(self, port: int, timeout: float = 5.0) -> list[dict]:
-        valid_port = _validate_cdp_port(port)
-        try:
-            raw_list = self._http_get_json(valid_port, "/json/list", timeout=timeout)
-        except Exception:
-            raw_list = self._http_get_json(valid_port, "/json", timeout=timeout)
-        if not isinstance(raw_list, list):
-            return []
-        targets: list[dict] = []
-        for item in raw_list:
-            if not isinstance(item, dict):
-                continue
-            tid = str(item.get("targetId") or item.get("id") or "").strip()
-            if not tid:
-                continue
-            targets.append(
-                {
-                    "targetId": tid,
-                    "type": str(item.get("type") or ""),
-                    "title": str(item.get("title") or ""),
-                    "url": str(item.get("url") or ""),
-                    "webSocketDebuggerUrl": str(item.get("webSocketDebuggerUrl") or ""),
-                }
-            )
-        targets.sort(key=lambda t: (0 if t.get("type") == "page" else 1, str(t.get("targetId") or "")))
-        return targets
-
-    def _pick_default_target(self, targets: list[dict], port: int) -> dict:
-        pages = [t for t in targets if t.get("type") == "page"]
-        for t in pages:
-            url = str(t.get("url") or "")
-            if not url.startswith("devtools://") and url not in ("", "about:blank"):
-                return t
-        for t in pages:
-            if not str(t.get("url") or "").startswith("devtools://"):
-                return t
-        if pages:
-            return pages[0]
-        raise RuntimeError(f"No CDP page target available on 127.0.0.1:{port}")
-
-    def _get_or_create_conn_entry(
-        self, key: tuple[int, str]
-    ) -> tuple[threading.Lock, _SimpleCdpWebSocket | None]:
-        with self._pool_lock:
-            entry = self._conns.get(key)
-            if entry is not None:
-                return entry
-            if len(self._conns) >= MAX_CDP_PORT_CONNS:
-                # First prune closed sockets
-                for k, (lk, ws) in list(self._conns.items()):
-                    if ws is None or ws._closed:
-                        if lk.acquire(blocking=False):
-                            try:
-                                self._conns.pop(k, None)
-                            finally:
-                                lk.release()
-                # If still at cap, evict oldest idle unlocked socket
-                while len(self._conns) >= MAX_CDP_PORT_CONNS:
-                    evicted = False
-                    for k, (lk, ws) in list(self._conns.items()):
-                        if lk.acquire(blocking=False):
-                            try:
-                                self._conns.pop(k, None)
-                                if ws is not None:
-                                    ws.close()
-                                evicted = True
-                            finally:
-                                lk.release()
-                            break
-                    if not evicted:
-                        break
-            entry = (threading.Lock(), None)
-            self._conns[key] = entry
-            return entry
-
-    def _rpc_on_ws(
-        self,
-        port: int,
-        ws_path: str,
-        method: str,
-        params: dict | None,
-        timeout: float,
-    ) -> dict:
-        key = (port, ws_path)
-        lock, _ = self._get_or_create_conn_entry(key)
-
-        with lock:
-            last_err: Exception | None = None
-            for attempt in range(2):
-                ws = self._conns[key][1]
-                reused = ws is not None and not ws._closed
-                if not reused:
-                    ws = _SimpleCdpWebSocket(port, ws_path, timeout=min(timeout, 8.0))
-                    self._conns[key] = (lock, ws)
-                assert ws is not None
-                msg_id = self._next_id()
-                payload: dict = {"id": msg_id, "method": method}
-                if params:
-                    payload["params"] = params
-                try:
-                    ws.send_text(json.dumps(payload, separators=(",", ":")), timeout=min(timeout, 8.0))
-                    deadline = time.monotonic() + timeout
-                    while True:
-                        rem = deadline - time.monotonic()
-                        if rem <= 0:
-                            raise TimeoutError(f"CDP command timed out on 127.0.0.1:{port}: {method}")
-                        raw_msg = ws.recv_text(timeout=rem)
-                        try:
-                            msg = json.loads(raw_msg)
-                        except Exception:
-                            continue
-                        if not isinstance(msg, dict):
-                            continue
-                        if msg.get("id") != msg_id:
-                            continue
-                        if "error" in msg:
-                            err = msg["error"]
-                            if isinstance(err, dict):
-                                raise RuntimeError(err.get("message") or str(err))
-                            raise RuntimeError(str(err))
-                        return msg.get("result") or {}
-                except (EOFError, BrokenPipeError, ConnectionResetError, OSError) as err:
-                    ws.close()
-                    self._conns[key] = (lock, None)
-                    last_err = err
-                    if reused and attempt == 0:
-                        continue
-                    raise
-                except TimeoutError:
-                    ws.close()
-                    self._conns[key] = (lock, None)
-                    raise
-            raise last_err or RuntimeError(f"CDP WebSocket call failed on 127.0.0.1:{port}")
-
-    def call(
-        self,
-        port: int,
-        method: str,
-        params: dict | None = None,
-        target_id: str | None = None,
-        timeout: float = 15.0,
-    ) -> dict:
-        valid_port = _validate_cdp_port(port)
-        if method.startswith("Target.") and not target_id:
-            if method == "Target.getTargets":
-                return {"targetId": None, "sessionId": None, "result": {"targetInfos": self.get_targets(valid_port, timeout=min(timeout, 5.0))}}
-            version_info = self._http_get_json(valid_port, "/json/version", timeout=min(timeout, 5.0))
-            ws_url = version_info.get("webSocketDebuggerUrl") if isinstance(version_info, dict) else None
-            if not ws_url:
-                raise RuntimeError(f"Browser WebSocket debugger URL unavailable on 127.0.0.1:{valid_port}")
-            ws_path = _sanitize_loopback_ws_path(str(ws_url), "/devtools/browser")
-            result = self._rpc_on_ws(valid_port, ws_path, method, params, timeout)
-            return {"targetId": None, "sessionId": None, "result": result}
-
-        targets = self.get_targets(valid_port, timeout=min(timeout, 5.0))
-        chosen: dict | None = None
-        if target_id:
-            for t in targets:
-                if t.get("targetId") == target_id:
-                    chosen = t
-                    break
-            tid = target_id
-            ws_path = _sanitize_loopback_ws_path(
-                chosen.get("webSocketDebuggerUrl") if chosen else None,
-                f"/devtools/page/{tid}",
-            )
-        else:
-            chosen = self._pick_default_target(targets, valid_port)
-            tid = str(chosen["targetId"])
-            ws_path = _sanitize_loopback_ws_path(
-                chosen.get("webSocketDebuggerUrl"),
-                f"/devtools/page/{tid}",
-            )
-
-        result = self._rpc_on_ws(valid_port, ws_path, method, params, timeout)
-        return {"targetId": tid, "sessionId": None, "result": result}
-
-    def _rpc_batch_on_ws(
-        self,
-        port: int,
-        ws_path: str,
-        commands: list[tuple[str, dict | None]],
-        timeout: float,
-    ) -> list[dict]:
-        key = (port, ws_path)
-        lock, _ = self._get_or_create_conn_entry(key)
-        with lock:
-            last_err: Exception | None = None
-            for attempt in range(2):
-                ws = self._conns.get(key, (lock, None))[1]
-                reused = ws is not None and not ws._closed
-                if not reused:
-                    ws = _SimpleCdpWebSocket(port, ws_path, timeout=min(timeout, 8.0))
-                    self._conns[key] = (lock, ws)
-                assert ws is not None
-                ordered_ids: list[int] = []
-                texts: list[str] = []
-                for method, params in commands:
-                    msg_id = self._next_id()
-                    ordered_ids.append(msg_id)
-                    payload: dict = {"id": msg_id, "method": method}
-                    if params:
-                        payload["params"] = params
-                    texts.append(json.dumps(payload, separators=(",", ":")))
-                pending = set(ordered_ids)
-                replies: dict[int, dict] = {}
-                try:
-                    ws.send_texts_pipelined(texts, timeout=min(timeout, 8.0))
-                    deadline = time.monotonic() + timeout
-                    while pending:
-                        rem = deadline - time.monotonic()
-                        if rem <= 0:
-                            raise TimeoutError(f"CDP batch timed out on 127.0.0.1:{port}")
-                        raw_msg = ws.recv_text(timeout=rem)
-                        try:
-                            msg = json.loads(raw_msg)
-                        except Exception:
-                            continue
-                        if not isinstance(msg, dict):
-                            continue
-                        mid = msg.get("id")
-                        if isinstance(mid, int) and mid in pending:
-                            pending.discard(mid)
-                            replies[mid] = msg
-                    results: list[dict] = []
-                    for mid in ordered_ids:
-                        msg = replies[mid]
-                        if "error" in msg:
-                            err = msg["error"]
-                            if isinstance(err, dict):
-                                raise RuntimeError(err.get("message") or str(err))
-                            raise RuntimeError(str(err))
-                        results.append(msg.get("result") or {})
-                    return results
-                except (EOFError, BrokenPipeError, ConnectionResetError, OSError) as err:
-                    ws.close()
-                    self._conns[key] = (lock, None)
-                    last_err = err
-                    if reused and attempt == 0:
-                        continue
-                    raise
-                except TimeoutError:
-                    ws.close()
-                    self._conns[key] = (lock, None)
-                    raise
-            raise last_err or RuntimeError(f"CDP WebSocket batch failed on 127.0.0.1:{port}")
-
-    def call_batch(
-        self,
-        port: int,
-        commands: list[tuple[str, dict | None]],
-        target_id: str | None = None,
-        timeout: float = 15.0,
-    ) -> dict:
-        if not commands:
-            raise ValueError("CDP batch requires at least one command")
-        if len(commands) > MAX_CDP_BATCH_COMMANDS:
-            raise ValueError(f"CDP batch exceeds max {MAX_CDP_BATCH_COMMANDS} commands")
-        valid_port = _validate_cdp_port(port)
-        targets = self.get_targets(valid_port, timeout=min(timeout, 5.0))
-        chosen: dict | None = None
-        if target_id:
-            for t in targets:
-                if t.get("targetId") == target_id:
-                    chosen = t
-                    break
-            tid = target_id
-            ws_path = _sanitize_loopback_ws_path(
-                chosen.get("webSocketDebuggerUrl") if chosen else None,
-                f"/devtools/page/{tid}",
-            )
-        else:
-            chosen = self._pick_default_target(targets, valid_port)
-            tid = str(chosen["targetId"])
-            ws_path = _sanitize_loopback_ws_path(
-                chosen.get("webSocketDebuggerUrl"),
-                f"/devtools/page/{tid}",
-            )
-        results = self._rpc_batch_on_ws(valid_port, ws_path, commands, timeout)
-        return {"targetId": tid, "sessionId": None, "results": results}
-
-
 CDP_PORT_PROXY = CdpPortProxy()
+
+_DPKG_CACHE_LOCK = threading.Lock()
+_DPKG_CACHE_KEY: tuple[str, int, int] | None = None
+_DPKG_INSTALLED_SET: frozenset[str] = frozenset()
+
+
+def _parse_dpkg_status_installed(status_path: str) -> frozenset[str]:
+    installed: set[str] = set()
+    cur_pkg = ""
+    cur_ok = False
+    with open(status_path, "r", encoding="utf-8", errors="replace") as f:
+        for raw_line in f:
+            if not raw_line.strip():
+                if cur_pkg and cur_ok:
+                    installed.add(cur_pkg)
+                cur_pkg = ""
+                cur_ok = False
+                continue
+            if raw_line[0] in (" ", "\t"):
+                continue
+            if raw_line.startswith("Package:"):
+                cur_pkg = raw_line[8:].strip().split(":", 1)[0]
+            elif raw_line.startswith("Status:"):
+                cur_ok = "install ok installed" in raw_line[7:]
+    if cur_pkg and cur_ok:
+        installed.add(cur_pkg)
+    return frozenset(installed)
 
 
 def _is_dpkg_installed(pkg: str) -> bool:
+    global _DPKG_CACHE_KEY, _DPKG_INSTALLED_SET
     if not pkg or not PKG_NAME_RE.match(pkg):
         return False
     if os.path.isfile(f"/opt/hi0-apps/.installed-{pkg}"):
         return True
-    if not shutil.which("dpkg-query"):
-        return False
+    status_path = DPKG_STATUS_PATH
     try:
-        res = subprocess.run(
-            ["dpkg-query", "-W", "-f=${Status}", pkg],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        return res.returncode == 0 and "install ok installed" in res.stdout
-    except Exception:
+        st = os.stat(status_path)
+    except OSError:
         return False
+    cache_key = (status_path, st.st_mtime_ns, st.st_size)
+    with _DPKG_CACHE_LOCK:
+        if _DPKG_CACHE_KEY != cache_key:
+            try:
+                _DPKG_INSTALLED_SET = _parse_dpkg_status_installed(status_path)
+                _DPKG_CACHE_KEY = cache_key
+            except OSError:
+                return False
+        return pkg in _DPKG_INSTALLED_SET
 
 
 def is_entry_installed(meta: dict) -> bool:
@@ -2006,14 +1209,6 @@ def is_entry_installed(meta: dict) -> bool:
     if pkg_name and _is_dpkg_installed(pkg_name):
         return True
     return False
-
-
-def is_installed(app: str) -> bool:
-    _, by_id = _resolve_all_apps()
-    meta = by_id.get(app)
-    if not meta:
-        return False
-    return is_entry_installed(meta)
 
 
 def _sanitize_chromium_preferences() -> None:
@@ -2339,511 +1534,24 @@ def _terminate_stale_chromium() -> None:
         pass
 
 
-def _next_browser_tab_id() -> str:
-    global BROWSER_TAB_SEQ
-    with BROWSER_TABS_LOCK:
-        BROWSER_TAB_SEQ += 1
-        return f"t{BROWSER_TAB_SEQ}"
-
-
-def browser_tab_app_id(tab_id: str) -> str:
-    return f"chrome-127.0.0.1__browser_t_{tab_id}-Default"
-
-
-def _browser_tab_launch_url(tab_id: str, target_url: str | None = None) -> str:
-    base = f"{BROWSER_TAB_PREFIX_URL}{tab_id}"
-    if target_url:
-        return f"{base}?to={urllib.parse.quote(target_url, safe='')}"
-    return base
-
-
-_DANGEROUS_BROWSER_SCHEMES = (
-    "javascript:",
-    "data:",
-    "vbscript:",
-    "blob:",
-    "chrome:",
-    "chrome-extension:",
-    "devtools:",
-    "view-source:",
+from hi0_guest.browser_tabs import (
+    _DANGEROUS_BROWSER_SCHEMES,
+    _browser_tab_launch_url,
+    _friendly_tab_title,
+    _next_browser_tab_id,
+    _normalize_browser_input_url,
+    _reconcile_browser_tabs_locked,
+    _render_browser_newtab_html,
+    activate_browser_tab,
+    browser_tab_app_id,
+    close_all_browser_tabs,
+    close_browser_tab,
+    create_browser_tab,
+    history_browser_tab,
+    list_browser_tabs,
+    navigate_browser_tab,
+    read_guest_locale,
 )
-
-
-def _normalize_browser_input_url(raw: str) -> str:
-    trimmed = (raw or "").strip()
-    if not trimmed:
-        return ""
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in trimmed):
-        return ""
-    lower = trimmed.lower()
-    if lower.startswith(_DANGEROUS_BROWSER_SCHEMES):
-        return ""
-    if lower.startswith("about:"):
-        return "about:blank" if lower == "about:blank" else ""
-    if lower.startswith(("http://", "https://")):
-        try:
-            parsed = urllib.parse.urlsplit(trimmed)
-        except Exception:
-            return ""
-        if not parsed.hostname or parsed.username is not None or parsed.password is not None:
-            return ""
-        return trimmed
-    if lower.startswith("file://"):
-        try:
-            parsed = urllib.parse.urlsplit(trimmed)
-        except Exception:
-            return ""
-        host = (parsed.hostname or "").lower()
-        if host not in ("", "localhost"):
-            return ""
-        decoded = urllib.parse.unquote(parsed.path or "")
-        if "\x00" in decoded:
-            return ""
-        norm = posixpath.normpath(decoded)
-        if norm == "/workspace" or norm.startswith("/workspace/"):
-            return trimmed
-        return ""
-    if trimmed.startswith("/workspace/"):
-        norm = posixpath.normpath(trimmed)
-        if norm == "/workspace" or norm.startswith("/workspace/"):
-            return f"file://{urllib.parse.quote(norm, safe='/')}"
-        return ""
-    if " " not in trimmed and ("." in trimmed or trimmed.startswith("localhost")):
-        candidate = f"https://{trimmed}"
-        try:
-            parsed = urllib.parse.urlsplit(candidate)
-            if not parsed.hostname or parsed.username is not None or parsed.password is not None:
-                return ""
-        except Exception:
-            return ""
-        return candidate
-    return f"https://duckduckgo.com/?q={urllib.parse.quote_plus(trimmed)}"
-
-
-def _friendly_tab_title(url: str) -> str:
-    if not url or url.startswith(BROWSER_TAB_PREFIX_URL):
-        return "新标签页"
-    try:
-        parsed = urllib.parse.urlsplit(url)
-        host = (parsed.hostname or "").removeprefix("www.")
-        return host or url
-    except Exception:
-        return url
-
-
-def _render_browser_newtab_html(tab_id: str) -> str:
-    safe_tab_id = html.escape(re.sub(r"[\r\n\x00-\x1f]", "", str(tab_id or "t0"))[:64], quote=True)
-    is_light = CURRENT_THEME == "light"
-    bg = "#f9f9f8" if is_light else "#12151a"
-    fg = "#15181e" if is_light else "#eceff4"
-    muted = "#667080" if is_light else "#8a94a6"
-    card = "#ffffff" if is_light else "#1c2028"
-    border = "rgba(15, 23, 42, 0.10)" if is_light else "rgba(255, 255, 255, 0.10)"
-    hover = "rgba(15, 23, 42, 0.04)" if is_light else "rgba(255, 255, 255, 0.06)"
-    return f"""<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>新标签页</title>
-<style>
-  * {{ box-sizing: border-box; }}
-  html, body {{
-    margin: 0; height: 100%; background: {bg}; color: {fg};
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
-    display: flex; align-items: center; justify-content: center;
-    -webkit-font-smoothing: antialiased;
-  }}
-  .wrap {{ width: min(520px, 86vw); display: flex; flex-direction: column; gap: 18px; transform: translateY(-28px); }}
-  form {{
-    display: flex; align-items: center; gap: 10px;
-    height: 44px; padding: 0 14px; border-radius: 12px;
-    background: {card}; border: 1px solid {border};
-    box-shadow: 0 2px 10px rgba(0,0,0,{0.04 if is_light else 0.24});
-  }}
-  form:focus-within {{ border-color: #2885f0; }}
-  input {{
-    flex: 1; border: 0; outline: 0; background: transparent; color: {fg};
-    font-size: 14px; font-family: inherit;
-  }}
-  input::placeholder {{ color: {muted}; }}
-  .links {{ display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }}
-  a {{
-    text-decoration: none; color: {muted}; font-size: 12.5px; font-weight: 500;
-    padding: 6px 12px; border-radius: 999px; border: 1px solid {border};
-    background: {card}; transition: background .12s, color .12s;
-  }}
-  a:hover {{ background: {hover}; color: {fg}; }}
-</style>
-</head>
-<body data-tab-id="{safe_tab_id}">
-  <div class="wrap">
-    <form id="f">
-      <input id="q" type="text" placeholder="输入网址或搜索…" autocomplete="off" autofocus />
-    </form>
-    <div class="links">
-      <a href="https://duckduckgo.com">DuckDuckGo</a>
-      <a href="https://github.com">GitHub</a>
-      <a href="https://example.org">Example</a>
-      <a href="https://news.ycombinator.com">Hacker News</a>
-    </div>
-  </div>
-  <script>
-    document.getElementById('f').addEventListener('submit', function(e) {{
-      e.preventDefault();
-      var raw = (document.getElementById('q').value || '').trim();
-      if (!raw) return;
-      if (/^https?:\\/\\//i.test(raw)) {{ window.location.href = raw; return; }}
-      if (raw.indexOf(' ') === -1 && (raw.indexOf('.') !== -1 || raw.indexOf('localhost') === 0)) {{
-        window.location.href = 'https://' + raw; return;
-      }}
-      window.location.href = 'https://duckduckgo.com/?q=' + encodeURIComponent(raw);
-    }});
-  </script>
-</body>
-</html>"""
-
-
-def _reconcile_browser_tabs_locked(live_pages: list[dict]) -> None:
-    """Reconcile BROWSER_TABS with live Chromium CDP page targets (caller holds BROWSER_TABS_LOCK)."""
-    global BROWSER_ACTIVE_TAB_ID
-    page_by_id = {str(p.get("targetId") or ""): p for p in live_pages if p.get("targetId")}
-    assigned_tids = {str(t.get("targetId") or "") for t in BROWSER_TABS if t.get("targetId")}
-
-    # Bind pending tabs without a targetId yet
-    for tab in BROWSER_TABS:
-        if tab.get("targetId") and tab["targetId"] in page_by_id:
-            continue
-        if tab.get("targetId") and tab["targetId"] not in page_by_id:
-            tab["targetId"] = None
-        if tab.get("targetId") is None:
-            # Prefer exact match on tab prefix URL or initial URL
-            tab_prefix = f"{BROWSER_TAB_PREFIX_URL}{tab['id']}"
-            want_url = str(tab.get("initialUrl") or "")
-            candidate = None
-            for tid, page in page_by_id.items():
-                if tid in assigned_tids:
-                    continue
-                purl = str(page.get("url") or "")
-                if purl.startswith(tab_prefix) or (want_url and purl.rstrip("/") == want_url.rstrip("/")):
-                    candidate = tid
-                    break
-            if candidate is None:
-                local_app_prefix = f"http://127.0.0.1:{LAUNCHER_PORT}/apps/"
-                for tid, page in page_by_id.items():
-                    if tid in assigned_tids:
-                        continue
-                    purl = str(page.get("url") or "")
-                    if purl.startswith(local_app_prefix):
-                        continue
-                    candidate = tid
-                    break
-            if candidate is not None:
-                tab["targetId"] = candidate
-                assigned_tids.add(candidate)
-
-    # Drop tabs whose target has disappeared (keep freshly created tabs < 4s old while Chromium spawns)
-    now = time.time()
-    kept: list[dict] = []
-    for tab in BROWSER_TABS:
-        tid = tab.get("targetId")
-        if tid and tid in page_by_id:
-            page = page_by_id[tid]
-            purl = str(page.get("url") or tab.get("url") or "")
-            ptitle = str(page.get("title") or "").strip()
-            tab["url"] = purl
-            tab["title"] = (
-                "新标签页"
-                if purl.startswith(BROWSER_TAB_PREFIX_URL)
-                else (ptitle or _friendly_tab_title(purl))
-            )
-            kept.append(tab)
-        elif now - float(tab.get("createdAt") or 0) < 4.0:
-            kept.append(tab)
-
-    BROWSER_TABS[:] = kept
-    if BROWSER_TABS:
-        if not any(t["id"] == BROWSER_ACTIVE_TAB_ID for t in BROWSER_TABS):
-            BROWSER_ACTIVE_TAB_ID = BROWSER_TABS[-1]["id"]
-    else:
-        BROWSER_ACTIVE_TAB_ID = None
-
-
-def list_browser_tabs() -> dict:
-    if CDP_CLIENT is None or CDP_CLIENT._closed:
-        with BROWSER_TABS_LOCK:
-            return {"ok": True, "activeTabId": BROWSER_ACTIVE_TAB_ID, "tabs": []}
-    try:
-        targets = CDP_CLIENT.get_targets()
-    except Exception as err:
-        return {"ok": False, "error": str(err), "activeTabId": BROWSER_ACTIVE_TAB_ID, "tabs": []}
-    live_pages = [t for t in targets if t.get("type") == "page"]
-    with BROWSER_TABS_LOCK:
-        _reconcile_browser_tabs_locked(live_pages)
-        snapshot = [dict(t) for t in BROWSER_TABS]
-        active_id = BROWSER_ACTIVE_TAB_ID
-
-    # Enrich navigation history for the active tab (fast single CDP call)
-    for tab in snapshot:
-        tab.setdefault("canGoBack", False)
-        tab.setdefault("canGoForward", False)
-        if tab["id"] == active_id and tab.get("targetId"):
-            try:
-                hist = CDP_CLIENT.call("Page.getNavigationHistory", {}, tab["targetId"])
-                res = hist.get("result") or {}
-                idx = int(res.get("currentIndex", 0))
-                entries = res.get("entries") or []
-                tab["canGoBack"] = idx > 0
-                tab["canGoForward"] = idx >= 0 and idx < len(entries) - 1
-            except Exception:
-                pass
-    return {"ok": True, "activeTabId": active_id, "tabs": snapshot}
-
-
-def create_browser_tab(raw_url: str | None = None) -> dict:
-    global BROWSER_ACTIVE_TAB_ID
-    target_url = _normalize_browser_input_url(raw_url or "")
-    if target_url:
-        try:
-            _reject_self_console_loopback(target_url)
-        except ValueError as err:
-            return {"ok": False, "error": str(err)}
-    chromium_running, _ = is_running("chromium")
-    singleton_sock = os.path.join(PROFILE_DIR, "SingletonSocket")
-
-    if not chromium_running or CDP_CLIENT is None or CDP_CLIENT._closed or not os.path.exists(singleton_sock):
-        cold_arg = None if target_url.startswith("file://") else (target_url or None)
-        launch_res = launch_chromium([cold_arg] if cold_arg else None)
-        if not launch_res.get("ok"):
-            return launch_res
-        if target_url.startswith("file://") and CDP_CLIENT is not None and not CDP_CLIENT._closed:
-            deadline = time.time() + 3.0
-            first_tid: str | None = None
-            while time.time() < deadline:
-                try:
-                    for t in CDP_CLIENT.get_targets():
-                        if t.get("type") == "page" and t.get("targetId"):
-                            first_tid = str(t["targetId"])
-                            break
-                except Exception:
-                    break
-                if first_tid:
-                    break
-                time.sleep(0.08)
-            if first_tid:
-                try:
-                    CDP_CLIENT.call("Page.navigate", {"url": target_url}, first_tid)
-                except Exception:
-                    pass
-        state = list_browser_tabs()
-        tab = state["tabs"][-1] if state.get("tabs") else None
-        return {"ok": True, "tab": tab, "activeTabId": state.get("activeTabId"), "tabs": state.get("tabs", [])}
-
-    before_ids: set[str] = set()
-    try:
-        before_ids = {
-            str(t.get("targetId") or "")
-            for t in CDP_CLIENT.get_targets()
-            if t.get("type") == "page" and t.get("targetId")
-        }
-    except Exception:
-        pass
-
-    tab_id = _next_browser_tab_id()
-    launch_url = _browser_tab_launch_url(tab_id, None if target_url.startswith("file://") else (target_url or None))
-    chromium_bin = (
-        CHROMIUM_DIRECT_BIN
-        if os.path.isfile(CHROMIUM_DIRECT_BIN) and os.access(CHROMIUM_DIRECT_BIN, os.X_OK)
-        else (shutil.which("chromium") or "chromium")
-    )
-    tab_record = {
-        "id": tab_id,
-        "appId": browser_tab_app_id(tab_id),
-        "targetId": None,
-        "url": target_url or launch_url,
-        "initialUrl": target_url or launch_url,
-        "title": _friendly_tab_title(target_url),
-        "createdAt": time.time(),
-    }
-    with BROWSER_TABS_LOCK:
-        BROWSER_TABS.append(tab_record)
-        BROWSER_ACTIVE_TAB_ID = tab_id
-
-    try:
-        subprocess.run(
-            [chromium_bin, "--no-sandbox", f"--user-data-dir={PROFILE_DIR}", f"--app={launch_url}"],
-            env=_gui_env(_chromium_wayland_display()),
-            capture_output=True,
-            text=True,
-            timeout=6.0,
-        )
-    except Exception as err:
-        return {"ok": False, "error": f"Failed to open browser tab: {err}"}
-
-    # Wait briefly for the new page target to register via CDP
-    deadline = time.time() + 2.5
-    new_tid: str | None = None
-    while time.time() < deadline:
-        try:
-            for t in CDP_CLIENT.get_targets():
-                tid = str(t.get("targetId") or "")
-                if t.get("type") == "page" and tid and tid not in before_ids:
-                    new_tid = tid
-                    break
-        except Exception:
-            break
-        if new_tid:
-            break
-        time.sleep(0.08)
-
-    if new_tid:
-        with BROWSER_TABS_LOCK:
-            for item in BROWSER_TABS:
-                if item["id"] == tab_id:
-                    item["targetId"] = new_tid
-                    break
-        if target_url.startswith("file://"):
-            try:
-                CDP_CLIENT.call("Page.navigate", {"url": target_url}, new_tid)
-            except Exception:
-                pass
-        _apply_chromium_color_scheme_to_target(new_tid)
-
-    state = list_browser_tabs()
-    tab = next((t for t in state.get("tabs", []) if t["id"] == tab_id), tab_record)
-    return {"ok": True, "tab": tab, "activeTabId": state.get("activeTabId"), "tabs": state.get("tabs", [])}
-
-
-def activate_browser_tab(tab_id: str) -> dict:
-    global BROWSER_ACTIVE_TAB_ID
-    target_id: str | None = None
-    with BROWSER_TABS_LOCK:
-        for t in BROWSER_TABS:
-            if t["id"] == tab_id:
-                BROWSER_ACTIVE_TAB_ID = tab_id
-                target_id = t.get("targetId")
-                break
-    if target_id and CDP_CLIENT is not None and not CDP_CLIENT._closed:
-        try:
-            CDP_CLIENT.call("Target.activateTarget", {"targetId": target_id})
-        except Exception:
-            pass
-    return list_browser_tabs()
-
-
-def close_all_browser_tabs() -> dict:
-    global BROWSER_ACTIVE_TAB_ID, CDP_CLIENT
-    with BROWSER_TABS_LOCK:
-        BROWSER_TABS[:] = []
-        BROWSER_ACTIVE_TAB_ID = None
-    if CDP_CLIENT is not None and not CDP_CLIENT._closed:
-        try:
-            CDP_CLIENT.call("Browser.close", {})
-        except Exception:
-            pass
-    deadline = time.time() + 0.35
-    while time.time() < deadline:
-        running, _ = is_running("chromium")
-        if not running:
-            break
-        time.sleep(0.05)
-    running, _ = is_running("chromium")
-    if running:
-        _terminate_stale_chromium()
-    if CDP_CLIENT is not None:
-        try:
-            CDP_CLIENT.close()
-        except Exception:
-            pass
-        CDP_CLIENT = None
-    return {"ok": True, "activeTabId": None, "tabs": []}
-
-
-def close_browser_tab(tab_id: str) -> dict:
-    global BROWSER_ACTIVE_TAB_ID
-    target_id: str | None = None
-    remaining = 0
-    # Reconcile first if tab has no bound targetId yet
-    if CDP_CLIENT is not None and not CDP_CLIENT._closed:
-        try:
-            targets = CDP_CLIENT.get_targets()
-            live_pages = [t for t in targets if t.get("type") == "page"]
-            with BROWSER_TABS_LOCK:
-                _reconcile_browser_tabs_locked(live_pages)
-        except Exception:
-            pass
-    with BROWSER_TABS_LOCK:
-        idx = next((i for i, t in enumerate(BROWSER_TABS) if t["id"] == tab_id), -1)
-        if idx >= 0:
-            target_id = BROWSER_TABS[idx].get("targetId")
-            BROWSER_TABS.pop(idx)
-            if BROWSER_ACTIVE_TAB_ID == tab_id:
-                if BROWSER_TABS:
-                    BROWSER_ACTIVE_TAB_ID = BROWSER_TABS[min(idx, len(BROWSER_TABS) - 1)]["id"]
-                else:
-                    BROWSER_ACTIVE_TAB_ID = None
-        remaining = len(BROWSER_TABS)
-    if remaining == 0:
-        return close_all_browser_tabs()
-    if target_id and CDP_CLIENT is not None and not CDP_CLIENT._closed:
-        try:
-            CDP_CLIENT.call("Target.closeTarget", {"targetId": target_id})
-        except Exception:
-            pass
-    return list_browser_tabs()
-
-
-def navigate_browser_tab(tab_id: str, raw_url: str) -> dict:
-    url = _normalize_browser_input_url(raw_url)
-    if not url:
-        return {"ok": False, "error": "URL is empty"}
-    try:
-        _reject_self_console_loopback(url)
-    except ValueError as err:
-        return {"ok": False, "error": str(err)}
-    state = list_browser_tabs()
-    tab = next((t for t in state.get("tabs", []) if t["id"] == tab_id), None)
-    if not tab or not tab.get("targetId"):
-        return {"ok": False, "error": f"Browser tab {tab_id} not found"}
-    if CDP_CLIENT is None or CDP_CLIENT._closed:
-        return {"ok": False, "error": "Chromium CDP pipe unavailable"}
-    try:
-        CDP_CLIENT.call("Page.navigate", {"url": url}, tab["targetId"])
-        with BROWSER_TABS_LOCK:
-            for item in BROWSER_TABS:
-                if item["id"] == tab_id:
-                    item["url"] = url
-                    item["title"] = _friendly_tab_title(url)
-                    break
-        return {"ok": True, "url": url, "tabId": tab_id}
-    except Exception as err:
-        return {"ok": False, "error": str(err)}
-
-
-def history_browser_tab(tab_id: str, action: str) -> dict:
-    state = list_browser_tabs()
-    tab = next((t for t in state.get("tabs", []) if t["id"] == tab_id), None)
-    if not tab or not tab.get("targetId"):
-        return {"ok": False, "error": f"Browser tab {tab_id} not found"}
-    if CDP_CLIENT is None or CDP_CLIENT._closed:
-        return {"ok": False, "error": "Chromium CDP pipe unavailable"}
-    tid = tab["targetId"]
-    try:
-        if action == "reload":
-            CDP_CLIENT.call("Page.reload", {}, tid)
-            return {"ok": True, "action": "reload"}
-        hist = CDP_CLIENT.call("Page.getNavigationHistory", {}, tid)
-        res = hist.get("result") or {}
-        idx = int(res.get("currentIndex", 0))
-        entries = res.get("entries") or []
-        next_idx = idx - 1 if action == "back" else idx + 1
-        if 0 <= next_idx < len(entries):
-            entry_id = entries[next_idx]["id"]
-            CDP_CLIENT.call("Page.navigateToHistoryEntry", {"entryId": entry_id}, tid)
-            return {"ok": True, "action": action}
-        return {"ok": True, "action": action, "noop": True}
-    except Exception as err:
-        return {"ok": False, "error": str(err)}
 
 
 def launch_chromium(args: list[str] | None = None) -> dict:
@@ -4126,7 +2834,68 @@ def uninstall_app(app_id: str) -> dict:
     return {"ok": True, "uninstalled": clean_id, "apps": payload["apps"]}
 
 
-def is_running(app: str, meta: dict | None = None) -> tuple[bool, int | None]:
+def _resolve_guiuser_uid() -> int:
+    if pwd is not None:
+        try:
+            return int(pwd.getpwnam("guiuser").pw_uid)
+        except KeyError:
+            pass
+    return os.getuid()
+
+
+def _scan_running_gui_comms(target_uid: int | None = None) -> dict[str, int]:
+    """Scan `/proc/<pid>/{status,comm}` in-process for live `guiuser` processes (0 subprocess forks)."""
+    proc_root = PROC_ROOT
+    if not os.path.isdir(proc_root):
+        return {}
+    want_uid = _resolve_guiuser_uid() if target_uid is None else target_uid
+    try:
+        pid_names = sorted((n for n in os.listdir(proc_root) if n.isdigit()), key=int)
+    except OSError:
+        return {}
+
+    found: dict[str, int] = {}
+    for pid_str in pid_names:
+        status_path = os.path.join(proc_root, pid_str, "status")
+        proc_uid: int | None = None
+        state_char = ""
+        name_from_status = ""
+        try:
+            with open(status_path, "r", encoding="utf-8", errors="ignore") as sf:
+                for line in sf:
+                    if line.startswith("Name:"):
+                        name_from_status = line[5:].strip()
+                    elif line.startswith("State:"):
+                        rest = line[6:].lstrip()
+                        state_char = rest[0] if rest else ""
+                    elif line.startswith("Uid:"):
+                        parts = line[4:].split()
+                        if parts and parts[0].isdigit():
+                            proc_uid = int(parts[0])
+                        break
+        except OSError:
+            continue
+        if proc_uid != want_uid or state_char in ("Z", "X", "x"):
+            continue
+        comm_val = ""
+        try:
+            with open(os.path.join(proc_root, pid_str, "comm"), "r", encoding="utf-8", errors="ignore") as cf:
+                comm_val = cf.read().rstrip("\r\n")
+        except OSError:
+            comm_val = name_from_status
+        if not comm_val:
+            comm_val = name_from_status
+        if comm_val:
+            found.setdefault(comm_val[:15], int(pid_str))
+    return found
+
+
+def is_running(
+    app: str,
+    meta: dict | None = None,
+    *,
+    running_comms: dict[str, int] | None = None,
+) -> tuple[bool, int | None]:
     with PROC_LOCK:
         proc = PROCESSES.get(app)
         if proc is not None:
@@ -4147,19 +2916,14 @@ def is_running(app: str, meta: dict | None = None) -> tuple[bool, int | None]:
     comm = os.path.basename(bin_name)[:15]
     if not comm:
         return False, None
-    res = subprocess.run(
-        ["pgrep", "-u", "guiuser", "-x", comm],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode == 0 and res.stdout.strip():
-        for line in res.stdout.strip().splitlines():
-            tok = line.strip()
-            if tok.isdigit():
-                pid = int(tok)
-                if _is_pid_alive_non_zombie(pid):
-                    return True, pid
+    comms_map = running_comms if running_comms is not None else _scan_running_gui_comms()
+    pid = comms_map.get(comm)
+    if pid is not None:
+        return True, pid
     return False, None
+
+
+_DEFAULT_IS_RUNNING_FN = is_running
 
 
 def read_resource_profile() -> dict:
@@ -4220,835 +2984,23 @@ CURATED_CLI_TOOLS = [
 ]
 
 
-def _update_gtk_ini_dark(path: str, prefer_dark: bool) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    lines: list[str] = []
-    if os.path.isfile(path):
-        try:
-            with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                lines = f.read().splitlines()
-        except OSError:
-            lines = []
-    has_section = any(line.strip().lower() == "[settings]" for line in lines)
-    if not has_section:
-        lines.insert(0, "[Settings]")
-    val = "1" if prefer_dark else "0"
-    replaced = False
-    out_lines: list[str] = []
-    for line in lines:
-        if line.strip().startswith("gtk-application-prefer-dark-theme"):
-            out_lines.append(f"gtk-application-prefer-dark-theme={val}")
-            replaced = True
-        else:
-            out_lines.append(line)
-    if not replaced:
-        out_lines.append(f"gtk-application-prefer-dark-theme={val}")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("\n".join(out_lines) + "\n")
-
-
-def _apply_chromium_color_scheme_to_target(target_id: str, mode: str | None = None) -> bool:
-    """Apply prefers-color-scheme to a specific Chromium page/app target via CDP."""
-    if not target_id or CDP_CLIENT is None or CDP_CLIENT._closed:
-        return False
-    resolved = mode if mode in ("light", "dark") else (CURRENT_THEME if CURRENT_THEME in ("light", "dark") else "dark")
-    try:
-        CDP_CLIENT.call(
-            "Emulation.setEmulatedMedia",
-            {"features": [{"name": "prefers-color-scheme", "value": resolved}]},
-            target_id=target_id,
-            timeout=2.5,
-        )
-        return True
-    except Exception:
-        return False
-
-
-def _sync_chromium_color_scheme_async(mode: str | None = None) -> None:
-    """Sync newly created Chromium/PWA targets shortly after launch without blocking callers."""
-    if not isinstance(CDP_CLIENT, CdpPipeClient) or CDP_CLIENT._closed:
-        return
-    with PROC_LOCK:
-        proc = PROCESSES.get("chromium")
-    if not isinstance(subprocess.Popen, type) or not isinstance(proc, subprocess.Popen) or proc.poll() is not None:
-        return
-    resolved = mode if mode in ("light", "dark") else CURRENT_THEME
-
-    def _worker() -> None:
-        for delay in (0.45, 1.2):
-            time.sleep(delay)
-            if CDP_CLIENT is None or CDP_CLIENT._closed:
-                return
-            _sync_chromium_color_scheme(resolved if resolved in ("light", "dark") else CURRENT_THEME)
-
-    threading.Thread(target=_worker, daemon=True, name="hi0-cdp-theme-sync").start()
-
-
-def _sync_chromium_color_scheme(mode: str) -> int:
-    """Apply prefers-color-scheme live to all open Chromium page targets via CDP."""
-    if CDP_CLIENT is None or CDP_CLIENT._closed:
-        return 0
-    applied = 0
-    try:
-        targets = CDP_CLIENT.get_targets()
-        for t in targets:
-            tid = t.get("targetId")
-            if not isinstance(tid, str) or not tid:
-                continue
-            if t.get("type") not in ("page", "app"):
-                continue
-            if _apply_chromium_color_scheme_to_target(tid, mode):
-                applied += 1
-    except Exception:
-        pass
-    return applied
-
-
-def _parse_foot_osc_palette(mode: str, home_dir: str) -> bytes:
-    """Build XTerm OSC 4/10/11/12/17/19 escape sequences from SSOT foot-{mode}.ini for live PTY switching."""
-    src = _resolve_theme_asset(f"foot-{mode}.ini")
-    if not src:
-        fallback = os.path.join(home_dir, ".config", "foot", "foot.ini")
-        src = fallback if os.path.isfile(fallback) else None
-    if not src:
-        return b""
-    try:
-        with open(src, "r", encoding="utf-8", errors="ignore") as f:
-            raw_lines = f.read().splitlines()
-    except OSError:
-        return b""
-
-    section = ""
-    colors: dict[str, str] = {}
-    cursor_bg = ""
-    hex6 = re.compile(r"^[0-9a-fA-F]{6}$")
-    for line in raw_lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if stripped.startswith("[") and stripped.endswith("]"):
-            section = stripped[1:-1].strip().lower()
-            continue
-        if "=" not in stripped:
-            continue
-        key, val = stripped.split("=", 1)
-        key = key.strip().lower()
-        val = val.strip()
-        if section == "colors" and hex6.match(val):
-            colors[key] = val.lower()
-        elif section == "cursor" and key == "color":
-            parts = val.split()
-            if len(parts) >= 2 and hex6.match(parts[1]):
-                cursor_bg = parts[1].lower()
-
-    seqs: list[str] = []
-    if "foreground" in colors:
-        seqs.append(f"\x1b]10;#{colors['foreground']}\x1b\\")
-    if "background" in colors:
-        seqs.append(f"\x1b]11;#{colors['background']}\x1b\\")
-    if cursor_bg:
-        seqs.append(f"\x1b]12;#{cursor_bg}\x1b\\")
-    if "selection-background" in colors:
-        seqs.append(f"\x1b]17;#{colors['selection-background']}\x1b\\")
-    if "selection-foreground" in colors:
-        seqs.append(f"\x1b]19;#{colors['selection-foreground']}\x1b\\")
-    for i in range(8):
-        rk = f"regular{i}"
-        if rk in colors:
-            seqs.append(f"\x1b]4;{i};#{colors[rk]}\x1b\\")
-        bk = f"bright{i}"
-        if bk in colors:
-            seqs.append(f"\x1b]4;{i + 8};#{colors[bk]}\x1b\\")
-    return "".join(seqs).encode("ascii", errors="ignore")
-
-
-def _discover_foot_ptys() -> list[str]:
-    """Return unique /dev/pts/* slave paths attached to child processes of running foot terminals."""
-    if not os.path.isdir("/proc"):
-        return []
-    foot_pids: set[int] = set()
-    try:
-        entries = os.listdir("/proc")
-    except OSError:
-        return []
-    for name in entries:
-        if not name.isdigit():
-            continue
-        try:
-            with open(f"/proc/{name}/comm", "r", encoding="utf-8", errors="ignore") as f:
-                if f.read().strip() == "foot":
-                    foot_pids.add(int(name))
-        except OSError:
-            continue
-    if not foot_pids:
-        return []
-
-    ptys: set[str] = set()
-    for name in entries:
-        if not name.isdigit():
-            continue
-        pid = int(name)
-        if pid in foot_pids:
-            continue
-        try:
-            with open(f"/proc/{name}/stat", "r", encoding="utf-8", errors="ignore") as f:
-                stat_text = f.read()
-            rparen = stat_text.rfind(")")
-            if rparen == -1:
-                continue
-            fields = stat_text[rparen + 2 :].split()
-            if len(fields) < 2:
-                continue
-            ppid = int(fields[1])
-            if ppid not in foot_pids:
-                continue
-            for fd in ("0", "1", "2"):
-                try:
-                    target = os.readlink(f"/proc/{name}/fd/{fd}")
-                    if target.startswith("/dev/pts/"):
-                        ptys.add(target)
-                        break
-                except OSError:
-                    continue
-        except (OSError, ValueError):
-            continue
-    return sorted(ptys)
-
-
-def _sync_foot_ptys_osc(mode: str, home_dir: str) -> int:
-    """Live-switch running Foot PTY instances via standard XTerm OSC 4/10/11/12/17/19 (Foot 1.21+ safe)."""
-    payload = _parse_foot_osc_palette(mode, home_dir)
-    if not payload:
-        return 0
-    synced = 0
-    for pty_path in _discover_foot_ptys():
-        fd: int | None = None
-        try:
-            fd = os.open(pty_path, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
-            os.write(fd, payload)
-            synced += 1
-        except OSError:
-            pass
-        finally:
-            if fd is not None:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-    return synced
-
-
-def _foot_supports_sigusr_theme_switch(foot_ini_path: str) -> bool:
-    """Return True only when installed foot >= 1.23.1 AND config declares a secondary palette section."""
-    if not shutil.which("foot"):
-        return False
-    try:
-        proc = subprocess.run(["foot", "--version"], capture_output=True, text=True, timeout=1.5)
-        if proc.returncode != 0:
-            return False
-        m = re.search(r"(\d+)\.(\d+)\.(\d+)", proc.stdout or proc.stderr or "")
-        if not m:
-            return False
-        ver = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        if ver < (1, 23, 1):
-            return False
-    except Exception:
-        return False
-    try:
-        with open(foot_ini_path, "r", encoding="utf-8", errors="ignore") as f:
-            ini = f.read()
-        return bool(re.search(r"^\[(colors2|colors-light)\]\s*$", ini, re.MULTILINE))
-    except OSError:
-        return False
-
-
-def _resolve_theme_asset(filename: str) -> str | None:
-    for base in (DEFAULT_THEMES_DIR, LOCAL_THEMES_DIR):
-        candidate = os.path.join(base, filename)
-        if os.path.isfile(candidate):
-            return candidate
-    return None
-
-
-def _copy_theme_asset(src_name: str, targets: list[str], updated: list[str]) -> None:
-    src = _resolve_theme_asset(src_name)
-    if not src:
-        return
-    try:
-        with open(src, "rb") as f:
-            raw = f.read()
-    except OSError:
-        return
-    for target in targets:
-        try:
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "wb") as f:
-                f.write(raw)
-            updated.append(target)
-        except OSError:
-            pass
-
-
-def _sync_obsidian_config(
-    is_dark: bool,
-    *,
-    home_dir: str = "/home/guiuser",
-    updated_files: list[str] | None = None,
-) -> None:
-    """Seed Obsidian native frame (no Electron CSD shadow / duplicate close buttons), default vault, and Light/Dark theme."""
-    obs_dir = os.path.join(home_dir, ".config", "obsidian")
-    obs_cfg = os.path.join(obs_dir, "obsidian.json")
-    default_vault = os.path.join(WORKSPACE_DIR, "notes")
-    try:
-        os.makedirs(obs_dir, exist_ok=True)
-        cfg: dict = {}
-        if os.path.isfile(obs_cfg):
-            try:
-                with open(obs_cfg, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    cfg = loaded
-            except Exception:
-                cfg = {}
-        cfg["frame"] = "native"
-        vaults = cfg.get("vaults")
-        if not isinstance(vaults, dict) or len(vaults) == 0:
-            os.makedirs(default_vault, exist_ok=True)
-            cfg["vaults"] = {
-                "hi0notes": {
-                    "path": default_vault,
-                    "ts": int(time.time() * 1000),
-                    "open": True,
-                }
-            }
-            vaults = cfg["vaults"]
-        with open(obs_cfg, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=2, ensure_ascii=False)
-            f.write("\n")
-        if updated_files is not None:
-            updated_files.append(obs_cfg)
-
-        vault_paths: set[str] = {default_vault}
-        for v in vaults.values():
-            if isinstance(v, dict) and isinstance(v.get("path"), str) and v["path"].strip():
-                vault_paths.add(v["path"].strip())
-        for vp in vault_paths:
-            if not os.path.isdir(vp):
-                continue
-            app_json_dir = os.path.join(vp, ".obsidian")
-            app_json = os.path.join(app_json_dir, "appearance.json")
-            try:
-                os.makedirs(app_json_dir, exist_ok=True)
-                app_cfg: dict = {}
-                if os.path.isfile(app_json):
-                    try:
-                        with open(app_json, "r", encoding="utf-8") as f:
-                            loaded = json.load(f)
-                        if isinstance(loaded, dict):
-                            app_cfg = loaded
-                    except Exception:
-                        app_cfg = {}
-                app_cfg["theme"] = "obsidian" if is_dark else "moonstone"
-                app_cfg["nativeMenus"] = True
-                with open(app_json, "w", encoding="utf-8") as f:
-                    json.dump(app_cfg, f, indent=2, ensure_ascii=False)
-                    f.write("\n")
-                if updated_files is not None:
-                    updated_files.append(app_json)
-            except OSError:
-                pass
-    except OSError:
-        pass
-
-
-def _patch_siyuan_native_frame() -> None:
-    """Switch SiYuan Linux Electron BrowserWindow from frameless CSD to native full-bleed Wayland (no double close buttons or outer shadow)."""
-    main_js = "/opt/SiYuan/resources/app/electron-dist/main.js"
-    if os.path.isfile(main_js):
-        try:
-            with open(main_js, "r", encoding="utf-8", errors="replace") as f:
-                content = f.read()
-            updated = content
-            updated = updated.replace('frame: "darwin" === process.platform,', "frame: true, autoHideMenuBar: true,")
-            updated = updated.replace('frame: process.platform === "darwin",', "frame: true, autoHideMenuBar: true,")
-            updated = re.sub(r"frame: true,\n(?!\s*autoHideMenuBar)", "frame: true, autoHideMenuBar: true,\n", updated)
-            updated = updated.replace('titleBarStyle: "hidden",', 'titleBarStyle: "default",')
-            if updated != content:
-                try:
-                    with open(main_js, "w", encoding="utf-8") as f:
-                        f.write(updated)
-                except PermissionError:
-                    subprocess.run(
-                        ["sudo", "tee", main_js],
-                        input=updated,
-                        text=True,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=10,
-                    )
-        except Exception:
-            pass
-
-    marker = "/* hi0-hide-window-controls */"
-    preload_js = "/opt/SiYuan/resources/app/electron-dist/preload.js"
-    preload_hook = (
-        f"\n{marker}\n"
-        "try{window.addEventListener('DOMContentLoaded',()=>{const s=document.createElement('style');"
-        "s.textContent='#windowControls,.toolbar__window,#minWindow,#maxWindow,#restoreWindow,#closeWindow,#min,#close,.toolbar__window-drag{display:none!important;}';"
-        "(document.head||document.documentElement).appendChild(s);});}catch(e){}\n"
-    )
-    if os.path.isfile(preload_js):
-        try:
-            with open(preload_js, "r", encoding="utf-8", errors="replace") as f:
-                pjs = f.read()
-            if marker not in pjs:
-                new_pjs = pjs + preload_hook
-                try:
-                    with open(preload_js, "w", encoding="utf-8") as f:
-                        f.write(new_pjs)
-                except PermissionError:
-                    subprocess.run(
-                        ["sudo", "tee", preload_js],
-                        input=new_pjs,
-                        text=True,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=10,
-                    )
-        except Exception:
-            pass
-
-    static_window_css = "/opt/SiYuan/resources/app/electron-dist/static/window.css"
-    static_rule = f"\n{marker}\n#min,#close{{display:none!important;}}\n"
-    if os.path.isfile(static_window_css):
-        try:
-            with open(static_window_css, "r", encoding="utf-8", errors="replace") as f:
-                css = f.read()
-            if marker not in css:
-                new_css = css + static_rule
-                try:
-                    with open(static_window_css, "w", encoding="utf-8") as f:
-                        f.write(new_css)
-                except PermissionError:
-                    subprocess.run(
-                        ["sudo", "tee", static_window_css],
-                        input=new_css,
-                        text=True,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=10,
-                    )
-        except Exception:
-            pass
-
-    rule = (
-        f"\n{marker}\n"
-        "#windowControls,#toolbar #windowControls,.toolbar__window,#minWindow,#maxWindow,#restoreWindow,#closeWindow,.toolbar__window-drag{display:none!important;}\n"
-    )
-    style_tag = (
-        '<style id="hi0-hide-window-controls">'
-        "#windowControls,#toolbar #windowControls,.toolbar__window,#minWindow,#maxWindow,#restoreWindow,#closeWindow,.toolbar__window-drag{display:none!important;}"
-        "</style></head>"
-    )
-    for stage_dir in (
-        "/opt/SiYuan/resources/stage/build/app",
-        "/opt/SiYuan/resources/stage/build/desktop",
-    ):
-        if not os.path.isdir(stage_dir):
-            continue
-        try:
-            for html_name in ("index.html", "window.html", "settings.html"):
-                html_path = os.path.join(stage_dir, html_name)
-                if not os.path.isfile(html_path):
-                    continue
-                with open(html_path, "r", encoding="utf-8", errors="replace") as f:
-                    html = f.read()
-                if "hi0-hide-window-controls" not in html and "</head>" in html:
-                    new_html = html.replace("</head>", style_tag, 1)
-                    try:
-                        with open(html_path, "w", encoding="utf-8") as f:
-                            f.write(new_html)
-                    except PermissionError:
-                        subprocess.run(
-                            ["sudo", "tee", html_path],
-                            input=new_html,
-                            text=True,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            timeout=10,
-                        )
-            for fname in os.listdir(stage_dir):
-                if fname.startswith("base.") and fname.endswith(".css"):
-                    css_path = os.path.join(stage_dir, fname)
-                    with open(css_path, "r", encoding="utf-8", errors="replace") as f:
-                        css = f.read()
-                    if "#windowControls" not in css or marker not in css:
-                        new_css = css + rule
-                        try:
-                            with open(css_path, "w", encoding="utf-8") as f:
-                                f.write(new_css)
-                        except PermissionError:
-                            subprocess.run(
-                                ["sudo", "tee", css_path],
-                                input=new_css,
-                                text=True,
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                                timeout=10,
-                            )
-        except Exception:
-            pass
-
-
-def _sync_siyuan_config(
-    is_dark: bool,
-    *,
-    home_dir: str = "/home/guiuser",
-    updated_files: list[str] | None = None,
-) -> None:
-    """Seed SiYuan workspace under /workspace/siyuan with synced theme and hidden duplicate window controls."""
-    ws_dir = os.path.join(WORKSPACE_DIR, "siyuan")
-    try:
-        os.makedirs(os.path.join(ws_dir, "conf"), exist_ok=True)
-        os.makedirs(os.path.join(ws_dir, "data", "snippets"), exist_ok=True)
-        # Seed ~/.config/siyuan/workspace.json so SiYuan skips the first-run Workspace Picker
-        sy_cfg_dir = os.path.join(home_dir, ".config", "siyuan")
-        os.makedirs(sy_cfg_dir, exist_ok=True)
-        ws_json = os.path.join(sy_cfg_dir, "workspace.json")
-        existing_ws: list[str] = []
-        if os.path.isfile(ws_json):
-            try:
-                with open(ws_json, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, list):
-                    existing_ws = [str(x) for x in loaded if isinstance(x, str) and x.strip()]
-            except Exception:
-                existing_ws = []
-        if not existing_ws:
-            with open(ws_json, "w", encoding="utf-8") as f:
-                json.dump([ws_dir], f, indent=2, ensure_ascii=False)
-                f.write("\n")
-            if updated_files is not None:
-                updated_files.append(ws_json)
-        conf_path = os.path.join(ws_dir, "conf", "conf.json")
-        if os.path.isfile(conf_path):
-            try:
-                with open(conf_path, "r", encoding="utf-8") as f:
-                    conf = json.load(f)
-                if isinstance(conf, dict):
-                    appearance = conf.get("appearance")
-                    if not isinstance(appearance, dict):
-                        appearance = {}
-                        conf["appearance"] = appearance
-                    appearance["mode"] = 1 if is_dark else 0
-                    with open(conf_path, "w", encoding="utf-8") as f:
-                        json.dump(conf, f, indent=2, ensure_ascii=False)
-                        f.write("\n")
-                    if updated_files is not None:
-                        updated_files.append(conf_path)
-            except Exception:
-                pass
-        snippets_path = os.path.join(ws_dir, "data", "snippets", "snippets.json")
-        snippets: list[dict] = []
-        if os.path.isfile(snippets_path):
-            try:
-                with open(snippets_path, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, list):
-                    snippets = [s for s in loaded if isinstance(s, dict)]
-            except Exception:
-                snippets = []
-        hi0_snippet = {
-            "id": "hi0-native-chrome",
-            "name": "Hi0 Native Window Chrome",
-            "type": "css",
-            "enabled": True,
-            "content": ".toolbar__window, #minWindow, #maxWindow, #restoreWindow, #closeWindow, .toolbar__window-drag { display: none !important; }",
-        }
-        snippets = [s for s in snippets if s.get("id") != "hi0-native-chrome"]
-        snippets.append(hi0_snippet)
-        with open(snippets_path, "w", encoding="utf-8") as f:
-            json.dump(snippets, f, indent=2, ensure_ascii=False)
-            f.write("\n")
-        if updated_files is not None:
-            updated_files.append(snippets_path)
-    except OSError:
-        pass
-
-
-def _sync_app_themes_and_profiles(mode: str, home_dir: str, updated_files: list[str]) -> None:
-    """Adapt Qt5/Qt6, GIMP, VS Code, Obsidian, Audacity, LibreOffice, and Inkscape to Hi0 Light/Dark chrome."""
-    is_dark = mode == "dark"
-
-    # 1. Qt5 & Qt6 (qt5ct / qt6ct + Hi0 Matte Precision QSS stylesheet)
-    qt_qss_target = os.path.join(home_dir, ".config", "hi0", "qt.qss")
-    _copy_theme_asset(f"qt-{mode}.qss", [qt_qss_target], updated_files)
-    qt_style = "adwaita-dark" if is_dark else "adwaita"
-    qt_icon_theme = "breeze" if os.path.isdir("/usr/share/icons/breeze") else "Adwaita"
-    qtct_body = (
-        "[Appearance]\n"
-        f"style={qt_style}\n"
-        f"icon_theme={qt_icon_theme}\n"
-        "standard_dialogs=gtk3\n"
-        "\n"
-        "[Fonts]\n"
-        'fixed="JetBrains Mono,10,-1,5,50,0,0,0,0,0"\n'
-        'general="Inter,10,-1,5,50,0,0,0,0,0"\n'
-        "\n"
-        "[Interface]\n"
-        f"stylesheets={qt_qss_target}\n"
-    )
-    for qtct_name in ("qt5ct", "qt6ct"):
-        conf_path = os.path.join(home_dir, ".config", qtct_name, f"{qtct_name}.conf")
-        try:
-            os.makedirs(os.path.dirname(conf_path), exist_ok=True)
-            with open(conf_path, "w", encoding="utf-8") as f:
-                f.write(qtct_body)
-            updated_files.append(conf_path)
-        except OSError:
-            pass
-
-    # 2. GIMP 3.0 (sync Light/Dark scheme cleanly + suppress welcome modal, never clobber user settings)
-    gimp_rc = os.path.join(home_dir, ".config", "GIMP", "3.0", "gimprc")
-    try:
-        os.makedirs(os.path.dirname(gimp_rc), exist_ok=True)
-        existing_rc = ""
-        if os.path.isfile(gimp_rc):
-            with open(gimp_rc, "r", encoding="utf-8", errors="ignore") as f:
-                existing_rc = f.read()
-        managed_keys = {
-            "theme": '(theme "Default")',
-            "theme-color-scheme": f"(theme-color-scheme {'dark' if is_dark else 'light'})",
-            "show-welcome-dialog": "(show-welcome-dialog no)",
-        }
-        lines = [
-            ln for ln in existing_rc.splitlines()
-            if not any(ln.strip().startswith(f"({k} ") for k in managed_keys)
-        ]
-        # Remove trailing "# end of gimprc" so we re-append cleanly
-        lines = [ln for ln in lines if ln.strip() != "# end of gimprc"]
-        lines.extend(managed_keys.values())
-        lines.append("# end of gimprc")
-        with open(gimp_rc, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-        updated_files.append(gimp_rc)
-    except OSError:
-        pass
-
-    # 3. VS Code (native titlebar so no duplicate Electron chrome, compact menu, synced Dark/Light Modern theme)
-    vscode_settings = os.path.join(home_dir, ".config", "Code", "User", "settings.json")
-    try:
-        os.makedirs(os.path.dirname(vscode_settings), exist_ok=True)
-        data: dict = {}
-        if os.path.isfile(vscode_settings):
-            try:
-                with open(vscode_settings, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    data = loaded
-            except Exception:
-                data = {}
-        data.setdefault("window.titleBarStyle", "native")
-        # On Linux with native titleBarStyle, VS Code silently coerces "compact" back to "classic",
-        # rendering a redundant GTK menu bar row stacked above the Command Center bar. "toggle" hides
-        # the extra GTK menu bar by default (Alt still reveals it on demand).
-        if data.get("window.titleBarStyle") == "native" and data.get("window.menuBarVisibility") in (None, "compact"):
-            data["window.menuBarVisibility"] = "toggle"
-        else:
-            data.setdefault("window.menuBarVisibility", "toggle")
-        data.setdefault("workbench.startupEditor", "none")
-        data.setdefault("workbench.secondarySideBar.defaultVisibility", "hidden")
-        data.setdefault("security.workspace.trust.enabled", False)
-        data["workbench.colorTheme"] = "Default Dark Modern" if is_dark else "Default Light Modern"
-        with open(vscode_settings, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-            f.write("\n")
-        updated_files.append(vscode_settings)
-    except OSError:
-        pass
-
-    # 3b. Obsidian (only when Obsidian is installed or its vault already exists — never pollute fresh Space)
-    if (
-        _is_binary_available("obsidian")
-        or os.path.isdir("/opt/Obsidian")
-        or os.path.isdir(os.path.join(WORKSPACE_DIR, "notes", ".obsidian"))
-    ):
-        _sync_obsidian_config(is_dark, home_dir=home_dir, updated_files=updated_files)
-
-    # 3c. SiYuan (only when SiYuan is installed or its workspace already exists — never pollute fresh Space)
-    if os.path.isfile("/opt/SiYuan/siyuan") or os.path.isdir(os.path.join(WORKSPACE_DIR, "siyuan")):
-        _sync_siyuan_config(is_dark, updated_files=updated_files)
-
-    # 4. Audacity (suppress What's New splash + sync dark/light theme)
-    audacity_cfg = os.path.join(home_dir, ".config", "audacity", "audacity.cfg")
-    try:
-        os.makedirs(os.path.dirname(audacity_cfg), exist_ok=True)
-        if not os.path.isfile(audacity_cfg):
-            with open(audacity_cfg, "w", encoding="utf-8") as f:
-                f.write(
-                    "NewPrefsInitialized=1\n"
-                    "[GUI]\n"
-                    "ShowSplashScreen=0\n"
-                    f"Theme={'dark' if is_dark else 'light'}\n"
-                )
-        else:
-            with open(audacity_cfg, "r", encoding="utf-8", errors="ignore") as f:
-                raw = f.read()
-            raw = re.sub(r"(?m)^Theme=.*$", f"Theme={'dark' if is_dark else 'light'}", raw)
-            if "ShowSplashScreen=" not in raw:
-                raw += "\n[GUI]\nShowSplashScreen=0\n"
-            with open(audacity_cfg, "w", encoding="utf-8") as f:
-                f.write(raw)
-        updated_files.append(audacity_cfg)
-    except OSError:
-        pass
-
-    # 5. LibreOffice (seed first-run defaults only when absent: skip Tip-of-the-Day, Impress Template modal, & Non-standard format warning)
-    lo_xcu = os.path.join(home_dir, ".config", "libreoffice", "4", "user", "registrymodifications.xcu")
-    try:
-        if not os.path.isfile(lo_xcu):
-            os.makedirs(os.path.dirname(lo_xcu), exist_ok=True)
-            with open(lo_xcu, "w", encoding="utf-8") as f:
-                f.write(
-                    '<?xml version="1.0" encoding="UTF-8"?>\n'
-                    '<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema">\n'
-                    '<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="ShowTipOfTheDay" oor:op="fuse"><value>false</value></prop></item>\n'
-                    '<item oor:path="/org.openoffice.Office.Common/Save/Document"><prop oor:name="WarnAlienFormat" oor:op="fuse"><value>false</value></prop></item>\n'
-                    '<item oor:path="/org.openoffice.Office.Impress/Misc/Start"><prop oor:name="ShowTemplateDialog" oor:op="fuse"><value>false</value></prop></item>\n'
-                    '</oor:items>\n'
-                )
-            updated_files.append(lo_xcu)
-    except OSError:
-        pass
-
-
-    # 6. Inkscape 1.4 (skip Quick Setup boot dialog + sync dark/light theme cleanly)
-    inkscape_prefs = os.path.join(home_dir, ".config", "inkscape", "preferences.xml")
-    try:
-        os.makedirs(os.path.dirname(inkscape_prefs), exist_ok=True)
-        dark_val = "1" if is_dark else "0"
-        if not os.path.isfile(inkscape_prefs):
-            with open(inkscape_prefs, "w", encoding="utf-8") as f:
-                f.write(
-                    '<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n'
-                    '<inkscape version="1">\n'
-                    '  <group id="options">\n'
-                    '    <group id="boot" enabled="0" shownVer="1.4" />\n'
-                    '  </group>\n'
-                    '  <group id="theme"\n'
-                    '    defaultGtkTheme="Adwaita"\n'
-                    '    defaultIconTheme="Adwaita"\n'
-                    f'    preferDarkTheme="{dark_val}"\n'
-                    f'    darkTheme="{dark_val}"\n'
-                    f'    defaultPreferDarkTheme="{dark_val}" />\n'
-                    '</inkscape>\n'
-                )
-            updated_files.append(inkscape_prefs)
-        else:
-            with open(inkscape_prefs, "r", encoding="utf-8", errors="ignore") as f:
-                raw_xml = f.read()
-            raw_xml = re.sub(r'preferDarkTheme="[01]"', f'preferDarkTheme="{dark_val}"', raw_xml)
-            raw_xml = re.sub(r'darkTheme="[01]"', f'darkTheme="{dark_val}"', raw_xml)
-            raw_xml = re.sub(r'defaultPreferDarkTheme="[01]"', f'defaultPreferDarkTheme="{dark_val}"', raw_xml)
-            if 'id="boot"' not in raw_xml and '<group id="options"' in raw_xml:
-                raw_xml = raw_xml.replace('<group id="options">', '<group id="options">\n    <group id="boot" enabled="0" shownVer="1.4" />', 1)
-            elif 'id="boot"' in raw_xml:
-                raw_xml = re.sub(r'<group[^>]*id="boot"[^>]*/>', '<group id="boot" enabled="0" shownVer="1.4" />', raw_xml)
-            with open(inkscape_prefs, "w", encoding="utf-8") as f:
-                f.write(raw_xml)
-            updated_files.append(inkscape_prefs)
-    except OSError:
-        pass
-
-
-def apply_theme(mode: str) -> dict:
-    """Sync host Light/Dark mode into GTK3, GTK4, Qt5/Qt6, Foot PTY terminal, gsettings, live Chromium CDP pages, and adapted apps."""
-    global CURRENT_THEME
-    normalized = "light" if str(mode).strip().lower() == "light" else "dark"
-    prefer_dark = normalized == "dark"
-    CURRENT_THEME = normalized
-    home_dir = "/home/guiuser" if os.path.isdir("/home/guiuser") else os.path.expanduser("~")
-    updated_files: list[str] = []
-    ini_targets = [
-        os.path.join(home_dir, ".config", "gtk-3.0", "settings.ini"),
-        os.path.join(home_dir, ".config", "gtk-4.0", "settings.ini"),
-    ]
-    gtk4_css_targets = [os.path.join(home_dir, ".config", "gtk-4.0", "gtk.css")]
-    gtk3_css_targets = [os.path.join(home_dir, ".config", "gtk-3.0", "gtk.css")]
-    foot_ini_targets = [os.path.join(home_dir, ".config", "foot", "foot.ini")]
-    if os.path.isdir("/home/guiuser"):
-        ini_targets.extend([
-            "/etc/gtk-3.0/settings.ini",
-            "/etc/gtk-4.0/settings.ini",
-            "/root/.config/gtk-3.0/settings.ini",
-            "/root/.config/gtk-4.0/settings.ini",
-        ])
-        gtk4_css_targets.extend(["/etc/gtk-4.0/gtk.css", "/root/.config/gtk-4.0/gtk.css"])
-        gtk3_css_targets.extend(["/etc/gtk-3.0/gtk.css", "/root/.config/gtk-3.0/gtk.css"])
-        foot_ini_targets.append("/etc/xdg/foot/foot.ini")
-    for target in ini_targets:
-        try:
-            _update_gtk_ini_dark(target, prefer_dark)
-            updated_files.append(target)
-        except OSError:
-            pass
-    _copy_theme_asset(f"gtk-4.0-{normalized}.css", gtk4_css_targets, updated_files)
-    _copy_theme_asset(f"gtk-{normalized}.css", gtk3_css_targets, updated_files)
-    _copy_theme_asset(f"foot-{normalized}.ini", foot_ini_targets, updated_files)
-    _sync_app_themes_and_profiles(normalized, home_dir, updated_files)
-    # Live-switch running Foot PTY terminal instances safely:
-    # 1. Always broadcast XTerm OSC 4/10/11/12/17/19 to running Foot child PTYs (works on Debian Trixie Foot 1.21.0+).
-    # 2. Only send SIGUSR1/SIGUSR2 when foot >= 1.23.1 AND config declares [colors2]/[colors-light] (sending USR1/USR2 to Foot 1.21 kills it).
-    foot_ptys_synced = _sync_foot_ptys_osc(normalized, home_dir)
-    foot_sigusr_ok = False
-    if shutil.which("pkill") and _foot_supports_sigusr_theme_switch(foot_ini_targets[0]):
-        try:
-            sig = "-USR1" if prefer_dark else "-USR2"
-            proc = subprocess.run(["pkill", sig, "-x", "foot"], capture_output=True, timeout=2.0)
-            foot_sigusr_ok = proc.returncode == 0
-        except Exception:
-            foot_sigusr_ok = False
-    foot_signaled = foot_ptys_synced > 0 or foot_sigusr_ok
-    marker_path = os.path.join(home_dir, ".config", "hi0", "theme")
-    try:
-        os.makedirs(os.path.dirname(marker_path), exist_ok=True)
-        with open(marker_path, "w", encoding="utf-8") as f:
-            f.write(normalized + "\n")
-        updated_files.append(marker_path)
-    except OSError:
-        pass
-    gsettings_ok = False
-    if shutil.which("gsettings"):
-        scheme = "prefer-dark" if prefer_dark else "default"
-        gtk_theme = "Adwaita-dark" if prefer_dark else "Adwaita"
-        try:
-            proc = subprocess.run(
-                ["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", scheme],
-                env=_gui_env(),
-                capture_output=True,
-                text=True,
-                timeout=3.0,
-            )
-            subprocess.run(
-                ["gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", gtk_theme],
-                env=_gui_env(),
-                capture_output=True,
-                text=True,
-                timeout=3.0,
-            )
-            gsettings_ok = proc.returncode == 0
-        except Exception:
-            gsettings_ok = False
-    cdp_pages_synced = _sync_chromium_color_scheme(normalized)
-    return {
-        "ok": True,
-        "theme": normalized,
-        "gsettingsSynced": gsettings_ok,
-        "footSignaled": foot_signaled,
-        "footPtysSynced": foot_ptys_synced,
-        "cdpPagesSynced": cdp_pages_synced,
-        "updatedFiles": updated_files,
-    }
+from hi0_guest.theme_sync import (
+    _apply_chromium_color_scheme_to_target,
+    _copy_theme_asset,
+    _discover_foot_ptys,
+    _foot_supports_sigusr_theme_switch,
+    _parse_foot_osc_palette,
+    _patch_siyuan_native_frame,
+    _resolve_theme_asset,
+    _sync_app_themes_and_profiles,
+    _sync_chromium_color_scheme,
+    _sync_chromium_color_scheme_async,
+    _sync_foot_ptys_osc,
+    _sync_obsidian_config,
+    _sync_siyuan_config,
+    _update_gtk_ini_dark,
+    apply_theme,
+)
 
 
 def _discover_python_venvs() -> list[dict]:
@@ -5261,11 +3213,19 @@ def manage_python_packages(action: str, packages: list[str]) -> dict:
 def status_payload() -> dict:
     reap_retired_procs()
     entries, by_id = _resolve_all_apps()
-    chromium_running, _ = is_running("chromium", meta=by_id.get("chromium"))
+    use_shared_scan = is_running is _DEFAULT_IS_RUNNING_FN
+    shared_comms = _scan_running_gui_comms() if use_shared_scan else None
+    if use_shared_scan:
+        chromium_running, _ = is_running("chromium", meta=by_id.get("chromium"), running_comms=shared_comms)
+    else:
+        chromium_running, _ = is_running("chromium", meta=by_id.get("chromium"))
     apps = []
     for meta in entries:
         app_id = str(meta["id"])
-        running, pid = is_running(app_id, meta=meta)
+        if use_shared_scan:
+            running, pid = is_running(app_id, meta=meta, running_comms=shared_comms)
+        else:
+            running, pid = is_running(app_id, meta=meta)
         item: dict = {
             "id": app_id,
             "title": str(meta.get("title") or app_id),
@@ -5328,991 +3288,30 @@ def set_clipboard(text: str) -> dict:
         return {"ok": False, "error": str(err)}
 
 
-_ATSPI_REVERSE_DNS_TLDS = frozenset(
-    {"org", "com", "net", "io", "app", "de", "uk", "md", "eu", "fr", "ch", "edu", "gov"}
+from hi0_guest.atspi_bridge import (
+    AtspiBridge,
+    _ATSPI_ALIAS_GROUPS,
+    _ATSPI_REVERSE_DNS_TLDS,
+    _atspi_app_matches,
+    _atspi_candidate_tokens,
+    _atspi_title_matches,
+    _normalize_atspi_title,
+    _normalize_atspi_token,
+    _strip_atspi_suffixes,
 )
-
-_ATSPI_ALIAS_GROUPS: tuple[frozenset[str], ...] = (
-    frozenset(
-        {
-            "libreoffice",
-            "libreofficewriter",
-            "libreofficecalc",
-            "libreofficeimpress",
-            "libreofficedraw",
-            "libreofficestartcenter",
-            "soffice",
-            "sofficebin",
-            "swriter",
-            "scalc",
-            "simpress",
-            "sdraw",
-        }
-    ),
-    frozenset({"gnome2048", "twentyfortyeight", "gnometwentyfortyeight", "2048"}),
-    frozenset({"dbeaver", "dbeaverce", "java", "swt"}),
-    frozenset({"aisleriot", "sol", "solitaire"}),
-    frozenset({"gimp", "gnugimp"}),
-    frozenset({"gnometexteditor", "texteditor"}),
-    frozenset({"gnomesystemmonitor", "systemmonitor"}),
-    frozenset({"gnomecalculator", "calculator", "galculator"}),
-    frozenset({"gnomemines", "mines"}),
-    frozenset({"fileroller", "archivemanager"}),
-    frozenset({"papers", "evince", "documentviewer"}),
-    frozenset({"eog", "eyeofgnome", "imageviewer"}),
-    frozenset({"nautilus", "files"}),
-    frozenset({"xournalpp", "xournal"}),
-    frozenset({"thunderbird", "thunderbirdesr"}),
-    frozenset({"zotero", "zoterobin"}),
-    frozenset({"keepassxc", "keepass"}),
-    frozenset({"sqlitebrowser", "dbbrowserforsqlite"}),
+from hi0_guest.dev_ports import (
+    DEV_TUNNEL_IDLE_TIMEOUT_SEC,
+    PROC_NET_TCP_PATHS,
+    _DEV_PORT_RESERVED,
+    _is_allowed_dev_port,
+    _lookup_loopback_peer_uid,
+    _map_inodes_to_processes,
+    _parse_proc_net_listen_inodes,
+    _relay_bidirectional_sockets,
+    _resolve_blocked_local_uids,
+    _slugify_dev_alias,
+    discover_dev_ports,
 )
-
-
-def _strip_atspi_suffixes(clean: str) -> str:
-    s = clean.strip().lower()
-    for ext in (".desktop", ".bin", ".real", ".exe"):
-        if s.endswith(ext):
-            s = s[: -len(ext)]
-    # Strip trailing dotted version suffixes (e.g. gimp-3.0, gimp-2.10) or short major versions (-3, -4),
-    # while preserving 4-digit app names like gnome-2048.
-    s = re.sub(r"(?:[-_\s]+v?\d+(?:\.\d+)+|[-_\s]+v?\d{1,2})$", "", s)
-    for flavor in ("-esr", "-ce", "-gtk", "-qt", "-wayland"):
-        if s.endswith(flavor) and len(s) > len(flavor) + 1:
-            s = s[: -len(flavor)]
-    return s
-
-
-def _normalize_atspi_token(raw: str) -> str:
-    clean = (raw or "").strip().lower()
-    if clean.endswith(".desktop"):
-        clean = clean[:-8]
-    # For reverse-DNS app IDs (e.g. org.gimp.GIMP, org.gnome.TwentyFortyEight), prefer the last segment.
-    parts = [p for p in clean.split(".") if p]
-    if len(parts) >= 2 and parts[0] in _ATSPI_REVERSE_DNS_TLDS:
-        clean = parts[-1]
-    clean = _strip_atspi_suffixes(clean)
-    return re.sub(r"[^a-z0-9]+", "", clean)
-
-
-def _atspi_candidate_tokens(raw: str) -> set[str]:
-    clean = (raw or "").strip().lower()
-    if not clean:
-        return set()
-    if clean.endswith(".desktop"):
-        clean = clean[:-8]
-    tokens: set[str] = set()
-    primary = _normalize_atspi_token(clean)
-    if primary:
-        tokens.add(primary)
-    stripped_full = _strip_atspi_suffixes(clean)
-    stripped_alnum = re.sub(r"[^a-z0-9]+", "", stripped_full)
-    if stripped_alnum:
-        tokens.add(stripped_alnum)
-    raw_alnum = re.sub(r"[^a-z0-9]+", "", clean)
-    if raw_alnum:
-        tokens.add(raw_alnum)
-    parts = [p for p in clean.split(".") if p]
-    if len(parts) >= 2 and parts[0] in _ATSPI_REVERSE_DNS_TLDS:
-        post_tld = re.sub(r"[^a-z0-9]+", "", "".join(parts[1:]))
-        if post_tld:
-            tokens.add(post_tld)
-        last_seg = re.sub(r"[^a-z0-9]+", "", _strip_atspi_suffixes(parts[-1]))
-        if last_seg:
-            tokens.add(last_seg)
-    if "-" in stripped_full:
-        head = re.sub(r"[^a-z0-9]+", "", stripped_full.split("-", 1)[0])
-        if head == "libreoffice":
-            tokens.add(head)
-    return tokens
-
-
-def _atspi_app_matches(filter_raw: str, app_name_raw: str) -> bool:
-    needle = (filter_raw or "").strip().lower()
-    app_lower = (app_name_raw or "").strip().lower()
-    if not needle:
-        return True
-    if not app_lower:
-        return False
-    if needle == app_lower:
-        return True
-    f_tokens = _atspi_candidate_tokens(filter_raw)
-    a_tokens = _atspi_candidate_tokens(app_name_raw)
-    if not f_tokens or not a_tokens:
-        return False
-    if f_tokens & a_tokens:
-        return True
-    for group in _ATSPI_ALIAS_GROUPS:
-        if (f_tokens & group) and (a_tokens & group):
-            return True
-    for ft in f_tokens:
-        for at in a_tokens:
-            if min(len(ft), len(at)) >= 4 and (ft in at or at in ft):
-                return True
-    return False
-
-
-def _normalize_atspi_title(raw: str) -> str:
-    clean = (raw or "").strip().lower()
-    if not clean:
-        return ""
-    clean = re.sub(r"[\u2010-\u2015\u2212\-—–•·|]+", " ", clean)
-    return re.sub(r"\s+", " ", clean).strip()
-
-
-def _atspi_title_matches(title_filter: str, win_title: str) -> bool:
-    tf = _normalize_atspi_title(title_filter)
-    if not tf:
-        return True
-    wt = _normalize_atspi_title(win_title)
-    if not wt:
-        return False
-    return tf in wt or wt in tf
-
-
-class AtspiBridge:
-    """Thread-safe lazy AT-SPI2 semantic tree observer & action executor."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._atspi = None
-
-    def _lib(self):
-        if self._atspi is not None:
-            return self._atspi
-        import gi
-        gi.require_version("Atspi", "2.0")
-        from gi.repository import Atspi
-        self._atspi = Atspi
-        return Atspi
-
-    def _safe_rect(self, acc, coord_type) -> dict | None:
-        try:
-            Atspi = self._lib()
-            comp = acc.get_component_iface()
-            if comp is None:
-                return None
-            ext = Atspi.Component.get_extents(comp, coord_type)
-            x, y, w, h = int(ext.x), int(ext.y), int(ext.width), int(ext.height)
-            # GTK4/Wayland AT-SPI2 emits INT32_MIN (-2147483648) when a widget has no mapped extents
-            if x <= -1_000_000_000 or y <= -1_000_000_000 or w < 0 or h < 0:
-                return None
-            return {"x": x, "y": y, "width": w, "height": h}
-        except Exception:
-            return None
-
-    def _safe_text(self, acc) -> str:
-        try:
-            Atspi = self._lib()
-            ti = acc.get_text_iface()
-            if ti is None:
-                return ""
-            count = Atspi.Text.get_character_count(ti)
-            if count <= 0:
-                return ""
-            return str(Atspi.Text.get_text(ti, 0, min(count, 2000)))
-        except Exception:
-            return ""
-
-    def _safe_actions(self, acc) -> list[str]:
-        out: list[str] = []
-        try:
-            Atspi = self._lib()
-            ai = acc.get_action_iface()
-            if ai is None:
-                return out
-            n = Atspi.Action.get_n_actions(ai)
-            for i in range(n):
-                nm = Atspi.Action.get_action_name(ai, i)
-                out.append(str(nm or f"action_{i}"))
-        except Exception:
-            pass
-        return out
-
-    def _safe_states(self, acc) -> list[str]:
-        out: list[str] = []
-        try:
-            ss = acc.get_state_set()
-            if ss is None:
-                return out
-            for s in ss.get_states():
-                out.append(str(s.value_nick))
-        except Exception:
-            pass
-        return out
-
-    def _safe_labelled_by_name(self, acc) -> str:
-        """Resolve GTK3/ATK ATK_RELATION_LABELLED_BY text when a control's own accessible name is empty."""
-        try:
-            Atspi = self._lib()
-            rels = acc.get_relation_set()
-            if not rels:
-                return ""
-            parts: list[str] = []
-            for rel in rels:
-                if rel is None:
-                    continue
-                try:
-                    if rel.get_relation_type() != Atspi.RelationType.LABELLED_BY:
-                        continue
-                    n_targets = rel.get_n_targets()
-                except Exception:
-                    continue
-                for ti in range(min(int(n_targets or 0), 4)):
-                    try:
-                        target = rel.get_target(ti)
-                        if target is None:
-                            continue
-                        tname = str(target.get_name() or "").strip()
-                        if not tname:
-                            tname = self._safe_text(target).strip()
-                        tname = tname.rstrip(":").strip()
-                        if tname and tname not in parts:
-                            parts.append(tname)
-                    except Exception:
-                        continue
-            return " ".join(parts).strip()
-        except Exception:
-            return ""
-
-    def _safe_child_label_name(self, acc, depth: int = 0) -> str:
-        """Extract visible label text nested inside GTK3 buttons/toggles/menu items when own name is empty."""
-        if depth > 2:
-            return ""
-        try:
-            cnt = int(acc.get_child_count() or 0)
-        except Exception:
-            return ""
-        parts: list[str] = []
-        for ci in range(min(cnt, 6)):
-            try:
-                ch = acc.get_child_at_index(ci)
-                if ch is None:
-                    continue
-                crole = str(ch.get_role_name() or "").lower()
-                if crole in ("label", "text", "accel label", "static"):
-                    cname = str(ch.get_name() or "").strip() or self._safe_text(ch).strip()
-                    if cname and cname not in parts:
-                        parts.append(cname)
-                elif depth < 2 and crole in ("panel", "filler", "box", "frame", "grouping"):
-                    nested = self._safe_child_label_name(ch, depth + 1)
-                    if nested and nested not in parts:
-                        parts.append(nested)
-            except Exception:
-                continue
-        return " ".join(parts).strip()
-
-    def _safe_value(self, acc, role: str = "") -> dict | None:
-        if role not in ("spin button", "slider", "dial", "progress bar", "scroll bar"):
-            return None
-        try:
-            Atspi = self._lib()
-            vi = acc.get_value_iface()
-            if vi is None:
-                return None
-            cur = float(Atspi.Value.get_current_value(vi))
-            if not math.isfinite(cur):
-                return None
-            info: dict[str, float] = {"value": round(cur, 4)}
-            try:
-                lo = float(Atspi.Value.get_minimum_value(vi))
-                hi = float(Atspi.Value.get_maximum_value(vi))
-                if math.isfinite(lo) and math.isfinite(hi) and hi >= lo:
-                    info["minValue"] = round(lo, 4)
-                    info["maxValue"] = round(hi, 4)
-            except Exception:
-                pass
-            return info
-        except Exception:
-            return None
-
-    def list_apps(self) -> list[dict]:
-        with self._lock:
-            Atspi = self._lib()
-            desktop = Atspi.get_desktop(0)
-            apps: list[dict] = []
-            for i in range(desktop.get_child_count()):
-                app = desktop.get_child_at_index(i)
-                if app is None:
-                    continue
-                wins: list[dict] = []
-                for j in range(app.get_child_count()):
-                    win = app.get_child_at_index(j)
-                    if win is None:
-                        continue
-                    wins.append(
-                        {
-                            "index": j,
-                            "name": str(win.get_name() or ""),
-                            "role": str(win.get_role_name() or ""),
-                            "bounds": self._safe_rect(win, Atspi.CoordType.WINDOW),
-                        }
-                    )
-                pid = None
-                try:
-                    pid = int(app.get_process_id())
-                except Exception:
-                    pass
-                apps.append(
-                    {
-                        "index": i,
-                        "name": str(app.get_name() or ""),
-                        "pid": pid,
-                        "windows": wins,
-                    }
-                )
-            return apps
-
-    def observe(
-        self,
-        app_filter: str | None = None,
-        window_title: str | None = None,
-        max_nodes: int = 80,
-        pid: int | None = None,
-        query: str | None = None,
-    ) -> dict:
-        with self._lock:
-            Atspi = self._lib()
-            desktop = Atspi.get_desktop(0)
-            needle = (app_filter or "").strip()
-            title_needle = (window_title or "").strip()
-            query_needle = (query or "").strip().lower()
-            limit = max(1, min(int(max_nodes), 240))
-            max_visited = 3200
-            visited = 0
-            target_pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
-
-            target_apps = []
-            if target_pid is not None:
-                for i in range(desktop.get_child_count()):
-                    app = desktop.get_child_at_index(i)
-                    if app is None:
-                        continue
-                    try:
-                        app_pid = int(app.get_process_id())
-                    except Exception:
-                        app_pid = None
-                    if app_pid == target_pid:
-                        target_apps.append((i, app, str(app.get_name() or "")))
-
-            if not target_apps:
-                for i in range(desktop.get_child_count()):
-                    app = desktop.get_child_at_index(i)
-                    if app is None:
-                        continue
-                    app_name = str(app.get_name() or "")
-                    if needle and not _atspi_app_matches(needle, app_name):
-                        continue
-                    target_apps.append((i, app, app_name))
-
-            # Fallback: if app_filter missed due to Wayland appId vs AT-SPI app name mismatch, match by window_title
-            if not target_apps and title_needle:
-                for i in range(desktop.get_child_count()):
-                    app = desktop.get_child_at_index(i)
-                    if app is None:
-                        continue
-                    app_name = str(app.get_name() or "")
-                    for wi in range(app.get_child_count()):
-                        win = app.get_child_at_index(wi)
-                        if win is None:
-                            continue
-                        if _atspi_title_matches(title_needle, str(win.get_name() or "")):
-                            target_apps.append((i, app, app_name))
-                            break
-
-            if not target_apps:
-                return {"appName": app_filter or "", "windowTitle": window_title or "", "windowBounds": None, "nodes": []}
-
-            interactive_roles = {
-                "push button",
-                "toggle button",
-                "menu button",
-                "menu item",
-                "check menu item",
-                "radio menu item",
-                "menu",
-                "menu bar",
-                "check box",
-                "radio button",
-                "text",
-                "entry",
-                "search box",
-                "password text",
-                "document text",
-                "document web",
-                "paragraph",
-                "combo box",
-                "spin button",
-                "slider",
-                "page tab",
-                "page tab list",
-                "link",
-                "list",
-                "list box",
-                "list item",
-                "table",
-                "tree table",
-                "table cell",
-                "tree item",
-                "row",
-                "column header",
-                "terminal",
-                "icon",
-                "label",
-                "heading",
-                "tool bar",
-                "scroll bar",
-                "status bar",
-            }
-
-            nodes: list[dict] = []
-            low_priority_nodes: list[dict] = []
-            hidden_query_matches: list[dict] = []
-            truncated_reasons: set[str] = set()
-            picked_app = ""
-            picked_win = ""
-            picked_bounds = None
-
-            from collections import deque
-
-            def _has_mapped_bounds(rect: dict | None) -> bool:
-                return bool(
-                    rect
-                    and rect.get("width", 0) > 0
-                    and rect.get("height", 0) > 0
-                    and rect.get("x", -1_000_000_000) > -1_000_000
-                    and rect.get("y", -1_000_000_000) > -1_000_000
-                )
-
-            def _is_closed_menu_container(role_str: str, st_set: set[str], acc_obj) -> bool:
-                """Detect collapsed GTK3/LibreOffice/GIMP menu subtrees so they don't flood observe()."""
-                if role_str not in ("menu", "popup menu"):
-                    return False
-                if "expanded" in st_set or "selected" in st_set:
-                    return False
-                # A menubar item like "File" itself has role="menu" and state="showing",
-                # while its submenu children ("New", "Open", ...) are NOT "showing" until opened.
-                try:
-                    c_count = acc_obj.get_child_count()
-                    if c_count <= 0:
-                        return False
-                    for probe_idx in range(min(c_count, 5)):
-                        probe_child = acc_obj.get_child_at_index(probe_idx)
-                        if probe_child is None:
-                            continue
-                        pst = set(self._safe_states(probe_child))
-                        if "showing" in pst:
-                            return False
-                        prect = self._safe_rect(probe_child, Atspi.CoordType.WINDOW)
-                        if _has_mapped_bounds(prect):
-                            return False
-                    return True
-                except Exception:
-                    return False
-
-            def walk_bfs(root_win, root_path: list[int]) -> None:
-                nonlocal visited
-                # Use breadth-first traversal so menubar headers, toolbars, sidebars, dialog inputs,
-                # and action buttons are discovered evenly instead of one deep menu/list starving maxNodes.
-                queue = deque([(root_win, root_path, 1)])
-                while queue and visited < max_visited:
-                    if len(nodes) >= limit:
-                        truncated_reasons.add("node_limit")
-                        break
-                    acc, path, depth = queue.popleft()
-                    if depth > 32:
-                        truncated_reasons.add("depth_cap")
-                        continue
-                    visited += 1
-                    try:
-                        states = self._safe_states(acc)
-                        state_set = set(states)
-                        if "defunct" in state_set:
-                            continue
-                        role = str(acc.get_role_name() or "")
-                    except Exception:
-                        continue
-
-                    is_visible_state = "showing" in state_set or "visible" in state_set
-                    # Fast-prune unshown non-interactive containers during unfiltered observe
-                    if not query_needle and not is_visible_state:
-                        try:
-                            cnt = acc.get_child_count()
-                        except Exception:
-                            cnt = 0
-                        for ci in range(min(cnt, 120)):
-                            ch = acc.get_child_at_index(ci)
-                            if ch is not None:
-                                queue.append((ch, [*path, ci], depth + 1))
-                        continue
-
-                    try:
-                        name = str(acc.get_name() or "")
-                        if not name.strip() and role in (
-                            "spin button",
-                            "slider",
-                            "text",
-                            "entry",
-                            "combo box",
-                            "check box",
-                            "radio button",
-                            "toggle button",
-                            "push button",
-                            "menu button",
-                            "menu item",
-                            "search box",
-                            "password text",
-                        ):
-                            name = self._safe_labelled_by_name(acc)
-                        if not name.strip() and role in (
-                            "push button",
-                            "toggle button",
-                            "menu button",
-                            "check box",
-                            "radio button",
-                            "menu item",
-                            "check menu item",
-                            "radio menu item",
-                            "page tab",
-                        ):
-                            name = self._safe_child_label_name(acc)
-                        actions = self._safe_actions(acc)
-                        text = self._safe_text(acc)
-                        bounds = self._safe_rect(acc, Atspi.CoordType.WINDOW)
-                        # Under pure Wayland, SCREEN extents are unused (Hi0 fuses WINDOW bounds
-                        # with ShadowCompositor origin), saving one synchronous D-Bus IPC per node.
-                        screen_bounds = None
-                    except Exception:
-                        continue
-
-                    mapped = _has_mapped_bounds(bounds)
-                    is_showing = "showing" in state_set or (mapped and "visible" in state_set)
-                    is_meaningful = (
-                        role in interactive_roles
-                        or len(actions) > 0
-                        or "editable" in state_set
-                        or "focusable" in state_set
-                        or (depth <= 2 and (name or text))
-                    )
-                    # Drop empty container wrappers that carry no name, text, action, or editable/focusable capability
-                    has_content = bool(
-                        name.strip()
-                        or text.strip()
-                        or actions
-                        or "editable" in state_set
-                        or "focusable" in state_set
-                        or role in ("text", "entry", "terminal", "document text", "push button", "toggle button")
-                    )
-
-                    if is_meaningful and has_content:
-                        desc = str(acc.get_description() or "")
-                        if not name.strip() and desc.strip() and role in (
-                            "push button",
-                            "toggle button",
-                            "menu button",
-                            "check box",
-                            "radio button",
-                            "spin button",
-                            "slider",
-                            "combo box",
-                        ):
-                            first_line = desc.strip().splitlines()[0].strip()
-                            if 0 < len(first_line) <= 64:
-                                name = first_line
-                        val_info = self._safe_value(acc, role)
-                        enriched_actions = list(actions)
-                        if "editable" in state_set and "set_text" not in enriched_actions:
-                            enriched_actions.append("set_text")
-                        if val_info and "set_value" not in enriched_actions:
-                            enriched_actions.append("set_value")
-                        if query_needle:
-                            if query_needle in f"{role} {name} {text} {desc}".lower():
-                                rec = {
-                                    "path": path,
-                                    "role": role,
-                                    "name": name,
-                                    "description": desc,
-                                    "text": text,
-                                    "actions": enriched_actions,
-                                    "states": states[:12],
-                                    "bounds": bounds,
-                                    "screenBounds": screen_bounds,
-                                }
-                                if val_info:
-                                    rec.update(val_info)
-                                if is_showing:
-                                    nodes.append(rec)
-                                elif len(hidden_query_matches) < limit:
-                                    hidden_query_matches.append(rec)
-                        elif is_showing:
-                            rec = {
-                                "path": path,
-                                "role": role,
-                                "name": name,
-                                "description": desc,
-                                "text": text,
-                                "actions": enriched_actions,
-                                "states": states[:12],
-                                "bounds": bounds,
-                                "screenBounds": screen_bounds,
-                            }
-                            if val_info:
-                                rec.update(val_info)
-                            # Defer completely unnamed toolbar/icon buttons so they never starve
-                            # real labeled dialog controls, buttons (OK/Cancel), or menu items.
-                            is_nameless_button = (
-                                role in ("push button", "toggle button", "menu button", "icon")
-                                and not name.strip()
-                                and not text.strip()
-                                and not desc.strip()
-                            )
-                            if is_nameless_button:
-                                if len(low_priority_nodes) < limit:
-                                    low_priority_nodes.append(rec)
-                            else:
-                                nodes.append(rec)
-
-                    # Skip descending into collapsed menus during unfiltered observe so closed submenus
-                    # (e.g. LibreOffice File->New->... with 300+ unmapped enabled items) never drown out the UI.
-                    if not query_needle and _is_closed_menu_container(role, state_set, acc):
-                        truncated_reasons.add("collapsed_menu_skipped")
-                        continue
-
-                    try:
-                        cnt = acc.get_child_count()
-                    except Exception:
-                        cnt = 0
-                    if cnt > 120:
-                        truncated_reasons.add("child_cap")
-                    for ci in range(min(cnt, 120)):
-                        ch = acc.get_child_at_index(ci)
-                        if ch is not None:
-                            queue.append((ch, [*path, ci], depth + 1))
-                if queue and visited >= max_visited:
-                    truncated_reasons.add("visit_budget")
-
-            all_windows: list[tuple[int, int, str, object, str]] = []
-            matched_windows: list[tuple[int, int, str, object, str]] = []
-            for app_idx, app, app_name in target_apps:
-                for wi in range(app.get_child_count()):
-                    win = app.get_child_at_index(wi)
-                    if win is None:
-                        continue
-                    wtitle = str(win.get_name() or "")
-                    entry = (app_idx, wi, app_name, win, wtitle)
-                    all_windows.append(entry)
-                    if not title_needle or _atspi_title_matches(title_needle, wtitle):
-                        matched_windows.append(entry)
-
-            def _win_priority(item: tuple[int, int, str, object, str]) -> tuple[int, int]:
-                _, wi_idx, _, w_obj, _ = item
-                st = set(self._safe_states(w_obj))
-                rect = self._safe_rect(w_obj, Atspi.CoordType.WINDOW)
-                try:
-                    wrole = str(w_obj.get_role_name() or "").lower()
-                except Exception:
-                    wrole = ""
-                is_showing = "showing" in st or "visible" in st
-                has_area = bool(rect and rect.get("width", 0) > 0 and rect.get("height", 0) > 0)
-                score = 0
-                # Prefer an active/showing modal dialog or alert over the background parent frame
-                if is_showing and ("modal" in st or wrole in ("dialog", "alert", "file chooser", "color chooser", "font chooser")):
-                    score += 12
-                if "active" in st:
-                    score += 10
-                if "showing" in st:
-                    score += 4
-                if "visible" in st:
-                    score += 2
-                if has_area:
-                    score += 2
-                try:
-                    if w_obj.get_child_count() > 0:
-                        score += 1
-                except Exception:
-                    pass
-                # Tie-break toward newer windows (higher wi_idx) so newly opened non-modal
-                # floating tool dialogs (e.g. GIMP GEGL frames) are observed before the main frame.
-                return (score, wi_idx if (is_showing and has_area) else -wi_idx)
-
-            # Fallback: if an app matched but title filter yielded 0 windows, pick the app's primary visible window
-            if not matched_windows and all_windows:
-                best_win = max(all_windows, key=_win_priority)
-                matched_windows = [best_win]
-            elif len(matched_windows) > 1:
-                matched_windows.sort(key=_win_priority, reverse=True)
-
-            for app_idx, wi, app_name, win, wtitle in matched_windows:
-                if not picked_app:
-                    picked_app = app_name
-                    picked_win = wtitle
-                    picked_bounds = self._safe_rect(win, Atspi.CoordType.WINDOW)
-                walk_bfs(win, [app_idx, wi])
-                if len(nodes) >= limit:
-                    break
-
-            if query_needle and len(nodes) < limit and hidden_query_matches:
-                nodes.extend(hidden_query_matches[: limit - len(nodes)])
-            elif not query_needle and len(nodes) < limit and low_priority_nodes:
-                nodes.extend(low_priority_nodes[: limit - len(nodes)])
-
-            # Fallback label enrichment: for GTK3/GIMP/LibreOffice numeric/input controls whose
-            # accessible name and LABELLED_BY relation are both empty, pair with same-row label text.
-            label_candidates: list[tuple[str, float, float, float]] = []
-            for rec in nodes:
-                if rec.get("role") != "label":
-                    continue
-                ltext = str(rec.get("name") or rec.get("text") or "").strip().rstrip(":").strip()
-                lb = rec.get("bounds")
-                if not ltext or not _has_mapped_bounds(lb):
-                    continue
-                lcy = float(lb["y"]) + float(lb["height"]) * 0.5
-                label_candidates.append((ltext, float(lb["x"]), float(lb["x"]) + float(lb["width"]), lcy))
-
-            if label_candidates:
-                unnamed_input_roles = {
-                    "spin button",
-                    "slider",
-                    "text",
-                    "entry",
-                    "combo box",
-                    "search box",
-                    "password text",
-                }
-                for rec in nodes:
-                    if rec.get("role") not in unnamed_input_roles or str(rec.get("name") or "").strip():
-                        continue
-                    cb = rec.get("bounds")
-                    if not _has_mapped_bounds(cb):
-                        continue
-                    cx = float(cb["x"])
-                    cy = float(cb["y"]) + float(cb["height"]) * 0.5
-                    row_tol = max(14.0, float(cb["height"]) * 0.65)
-                    best_text = ""
-                    best_score = 1e9
-                    for ltext, lx, lright, lcy in label_candidates:
-                        dy = abs(lcy - cy)
-                        if dy > row_tol:
-                            continue
-                        # Prefer labels positioned to the left of (or overlapping) the control on the same row
-                        dx = cx - lright if lright <= cx + 8 else (lx - cx) + 200.0
-                        if dx < -80.0:
-                            continue
-                        score = dy * 4.0 + abs(dx)
-                        if score < best_score:
-                            best_score = score
-                            best_text = ltext
-                    if best_text:
-                        rec["name"] = best_text
-
-            sorted_reasons = sorted(truncated_reasons)
-            is_truncated = len(sorted_reasons) > 0
-            return {
-                "appName": picked_app or (target_apps[0][2] if target_apps else ""),
-                "windowTitle": picked_win,
-                "windowBounds": picked_bounds,
-                "nodes": nodes,
-                "complete": not is_truncated,
-                "truncated": is_truncated,
-                "nodesObserved": visited,
-                "truncatedReasons": sorted_reasons,
-            }
-
-    @staticmethod
-    def _check_actionability(states: list[str], action: str) -> dict | None:
-        """Pre-action gate adapted from vercel-labs/agent-desktop: refuse defunct/disabled/hidden targets instead of returning false ok."""
-        if not states:
-            return None
-        st = set(states)
-        if "defunct" in st:
-            return {
-                "ok": False,
-                "stale": True,
-                "errorCode": "NODE_DEFUNCT",
-                "error": "AT-SPI node is defunct (re-observe required)",
-            }
-        if action in ("click", "activate", "set_text"):
-            if ("enabled" not in st and "sensitive" not in st) or ("disabled" in st):
-                return {
-                    "ok": False,
-                    "errorCode": "NODE_DISABLED",
-                    "error": "Target control is disabled or insensitive",
-                    "states": states[:12],
-                }
-        if action in ("click", "focus"):
-            if "showing" not in st and "visible" not in st:
-                return {
-                    "ok": False,
-                    "errorCode": "NODE_HIDDEN",
-                    "error": "Target control is hidden or not showing",
-                    "states": states[:12],
-                }
-        return None
-
-    def act(self, path: list[int], action: str, text: str | None = None) -> dict:
-        with self._lock:
-            Atspi = self._lib()
-            node = Atspi.get_desktop(0)
-            for idx in path:
-                if idx < 0 or idx >= node.get_child_count():
-                    return {"ok": False, "error": "AT-SPI node path expired", "stale": True}
-                node = node.get_child_at_index(idx)
-                if node is None:
-                    return {"ok": False, "error": "AT-SPI child vanished", "stale": True}
-
-            bounds = self._safe_rect(node, Atspi.CoordType.WINDOW)
-            screen_bounds = self._safe_rect(node, Atspi.CoordType.SCREEN)
-            live_states = self._safe_states(node)
-            gate_err = self._check_actionability(live_states, action)
-            if gate_err is not None:
-                return {**gate_err, "bounds": bounds, "screenBounds": screen_bounds}
-
-            if action == "focus":
-                comp = node.get_component_iface()
-                if comp is not None and Atspi.Component.grab_focus(comp):
-                    return {"ok": True, "method": "atspi_grab_focus", "bounds": bounds, "screenBounds": screen_bounds}
-                return {"ok": False, "fallbackNeeded": True, "bounds": bounds, "screenBounds": screen_bounds}
-
-            if action == "set_text":
-                val = "" if text is None else str(text)
-
-                def _try_set_node(target_node) -> dict | None:
-                    try:
-                        num = float(val.strip())
-                    except ValueError:
-                        num = None
-                    # On GTK3 GtkSpinButton / GimpSpinScale / LibreOffice spin buttons,
-                    # EditableText.set_text_contents only changes displayed text without updating
-                    # GtkAdjustment (so clicking OK via AT-SPI applies the old value!).
-                    # Calling Atspi.Value.set_current_value first commits the real numeric adjustment.
-                    if num is not None and math.isfinite(num):
-                        vi = target_node.get_value_iface()
-                        if vi is not None:
-                            try:
-                                if Atspi.Value.set_current_value(vi, num):
-                                    return {
-                                        "ok": True,
-                                        "method": "atspi_value",
-                                        "actionName": "set_current_value",
-                                        "value": num,
-                                        "bounds": bounds,
-                                        "screenBounds": screen_bounds,
-                                    }
-                            except Exception:
-                                pass
-                    et = target_node.get_editable_text_iface()
-                    if et is not None:
-                        try:
-                            if Atspi.EditableText.set_text_contents(et, val):
-                                return {
-                                    "ok": True,
-                                    "method": "atspi_editable_text",
-                                    "actionName": "set_text_contents",
-                                    "bounds": bounds,
-                                    "screenBounds": screen_bounds,
-                                }
-                        except Exception:
-                            pass
-                    return None
-
-                direct_res = _try_set_node(node)
-                if direct_res is not None:
-                    return direct_res
-
-                # Composite widgets (e.g. LibreOffice spin button / combo box) may host EditableText/Value on a direct child.
-                try:
-                    c_cnt = min(int(node.get_child_count() or 0), 6)
-                except Exception:
-                    c_cnt = 0
-                for ci in range(c_cnt):
-                    try:
-                        child = node.get_child_at_index(ci)
-                    except Exception:
-                        child = None
-                    if child is None:
-                        continue
-                    child_res = _try_set_node(child)
-                    if child_res is not None:
-                        return child_res
-
-                return {"ok": False, "fallbackNeeded": True, "bounds": bounds, "screenBounds": screen_bounds}
-
-            # click / activate: 1) Atspi.Action.do_action — ONLY pick true activation actions (never scroll-to/copy!)
-            available_actions: list[str] = []
-            ai = node.get_action_iface()
-            if ai is not None:
-                try:
-                    n_act = Atspi.Action.get_n_actions(ai)
-                except Exception:
-                    n_act = 0
-                if n_act > 0:
-                    chosen: int | None = None
-                    chosen_name = ""
-                    # Priority 1: explicit click / activate / press / toggle / open
-                    for idx in range(n_act):
-                        nm = str(Atspi.Action.get_action_name(ai, idx) or "")
-                        available_actions.append(nm)
-                        low = nm.lower()
-                        if any(k in low for k in ("scroll", "copy", "cut", "paste", "delete", "zoom", "popup", "menu")):
-                            continue
-                        if any(k in low for k in ("click", "activate", "press", "toggle", "open", "push")):
-                            chosen = idx
-                            chosen_name = nm
-                            break
-                    if chosen is not None and Atspi.Action.do_action(ai, chosen):
-                        return {
-                            "ok": True,
-                            "method": "atspi_do_action",
-                            "actionName": chosen_name,
-                            "bounds": bounds,
-                            "screenBounds": screen_bounds,
-                        }
-
-            # 2) For selectable items (e.g. Nautilus table cell / sidebar list item), use Atspi.Selection on parent
-            try:
-                parent = node.get_parent()
-                if parent is not None and len(path) >= 1:
-                    sel = parent.get_selection_iface()
-                    if sel is not None and Atspi.Selection.select_child(sel, int(path[-1])):
-                        return {
-                            "ok": True,
-                            "method": "atspi_selection",
-                            "actionName": "select_child",
-                            "bounds": bounds,
-                            "screenBounds": screen_bounds,
-                        }
-            except Exception:
-                pass
-
-            # 3) For focusable text/editor/control nodes without Action, try grab_focus on activate/focus
-            try:
-                role = str(node.get_role_name() or "").lower()
-                if role in ("text", "entry", "search box", "document text", "terminal", "spin button", "combo box"):
-                    comp = node.get_component_iface()
-                    if comp is not None and Atspi.Component.grab_focus(comp):
-                        return {
-                            "ok": True,
-                            "method": "atspi_grab_focus",
-                            "actionName": "focus",
-                            "bounds": bounds,
-                            "screenBounds": screen_bounds,
-                        }
-            except Exception:
-                pass
-
-            return {
-                "ok": False,
-                "fallbackNeeded": True,
-                "availableActions": available_actions,
-                "error": (
-                    f"Node has no click/activate AT-SPI action (available: {', '.join(available_actions)})"
-                    if available_actions
-                    else "Node exposes no click/activate AT-SPI action"
-                ),
-                "bounds": bounds,
-                "screenBounds": screen_bounds,
-            }
-
 
 ATSPI_BRIDGE = AtspiBridge()
 
@@ -6320,6 +3319,38 @@ ATSPI_BRIDGE = AtspiBridge()
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:
         return
+
+    def _reject_forbidden(self, message: str, *, is_connect: bool = False) -> None:
+        if is_connect:
+            self.send_error(403, message)
+            self.close_connection = True
+        else:
+            self._send_json(403, {"ok": False, "error": message})
+
+    def _authorize_request(self, *, is_connect: bool = False) -> bool:
+        try:
+            peer_ip = str(self.client_address[0])
+            peer_port = int(self.client_address[1])
+            sock_name = self.connection.getsockname()
+            local_ip = str(sock_name[0])
+            local_port = int(sock_name[1])
+        except Exception:
+            peer_ip, peer_port, local_ip, local_port = "", 0, "", LAUNCHER_PORT
+
+        if peer_ip and peer_port > 0:
+            peer_uid = _lookup_loopback_peer_uid(peer_ip, peer_port, local_ip, local_port)
+            if peer_uid is not None and peer_uid in _resolve_blocked_local_uids():
+                self._reject_forbidden("Forbidden: local unprivileged UID blocked", is_connect=is_connect)
+                return False
+
+        expected_token = (os.environ.get("HI0_LAUNCHER_TOKEN") or "").strip()
+        if expected_token:
+            provided_token = (self.headers.get("X-Hi0-Launcher-Token") or "").strip()
+            if not provided_token or not hmac.compare_digest(provided_token, expected_token):
+                self._reject_forbidden("Forbidden: missing or invalid X-Hi0-Launcher-Token", is_connect=is_connect)
+                return False
+
+        return True
 
     def _send_json(self, status: int, body: dict) -> None:
         raw = json.dumps(body).encode("utf-8")
@@ -6343,6 +3374,8 @@ class Handler(BaseHTTPRequestHandler):
         return body, None
 
     def do_GET(self) -> None:
+        if not self._authorize_request():
+            return
         path = urllib.parse.urlsplit(self.path).path
         if path == "/dev/ports":
             try:
@@ -6377,14 +3410,21 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             return
         if path in ("/apps/canvas/config", "/apps/draw-guess/agents"):
-            locale_path = os.path.join(WORKSPACE_DIR, ".hi0", "locale.json")
+            hi0_dir = os.path.join(WORKSPACE_DIR, ".hi0")
+            locale_path = os.path.join(hi0_dir, "locale.json")
             language = None
             try:
-                if os.path.isfile(locale_path):
+                if (
+                    not os.path.islink(WORKSPACE_DIR)
+                    and not os.path.islink(hi0_dir)
+                    and not os.path.islink(locale_path)
+                    and os.path.isfile(locale_path)
+                ):
                     with open(locale_path, "r", encoding="utf-8") as f:
                         loc_loaded = json.load(f)
                     if isinstance(loc_loaded, dict) and isinstance(loc_loaded.get("language"), str) and loc_loaded["language"].strip():
-                        language = loc_loaded["language"].strip()
+                        raw_lang = loc_loaded["language"].strip().lower().replace("_", "-")
+                        language = "zh-Hans" if raw_lang.startswith("zh") else "en"
             except Exception:
                 pass
             self._send_json(
@@ -6454,9 +3494,6 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             req_app = (qs.get("app") or [""])[0].strip() or None
             self._send_json(200, {"ok": True, "issues": get_recent_launch_issues(req_app)})
-            return
-        if path == "/vault/events":
-            self._send_json(410, {"ok": False, "error": "Password vault capture has been removed (zero-custody policy)."})
             return
         if path == "/env":
             try:
@@ -6607,6 +3644,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(404, {"ok": False, "error": "Not found"})
 
     def do_POST(self) -> None:
+        if not self._authorize_request():
+            return
         path = urllib.parse.urlsplit(self.path).path
         body, err = self._read_json_body()
         if err is not None or body is None:
@@ -6893,6 +3932,8 @@ class Handler(BaseHTTPRequestHandler):
         """Loopback-only TCP tunnel (`CONNECT /dev/tunnel/<port>` or `CONNECT 127.0.0.1:<port>`)
         allowing host wland-hub to proxy any guest dev server (HTTP, WebSocket HMR, DB)
         over the existing launcherPort without container restarts."""
+        if not self._authorize_request(is_connect=True):
+            return
         raw_target = (self.path or "").strip()
         port_num: int | None = None
         if raw_target.startswith("/dev/tunnel/"):
@@ -6931,6 +3972,8 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def do_DELETE(self) -> None:
+        if not self._authorize_request():
+            return
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path != "/apps/uninstall":
             self._send_json(404, {"ok": False, "error": "Not found"})
@@ -6949,194 +3992,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200 if res.get("ok") else err_status, res)
         except Exception as exc:
             self._send_json(500, {"ok": False, "error": str(exc)})
-
-
-_DEV_PORT_RESERVED = {
-    48080,
-    48081,
-    int(os.environ.get("HI0_DISPLAY_PORT", "48080")),
-    LAUNCHER_PORT,
-}
-
-
-def _is_allowed_dev_port(port: int) -> bool:
-    if port in _DEV_PORT_RESERVED:
-        return False
-    if 9222 <= port <= 9299:
-        return False
-    return port in (80, 443) or (1024 <= port <= 65535)
-
-
-def _slugify_dev_alias(raw: str) -> str:
-    cleaned = re.sub(r"[^a-z0-9-]+", "-", (raw or "").strip().lower()).strip("-")
-    if not cleaned:
-        return ""
-    return cleaned[:32].rstrip("-")
-
-
-def _parse_proc_net_listen_inodes() -> list[dict]:
-    """Parse /proc/net/tcp and /proc/net/tcp6 for listening TCP sockets."""
-    found: dict[int, dict] = {}
-    for proto_path, is_v6 in (("/proc/net/tcp", False), ("/proc/net/tcp6", True)):
-        if not os.path.isfile(proto_path):
-            continue
-        try:
-            with open(proto_path, "r", encoding="utf-8", errors="ignore") as f:
-                lines = f.readlines()[1:]
-        except OSError:
-            continue
-        for line in lines:
-            parts = line.split()
-            if len(parts) < 10:
-                continue
-            state = parts[3]
-            if state != "0A":  # TCP_LISTEN
-                continue
-            local_addr = parts[1]
-            if ":" not in local_addr:
-                continue
-            hex_ip, hex_port = local_addr.split(":", 1)
-            try:
-                port = int(hex_port, 16)
-                inode = int(parts[9])
-            except ValueError:
-                continue
-            if not _is_allowed_dev_port(port):
-                continue
-            if is_v6:
-                bind = "::" if hex_ip == "00000000000000000000000000000000" else "::1"
-            else:
-                bind = "0.0.0.0" if hex_ip == "00000000" else "127.0.0.1"
-            prev = found.get(port)
-            if prev is None:
-                found[port] = {"port": port, "bind": bind, "inodes": {inode}}
-            else:
-                prev["inodes"].add(inode)
-                if bind in ("0.0.0.0", "::"):
-                    prev["bind"] = bind
-    return [found[p] for p in sorted(found.keys())]
-
-
-def _map_inodes_to_processes(target_inodes: set[int]) -> dict[int, dict]:
-    if not target_inodes:
-        return {}
-    mapping: dict[int, dict] = {}
-    try:
-        pids = [name for name in os.listdir("/proc") if name.isdigit()]
-    except OSError:
-        return mapping
-    for pid_str in pids:
-        fd_dir = f"/proc/{pid_str}/fd"
-        try:
-            fds = os.listdir(fd_dir)
-        except OSError:
-            continue
-        matched: list[int] = []
-        for fd in fds:
-            try:
-                link = os.readlink(os.path.join(fd_dir, fd))
-            except OSError:
-                continue
-            if link.startswith("socket:[") and link.endswith("]"):
-                try:
-                    ino = int(link[8:-1])
-                except ValueError:
-                    continue
-                if ino in target_inodes:
-                    matched.append(ino)
-        if not matched:
-            continue
-        pid = int(pid_str)
-        comm = ""
-        cmdline = ""
-        cwd_name = ""
-        try:
-            with open(f"/proc/{pid_str}/comm", "r", encoding="utf-8", errors="ignore") as f:
-                comm = f.read().strip()
-        except OSError:
-            pass
-        try:
-            with open(f"/proc/{pid_str}/cmdline", "rb") as f:
-                raw = f.read().replace(b"\x00", b" ").decode("utf-8", errors="ignore").strip()
-                cmdline = raw[:200]
-        except OSError:
-            pass
-        try:
-            cwd_real = os.readlink(f"/proc/{pid_str}/cwd")
-            base = os.path.basename(cwd_real.rstrip("/"))
-            if base and base not in ("workspace", "projects", "guiuser", "shelluser", "root", ""):
-                cwd_name = base
-        except OSError:
-            pass
-        info = {"pid": pid, "process": comm, "cmdline": cmdline, "cwdName": cwd_name}
-        for ino in matched:
-            mapping[ino] = info
-    return mapping
-
-
-def discover_dev_ports() -> list[dict]:
-    entries = _parse_proc_net_listen_inodes()
-    if not entries:
-        return []
-    all_inodes: set[int] = set()
-    for e in entries:
-        all_inodes.update(e["inodes"])
-    proc_map = _map_inodes_to_processes(all_inodes)
-    used_names: set[str] = set()
-    result: list[dict] = []
-    for e in entries:
-        proc_info = None
-        for ino in e["inodes"]:
-            if ino in proc_map:
-                proc_info = proc_map[ino]
-                break
-        process = (proc_info or {}).get("process") or ""
-        cmdline = (proc_info or {}).get("cmdline") or ""
-        cwd_name = (proc_info or {}).get("cwdName") or ""
-        # Pick a clean portless-style suggested alias (project folder > framework > process > app-<port>)
-        lower_cmd = cmdline.lower()
-        framework = ""
-        for fw in ("vite", "next", "astro", "nuxt", "storybook", "uvicorn", "fastapi", "flask", "django", "jupyter", "marimo", "rails", "postgres", "redis"):
-            if fw in lower_cmd:
-                framework = fw
-                break
-        raw_alias = _slugify_dev_alias(cwd_name) or _slugify_dev_alias(framework) or _slugify_dev_alias(process)
-        if not raw_alias or raw_alias.isdigit() or raw_alias in used_names:
-            raw_alias = f"app-{e['port']}"
-        used_names.add(raw_alias)
-        result.append(
-            {
-                "port": e["port"],
-                "bind": e["bind"],
-                "protocol": "tcp",
-                "pid": (proc_info or {}).get("pid"),
-                "process": process,
-                "cmdline": cmdline,
-                "suggestedName": raw_alias,
-            }
-        )
-    return result
-
-
-def _relay_bidirectional_sockets(sock_a: socket.socket, sock_b: socket.socket) -> None:
-    import select as _select
-
-    sockets = [sock_a, sock_b]
-    try:
-        while True:
-            readable, _, exceptional = _select.select(sockets, [], sockets, 60.0)
-            if exceptional:
-                break
-            if not readable:
-                continue
-            for src in readable:
-                dst = sock_b if src is sock_a else sock_a
-                data = src.recv(65536)
-                if not data:
-                    return
-                dst.sendall(data)
-    except OSError:
-        pass
 
 
 def _start_orphan_reaper_thread() -> None:

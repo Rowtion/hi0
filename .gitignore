@@ -71,8 +71,6 @@ __pycache__/
 !/scripts/build-dmg.sh
 !/scripts/build-win.ps1
 !/scripts/e2e-win-smoke.ps1
-!/scripts/hi0-installer.nsi
 !/scripts/export-runtime-image.sh
-!/scripts/build-cloud-image.sh
 /docs/review/
 /docs/design/prototypes/

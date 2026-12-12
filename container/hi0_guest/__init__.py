@@ -1,0 +1,164 @@
+"""Hi0 Guest Runtime modular subsystems extracted from `guest_launcher.py`."""
+
+from __future__ import annotations
+
+import sys
+from typing import Any
+
+
+def launcher_attr(name: str, default: Any = None) -> Any:
+    """Resolve an attribute through `guest_launcher` when loaded so unit test monkeypatches apply seamlessly."""
+    mod = sys.modules.get("guest_launcher")
+    if mod is not None and hasattr(mod, name):
+        return getattr(mod, name)
+    return default
+
+
+def set_launcher_attr(name: str, value: Any) -> None:
+    """Synchronize shared runtime state back to `guest_launcher` when loaded."""
+    mod = sys.modules.get("guest_launcher")
+    if mod is not None:
+        setattr(mod, name, value)
+
+
+from .atspi_bridge import (  # noqa: E402
+    AtspiBridge,
+    _ATSPI_ALIAS_GROUPS,
+    _ATSPI_REVERSE_DNS_TLDS,
+    _atspi_app_matches,
+    _atspi_candidate_tokens,
+    _atspi_title_matches,
+    _normalize_atspi_title,
+    _normalize_atspi_token,
+    _strip_atspi_suffixes,
+)
+from .browser_tabs import (  # noqa: E402
+    _DANGEROUS_BROWSER_SCHEMES,
+    _browser_tab_launch_url,
+    _friendly_tab_title,
+    _next_browser_tab_id,
+    _normalize_browser_input_url,
+    _reconcile_browser_tabs_locked,
+    _render_browser_newtab_html,
+    activate_browser_tab,
+    browser_tab_app_id,
+    close_all_browser_tabs,
+    close_browser_tab,
+    create_browser_tab,
+    history_browser_tab,
+    list_browser_tabs,
+    navigate_browser_tab,
+    read_guest_locale,
+)
+from .cdp_bridge import (  # noqa: E402
+    CDP_BUF_SHRINK_THRESHOLD,
+    CdpPipeClient,
+    CdpPortProxy,
+    MAX_CDP_BATCH_COMMANDS,
+    MAX_CDP_FRAME_BYTES,
+    MAX_CDP_PORT_CONNS,
+    _SimpleCdpWebSocket,
+    _sanitize_loopback_ws_path,
+    _validate_cdp_port,
+    _validate_ws_path,
+)
+from .dev_ports import (  # noqa: E402
+    DEV_TUNNEL_IDLE_TIMEOUT_SEC,
+    PROC_NET_TCP_PATHS,
+    _DEV_PORT_RESERVED,
+    _is_allowed_dev_port,
+    _lookup_loopback_peer_uid,
+    _map_inodes_to_processes,
+    _parse_proc_net_listen_inodes,
+    _relay_bidirectional_sockets,
+    _resolve_blocked_local_uids,
+    _slugify_dev_alias,
+    discover_dev_ports,
+)
+from .theme_sync import (  # noqa: E402
+    DEFAULT_THEMES_DIR,
+    LOCAL_THEMES_DIR,
+    _apply_chromium_color_scheme_to_target,
+    _copy_theme_asset,
+    _discover_foot_ptys,
+    _foot_supports_sigusr_theme_switch,
+    _parse_foot_osc_palette,
+    _patch_siyuan_native_frame,
+    _resolve_theme_asset,
+    _sync_app_themes_and_profiles,
+    _sync_chromium_color_scheme,
+    _sync_chromium_color_scheme_async,
+    _sync_foot_ptys_osc,
+    _sync_obsidian_config,
+    _sync_siyuan_config,
+    _update_gtk_ini_dark,
+    apply_theme,
+)
+
+__all__ = [
+    "AtspiBridge",
+    "CDP_BUF_SHRINK_THRESHOLD",
+    "CdpPipeClient",
+    "CdpPortProxy",
+    "DEFAULT_THEMES_DIR",
+    "DEV_TUNNEL_IDLE_TIMEOUT_SEC",
+    "LOCAL_THEMES_DIR",
+    "MAX_CDP_BATCH_COMMANDS",
+    "MAX_CDP_FRAME_BYTES",
+    "MAX_CDP_PORT_CONNS",
+    "PROC_NET_TCP_PATHS",
+    "_ATSPI_ALIAS_GROUPS",
+    "_ATSPI_REVERSE_DNS_TLDS",
+    "_DANGEROUS_BROWSER_SCHEMES",
+    "_DEV_PORT_RESERVED",
+    "_SimpleCdpWebSocket",
+    "_apply_chromium_color_scheme_to_target",
+    "_atspi_app_matches",
+    "_atspi_candidate_tokens",
+    "_atspi_title_matches",
+    "_browser_tab_launch_url",
+    "_copy_theme_asset",
+    "_discover_foot_ptys",
+    "_foot_supports_sigusr_theme_switch",
+    "_friendly_tab_title",
+    "_is_allowed_dev_port",
+    "_lookup_loopback_peer_uid",
+    "_map_inodes_to_processes",
+    "_next_browser_tab_id",
+    "_normalize_atspi_title",
+    "_normalize_atspi_token",
+    "_normalize_browser_input_url",
+    "_parse_foot_osc_palette",
+    "_parse_proc_net_listen_inodes",
+    "_patch_siyuan_native_frame",
+    "_reconcile_browser_tabs_locked",
+    "_relay_bidirectional_sockets",
+    "_render_browser_newtab_html",
+    "_resolve_blocked_local_uids",
+    "_resolve_theme_asset",
+    "_sanitize_loopback_ws_path",
+    "_slugify_dev_alias",
+    "_strip_atspi_suffixes",
+    "_sync_app_themes_and_profiles",
+    "_sync_chromium_color_scheme",
+    "_sync_chromium_color_scheme_async",
+    "_sync_foot_ptys_osc",
+    "_sync_obsidian_config",
+    "_sync_siyuan_config",
+    "_update_gtk_ini_dark",
+    "_validate_cdp_port",
+    "_validate_ws_path",
+    "activate_browser_tab",
+    "apply_theme",
+    "browser_tab_app_id",
+    "close_all_browser_tabs",
+    "close_browser_tab",
+    "create_browser_tab",
+    "discover_dev_ports",
+    "history_browser_tab",
+    "launcher_attr",
+    "list_browser_tabs",
+    "navigate_browser_tab",
+    "read_guest_locale",
+    "set_launcher_attr",
+]

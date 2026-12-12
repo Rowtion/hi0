@@ -21,7 +21,6 @@ except ImportError:
     fcntl = None
 
 STATUS_FILE = os.environ.get("HI0_FIREWALL_STATUS_FILE", "/run/hi0-firewall.json")
-POLICY_FILE = os.environ.get("HI0_EGRESS_POLICY_FILE", "/workspace/.hi0/egress-policy.json")
 POLICY_RUN_FILE = os.environ.get("HI0_EGRESS_RUN_POLICY_FILE", "/run/hi0-egress-policy.json")
 CACHE_FILE = os.environ.get("HI0_EGRESS_CACHE_FILE", "/run/hi0-egress-cache.json")
 LOCK_FILE = os.environ.get("HI0_EGRESS_LOCK_FILE", "/run/hi0-egress.lock")
@@ -29,10 +28,24 @@ RESOLV_CONF = os.environ.get("HI0_RESOLV_CONF", "/etc/resolv.conf")
 
 CHAIN_NAME = "HI0_EGRESS"
 STAGE_CHAIN_NAME = "HI0_EGRESS_STAGE"
-IPV4_BLOCKED = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"]
-IPV6_BLOCKED = ["fc00::/7", "fe80::/10"]
-EXTRA_NON_GLOBAL_V4 = ["198.18.0.0/15"]
-BLOCKED_V4_NETS = [ipaddress.ip_network(c) for c in (*IPV4_BLOCKED, *EXTRA_NON_GLOBAL_V4)]
+IPV4_BLOCKED = [
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "100.64.0.0/10",
+    "198.18.0.0/15",
+    "168.63.129.16/32",
+    "192.0.0.0/24",
+]
+IPV6_BLOCKED = [
+    "fc00::/7",
+    "fe80::/10",
+    "::ffff:0:0/96",
+    "64:ff9b::/96",
+    "2002::/16",
+]
+BLOCKED_V4_NETS = [ipaddress.ip_network(c) for c in IPV4_BLOCKED]
 BLOCKED_V6_NETS = [ipaddress.ip_network(c) for c in IPV6_BLOCKED]
 DOMAIN_RE = re.compile(r"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 
@@ -195,10 +208,8 @@ def load_policy_from_env_or_files():
             if d.strip()
         ]
         return _normalize_mode(env_mode_raw), _normalize_domains(env_domains_raw)
-    for candidate in (POLICY_RUN_FILE, POLICY_FILE):
-        if not candidate or not os.path.isfile(candidate):
-            continue
-        raw = read_json_dict(candidate)
+    if POLICY_RUN_FILE and not os.path.islink(POLICY_RUN_FILE) and os.path.isfile(POLICY_RUN_FILE):
+        raw = read_json_dict(POLICY_RUN_FILE)
         if raw:
             return _normalize_mode(raw.get("mode")), _normalize_domains(raw.get("allowedDomains") or [])
     return "all", []
@@ -438,8 +449,6 @@ def build_chain_rules(chain_name, cidrs, nameservers, mode, allow_ips, display_p
         lines.append(f"-A {chain_name} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
     elif state_mode == "state":
         lines.append(f"-A {chain_name} -m state --state ESTABLISHED,RELATED -j ACCEPT")
-    lines.append(f"-A {chain_name} -p tcp --sport {display_port} -j ACCEPT")
-    lines.append(f"-A {chain_name} -p tcp --sport {launcher_port} -j ACCEPT")
     if mode != "none":
         for ns in nameservers:
             lines.append(f"-A {chain_name} -p udp -d {ns} --dport 53 -j ACCEPT")
@@ -502,16 +511,19 @@ def _populate_chain_imperative(tool, chain_name, cidrs, nameservers, mode, allow
         return False, fl.stderr.strip() or f"{tool} -F {chain_name} failed"
     run_ipt(tool, ["-A", chain_name, "-o", "lo", "-j", "ACCEPT"])
     ct = run_ipt(tool, ["-A", chain_name, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"])
-    if ct.returncode != 0:
-        run_ipt(tool, ["-A", chain_name, "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"])
-    run_ipt(tool, ["-A", chain_name, "-p", "tcp", "--sport", display_port, "-j", "ACCEPT"])
-    run_ipt(tool, ["-A", chain_name, "-p", "tcp", "--sport", launcher_port, "-j", "ACCEPT"])
+    state_ok = ct.returncode == 0
+    if not state_ok:
+        st = run_ipt(tool, ["-A", chain_name, "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"])
+        state_ok = st.returncode == 0
     if mode != "none":
         for ns in nameservers:
             run_ipt(tool, ["-A", chain_name, "-p", "udp", "-d", ns, "--dport", "53", "-j", "ACCEPT"])
             run_ipt(tool, ["-A", chain_name, "-p", "tcp", "-d", ns, "--dport", "53", "-j", "ACCEPT"])
     for cidr in cidrs:
         _reject_or_drop(tool, chain_name, ["-d", cidr])
+    if not state_ok:
+        run_ipt(tool, ["-A", chain_name, "-p", "tcp", "--sport", display_port, "-j", "ACCEPT"])
+        run_ipt(tool, ["-A", chain_name, "-p", "tcp", "--sport", launcher_port, "-j", "ACCEPT"])
     if mode == "allowlist":
         for ip_str in allow_ips:
             run_ipt(tool, ["-A", chain_name, "-d", ip_str, "-j", "ACCEPT"])
@@ -574,7 +586,7 @@ def apply_chain(tool, cidrs, nameservers, mode, allow_ips, display_port, launche
 def compute_rules_hash(mode, wsl_mode, display_port, launcher_port, v4_ns, v6_ns, v4_ips, v6_ips):
     raw = json.dumps(
         {
-            "v": 2,
+            "v": 3,
             "mode": mode,
             "wsl": wsl_mode,
             "displayPort": display_port,

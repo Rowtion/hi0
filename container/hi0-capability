@@ -24,7 +24,7 @@ import tempfile
 
 REGISTRY_PATH = os.environ.get("HI0_CAPABILITY_REGISTRY", "/usr/local/lib/hi0/capability-packs.json")
 STATE_PATH = os.environ.get("HI0_CAPABILITY_STATE", "/opt/hi0-apps/capabilities.json")
-LOCK_PATH = os.environ.get("HI0_APT_LOCK", "/tmp/hi0-apt.lock")
+LOCK_PATH = os.environ.get("HI0_APT_LOCK", "/run/hi0-apt.lock")
 DPKG_EXCLUDE_PATH = os.environ.get("HI0_DPKG_EXCLUDE_FILE", "/etc/dpkg/dpkg.cfg.d/hi0-wland")
 APT_CACHE_DIR = os.environ.get("HI0_APT_CACHE_DIR", "/opt/hi0-apps/apt-cache")
 

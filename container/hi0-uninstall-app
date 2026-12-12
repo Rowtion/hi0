@@ -9,7 +9,7 @@ if [ -z "$mode" ] || [ -z "$target" ]; then
 fi
 
 if command -v flock >/dev/null 2>&1; then
-  exec 9>/tmp/hi0-apt.lock
+  exec 9>"${HI0_APT_LOCK:-/run/hi0-apt.lock}"
   flock 9
 fi
 

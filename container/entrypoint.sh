@@ -83,6 +83,7 @@ mkdir -p \
   /opt/hi0-apps/user/pnpm \
   /opt/hi0-apps/user/pipx \
   /opt/hi0-apps/user/python/bin \
+  /opt/hi0-apps/user/py-tools/bin \
   /opt/hi0-apps/user/R/library \
   /opt/hi0-apps/user/uv/tools \
   /opt/hi0-apps/user/uv/cache \
@@ -160,10 +161,15 @@ for opt_dir in /opt/hi0-apps/opt/*; do
   fi
 done
 chmod 0700 /run/hi0-gui /opt/hi0-apps/user/agents
-# Security isolation: keep guiuser PATH binaries and cached .deb directory non-writable by shelluser (hi0ws group)
-chown guiuser:guiuser /opt/hi0-apps/user/bin /opt/hi0-apps/user/debs || true
-chmod 0755 /opt/hi0-apps/user/bin /opt/hi0-apps/user/debs || true
-chmod 2775 /opt/hi0-apps/user /opt/hi0-apps/user/apps /opt/hi0-apps/user/applications /opt/hi0-apps/user/icons /opt/hi0-apps/user/npm-global /opt/hi0-apps/user/npm-global/bin /opt/hi0-apps/user/pnpm /opt/hi0-apps/user/pipx /opt/hi0-apps/user/python /opt/hi0-apps/user/python/bin /opt/hi0-apps/user/R /opt/hi0-apps/user/R/library /opt/hi0-apps/user/uv /opt/hi0-apps/user/uv/tools /opt/hi0-apps/user/uv/cache /opt/hi0-apps/user/bun /opt/hi0-apps/user/bun/bin /opt/hi0-apps/user/cargo /opt/hi0-apps/user/cargo/bin /opt/hi0-apps/user/rustup /opt/hi0-apps/user/go /opt/hi0-apps/user/go/bin /opt/hi0-apps/user/go/pkg /opt/hi0-apps/user/go/pkg/mod /opt/hi0-apps/user/mise /opt/hi0-apps/user/mise/shims /opt/hi0-apps/user/mise/cache /opt/hi0-apps/user/dotfiles /opt/hi0-apps/user/dotfiles/gh /opt/hi0-apps/user/dotfiles/kube /opt/hi0-apps/user/dotfiles/aws || true
+# Shared developer caches & dotfiles (non-PATH directories shared across guiuser & shelluser via hi0ws)
+chmod 2775 /opt/hi0-apps/user/apps /opt/hi0-apps/user/applications /opt/hi0-apps/user/icons /opt/hi0-apps/user/pipx /opt/hi0-apps/user/R /opt/hi0-apps/user/R/library /opt/hi0-apps/user/uv /opt/hi0-apps/user/uv/tools /opt/hi0-apps/user/uv/cache /opt/hi0-apps/user/rustup /opt/hi0-apps/user/go/pkg /opt/hi0-apps/user/go/pkg/mod /opt/hi0-apps/user/mise/cache /opt/hi0-apps/user/dotfiles /opt/hi0-apps/user/dotfiles/gh /opt/hi0-apps/user/dotfiles/kube /opt/hi0-apps/user/dotfiles/aws || true
+# Security isolation (P0-5): keep /opt/hi0-apps, /opt/hi0-apps/user, cached .debs, and ALL guiuser PATH directories
+# (plus their parent directories) strictly owned by guiuser:root 0755 (note: guiuser has primary gid hi0ws=2000,
+# no 'guiuser' group exists in /etc/group) and strip group/world write bits on binaries inside PATH dirs.
+GUI_PROTECTED_PATH_DIRS="/opt/hi0-apps /opt/hi0-apps/user /opt/hi0-apps/user/bin /opt/hi0-apps/user/debs /opt/hi0-apps/user/python /opt/hi0-apps/user/python/bin /opt/hi0-apps/user/py-tools /opt/hi0-apps/user/py-tools/bin /opt/hi0-apps/user/npm-global /opt/hi0-apps/user/npm-global/bin /opt/hi0-apps/user/pnpm /opt/hi0-apps/user/bun /opt/hi0-apps/user/bun/bin /opt/hi0-apps/user/cargo /opt/hi0-apps/user/cargo/bin /opt/hi0-apps/user/go /opt/hi0-apps/user/go/bin /opt/hi0-apps/user/mise /opt/hi0-apps/user/mise/shims"
+chown guiuser:root $GUI_PROTECTED_PATH_DIRS || true
+chmod 0755 $GUI_PROTECTED_PATH_DIRS || true
+chmod -R go-w /opt/hi0-apps/user/bin /opt/hi0-apps/user/debs /opt/hi0-apps/user/python/bin /opt/hi0-apps/user/py-tools/bin /opt/hi0-apps/user/npm-global/bin /opt/hi0-apps/user/pnpm /opt/hi0-apps/user/bun/bin /opt/hi0-apps/user/cargo/bin /opt/hi0-apps/user/go/bin /opt/hi0-apps/user/mise/shims 2>/dev/null || true
 chmod 2770 /opt/hi0-apps/user/dotfiles/ssh || true
 chmod 0664 /opt/hi0-apps/user/dotfiles/gitconfig /opt/hi0-apps/user/dotfiles/npmrc /opt/hi0-apps/user/dotfiles/bash_history || true
 
@@ -217,9 +223,10 @@ chown -h shelluser:hi0ws /home/shelluser/.config/gh /home/shelluser/.ssh /home/s
 if [ -d /home/shelluser/.config ]; then
   chown -R shelluser:hi0ws /home/shelluser/.config 2>/dev/null || true
 fi
-if [ -d /home/guiuser/.local ]; then
-  chown -R guiuser:hi0ws /home/guiuser/.local || true
-fi
+mkdir -p /home/guiuser/.local/bin
+chown -R guiuser:root /home/guiuser/.local || true
+chmod -R go-w /home/guiuser/.local 2>/dev/null || true
+chmod 0755 /home/guiuser/.local /home/guiuser/.local/bin || true
 
 mkdir -p /etc/chromium/policies/managed
 cat > /etc/chromium/policies/managed/hi0-policy.json <<'EOF'
@@ -479,6 +486,7 @@ fi
 
 exec su -s /bin/sh guiuser -c '
   set -eu
+  umask 0022
   export HOME=/home/guiuser
   export PATH="/opt/hi0-apps/user/bin:/opt/hi0-apps/user/python/bin:/opt/hi0-apps/user/npm-global/bin:/opt/hi0-apps/user/pnpm:/opt/hi0-apps/user/bun/bin:/opt/hi0-apps/user/cargo/bin:/opt/hi0-apps/user/go/bin:/opt/hi0-apps/user/mise/shims:/home/guiuser/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/games"
   export CARGO_HOME=/opt/hi0-apps/user/cargo
