@@ -4391,22 +4391,19 @@ export async function createHubServer(options: HubServerOptions = {}) {
     }
 
     if (url.pathname.startsWith('/api/mcp-app-proxy/frame/')) {
-      const handlePresentUpgrade = (
-        mcpPresent as unknown as {
-          handleWsUpgrade?: (
-            req: IncomingMessage,
-            socket: Duplex,
-            head: Buffer,
-            url: URL,
-          ) => boolean | Promise<boolean>;
-        }
-      ).handleWsUpgrade;
-      if (typeof handlePresentUpgrade === 'function') {
-        void handlePresentUpgrade.call(mcpPresent, req, socket, head, url);
-        return;
-      }
-      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
-      socket.destroy();
+      void mcpPresent
+        .handleWsUpgrade(req, socket, head, url)
+        .then((handled) => {
+          if (!handled && !socket.destroyed) {
+            socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+            socket.destroy();
+          }
+        })
+        .catch(() => {
+          if (!socket.destroyed) {
+            socket.destroy();
+          }
+        });
       return;
     }
 

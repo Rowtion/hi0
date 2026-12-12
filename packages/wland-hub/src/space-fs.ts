@@ -28,12 +28,12 @@ import { resolveSafeSpacePath, type LinkedHostFolder } from './space-config.js';
 
 const execFileAsync = promisify(execFile);
 
-export const MAX_EDITOR_TEXT_BYTES = 2 * 1024 * 1024;
+const MAX_EDITOR_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 20_000;
 const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
 const TRASH_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 
-export const PROTECTED_SPACE_ROOTS = new Set([
+const PROTECTED_SPACE_ROOTS = new Set([
   '.hi0',
   'downloads',
   'global',
@@ -43,7 +43,7 @@ export const PROTECTED_SPACE_ROOTS = new Set([
   'users',
 ]);
 
-export const EXTRACTABLE_ARCHIVE_SUFFIXES = [
+const EXTRACTABLE_ARCHIVE_SUFFIXES = [
   '.tar.gz',
   '.tgz',
   '.tar.xz',
@@ -54,12 +54,6 @@ export const EXTRACTABLE_ARCHIVE_SUFFIXES = [
   '.tzst',
   '.tar',
   '.zip',
-] as const;
-
-export const INSTALLABLE_PACKAGE_SUFFIXES = [
-  '.deb',
-  '.appimage',
-  ...EXTRACTABLE_ARCHIVE_SUFFIXES,
 ] as const;
 
 export interface SpaceTrashItem {
@@ -113,7 +107,7 @@ export function isProtectedSpacePath(relPath: string): boolean {
   return false;
 }
 
-export function splitCompoundFilename(filename: string): { stem: string; ext: string } {
+function splitCompoundFilename(filename: string): { stem: string; ext: string } {
   const lower = filename.toLowerCase();
   for (const suffix of EXTRACTABLE_ARCHIVE_SUFFIXES) {
     if (suffix.includes('.', 1) && lower.endsWith(suffix)) {
@@ -133,7 +127,7 @@ export function splitCompoundFilename(filename: string): { stem: string; ext: st
   };
 }
 
-export function isProbablyBinaryBuffer(buf: Buffer): boolean {
+function isProbablyBinaryBuffer(buf: Buffer): boolean {
   if (buf.length === 0) return false;
 
   // UTF-16 BOM is text
@@ -479,34 +473,6 @@ export function emptySpaceTrash(spaceRoot: string): { deletedCount: number } {
   return { deletedCount: items.length };
 }
 
-export function renameSpaceEntry(
-  spaceRoot: string,
-  fromRel: string,
-  toRel: string,
-  linkedFolders: readonly LinkedHostFolder[] = [],
-): { from: string; to: string } {
-  const cleanFrom = normalizeSpaceRelPath(fromRel);
-  const cleanTo = normalizeSpaceRelPath(toRel);
-  if (!cleanFrom || !cleanTo) {
-    throw Object.assign(new Error('Source and target paths are required'), { status: 400 });
-  }
-  if (isProtectedSpacePath(cleanFrom) || isProtectedSpacePath(cleanTo)) {
-    throw Object.assign(new Error('Cannot rename protected system directory'), { status: 403 });
-  }
-  const srcAbs = resolveSafeSpacePath(spaceRoot, cleanFrom, linkedFolders);
-  const dstAbs = resolveSafeSpacePath(spaceRoot, cleanTo, linkedFolders);
-  assertLinkedFolderMutationAllowed(srcAbs, linkedFolders);
-  assertLinkedFolderMutationAllowed(dstAbs, linkedFolders);
-  if (!existsSync(srcAbs)) {
-    throw Object.assign(new Error('Source entry not found'), { status: 404 });
-  }
-  if (existsSync(dstAbs)) {
-    throw Object.assign(new Error('Target path already exists'), { status: 409 });
-  }
-  movePathSync(srcAbs, dstAbs);
-  return { from: cleanFrom, to: cleanTo };
-}
-
 function isSafeArchiveMemberPath(rawEntry: string): boolean {
   const normalized = rawEntry.replace(/\\/g, '/').trim();
   if (!normalized || normalized === '.' || normalized === './') return true;
@@ -763,9 +729,4 @@ export async function extractSpaceArchive(
   } finally {
     rmSync(stageTmpDir, { recursive: true, force: true });
   }
-}
-
-export function isInstallableLinuxPackage(relPath: string): boolean {
-  const lower = normalizeSpaceRelPath(relPath).toLowerCase();
-  return INSTALLABLE_PACKAGE_SUFFIXES.some((s) => lower.endsWith(s));
 }

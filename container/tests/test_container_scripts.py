@@ -234,6 +234,13 @@ class TestContainerScriptsAndCanvas(unittest.TestCase):
         self.assertIn("'zh-Hans':", html)
         self.assertIn("en:", html)
 
+    def test_containerfile_copies_hi0_guest_package_alongside_guest_launcher(self) -> None:
+        containerfile_path = os.path.join(CONTAINER_DIR, "Containerfile")
+        with open(containerfile_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("COPY guest_launcher.py /usr/local/lib/hi0/guest_launcher.py", content)
+        self.assertIn("COPY hi0_guest /usr/local/lib/hi0/hi0_guest", content)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,13 +7,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { DevPortProxyManager } from '../src/dev-port-proxy.js';
-import { InputArbiter } from '../src/index.js';
+import { InputArbiter, MCP_APP_EXTENSION_ID, MCP_APP_MIME_TYPE } from '../src/index.js';
 import {
   createMcpPresentController,
   HI0_PRESENT_TOOL_DEFINITION,
   injectHi0BridgeIntoHtml,
   McpPresentGrantStore,
 } from '../src/mcp-present.js';
+import { createHubServer } from '../src/server.js';
 
 function createLocalProxyTestHarness(options: {
   wsDir: string;
@@ -520,6 +521,173 @@ test('P1-2 & P1-7: frame proxy streams SSE + 206 Range + Set-Cookie + Location r
     assert.match(wsEcho, /ECHO:PING_FRAME/);
   } finally {
     await harness.close();
+    backend.closeAllConnections?.();
+    await new Promise<void>((r) => backend.close(() => r()));
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('createHubServer end-to-end WebSocket upgrade passthrough over /api/mcp-app-proxy/frame/<token>/ws', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'hi0-hub-ws-upgrade-'));
+  let lastUpstreamWsUrl = '';
+
+  const backend = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><html><head></head><body>ok</body></html>');
+  });
+  backend.on('upgrade', (req, socket) => {
+    lastUpstreamWsUrl = req.url ?? '';
+    if (!lastUpstreamWsUrl.startsWith('/ws')) {
+      socket.destroy();
+      return;
+    }
+    const key = req.headers['sec-websocket-key'];
+    const accept = createHash('sha1')
+      .update(`${String(key)}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    socket.on('data', (chunk) => {
+      socket.write(Buffer.concat([Buffer.from('HUB_ECHO:'), chunk]));
+    });
+    socket.on('end', () => socket.destroy());
+    socket.on('error', () => socket.destroy());
+    socket.resume();
+  });
+
+  await new Promise<void>((r) => backend.listen(0, '127.0.0.1', r));
+  const backendPort = (backend.address() as net.AddressInfo).port;
+
+  const devPortProxy = new DevPortProxyManager({
+    getLauncherPort: () => null,
+    getHubPort: () => 0,
+    openTunnel: async (guestPort: number) =>
+      new Promise((resolveTunnel, rejectTunnel) => {
+        const socket = net.createConnection({ host: '127.0.0.1', port: guestPort });
+        socket.once('connect', () => resolveTunnel({ socket, initialData: Buffer.alloc(0) }));
+        socket.once('error', rejectTunnel);
+      }),
+  });
+
+  const hub = await createHubServer({
+    port: 0,
+    host: '127.0.0.1',
+    workspaceDir: wsDir,
+    devPortProxy,
+    initialControlState: 'AGENT_CONTROL',
+  });
+  const hubPort = Number(new URL(hub.url).port);
+
+  try {
+    const regRes = await fetch(`${hub.url}/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'ws-studio-agent', displayName: 'WS Studio Agent' }),
+    });
+    assert.equal(regRes.status, 200);
+
+    const initRes = await fetch(`${hub.url}/mcp?user=ws-studio-agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          clientInfo: { name: 'antigravity' },
+          capabilities: { extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } },
+        },
+      }),
+    });
+    const sid = initRes.headers.get('mcp-session-id')!;
+    assert.ok(sid);
+
+    const presRes = await fetch(`${hub.url}/mcp?user=ws-studio-agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'hi0_present',
+          arguments: { title: 'Realtime WS Studio', app: { port: backendPort, path: '/' } },
+        },
+      }),
+    });
+    const presBody = (await presRes.json()) as {
+      result: { _meta?: { 'hi0/present'?: { token: string } } };
+    };
+    const token = presBody.result._meta?.['hi0/present']?.token;
+    assert.ok(token);
+
+    // 1. Forged token over createHubServer WS upgrade returns 403
+    const forgedStatus = await new Promise<string>((resolveStatus, rejectWs) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port: hubPort }, () => {
+        sock.write(
+          'GET /api/mcp-app-proxy/frame/forged_000000000000000000/ws HTTP/1.1\r\n' +
+            `Host: 127.0.0.1:${hubPort}\r\n` +
+            'Origin: null\r\n' +
+            'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n',
+        );
+      });
+      sock.once('data', (c) => {
+        resolveStatus(c.toString('latin1').split('\r\n', 1)[0] ?? '');
+        sock.destroy();
+      });
+      sock.once('error', rejectWs);
+    });
+    assert.match(forgedStatus, /403/);
+
+    // 2. Cross-origin Origin header over createHubServer WS upgrade returns 403
+    const crossOriginStatus = await new Promise<string>((resolveStatus, rejectWs) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port: hubPort }, () => {
+        sock.write(
+          `GET /api/mcp-app-proxy/frame/${token}/ws HTTP/1.1\r\n` +
+            `Host: 127.0.0.1:${hubPort}\r\n` +
+            'Origin: https://evil.example\r\n' +
+            'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n',
+        );
+      });
+      sock.once('data', (c) => {
+        resolveStatus(c.toString('latin1').split('\r\n', 1)[0] ?? '');
+        sock.destroy();
+      });
+      sock.once('error', rejectWs);
+    });
+    assert.match(crossOriginStatus, /403/);
+
+    // 3. Valid token + sandboxed Origin: null upgrades end-to-end and strips internal __hi0_theme query param
+    const hubEcho = await new Promise<string>((resolveEcho, rejectWs) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port: hubPort }, () => {
+        sock.write(
+          `GET /api/mcp-app-proxy/frame/${token}/ws?__hi0_theme=dark&channel=live HTTP/1.1\r\n` +
+            `Host: 127.0.0.1:${hubPort}\r\n` +
+            'Origin: null\r\n' +
+            'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n',
+        );
+      });
+      let buf = '';
+      let sentPayload = false;
+      sock.on('data', (c) => {
+        buf += c.toString('latin1');
+        if (!sentPayload && buf.includes('\r\n\r\n')) {
+          assert.match(buf, /^HTTP\/1\.1 101 Switching Protocols/);
+          sentPayload = true;
+          sock.write('STUDIO_MSG');
+        } else if (buf.includes('HUB_ECHO:STUDIO_MSG')) {
+          sock.destroy();
+          resolveEcho(buf);
+        }
+      });
+      sock.once('error', rejectWs);
+    });
+    assert.match(hubEcho, /HUB_ECHO:STUDIO_MSG/);
+    assert.equal(lastUpstreamWsUrl, '/ws?channel=live');
+  } finally {
+    await hub.close();
     backend.closeAllConnections?.();
     await new Promise<void>((r) => backend.close(() => r()));
     rmSync(wsDir, { recursive: true, force: true });

@@ -193,6 +193,7 @@ COPY configs/foot-light.ini /usr/local/lib/hi0/themes/foot-light.ini
 COPY configs/foot-dark.ini /usr/local/lib/hi0/themes/foot-dark.ini
 COPY configs/hi0-app.css /usr/local/lib/hi0/themes/hi0-app.css
 COPY guest_launcher.py /usr/local/lib/hi0/guest_launcher.py
+COPY hi0_guest /usr/local/lib/hi0/hi0_guest
 COPY hi0_docker_proxy.py /usr/local/lib/hi0/hi0_docker_proxy.py
 COPY hi0_hostfs_fuse.py /usr/local/lib/hi0/hi0_hostfs_fuse.py
 COPY hi0_app.py /usr/local/bin/hi0-app
