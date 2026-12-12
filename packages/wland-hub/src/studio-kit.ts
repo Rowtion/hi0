@@ -5,61 +5,76 @@
  * and `/__hi0/studio.js` (zero external CDN, 100% offline-safe inside opaque-origin
  * MCP App iframes).
  *
- * Design DNA: continues Hi0's SpaceQuickLookOverlay aesthetics — matte monochrome stage,
- * subtle architectural grid, rounded floating frosted-glass capsules (`999px` pills),
- * hairline borders, tabular-nums readouts, and an unmistakable 3-zone spatial grammar:
+ * Design DNA (Cloud & Abyss v2.1): solid matte surfaces (`glassBlur: 0px` on structural
+ * chrome), neutral Cloud light sheet & deep obsidian Abyss dark surface, sliding pill
+ * indicators, filled slider tracks with double-click-to-reset, hairline borders,
+ * tabular-nums readouts, and an unmistakable 3-zone spatial grammar:
  *   1. Stage (Left / Main)        — 100% creative freedom for the deliverable itself
  *   2. Inspector Rail (Right)     — 3–6 standardized controls (`segmented`, `slider`,
  *                                   `swatches`, `toggle`, `select`, `metrics`)
- *   3. Action Dock (Bottom-Right) — one unmistakable Primary CTA + concise 1-line status
+ *   3. Action Dock (Bottom-Right) — one unmistakable Primary CTA + concise on-demand status
  */
 
-export const HI0_STUDIO_KIT_CSS = `/* Hi0 Studio Kit v1 — Quick Look Capsule Grammar */
+export const HI0_STUDIO_KIT_CSS = `/* Hi0 Studio Kit v2 — Cloud & Abyss Matte Grammar */
 :root {
-  --hi0-bg: #0b0c10;
-  --hi0-stage: #0e1015;
-  --hi0-surface: rgba(20, 22, 28, 0.92);
-  --hi0-surface-solid: #14161c;
-  --hi0-capsule: rgba(22, 24, 31, 0.84);
-  --hi0-capsule-hover: rgba(34, 38, 48, 0.94);
-  --hi0-sunken: rgba(255, 255, 255, 0.05);
-  --hi0-fg: #f4f5f7;
-  --hi0-muted: #98a0ae;
-  --hi0-faint: #676f7d;
-  --hi0-border: rgba(255, 255, 255, 0.1);
-  --hi0-border-subtle: rgba(255, 255, 255, 0.065);
-  --hi0-track: rgba(255, 255, 255, 0.2);
-  --hi0-cta-bg: #f4f5f7;
-  --hi0-cta-fg: #0d0f14;
-  --hi0-accent: #3b9eff;
-  --hi0-ok: #22c55e;
-  --hi0-warn: #f59e0b;
-  --hi0-err: #ef4444;
-  --hi0-shadow-stage: 0 20px 54px rgba(0, 0, 0, 0.36), 0 2px 10px rgba(0, 0, 0, 0.18);
-  --hi0-shadow-pill: 0 8px 26px rgba(0, 0, 0, 0.28), 0 1px 4px rgba(0, 0, 0, 0.14);
+  --hi0-bg: #0b0e13;
+  --hi0-stage: #07090d;
+  --hi0-surface: #0b0e13;
+  --hi0-surface-solid: #0f131a;
+  --hi0-control: #1b2230;
+  --hi0-control-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(196, 226, 248, 0.1);
+  --hi0-capsule: rgba(15, 19, 26, 0.94);
+  --hi0-capsule-hover: #1a212e;
+  --hi0-sunken: #11161f;
+  --hi0-sunken-hover: #151c27;
+  --hi0-fg: #f4f7fb;
+  --hi0-muted: #92a2b4;
+  --hi0-faint: #647488;
+  --hi0-border: rgba(196, 226, 248, 0.085);
+  --hi0-border-subtle: rgba(196, 226, 248, 0.055);
+  --hi0-track: rgba(196, 226, 248, 0.14);
+  --hi0-track-fill: #dce5f0;
+  --hi0-cta-bg: #f4f7fb;
+  --hi0-cta-fg: #0b0e13;
+  --hi0-accent: #3888f0;
+  --hi0-ok: #2bc268;
+  --hi0-warn: #f2a63b;
+  --hi0-err: #f06a6a;
+  --hi0-shadow-stage: 0 18px 46px rgba(0, 0, 0, 0.38), 0 2px 8px rgba(0, 0, 0, 0.2);
+  --hi0-shadow-pill: 0 6px 20px rgba(0, 0, 0, 0.26), 0 1px 3px rgba(0, 0, 0, 0.16);
+  --hi0-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --hi0-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
   --hi0-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: dark;
 }
 
-:root[data-theme="light"] {
-  --hi0-bg: #f2f3f6;
-  --hi0-stage: #eceef2;
-  --hi0-surface: rgba(255, 255, 255, 0.94);
+:root[data-theme="light"],
+:root[data-hi0-theme="light"] {
+  --hi0-bg: #ffffff;
+  --hi0-stage: #f3f4f7;
+  --hi0-surface: #ffffff;
   --hi0-surface-solid: #ffffff;
-  --hi0-capsule: rgba(255, 255, 255, 0.88);
-  --hi0-capsule-hover: rgba(244, 245, 248, 0.98);
-  --hi0-sunken: rgba(17, 19, 24, 0.055);
+  --hi0-control: #ffffff;
+  --hi0-control-shadow: 0 1px 2.5px rgba(17, 19, 24, 0.08), 0 0 0 0.5px rgba(17, 19, 24, 0.055);
+  --hi0-capsule: rgba(255, 255, 255, 0.96);
+  --hi0-capsule-hover: #f5f6f9;
+  --hi0-sunken: #efeff3;
+  --hi0-sunken-hover: #e7e8ee;
   --hi0-fg: #111318;
   --hi0-muted: #525866;
   --hi0-faint: #848b99;
-  --hi0-border: rgba(17, 19, 24, 0.1);
-  --hi0-border-subtle: rgba(17, 19, 24, 0.065);
-  --hi0-track: rgba(17, 19, 24, 0.16);
+  --hi0-border: rgba(17, 19, 24, 0.08);
+  --hi0-border-subtle: rgba(17, 19, 24, 0.05);
+  --hi0-track: rgba(17, 19, 24, 0.12);
+  --hi0-track-fill: #1c1f26;
   --hi0-cta-bg: #111318;
   --hi0-cta-fg: #ffffff;
-  --hi0-shadow-stage: 0 20px 54px rgba(17, 19, 24, 0.14), 0 2px 10px rgba(17, 19, 24, 0.06);
-  --hi0-shadow-pill: 0 8px 24px rgba(17, 19, 24, 0.1), 0 1px 4px rgba(17, 19, 24, 0.05);
+  --hi0-accent: #1868c4;
+  --hi0-ok: #16803f;
+  --hi0-warn: #b5660a;
+  --hi0-err: #c93838;
+  --hi0-shadow-stage: 0 16px 40px rgba(17, 19, 24, 0.08), 0 1px 4px rgba(17, 19, 24, 0.04);
+  --hi0-shadow-pill: 0 6px 18px rgba(17, 19, 24, 0.07), 0 1px 3px rgba(17, 19, 24, 0.04);
   color-scheme: light;
 }
 
@@ -81,7 +96,7 @@ html, body {
 
 .hi0-studio {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(232px, 31%, 272px);
+  grid-template-columns: minmax(0, 1fr) clamp(236px, 31%, 272px);
   width: 100%;
   height: 100vh;
   height: 100dvh;
@@ -107,7 +122,7 @@ html, body {
 .hi0-stage[data-stage-mode="bleed"] {
   padding: 0;
   gap: 0;
-  background: var(--hi0-bg);
+  background: var(--hi0-stage);
 }
 
 .hi0-stage-topbar {
@@ -125,6 +140,11 @@ html, body {
   top: 12px;
   left: 12px;
   right: 12px;
+  pointer-events: none;
+}
+
+.hi0-stage[data-stage-mode="bleed"] .hi0-stage-topbar > * {
+  pointer-events: auto;
 }
 
 .hi0-stage-history {
@@ -132,12 +152,10 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   border-radius: 999px;
   background: var(--hi0-capsule);
   border: 1px solid var(--hi0-border);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--hi0-shadow-pill);
 }
 
@@ -197,21 +215,45 @@ html, body {
   max-height: 100%;
 }
 
+/* Shared sliding pill indicator inside stageViews & segmented controls */
+.hi0-pill-indicator {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  width: 0;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: var(--hi0-control);
+  box-shadow: var(--hi0-control-shadow);
+  transition: transform 200ms var(--hi0-ease), width 200ms var(--hi0-ease), opacity 120ms ease;
+}
+
+.hi0-pill-indicator[data-instant="1"] {
+  transition: none !important;
+}
+
 /* Floating view-switcher capsule (sits cleanly in stage topbar, never covers artwork) */
 .hi0-stage-views {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   border-radius: 999px;
   background: var(--hi0-capsule);
   border: 1px solid var(--hi0-border);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--hi0-shadow-pill);
 }
 
+.hi0-stage-views .hi0-pill-indicator {
+  border-radius: 999px;
+}
+
 .hi0-stage-views button {
+  position: relative;
+  z-index: 1;
   appearance: none;
   border: none;
   background: transparent;
@@ -222,14 +264,18 @@ html, body {
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: color 140ms ease;
 }
 
 .hi0-stage-views button:hover { color: var(--hi0-fg); }
 
 .hi0-stage-views button[aria-pressed="true"] {
-  background: var(--hi0-cta-bg);
-  color: var(--hi0-cta-fg);
+  color: var(--hi0-fg);
+}
+
+.hi0-stage-views:not([data-pill-ready="1"]) button[aria-pressed="true"] {
+  background: var(--hi0-control);
+  box-shadow: var(--hi0-control-shadow);
 }
 
 /* Bottom-center floating Quick Look caption pill */
@@ -248,8 +294,6 @@ html, body {
   border-radius: 999px;
   background: var(--hi0-capsule);
   border: 1px solid var(--hi0-border);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--hi0-shadow-pill);
   pointer-events: none;
 }
@@ -286,7 +330,7 @@ html, body {
   flex: none;
 }
 
-/* ---------- 2. Right Inspector Rail ---------- */
+/* ---------- 2. Right Inspector Rail (pure matte sheet, zero blur) ---------- */
 .hi0-rail {
   min-width: 0;
   min-height: 0;
@@ -294,8 +338,6 @@ html, body {
   flex-direction: column;
   background: var(--hi0-surface);
   border-left: 1px solid var(--hi0-border);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
 }
 
 .hi0-rail-hdr {
@@ -322,7 +364,7 @@ html, body {
   border: 1.3px solid var(--hi0-fg);
   position: relative;
   flex: none;
-  opacity: 0.9;
+  opacity: 0.88;
 }
 
 .hi0-rail-glyph::after {
@@ -348,7 +390,7 @@ html, body {
 .hi0-rail-badge {
   font-family: var(--hi0-mono);
   font-size: 10px;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: var(--hi0-muted);
   padding: 2px 7px;
   border-radius: 999px;
@@ -361,10 +403,20 @@ html, body {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 14px 10px;
+  padding: 15px 15px 12px;
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: 15px;
+}
+
+.hi0-controls::-webkit-scrollbar { width: 5px; }
+.hi0-controls::-webkit-scrollbar-track { background: transparent; }
+.hi0-controls::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+.hi0-controls:hover::-webkit-scrollbar-thumb {
+  background: var(--hi0-border);
 }
 
 .hi0-field {
@@ -378,6 +430,7 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-height: 24px;
 }
 
 .hi0-label {
@@ -385,12 +438,16 @@ html, body {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: 540;
   color: var(--hi0-muted);
+  user-select: none;
 }
 
 .hi0-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-family: var(--hi0-mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -398,17 +455,32 @@ html, body {
   font-weight: 500;
 }
 
-/* Primitive 1: Segmented capsule */
+.hi0-readout[data-modified="1"]::before {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--hi0-accent);
+  opacity: 0.85;
+}
+
+/* Primitive 1: Segmented control with gliding elevated thumb */
 .hi0-seg {
+  position: relative;
   display: flex;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: 8px;
   background: var(--hi0-sunken);
-  border: 1px solid var(--hi0-border-subtle);
   gap: 2px;
 }
 
+.hi0-seg .hi0-pill-indicator {
+  border-radius: 6px;
+}
+
 .hi0-seg button {
+  position: relative;
+  z-index: 1;
   flex: 1 1 0;
   min-width: 0;
   appearance: none;
@@ -416,34 +488,43 @@ html, body {
   background: transparent;
   color: var(--hi0-muted);
   font: 550 11.5px/1 var(--hi0-font);
-  height: 28px;
+  height: 26px;
   padding: 0 8px;
-  border-radius: 999px;
+  border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: color 140ms ease;
 }
 
 .hi0-seg button:hover { color: var(--hi0-fg); }
 
 .hi0-seg button[aria-pressed="true"] {
-  background: var(--hi0-cta-bg);
-  color: var(--hi0-cta-fg);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  color: var(--hi0-fg);
 }
 
-/* Primitive 2: Slider */
+.hi0-seg:not([data-pill-ready="1"]) button[aria-pressed="true"] {
+  background: var(--hi0-control);
+  box-shadow: var(--hi0-control-shadow);
+}
+
+/* Primitive 2: Filled-track Slider (double-click to reset default) */
 .hi0-range {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 2px;
+  height: 4px;
   border-radius: 999px;
-  background: var(--hi0-track);
+  background: linear-gradient(
+    to right,
+    var(--hi0-track-fill) 0%,
+    var(--hi0-track-fill) var(--fill-pct, 50%),
+    var(--hi0-track) var(--fill-pct, 50%),
+    var(--hi0-track) 100%
+  );
   outline: none;
-  margin: 7px 0 3px;
+  margin: 6px 0 2px;
   cursor: pointer;
 }
 
@@ -453,21 +534,28 @@ html, body {
   width: 14px;
   height: 14px;
   border-radius: 999px;
-  background: var(--hi0-fg);
-  border: 2px solid var(--hi0-surface-solid);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  background: #ffffff;
+  border: 1.5px solid rgba(17, 19, 24, 0.24);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
   cursor: pointer;
-  transition: transform 110ms ease;
+  transition: transform 120ms var(--hi0-ease), box-shadow 120ms ease;
 }
 
-.hi0-range::-webkit-slider-thumb:hover { transform: scale(1.14); }
+.hi0-range::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+.hi0-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--hi0-accent) 28%, transparent);
+}
+
 .hi0-range::-moz-range-thumb {
   width: 14px;
   height: 14px;
   border-radius: 999px;
-  background: var(--hi0-fg);
-  border: 2px solid var(--hi0-surface-solid);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  background: #ffffff;
+  border: 1.5px solid rgba(17, 19, 24, 0.24);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
   cursor: pointer;
 }
 
@@ -485,6 +573,7 @@ html, body {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  padding: 1px 0;
 }
 
 .hi0-swatch {
@@ -492,23 +581,44 @@ html, body {
   height: 22px;
   border-radius: 999px;
   padding: 0;
-  border: 1px solid rgba(127, 127, 127, 0.45);
+  border: none;
   background: var(--sw-color, var(--hi0-accent));
+  box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.34);
   cursor: pointer;
-  transition: transform 110ms ease, outline-color 110ms ease;
+  transition: transform 120ms var(--hi0-ease), box-shadow 120ms ease;
 }
 
-.hi0-swatch:hover { transform: scale(1.1); }
+.hi0-swatch:hover { transform: scale(1.09); }
+
 .hi0-swatch[aria-pressed="true"] {
-  outline: 2px solid var(--hi0-fg);
-  outline-offset: 2px;
+  box-shadow:
+    inset 0 0 0 1px rgba(127, 127, 127, 0.28),
+    0 0 0 2px var(--hi0-surface),
+    0 0 0 3.5px var(--hi0-fg);
 }
 
-.hi0-color-pick {
+.hi0-color-wrap {
+  position: relative;
   width: 22px;
   height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: conic-gradient(from 90deg, #f43f5e, #f59e0b, #22c55e, #38bdf8, #818cf8, #f43f5e);
+  padding: 2px;
+  cursor: pointer;
+  transition: transform 120ms var(--hi0-ease);
+}
+
+.hi0-color-wrap:hover { transform: scale(1.09); }
+
+.hi0-color-pick {
+  width: 100%;
+  height: 100%;
   padding: 0;
   border: 0;
+  border-radius: 999px;
   background: transparent;
   cursor: pointer;
 }
@@ -516,60 +626,193 @@ html, body {
 .hi0-color-pick::-webkit-color-swatch-wrapper { padding: 0; }
 .hi0-color-pick::-webkit-color-swatch {
   border-radius: 999px;
-  border: 1px solid rgba(127, 127, 127, 0.45);
+  border: 1.5px solid var(--hi0-surface);
 }
 
-/* Primitive 4: Toggle switch */
+/* Primitive 4: Desktop Toggle Switch */
 .hi0-switch {
   position: relative;
-  width: 36px;
-  height: 20px;
+  width: 34px;
+  height: 19px;
   border-radius: 999px;
   border: 1px solid var(--hi0-border);
   background: var(--hi0-sunken);
   padding: 0;
   cursor: pointer;
   flex: none;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition: background-color 160ms ease, border-color 160ms ease;
 }
 
 .hi0-switch::after {
   content: "";
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 1.5px;
+  left: 1.5px;
   width: 14px;
   height: 14px;
   border-radius: 999px;
-  background: var(--hi0-muted);
-  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease;
+  background: #ffffff;
+  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.26);
+  transition: transform 160ms var(--hi0-ease);
+}
+
+:root:not([data-theme="light"]):not([data-hi0-theme="light"]) .hi0-switch:not([aria-checked="true"])::after {
+  background: #aeb9c8;
 }
 
 .hi0-switch[aria-checked="true"] {
-  background: var(--hi0-cta-bg);
-  border-color: var(--hi0-cta-bg);
+  background: var(--hi0-accent);
+  border-color: var(--hi0-accent);
 }
 
 .hi0-switch[aria-checked="true"]::after {
-  transform: translateX(16px);
-  background: var(--hi0-cta-fg);
+  transform: translateX(15px);
+  background: #ffffff;
 }
 
-/* Primitive 5: Select */
-.hi0-select {
+/* Primitive 5: Custom Popover Select (32px trigger + 28px menu items, zero OS chrome) */
+.hi0-select-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.hi0-select-trigger {
+  appearance: none;
   width: 100%;
   height: 32px;
   padding: 0 10px;
-  border-radius: 10px;
+  border-radius: 8px;
   border: 1px solid var(--hi0-border);
   background: var(--hi0-sunken);
   color: var(--hi0-fg);
-  font: 500 12px var(--hi0-font);
+  font: 500 12px/1 var(--hi0-font);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   outline: none;
   cursor: pointer;
+  text-align: left;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.hi0-select:focus { border-color: var(--hi0-fg); }
+.hi0-select-trigger:hover { background: var(--hi0-sunken-hover); }
+.hi0-select-trigger:focus-visible,
+.hi0-select-trigger[aria-expanded="true"] {
+  border-color: var(--hi0-accent);
+}
+
+.hi0-select-value {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hi0-select-chevron {
+  width: 13px;
+  height: 13px;
+  color: var(--hi0-muted);
+  flex: none;
+  transition: transform 150ms var(--hi0-ease);
+}
+
+.hi0-select-trigger[aria-expanded="true"] .hi0-select-chevron {
+  transform: rotate(180deg);
+}
+
+.hi0-select-chevron svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hi0-select-menu {
+  position: fixed;
+  z-index: 90;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--hi0-surface-solid);
+  border: 1px solid var(--hi0-border);
+  box-shadow: var(--hi0-shadow-stage);
+  max-height: 216px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  animation: hi0-menu-in 120ms var(--hi0-ease) both;
+}
+
+@keyframes hi0-menu-in {
+  from { opacity: 0; transform: translateY(-3px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.hi0-select-option {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--hi0-fg);
+  font: 500 12px/1 var(--hi0-font);
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.hi0-select-option:hover,
+.hi0-select-option:focus-visible {
+  background: var(--hi0-sunken);
+  outline: none;
+}
+
+.hi0-select-option[aria-selected="true"] {
+  font-weight: 600;
+}
+
+.hi0-select-option-label {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hi0-select-check {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--hi0-accent);
+  opacity: 0;
+}
+
+.hi0-select-option[aria-selected="true"] .hi0-select-check {
+  opacity: 1;
+}
+
+.hi0-select-check svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 
 /* Primitive 6: Metrics grid */
 .hi0-metrics {
@@ -579,17 +822,16 @@ html, body {
 }
 
 .hi0-metric {
-  padding: 8px 9px;
-  border-radius: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
   background: var(--hi0-sunken);
-  border: 1px solid var(--hi0-border-subtle);
   min-width: 0;
 }
 
 .hi0-metric-k {
   font-family: var(--hi0-mono);
   font-size: 9.5px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--hi0-muted);
   white-space: nowrap;
@@ -598,7 +840,7 @@ html, body {
 }
 
 .hi0-metric-v {
-  margin-top: 2px;
+  margin-top: 3px;
   font-family: var(--hi0-mono);
   font-size: 13px;
   font-weight: 600;
@@ -613,13 +855,14 @@ html, body {
   margin-top: 1px;
   font-family: var(--hi0-mono);
   font-size: 10px;
+  font-variant-numeric: tabular-nums;
   color: var(--hi0-ok);
 }
 
 /* ---------- 3. Sticky Action Dock ---------- */
 .hi0-dock {
   flex: 0 0 auto;
-  padding: 10px 14px 12px;
+  padding: 11px 15px 13px;
   border-top: 1px solid var(--hi0-border-subtle);
   display: flex;
   flex-direction: column;
@@ -629,9 +872,9 @@ html, body {
 .hi0-btn-primary {
   appearance: none;
   width: 100%;
-  height: 36px;
+  height: 34px;
   padding: 0 14px;
-  border-radius: 999px;
+  border-radius: 9px;
   border: none;
   background: var(--hi0-cta-bg);
   color: var(--hi0-cta-fg);
@@ -639,21 +882,60 @@ html, body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 7px;
   cursor: pointer;
-  transition: opacity 130ms ease, transform 110ms ease;
+  transition: opacity 130ms ease, transform 110ms var(--hi0-ease), background-color 150ms ease, color 150ms ease;
 }
 
-.hi0-btn-primary:hover:not(:disabled) { opacity: 0.9; }
-.hi0-btn-primary:active:not(:disabled) { transform: scale(0.98); }
-.hi0-btn-primary:disabled { opacity: 0.45; cursor: progress; }
+.hi0-btn-primary:hover:not(:disabled) { opacity: 0.91; }
+.hi0-btn-primary:active:not(:disabled) { transform: scale(0.985); }
+.hi0-btn-primary:disabled { opacity: 0.62; cursor: progress; }
 
-.hi0-btn-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--hi0-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--hi0-accent) 28%, transparent);
+.hi0-btn-primary[data-flash="ok"] {
+  background: var(--hi0-ok);
+  color: #ffffff;
+}
+
+.hi0-btn-glyph {
+  display: none;
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.hi0-btn-glyph svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hi0-btn-primary[data-busy="1"] .hi0-btn-glyph--spin,
+.hi0-btn-primary[data-flash="ok"] .hi0-btn-glyph--ok {
+  display: inline-flex;
+}
+
+.hi0-btn-glyph--spin svg {
+  animation: hi0-spin 680ms linear infinite;
+}
+
+.hi0-btn-glyph--ok path {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 0;
+  animation: hi0-check-draw 200ms var(--hi0-ease) both;
+}
+
+@keyframes hi0-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes hi0-check-draw {
+  from { stroke-dashoffset: 20; }
+  to { stroke-dashoffset: 0; }
 }
 
 .hi0-dock-secondary {
@@ -667,7 +949,7 @@ html, body {
   flex: 1 1 0;
   height: 29px;
   padding: 0 10px;
-  border-radius: 999px;
+  border-radius: 8px;
   border: 1px solid var(--hi0-border);
   background: var(--hi0-sunken);
   color: var(--hi0-fg);
@@ -683,12 +965,11 @@ html, body {
   transition: background-color 120ms ease;
 }
 
-.hi0-btn-secondary:hover:not(:disabled) { background: var(--hi0-capsule-hover); }
+.hi0-btn-secondary:hover:not(:disabled) { background: var(--hi0-sunken-hover); }
 .hi0-btn-secondary:disabled { opacity: 0.45; cursor: default; }
 
 .hi0-status {
   margin: 0;
-  min-height: 16px;
   font-family: var(--hi0-mono);
   font-size: 10.5px;
   line-height: 1.4;
@@ -697,6 +978,10 @@ html, body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.hi0-status:empty {
+  display: none;
 }
 
 .hi0-status[data-tone="ok"] { color: var(--hi0-ok); }
@@ -717,16 +1002,30 @@ html, body {
   .hi0-controls { padding: 12px 14px 10px; gap: 12px; }
   .hi0-dock { padding: 10px 14px 12px; }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
 `;
 
-export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & Control Catalog */
+export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v2 — Declarative Shell, State Persistence & Tactile Control Catalog */
 (function () {
-  if (window.hi0 && window.hi0.kit && window.hi0.kit.__v === 1) return;
+  if (window.hi0 && window.hi0.kit && window.hi0.kit.__v === 2) return;
 
   function applyTheme(t) {
-    document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
+    var mode = t === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = mode;
+    document.documentElement.dataset.hi0Theme = mode;
   }
-  applyTheme(window.hi0 && window.hi0.theme ? window.hi0.theme : 'dark');
+  var bootTheme =
+    (window.hi0 && window.hi0.theme) ||
+    document.documentElement.dataset.theme ||
+    document.documentElement.dataset.hi0Theme ||
+    (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  applyTheme(bootTheme);
   if (window.hi0 && typeof window.hi0.onThemeChange === 'function') {
     window.hi0.onThemeChange(applyTheme);
   }
@@ -738,6 +1037,71 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
     return node;
   }
 
+  function sessionStorageKey() {
+    try {
+      return 'hi0.kit.state:' + (location.pathname || '/');
+    } catch (_) {
+      return 'hi0.kit.state:/';
+    }
+  }
+
+  function readLocalFallbackState() {
+    try {
+      var raw = window.sessionStorage && window.sessionStorage.getItem(sessionStorageKey());
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeLocalFallbackState(snap) {
+    try {
+      if (window.sessionStorage) {
+        window.sessionStorage.setItem(sessionStorageKey(), JSON.stringify(snap));
+      }
+    } catch (_) {}
+  }
+
+  function attachSlidingPill(container, getActiveBtn) {
+    var pill = el('span', 'hi0-pill-indicator');
+    pill.setAttribute('aria-hidden', 'true');
+    pill.dataset.instant = '1';
+    container.insertBefore(pill, container.firstChild);
+
+    function sync(instant) {
+      var btn = getActiveBtn();
+      if (!btn) {
+        pill.style.opacity = '0';
+        delete container.dataset.pillReady;
+        return;
+      }
+      var w = btn.offsetWidth;
+      var x = btn.offsetLeft;
+      if (w <= 0) {
+        pill.style.opacity = '0';
+        delete container.dataset.pillReady;
+        return;
+      }
+      if (instant) pill.dataset.instant = '1';
+      container.dataset.pillReady = '1';
+      pill.style.opacity = '1';
+      pill.style.width = w + 'px';
+      pill.style.transform = 'translate3d(' + x + 'px, 0, 0)';
+      if (instant) {
+        requestAnimationFrame(function () {
+          delete pill.dataset.instant;
+        });
+      }
+    }
+
+    requestAnimationFrame(function () { sync(true); });
+    if (typeof ResizeObserver !== 'undefined') {
+      var ro = new ResizeObserver(function () { sync(true); });
+      ro.observe(container);
+    }
+    return sync;
+  }
+
   function mount(rootOrSelector, spec) {
     var root = typeof rootOrSelector === 'string'
       ? document.querySelector(rootOrSelector)
@@ -746,13 +1110,57 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
     spec = spec || {};
 
     var state = {};
+    var defaultState = {};
     var controls = Array.isArray(spec.controls) ? spec.controls : [];
     for (var i = 0; i < controls.length; i++) {
       var c = controls[i];
-      if (c && c.id && c.value !== undefined) state[c.id] = c.value;
+      if (c && c.id && c.value !== undefined) {
+        state[c.id] = c.value;
+        defaultState[c.id] = c.defaultValue !== undefined ? c.defaultValue : c.value;
+      }
     }
     if (spec.initialState && typeof spec.initialState === 'object') {
       Object.assign(state, spec.initialState);
+      Object.keys(spec.initialState).forEach(function (k) {
+        if (defaultState[k] === undefined) defaultState[k] = spec.initialState[k];
+      });
+    }
+
+    var activeStageView = spec.stageView || (Array.isArray(spec.stageViews) && spec.stageViews[0] ? spec.stageViews[0].value : '');
+
+    // Hydrate persisted user adjustments seamlessly across sleep/wake & standalone pop-out
+    var persistEnabled = spec.persist !== false;
+    if (persistEnabled) {
+      var saved = (window.hi0 && window.hi0.initialKitState) || readLocalFallbackState();
+      if (saved && typeof saved === 'object') {
+        if (saved.state && typeof saved.state === 'object') {
+          Object.keys(saved.state).forEach(function (k) {
+            if (!Object.prototype.hasOwnProperty.call(state, k)) return;
+            var sv = saved.state[k];
+            if (typeof sv === typeof state[k]) {
+              state[k] = sv;
+            }
+          });
+        }
+        if (typeof saved.stageView === 'string' && Array.isArray(spec.stageViews)) {
+          var validView = spec.stageViews.some(function (v) { return (v.value || v) === saved.stageView; });
+          if (validView) activeStageView = saved.stageView;
+        }
+      }
+    }
+
+    var persistTimer = null;
+    function schedulePersistState() {
+      if (!persistEnabled) return;
+      if (persistTimer !== null) clearTimeout(persistTimer);
+      persistTimer = setTimeout(function () {
+        persistTimer = null;
+        var snap = { state: Object.assign({}, state), stageView: activeStageView };
+        writeLocalFallbackState(snap);
+        if (window.hi0 && typeof window.hi0.saveKitState === 'function') {
+          window.hi0.saveKitState(snap);
+        }
+      }, 220);
     }
 
     root.innerHTML = '';
@@ -767,7 +1175,7 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
     stage.dataset.stageMode = spec.stageMode === 'bleed' ? 'bleed' : 'canvas';
 
     var stageViewButtons = {};
-    var activeStageView = spec.stageView || (Array.isArray(spec.stageViews) && spec.stageViews[0] ? spec.stageViews[0].value : '');
+    var syncStageViewPill = null;
     var isStandalone = Boolean(
       (window.hi0 && window.hi0.isStandalone) ||
       (function () { try { return window.parent === window; } catch (_) { return false; } })()
@@ -780,16 +1188,21 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
       if (hasStageViews) {
         var viewBar = el('div', 'hi0-stage-views');
         spec.stageViews.forEach(function (v) {
-          var b = el('button', '', v.label || v.value);
+          var val = typeof v === 'object' ? v.value : v;
+          var lbl = typeof v === 'object' ? (v.label || v.value) : String(v);
+          var b = el('button', '', lbl);
           b.type = 'button';
-          b.setAttribute('aria-pressed', v.value === activeStageView ? 'true' : 'false');
+          b.setAttribute('aria-pressed', val === activeStageView ? 'true' : 'false');
           b.addEventListener('click', function () {
-            if (v.value === activeStageView) return;
+            if (val === activeStageView) return;
             if (historyCommitTimer !== null) commitHistoryNow();
-            setStageView(v.value, true, true);
+            setStageView(val, true, true);
           });
-          stageViewButtons[v.value] = b;
+          stageViewButtons[val] = b;
           viewBar.appendChild(b);
+        });
+        syncStageViewPill = attachSlidingPill(viewBar, function () {
+          return stageViewButtons[activeStageView] || null;
         });
         topbar.appendChild(viewBar);
       }
@@ -902,11 +1315,13 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
       redoStack = [];
       committedSnapshot = cur;
       syncHistoryUI();
+      schedulePersistState();
     }
 
     function scheduleHistoryCommit() {
       if (historyCommitTimer !== null) clearTimeout(historyCommitTimer);
       historyCommitTimer = setTimeout(commitHistoryNow, 320);
+      schedulePersistState();
     }
 
     function applySnapshot(snap) {
@@ -919,6 +1334,7 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
       if (viewChanged) {
         setStageView(snap.stageView, true, false);
       }
+      schedulePersistState();
       emitChange(null);
     }
 
@@ -981,6 +1397,7 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
         }
         var seg = el('div', 'hi0-seg');
         var btns = [];
+        var syncSegPill = null;
         (c.options || []).forEach(function (opt) {
           var val = typeof opt === 'object' ? opt.value : opt;
           var label = typeof opt === 'object' ? (opt.label || opt.value) : String(opt);
@@ -998,10 +1415,15 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
           btns.push({ val: val, btn: b });
           seg.appendChild(b);
         });
+        syncSegPill = attachSlidingPill(seg, function () {
+          var hit = btns.find(function (item) { return item.val === state[c.id]; });
+          return hit ? hit.btn : null;
+        });
         syncFns[c.id] = function (v) {
           btns.forEach(function (item) {
             item.btn.setAttribute('aria-pressed', item.val === v ? 'true' : 'false');
           });
+          if (syncSegPill) syncSegPill(false);
         };
         syncFns[c.id](state[c.id]);
         field.appendChild(seg);
@@ -1013,27 +1435,100 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
         var input = document.createElement('input');
         input.type = 'range';
         input.className = 'hi0-range';
-        input.min = c.min != null ? String(c.min) : '0';
-        input.max = c.max != null ? String(c.max) : '100';
+        var minNum = c.min != null ? Number(c.min) : 0;
+        var maxNum = c.max != null ? Number(c.max) : 100;
+        input.min = String(minNum);
+        input.max = String(maxNum);
         input.step = c.step != null ? String(c.step) : '1';
+        var defaultNum = Number(defaultState[c.id] != null ? defaultState[c.id] : minNum);
+        var throttleMs = Number(c.throttleMs != null ? c.throttleMs : (spec.throttleMs || 0));
+        var lastEmitAt = 0;
+        var trailingTimer = null;
+
         var fmt = function (v) {
           if (typeof c.format === 'function') return String(c.format(v));
           return c.unit ? String(v) + ' ' + c.unit : String(v);
         };
+        var updateFill = function (num) {
+          var span = maxNum - minNum;
+          var pct = span > 0 ? Math.max(0, Math.min(100, ((num - minNum) / span) * 100)) : 0;
+          input.style.setProperty('--fill-pct', pct.toFixed(2) + '%');
+          var isMod = Math.abs(num - defaultNum) > 1e-6;
+          if (isMod) {
+            readout.dataset.modified = '1';
+            sLbl.title = 'Double-click to reset (' + fmt(defaultNum) + ')';
+            input.title = sLbl.title;
+          } else {
+            delete readout.dataset.modified;
+            sLbl.removeAttribute('title');
+            input.removeAttribute('title');
+          }
+        };
+
+        function emitSliderChange() {
+          if (throttleMs <= 0) {
+            emitChange(c.id);
+            return;
+          }
+          var now = Date.now();
+          var elapsed = now - lastEmitAt;
+          if (elapsed >= throttleMs) {
+            lastEmitAt = now;
+            emitChange(c.id);
+          } else if (trailingTimer === null) {
+            trailingTimer = setTimeout(function () {
+              trailingTimer = null;
+              lastEmitAt = Date.now();
+              emitChange(c.id);
+            }, throttleMs - elapsed);
+          }
+        }
+
+        function resetToDefault(e) {
+          if (Math.abs(Number(state[c.id]) - defaultNum) <= 1e-6) return;
+          if (e && typeof e.preventDefault === 'function') e.preventDefault();
+          if (trailingTimer !== null) {
+            clearTimeout(trailingTimer);
+            trailingTimer = null;
+          }
+          if (historyCommitTimer !== null) commitHistoryNow();
+          state[c.id] = defaultNum;
+          syncFns[c.id](defaultNum);
+          commitHistoryNow();
+          emitChange(c.id);
+          if (typeof spec.onCommit === 'function') {
+            spec.onCommit(Object.assign({}, state), c.id, api);
+          }
+        }
+
         syncFns[c.id] = function (v) {
-          input.value = String(v != null ? v : input.min);
-          readout.textContent = fmt(Number(input.value));
+          var num = Number(v != null ? v : minNum);
+          input.value = String(num);
+          readout.textContent = fmt(num);
+          updateFill(num);
         };
         input.addEventListener('input', function () {
           var v = Number(input.value);
           state[c.id] = v;
           readout.textContent = fmt(v);
+          updateFill(v);
           scheduleHistoryCommit();
-          emitChange(c.id);
+          emitSliderChange();
         });
         input.addEventListener('change', function () {
+          if (trailingTimer !== null) {
+            clearTimeout(trailingTimer);
+            trailingTimer = null;
+            emitChange(c.id);
+          }
           commitHistoryNow();
+          if (typeof spec.onCommit === 'function') {
+            spec.onCommit(Object.assign({}, state), c.id, api);
+          }
         });
+        sLbl.addEventListener('dblclick', resetToDefault);
+        input.addEventListener('dblclick', resetToDefault);
+
         syncFns[c.id](state[c.id]);
         field.appendChild(sLbl);
         field.appendChild(input);
@@ -1071,6 +1566,8 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
         });
         var picker = null;
         if (c.allowCustom !== false) {
+          var pickWrap = el('span', 'hi0-color-wrap');
+          pickWrap.title = 'Custom color';
           picker = document.createElement('input');
           picker.type = 'color';
           picker.className = 'hi0-color-pick';
@@ -1085,12 +1582,14 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
           picker.addEventListener('change', function () {
             commitHistoryNow();
           });
-          swWrap.appendChild(picker);
+          pickWrap.appendChild(picker);
+          swWrap.appendChild(pickWrap);
         }
         syncFns[c.id] = function (v) {
           var norm = String(v || '').toLowerCase();
           swReadout.textContent = String(v || '').toUpperCase();
-          if (c.accent !== false && /^#[0-9a-f]{6}$/i.test(norm)) {
+          // Only mutate global --hi0-accent when explicitly requested (c.accent === true)
+          if (c.accent === true && /^#[0-9a-f]{6}$/i.test(norm)) {
             document.documentElement.style.setProperty('--hi0-accent', norm);
           }
           swBtns.forEach(function (item) {
@@ -1121,28 +1620,116 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
         row.appendChild(sw);
         field.appendChild(row);
       } else if (c.type === 'select') {
-        if (c.label) field.appendChild(el('label', 'hi0-label', c.label));
-        var sel = document.createElement('select');
-        sel.className = 'hi0-select';
-        (c.options || []).forEach(function (opt) {
-          var val = typeof opt === 'object' ? opt.value : opt;
-          var label = typeof opt === 'object' ? (opt.label || opt.value) : String(opt);
-          var o = document.createElement('option');
-          o.value = String(val);
-          o.textContent = label;
-          sel.appendChild(o);
+        if (c.label) field.appendChild(el('div', 'hi0-label', c.label));
+        var selWrap = el('div', 'hi0-select-wrap');
+        var trigger = el('button', 'hi0-select-trigger');
+        trigger.type = 'button';
+        trigger.setAttribute('aria-haspopup', 'listbox');
+        trigger.setAttribute('aria-expanded', 'false');
+        var valSpan = el('span', 'hi0-select-value');
+        var chev = el('span', 'hi0-select-chevron');
+        chev.setAttribute('aria-hidden', 'true');
+        chev.innerHTML = '<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>';
+        trigger.appendChild(valSpan);
+        trigger.appendChild(chev);
+
+        var optsList = (c.options || []).map(function (opt) {
+          var val = typeof opt === 'object' ? String(opt.value) : String(opt);
+          var label = typeof opt === 'object' ? String(opt.label || opt.value) : String(opt);
+          return { val: val, label: label };
         });
-        syncFns[c.id] = function (v) {
-          if (v != null) sel.value = String(v);
-        };
-        sel.addEventListener('change', function () {
+        var openMenuEl = null;
+
+        function closeSelectMenu() {
+          if (!openMenuEl) return;
+          if (openMenuEl.parentNode) openMenuEl.parentNode.removeChild(openMenuEl);
+          openMenuEl = null;
+          trigger.setAttribute('aria-expanded', 'false');
+        }
+
+        function chooseSelectVal(nextVal) {
+          closeSelectMenu();
+          if (String(state[c.id]) === nextVal) return;
           if (historyCommitTimer !== null) commitHistoryNow();
-          state[c.id] = sel.value;
+          state[c.id] = nextVal;
+          syncFns[c.id] && syncFns[c.id](nextVal);
           commitHistoryNow();
           emitChange(c.id);
+        }
+
+        function openSelectMenu() {
+          if (openMenuEl) {
+            closeSelectMenu();
+            return;
+          }
+          var menu = el('div', 'hi0-select-menu');
+          menu.setAttribute('role', 'listbox');
+          optsList.forEach(function (item) {
+            var optBtn = el('button', 'hi0-select-option');
+            optBtn.type = 'button';
+            optBtn.setAttribute('role', 'option');
+            var isSel = String(state[c.id]) === item.val;
+            optBtn.setAttribute('aria-selected', isSel ? 'true' : 'false');
+            optBtn.appendChild(el('span', 'hi0-select-option-label', item.label));
+            var chk = el('span', 'hi0-select-check');
+            chk.setAttribute('aria-hidden', 'true');
+            chk.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+            optBtn.appendChild(chk);
+            optBtn.addEventListener('click', function (ev) {
+              ev.stopPropagation();
+              chooseSelectVal(item.val);
+              trigger.focus();
+            });
+            menu.appendChild(optBtn);
+          });
+          document.body.appendChild(menu);
+          var rect = trigger.getBoundingClientRect();
+          menu.style.width = Math.max(140, rect.width) + 'px';
+          menu.style.left = Math.max(8, Math.min(window.innerWidth - rect.width - 8, rect.left)) + 'px';
+          var mHeight = menu.offsetHeight || Math.min(216, optsList.length * 29 + 10);
+          var spaceBelow = window.innerHeight - rect.bottom;
+          if (spaceBelow < mHeight + 10 && rect.top > mHeight + 10) {
+            menu.style.top = Math.max(8, rect.top - mHeight - 5) + 'px';
+          } else {
+            menu.style.top = Math.min(window.innerHeight - mHeight - 8, rect.bottom + 5) + 'px';
+          }
+          openMenuEl = menu;
+          trigger.setAttribute('aria-expanded', 'true');
+        }
+
+        trigger.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          openSelectMenu();
         });
+        trigger.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Escape' && openMenuEl) {
+            ev.preventDefault();
+            closeSelectMenu();
+          } else if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && !openMenuEl) {
+            ev.preventDefault();
+            var idx = optsList.findIndex(function (o) { return o.val === String(state[c.id]); });
+            var nextIdx = ev.key === 'ArrowDown'
+              ? Math.min(optsList.length - 1, idx + 1)
+              : Math.max(0, idx - 1);
+            if (optsList[nextIdx]) chooseSelectVal(optsList[nextIdx].val);
+          }
+        });
+        document.addEventListener('click', function (ev) {
+          if (openMenuEl && !selWrap.contains(ev.target) && !openMenuEl.contains(ev.target)) {
+            closeSelectMenu();
+          }
+        });
+        ctrlWrap.addEventListener('scroll', closeSelectMenu, { passive: true });
+        window.addEventListener('resize', closeSelectMenu);
+
+        syncFns[c.id] = function (v) {
+          var str = v != null ? String(v) : '';
+          var hit = optsList.find(function (o) { return o.val === str; }) || optsList[0];
+          valSpan.textContent = hit ? hit.label : str;
+        };
         syncFns[c.id](state[c.id]);
-        field.appendChild(sel);
+        selWrap.appendChild(trigger);
+        field.appendChild(selWrap);
       }
 
       ctrlWrap.appendChild(field);
@@ -1153,6 +1740,8 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
     // 3. Sticky Action Dock
     var dock = el('div', 'hi0-dock');
     var actionBtns = {};
+    var primaryBtn = null;
+    var primaryFlashTimer = null;
     var actions = Array.isArray(spec.actions) ? spec.actions : [];
     var primary = actions.find(function (a) { return a && a.primary; }) || actions[0];
     var secondaries = actions.filter(function (a) { return a && a !== primary; });
@@ -1160,6 +1749,10 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
     function bindAction(btn, act) {
       actionBtns[act.id] = btn;
       btn.addEventListener('click', function () {
+        if (act.type === 'askAI' && window.hi0 && typeof window.hi0.askAI === 'function') {
+          api.attachToChat(act.contextLabel || spec.title || 'Studio Parameters');
+          return;
+        }
         if (typeof spec.onAction === 'function') {
           spec.onAction(act.id, Object.assign({}, state), api);
         }
@@ -1167,12 +1760,19 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
     }
 
     if (primary) {
-      var pBtn = el('button', 'hi0-btn-primary');
-      pBtn.type = 'button';
-      pBtn.appendChild(el('span', 'hi0-btn-dot'));
-      pBtn.appendChild(el('span', '', primary.label || primary.id));
-      bindAction(pBtn, primary);
-      dock.appendChild(pBtn);
+      primaryBtn = el('button', 'hi0-btn-primary');
+      primaryBtn.type = 'button';
+      var spinGlyph = el('span', 'hi0-btn-glyph hi0-btn-glyph--spin');
+      spinGlyph.setAttribute('aria-hidden', 'true');
+      spinGlyph.innerHTML = '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>';
+      var okGlyph = el('span', 'hi0-btn-glyph hi0-btn-glyph--ok');
+      okGlyph.setAttribute('aria-hidden', 'true');
+      okGlyph.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+      primaryBtn.appendChild(spinGlyph);
+      primaryBtn.appendChild(okGlyph);
+      primaryBtn.appendChild(el('span', 'hi0-btn-label', primary.label || primary.id));
+      bindAction(primaryBtn, primary);
+      dock.appendChild(primaryBtn);
     }
 
     if (secondaries.length > 0) {
@@ -1188,7 +1788,9 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
 
     var statusEl = el('p', 'hi0-status', spec.status || '');
     dock.appendChild(statusEl);
-    rail.appendChild(dock);
+    if (actions.length > 0 || spec.status) {
+      rail.appendChild(dock);
+    }
 
     studio.appendChild(stage);
     studio.appendChild(rail);
@@ -1199,7 +1801,9 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
       Object.keys(stageViewButtons).forEach(function (k) {
         stageViewButtons[k].setAttribute('aria-pressed', k === val ? 'true' : 'false');
       });
+      if (syncStageViewPill) syncStageViewPill(false);
       if (recordHistory) commitHistoryNow();
+      else schedulePersistState();
       if (notify && typeof spec.onStageView === 'function') {
         spec.onStageView(val, Object.assign({}, state), api);
       }
@@ -1231,10 +1835,33 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
         statusEl.textContent = text || '';
         if (tone) statusEl.dataset.tone = tone;
         else delete statusEl.dataset.tone;
+        if (tone === 'ok' && primaryBtn && !primaryBtn.disabled) {
+          if (primaryFlashTimer !== null) clearTimeout(primaryFlashTimer);
+          primaryBtn.dataset.flash = 'ok';
+          primaryFlashTimer = setTimeout(function () {
+            primaryFlashTimer = null;
+            if (primaryBtn) delete primaryBtn.dataset.flash;
+          }, 1600);
+        }
       },
       setBusy: function (actionId, busy) {
         var b = actionBtns[actionId];
-        if (b) b.disabled = Boolean(busy);
+        if (!b) return;
+        b.disabled = Boolean(busy);
+        if (busy) {
+          delete b.dataset.flash;
+          b.dataset.busy = '1';
+        } else {
+          delete b.dataset.busy;
+        }
+      },
+      attachToChat: function (label) {
+        if (!window.hi0 || typeof window.hi0.askAI !== 'function') {
+          return Promise.resolve({ ok: false, error: 'askAI unavailable' });
+        }
+        var payload = Object.assign({}, state);
+        if (activeStageView) payload.stageView = activeStageView;
+        return window.hi0.askAI(JSON.stringify(payload, null, 2), label || spec.title || 'Studio Parameters');
       },
     };
 
@@ -1262,6 +1889,6 @@ export const HI0_STUDIO_KIT_JS = `/* Hi0 Studio Kit v1 — Declarative Shell & C
   }
 
   window.hi0 = window.hi0 || {};
-  window.hi0.kit = { __v: 1, mount: mount };
+  window.hi0.kit = { __v: 2, mount: mount };
 })();
 `;

@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { extname, resolve, sep } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import type { DevPortProxyManager } from './dev-port-proxy.js';
 import { isValidDevPort } from './dev-port-proxy.js';
 import { HI0_STUDIO_KIT_CSS, HI0_STUDIO_KIT_JS } from './studio-kit.js';
@@ -16,6 +16,8 @@ const DEFAULT_MAX_ACTIVE_STUDIOS = 3;
 const MAX_PRESENT_GRANTS = 128;
 const MAX_INLINE_IMAGE_BYTES = 480 * 1024; // Keeps CallToolResult safely under Antigravity's 1 MiB cap
 const MAX_PROXY_REQ_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_KIT_STATE_BODY_BYTES = 32 * 1024;
+const MAX_STORED_KIT_STATES = 64;
 const SAFE_APP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const SAFE_STUDIO_SCRIPT_RE = /^\/workspace\/[a-zA-Z0-9._/-]+\.(?:py|mjs|js)$/;
 
@@ -332,25 +334,92 @@ function loadPreviewImageSnapshot(
   }
 }
 
-function buildInjectedBridgeScript(baseHref: string): string {
+export interface PersistedStudioKitState {
+  state: Record<string, string | number | boolean>;
+  stageView?: string;
+  updatedAt: number;
+}
+
+export interface BridgeInjectionOptions {
+  initialTheme?: 'light' | 'dark';
+  initialKitState?: PersistedStudioKitState | null;
+}
+
+function serializeInlineScriptJson(value: unknown): string {
+  return JSON.stringify(value ?? null)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+export function sanitizePersistedKitState(raw: unknown): PersistedStudioKitState | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const rawState = obj.state;
+  const cleanState: Record<string, string | number | boolean> = {};
+  if (rawState && typeof rawState === 'object' && !Array.isArray(rawState)) {
+    const entries = Object.entries(rawState as Record<string, unknown>).slice(0, 48);
+    for (const [k, v] of entries) {
+      const key = k.trim().slice(0, 64);
+      if (!key) continue;
+      if (typeof v === 'boolean') {
+        cleanState[key] = v;
+      } else if (typeof v === 'number' && Number.isFinite(v)) {
+        cleanState[key] = v;
+      } else if (typeof v === 'string') {
+        cleanState[key] = v.slice(0, 512);
+      }
+    }
+  }
+  const stageView =
+    typeof obj.stageView === 'string' && obj.stageView.trim()
+      ? obj.stageView.trim().slice(0, 64)
+      : undefined;
+  return {
+    state: cleanState,
+    ...(stageView ? { stageView } : {}),
+    updatedAt: Date.now(),
+  };
+}
+
+function buildInjectedBridgeScript(baseHref: string, opts?: BridgeInjectionOptions): string {
   const safeBaseHref = baseHref.replace(/["<>]/g, '');
+  const explicitThemeJson =
+    opts?.initialTheme === 'light' || opts?.initialTheme === 'dark'
+      ? JSON.stringify(opts.initialTheme)
+      : 'null';
+  const savedStateJson = serializeInlineScriptJson(opts?.initialKitState ?? null);
   const bridgeJs = `(function(){
 if(window.hi0&&window.hi0.__bridge)return;
 var pending={};var seq=0;var themeListeners=[];var cmdListeners=[];
 var standalone=(function(){try{return window.parent===window;}catch(_){return false;}})();
 var frameMatch=/^\\/api\\/mcp-app-proxy\\/frame\\/([^\\/]+)/.exec(location.pathname||'');
 var standaloneToken=frameMatch?decodeURIComponent(frameMatch[1]):'';
-var defaultTheme=(standalone&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';
+var explicitTheme=${explicitThemeJson};
+var sysLight=Boolean(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches);
+var defaultTheme=explicitTheme||(sysLight?'light':'dark');
+function stampTheme(t){
+  document.documentElement.dataset.theme=t;
+  document.documentElement.dataset.hi0Theme=t;
+}
+stampTheme(defaultTheme);
 var hi0={
   __bridge:true,
   isStandalone:standalone,
   theme:defaultTheme,
+  initialKitState:${savedStateJson},
   files:[],
   onThemeChange:function(fn){if(typeof fn==='function'){themeListeners.push(fn);fn(hi0.theme);}},
   onCommand:function(fn){if(typeof fn==='function'){cmdListeners.push(fn);}},
   setHistoryState:function(info){
     if(standalone||!info||typeof info!=='object')return;
     try{window.parent.postMessage({type:'hi0:bridge:history',supported:Boolean(info.supported),canUndo:Boolean(info.canUndo),canRedo:Boolean(info.canRedo)},'*');}catch(_){}
+  },
+  saveKitState:function(snap){
+    if(!snap||typeof snap!=='object')return Promise.resolve({ok:false});
+    hi0.initialKitState=snap;
+    return fetch('./__hi0/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(snap)}).then(function(r){return r.json().catch(function(){return {ok:r.ok};});}).catch(function(){return {ok:false};});
   },
   _call:function(action,payload){
     if(standalone&&standaloneToken&&(action==='reveal'||action==='open_desktop_app')){
@@ -379,7 +448,7 @@ window.addEventListener('message',function(ev){
   var d=ev.data;if(!d||typeof d!=='object')return;
   if(d.type==='hi0:bridge:res'&&d.id&&pending[d.id]){var fn=pending[d.id];delete pending[d.id];fn(d.result||{ok:true});}
   else if(d.type==='hi0:bridge:init'){
-    if(d.theme==='light'||d.theme==='dark'){hi0.theme=d.theme;document.documentElement.dataset.hi0Theme=d.theme;themeListeners.forEach(function(fn){try{fn(d.theme);}catch(_){}});}
+    if(d.theme==='light'||d.theme==='dark'){hi0.theme=d.theme;stampTheme(d.theme);themeListeners.forEach(function(fn){try{fn(d.theme);}catch(_){}});}
     if(Array.isArray(d.files))hi0.files=d.files;
   }
   else if(d.type==='hi0:bridge:cmd'&&typeof d.command==='string'){
@@ -392,8 +461,12 @@ try{window.parent.postMessage({type:'hi0:bridge:ready'},'*');}catch(_){}
   return `<base href="${safeBaseHref}"><script>${bridgeJs}</script>`;
 }
 
-export function injectHi0BridgeIntoHtml(html: string, baseHref: string): string {
-  const snippet = buildInjectedBridgeScript(baseHref);
+export function injectHi0BridgeIntoHtml(
+  html: string,
+  baseHref: string,
+  opts?: BridgeInjectionOptions,
+): string {
+  const snippet = buildInjectedBridgeScript(baseHref, opts);
   // Avoid adding duplicate <base> if the page already defines one
   const hasBase = /<base\b/i.test(html);
   const toInsert = hasBase ? snippet.replace(/<base[^>]*>/i, '') : snippet;
@@ -451,9 +524,73 @@ const MAX_STORED_PRESENTATIONS = 64;
 
 export function createMcpPresentController(deps: McpPresentControllerDeps) {
   const presentationsById = new Map<string, PresentAppMeta>();
+  const kitStateByKey = new Map<string, PersistedStudioKitState>();
   const activeStudios = new Map<number, { port: number; scriptPath?: string; lastActivityAt: number }>();
   const idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_STUDIO_IDLE_TIMEOUT_MS;
   const maxActiveStudios = Math.max(1, deps.maxActiveStudios ?? DEFAULT_MAX_ACTIVE_STUDIOS);
+
+  const kitStateKeyForGrant = (grant: PresentBackendGrant): string =>
+    `${grant.userId}:${grant.scriptPath || `port:${grant.targetPort}`}:${grant.entryPath}`;
+
+  const resolveConfinedKitStateFile = (grant: PresentBackendGrant): string | null => {
+    if (!grant.scriptPath) return null;
+    const wsDir = deps.getWorkspaceDir();
+    if (!wsDir) return null;
+    const realScript = resolveConfinedWorkspaceFile(wsDir, grant.scriptPath);
+    if (!realScript) return null;
+    try {
+      const rootReal = realpathSync(wsDir);
+      const scriptDir = dirname(realScript);
+      if (scriptDir !== rootReal && !scriptDir.startsWith(rootReal + sep)) return null;
+      // Only persist alongside studio subdirectory scripts (never clutter workspace root)
+      if (scriptDir === rootReal) return null;
+      return join(scriptDir, '.hi0-kit-state.json');
+    } catch {
+      return null;
+    }
+  };
+
+  const readKitStateForGrant = (grant: PresentBackendGrant): PersistedStudioKitState | null => {
+    const key = kitStateKeyForGrant(grant);
+    const mem = kitStateByKey.get(key);
+    if (mem) return mem;
+    const diskFile = resolveConfinedKitStateFile(grant);
+    if (!diskFile || !existsSync(diskFile)) return null;
+    try {
+      const st = statSync(diskFile);
+      if (!st.isFile() || st.size > MAX_KIT_STATE_BODY_BYTES) return null;
+      const parsed = JSON.parse(readFileSync(diskFile, 'utf8')) as unknown;
+      const clean = sanitizePersistedKitState(parsed);
+      if (clean) {
+        if (kitStateByKey.size >= MAX_STORED_KIT_STATES) {
+          const oldest = kitStateByKey.keys().next().value;
+          if (oldest !== undefined) kitStateByKey.delete(oldest);
+        }
+        kitStateByKey.set(key, clean);
+      }
+      return clean;
+    } catch {
+      return null;
+    }
+  };
+
+  const saveKitStateForGrant = (grant: PresentBackendGrant, next: PersistedStudioKitState): void => {
+    const key = kitStateKeyForGrant(grant);
+    kitStateByKey.delete(key);
+    if (kitStateByKey.size >= MAX_STORED_KIT_STATES) {
+      const oldest = kitStateByKey.keys().next().value;
+      if (oldest !== undefined) kitStateByKey.delete(oldest);
+    }
+    kitStateByKey.set(key, next);
+    const diskFile = resolveConfinedKitStateFile(grant);
+    if (diskFile) {
+      try {
+        writeFileSync(diskFile, JSON.stringify(next), 'utf8');
+      } catch {
+        // Non-fatal if workspace is read-only
+      }
+    }
+  };
 
   const touchStudioPort = (port: number, scriptPath?: string): void => {
     const existing = activeStudios.get(port);
@@ -993,6 +1130,50 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         res.end(HI0_STUDIO_KIT_JS, 'utf8');
         return true;
       }
+      if (subPath === '/__hi0/state' || subPath.endsWith('/__hi0/state')) {
+        const m = (req.method ?? 'GET').toUpperCase();
+        if (m === 'GET') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: true, data: readKitStateForGrant(grant) }), 'utf8');
+          return true;
+        }
+        if (m === 'POST') {
+          let rawBuf: Buffer;
+          try {
+            rawBuf = await readRawRequestBody(req, MAX_KIT_STATE_BODY_BYTES);
+          } catch (err) {
+            res.statusCode = 413;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify({ ok: false, error: (err as Error).message }), 'utf8');
+            return true;
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(rawBuf.toString('utf8') || '{}');
+          } catch {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }), 'utf8');
+            return true;
+          }
+          const clean = sanitizePersistedKitState(parsed);
+          if (!clean) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify({ ok: false, error: 'Invalid Studio Kit state payload' }), 'utf8');
+            return true;
+          }
+          saveKitStateForGrant(grant, clean);
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: true }), 'utf8');
+          return true;
+        }
+        res.statusCode = 405;
+        res.end('Method not allowed');
+        return true;
+      }
 
       touchStudioPort(grant.targetPort, grant.scriptPath);
 
@@ -1030,7 +1211,18 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         fwdHeaders['Accept'] = req.headers.accept;
       }
 
-      const targetPath = `${subPath}${url.search || ''}`;
+      const rawThemeParam = url.searchParams.get('__hi0_theme');
+      const requestedTheme: 'light' | 'dark' | undefined =
+        rawThemeParam === 'light' || rawThemeParam === 'dark' ? rawThemeParam : undefined;
+      let cleanSearch = url.search || '';
+      if (url.searchParams.has('__hi0_theme')) {
+        const fwdParams = new URLSearchParams(url.searchParams);
+        fwdParams.delete('__hi0_theme');
+        const qs = fwdParams.toString();
+        cleanSearch = qs ? `?${qs}` : '';
+      }
+
+      const targetPath = `${subPath}${cleanSearch}`;
       const upstream = await deps.devPortProxy.requestGuestHttp(grant.targetPort, {
         method: methodRaw,
         path: targetPath,
@@ -1054,7 +1246,11 @@ export function createMcpPresentController(deps: McpPresentControllerDeps) {
         const dirPath = subPath.endsWith('/') ? subPath : subPath.slice(0, subPath.lastIndexOf('/') + 1) || '/';
         const baseHref = `${framePrefix}${token}${dirPath}`;
         const htmlText = upstream.body.toString('utf8');
-        const injected = injectHi0BridgeIntoHtml(htmlText, baseHref);
+        const savedKitState = readKitStateForGrant(grant);
+        const injected = injectHi0BridgeIntoHtml(htmlText, baseHref, {
+          ...(requestedTheme ? { initialTheme: requestedTheme } : {}),
+          ...(savedKitState ? { initialKitState: savedKitState } : {}),
+        });
         res.end(injected, 'utf8');
         return true;
       }

@@ -44,8 +44,22 @@ let lastExportedPath = '';
 let historyState: StudioHistoryState = { supported: false, canUndo: false, canRedo: false };
 let toastText = '';
 let toastTimer: number | null = null;
-let currentTheme: 'dark' | 'light' = 'dark';
+let currentTheme: 'dark' | 'light' =
+  typeof window !== 'undefined' &&
+  window.matchMedia &&
+  window.matchMedia('(prefers-color-scheme: light)').matches
+    ? 'light'
+    : 'dark';
+document.documentElement.dataset.theme = currentTheme;
+document.documentElement.dataset.hi0Theme = currentTheme;
 let appConnected = false;
+
+const VIEWPORT_SLEEP_DELAY_MS = 120_000;
+
+function withInitialThemeParam(rawUrl: string, theme: 'dark' | 'light'): string {
+  const sep = rawUrl.includes('?') ? '&' : '?';
+  return `${rawUrl}${sep}__hi0_theme=${theme}`;
+}
 let canCallServerTools = true;
 let hydratingId = '';
 let canOpenLinks = false;
@@ -68,6 +82,7 @@ function applyHostContext(hostCtx: McpUiHostContext | undefined): void {
   if (hostCtx.theme) {
     applyDocumentTheme(hostCtx.theme);
     currentTheme = hostCtx.theme === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = currentTheme;
     document.documentElement.dataset.hi0Theme = currentTheme;
     postBridgeInit(elFrame, currentTheme, currentStudio?.files);
   }
@@ -178,12 +193,12 @@ function scheduleViewportSleep(): void {
   if (sleepTimer !== null) return;
   sleepTimer = window.setTimeout(() => {
     sleepTimer = null;
-    if (!currentStudio?.hasApp || !studioOnline || viewportAsleep) return;
+    if (!currentStudio?.hasApp || !studioOnline || viewportAsleep || userClosed) return;
     viewportAsleep = true;
     loadedUrl = '';
     elFrame.src = 'about:blank';
     render();
-  }, 15_000);
+  }, VIEWPORT_SLEEP_DELAY_MS);
 }
 
 function cancelViewportSleep(): void {
@@ -199,11 +214,16 @@ if (typeof IntersectionObserver !== 'undefined') {
       const visible = entries.some((e) => e.isIntersecting);
       if (visible) {
         cancelViewportSleep();
+        if (viewportAsleep && currentStudio?.hasApp && studioOnline && !userClosed && currentStudio.frameUrl) {
+          viewportAsleep = false;
+          loadedUrl = '';
+          render();
+        }
       } else {
         scheduleViewportSleep();
       }
     },
-    { threshold: 0.01, rootMargin: '120px' },
+    { threshold: 0.01, rootMargin: '320px' },
   );
   io.observe(elShell);
 }
@@ -252,15 +272,17 @@ function render(): void {
 
   elBody.style.display = 'flex';
   const targetHeight = Math.max(360, Math.min(780, s?.height ?? 620));
-  elShell.style.height = showLive ? `${targetHeight}px` : 'auto';
-  elBody.style.height = showLive ? `${targetHeight - 36}px` : 'auto';
+  // Preserve exact outer card height while off-screen sleeping so host chat scroll never jumps
+  const lockLiveHeight = showLive || Boolean(s?.hasApp && viewportAsleep && !userClosed);
+  elShell.style.height = lockLiveHeight ? `${targetHeight}px` : 'auto';
+  elBody.style.height = lockLiveHeight ? `${targetHeight - 36}px` : 'auto';
 
   elFrame.style.display = showLive ? 'block' : 'none';
   elFallback.style.display = showLive ? 'none' : 'flex';
 
   if (showLive && s?.frameUrl && loadedUrl !== s.frameUrl) {
     loadedUrl = s.frameUrl;
-    elFrame.src = s.frameUrl;
+    elFrame.src = withInitialThemeParam(s.frameUrl, currentTheme);
   }
 
   if (!showLive && s) {

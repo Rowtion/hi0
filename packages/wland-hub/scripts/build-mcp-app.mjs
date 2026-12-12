@@ -51,7 +51,8 @@ const presentStudioCss = `
     justify-content: center;
     background: var(--bg);
   }
-  [data-hi0-theme="light"] .studio-fallback {
+  [data-hi0-theme="light"] .studio-fallback,
+  [data-theme="light"] .studio-fallback {
     background: var(--stage-bg);
   }
   .fb-inner {
@@ -64,11 +65,11 @@ const presentStudioCss = `
   }
   .fb-img-wrap {
     width: 100%;
-    border-radius: 14px;
+    border-radius: 12px;
     overflow: hidden;
     border: 1px solid var(--border);
-    background: #0b0d12;
-    box-shadow: 0 20px 54px rgba(0, 0, 0, 0.28), 0 2px 10px rgba(0, 0, 0, 0.12);
+    background: var(--stage-bg);
+    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.1);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -441,31 +442,37 @@ const presentHtml = `<!doctype html>
 <title>Hi0 Studio</title>
 <style>
   :root {
-    --bg: var(--color-background-primary, #111318);
-    --bar-bg: var(--color-background-secondary, #161922);
-    --fg: var(--color-text-primary, #f4f5f7);
-    --fg-muted: var(--color-text-secondary, #9ca3af);
-    --border: var(--color-border-primary, rgba(255, 255, 255, 0.1));
-    --btn-bg: rgba(255, 255, 255, 0.08);
-    --btn-bg-hover: rgba(255, 255, 255, 0.15);
-    --live: #22c55e;
-    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+    --bg: var(--color-background-primary, #0b0e13);
+    --bar-bg: var(--color-background-secondary, #0b0e13);
+    --stage-bg: #07090d;
+    --fg: var(--color-text-primary, #f4f7fb);
+    --fg-muted: var(--color-text-secondary, #92a2b4);
+    --border: var(--color-border-primary, rgba(196, 226, 248, 0.085));
+    --btn-bg: rgba(196, 226, 248, 0.065);
+    --btn-bg-hover: rgba(196, 226, 248, 0.12);
+    --warn: #f2a63b;
+    --live: #2bc268;
+    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif);
   }
-  [data-hi0-theme="light"] {
+  [data-hi0-theme="light"],
+  [data-theme="light"] {
     --bg: var(--color-background-primary, #ffffff);
-    --bar-bg: var(--color-background-secondary, #f5f7fa);
-    --fg: var(--color-text-primary, #0f172a);
-    --fg-muted: var(--color-text-secondary, #64748b);
-    --border: var(--color-border-primary, rgba(15, 23, 42, 0.1));
-    --btn-bg: rgba(15, 23, 42, 0.06);
-    --btn-bg-hover: rgba(15, 23, 42, 0.12);
+    --bar-bg: var(--color-background-secondary, #ffffff);
+    --stage-bg: #f3f4f7;
+    --fg: var(--color-text-primary, #111318);
+    --fg-muted: var(--color-text-secondary, #525866);
+    --border: var(--color-border-primary, rgba(17, 19, 24, 0.08));
+    --btn-bg: rgba(17, 19, 24, 0.05);
+    --btn-bg-hover: rgba(17, 19, 24, 0.095);
+    --warn: #b5660a;
+    --live: #16803f;
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0;
     padding: 0;
     width: 100%;
-    background: var(--bg);
+    background: transparent;
     color: var(--fg);
     font-family: var(--font);
     font-size: 12px;
@@ -476,6 +483,8 @@ const presentHtml = `<!doctype html>
     flex-direction: column;
     width: 100%;
     background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 12px;
     overflow: hidden;
   }
   .bar {
@@ -485,7 +494,7 @@ const presentHtml = `<!doctype html>
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 0 10px;
+    padding: 0 10px 0 12px;
     background: var(--bar-bg);
     border-bottom: 1px solid var(--border);
   }

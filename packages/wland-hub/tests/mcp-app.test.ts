@@ -991,15 +991,43 @@ test('hi0_present Open Deliverable Studio: inline card, frame proxy, window.hi0 
       const badFrame = await fetch(`${hub.url}/api/mcp-app-proxy/frame/forged-token-0000000000000000/`);
       assert.equal(badFrame.status, 403);
 
-      const okHtmlRes = await fetch(presentMeta.frameUrl, { headers: { Origin: 'null' } });
+      // Verify ?__hi0_theme=light pre-stamps light theme in <head> while stripping __hi0_theme before upstream guest request
+      const okHtmlRes = await fetch(`${presentMeta.frameUrl}?__hi0_theme=light`, { headers: { Origin: 'null' } });
       assert.equal(okHtmlRes.status, 200);
       assert.equal(okHtmlRes.headers.get('access-control-allow-origin'), '*');
       const htmlText = await okHtmlRes.text();
       assert.ok(htmlText.includes(`<base href="/api/mcp-app-proxy/frame/${presentMeta.token}/">`));
+      assert.ok(htmlText.includes('explicitTheme="light"'));
       assert.ok(htmlText.includes('window.hi0=hi0'));
       assert.ok(htmlText.includes('setHistoryState'));
+      assert.ok(htmlText.includes('saveKitState'));
       assert.ok(htmlText.includes('onCommand'));
       assert.ok(htmlText.includes('<h1>Agent Studio</h1>'));
+
+      // Verify /__hi0/state persists tuned Studio Kit state and injects initialKitState on next HTML load
+      const saveStateRes = await fetch(`${hub.url}/api/mcp-app-proxy/frame/${presentMeta.token}/__hi0/state`, {
+        method: 'POST',
+        headers: { Origin: 'null', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: { scale: 88, mode: 'light', grid: false }, stageView: '4:5' }),
+      });
+      assert.equal(saveStateRes.status, 200);
+      assert.deepEqual(await saveStateRes.json(), { ok: true });
+
+      const readStateRes = await fetch(`${hub.url}/api/mcp-app-proxy/frame/${presentMeta.token}/__hi0/state`, {
+        headers: { Origin: 'null' },
+      });
+      assert.equal(readStateRes.status, 200);
+      const readStateBody = (await readStateRes.json()) as {
+        ok: boolean;
+        data?: { state?: Record<string, unknown>; stageView?: string };
+      };
+      assert.equal(readStateBody.ok, true);
+      assert.deepEqual(readStateBody.data?.state, { scale: 88, mode: 'light', grid: false });
+      assert.equal(readStateBody.data?.stageView, '4:5');
+
+      const hydratedHtml = await (await fetch(presentMeta.frameUrl, { headers: { Origin: 'null' } })).text();
+      assert.ok(hydratedHtml.includes('"scale":88'));
+      assert.ok(hydratedHtml.includes('"stageView":"4:5"'));
 
       const okBinRes = await fetch(`${hub.url}/api/mcp-app-proxy/frame/${presentMeta.token}/model.glb`);
       assert.equal(okBinRes.status, 200);
@@ -1012,6 +1040,8 @@ test('hi0_present Open Deliverable Studio: inline card, frame proxy, window.hi0 
       assert.match(kitCssRes.headers.get('content-type') ?? '', /^text\/css\b/i);
       const kitCss = await kitCssRes.text();
       assert.ok(kitCss.includes('.hi0-studio') && kitCss.includes('.hi0-caption'));
+      assert.ok(kitCss.includes('.hi0-pill-indicator') && kitCss.includes('.hi0-select-wrap'));
+      assert.equal(kitCss.includes('backdrop-filter'), false, 'Studio Kit chrome must stay pure matte without blur');
 
       const kitJsRes = await fetch(`${hub.url}/api/mcp-app-proxy/frame/${presentMeta.token}/__hi0/studio.js`);
       assert.equal(kitJsRes.status, 200);
@@ -1019,6 +1049,7 @@ test('hi0_present Open Deliverable Studio: inline card, frame proxy, window.hi0 
       const kitJs = await kitJsRes.text();
       assert.ok(kitJs.includes('window.hi0.kit'));
       assert.ok(kitJs.includes('setHistoryState') && kitJs.includes('onCommand'));
+      assert.ok(kitJs.includes('c.accent === true') && kitJs.includes('dblclick'));
 
       const okApiRes = await fetch(`${hub.url}/api/mcp-app-proxy/frame/${presentMeta.token}/api/update`, {
         method: 'POST',
