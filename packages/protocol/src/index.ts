@@ -258,8 +258,10 @@ export function formatNodeRef(epoch: number, snapId: string, nodeId: string): st
 export function parseNodeRef(ref: string): ParsedNodeRef | null {
   const match = NODE_REF_RE.exec(ref);
   if (!match) return null;
+  const epoch = Number(match[1]);
+  if (!Number.isSafeInteger(epoch)) return null;
   return {
-    epoch: Number(match[1]),
+    epoch,
     snapId: match[2],
     nodeId: match[3],
   };

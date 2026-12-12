@@ -20,7 +20,8 @@ export const FloatingSurface = forwardRef<HTMLDivElement, FloatingSurfaceProps>(
   function FloatingSurface({ elevation = 'air', theme, lift = false, radius,
     className = '', style, ...props }, ref) {
     const radiusStyle = radius === undefined ? {} : { '--float-radius': `${Math.max(0, radius)}px` };
-    return <div {...props} ref={ref} className={`float-surface ${className}`.trim()}
+    const trimmedClass = className.trim();
+    return <div {...props} ref={ref} className={trimmedClass ? `float-surface ${trimmedClass}` : 'float-surface'}
       data-float-elevation={elevation} data-float-theme={theme}
       data-float-lift={lift ? '' : undefined}
       style={{ ...radiusStyle, ...style } as CSSProperties} />;

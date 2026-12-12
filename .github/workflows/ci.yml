@@ -3,16 +3,25 @@ name: CI
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   verify:
-    name: Build, Typecheck & Test
-    runs-on: ubuntu-latest
+    name: Build, Typecheck & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -27,7 +36,7 @@ jobs:
           cache: pnpm
 
       - name: Install dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Build workspace
         run: pnpm build
@@ -41,5 +50,10 @@ jobs:
       - name: Verify design system tokens
         run: pnpm design:check
 
+      - name: Check dead code, cycles & duplicates
+        run: pnpm deadcode:check
+
       - name: Run container launcher tests
-        run: python3 -m unittest discover -s container/tests
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s container/tests
